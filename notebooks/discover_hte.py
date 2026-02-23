@@ -1,0 +1,405 @@
+"""PyTyche HTE Discovery — operator notebook for heterogeneous treatment effects."""
+
+import marimo
+
+__generated_with = "0.12.0"
+app = marimo.App(width="full")
+
+
+# ---------------------------------------------------------------------------
+# Cell: Imports
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _():
+    import dataclasses
+
+    import marimo as mo
+    import numpy as np
+    import pandas as pd
+    import sqlalchemy as sa
+
+    from pytyche.contracts import ExperimentData
+    from pytyche.data import load_experiment
+    from pytyche.db import get_engine
+    from pytyche.hte.estimation import CATEResult, EXCLUDED_COLUMNS, estimate_cates
+    from pytyche.hte.feedback import segment_to_sql_condition
+    from pytyche.hte.segmentation import extract_segments
+    from pytyche.hte.validation import validate_stability
+    from pytyche.generators import make_hte_experiment
+
+    return (
+        CATEResult,
+        ExperimentData,
+        EXCLUDED_COLUMNS,
+        dataclasses,
+        estimate_cates,
+        extract_segments,
+        get_engine,
+        load_experiment,
+        make_hte_experiment,
+        mo,
+        np,
+        pd,
+        sa,
+        segment_to_sql_condition,
+        validate_stability,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Cell: Data source selector
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(mo):
+    data_source = mo.ui.dropdown(
+        options=["synthetic_hte", "live"],
+        value="synthetic_hte",
+        label="Data source",
+    )
+    experiment_id_input = mo.ui.text(
+        value="cta-copy-v1",
+        label="Experiment ID (live mode)",
+    )
+    mo.md(f"""
+    ## Data Source
+
+    {data_source} {experiment_id_input}
+
+    **Synthetic** generates data with planted heterogeneous effects across
+    a `customer_type` feature (new=+0.15, returning=+0.05, churned=-0.02).
+    """)
+    return data_source, experiment_id_input
+
+
+# ---------------------------------------------------------------------------
+# Cell: Load data
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(
+    data_source,
+    experiment_id_input,
+    get_engine,
+    load_experiment,
+    make_hte_experiment,
+    mo,
+):
+    mo.stop(data_source.value is None, "Select a data source above.")
+
+    if data_source.value == "synthetic_hte":
+        experiment_data = make_hte_experiment(
+            n=4000,
+            base_effect=0.06,
+            hte_feature="customer_type",
+            hte_map={"new": 0.15, "returning": 0.05, "churned": -0.02},
+            seed=42,
+        )
+    else:
+        engine = get_engine()
+        experiment_data = load_experiment(
+            engine, experiment_id_input.value, metric="conversion_rate"
+        )
+
+    variant_names = [v.name for v in experiment_data.variants]
+    total_n = sum(v.n_visitors for v in experiment_data.variants)
+
+    variant_rows = []
+    for v in experiment_data.variants:
+        conv_rate = v.n_conversions / v.n_visitors if v.n_visitors else 0
+        variant_rows.append(
+            f"| {v.name} | {v.n_visitors:,} | {v.n_conversions:,} | {conv_rate:.2%} |"
+        )
+    variant_table = "\n".join(variant_rows)
+
+    mo.md(f"""
+    ## Data Summary
+
+    | Field | Value |
+    |-------|-------|
+    | Experiment | `{experiment_data.experiment_id}` |
+    | Total N | {total_n:,} |
+
+    ### Per-Variant Breakdown
+
+    | Variant | Visitors | Conversions | Conv Rate |
+    |---------|----------|-------------|-----------|
+    {variant_table}
+    """)
+    return experiment_data, total_n, variant_names
+
+
+# ---------------------------------------------------------------------------
+# Cell: Feature overview
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(EXCLUDED_COLUMNS, experiment_data, mo, pd):
+    combined = pd.concat(
+        [v.visitors for v in experiment_data.variants], ignore_index=True
+    )
+    feature_cols = [c for c in combined.columns if c not in EXCLUDED_COLUMNS]
+
+    feature_info = []
+    for col in feature_cols:
+        dtype = str(combined[col].dtype)
+        n_unique = combined[col].nunique()
+        feature_info.append({"Feature": col, "dtype": dtype, "Unique values": n_unique})
+
+    feature_df = pd.DataFrame(feature_info)
+
+    mo.md(f"## Features\n\n{len(feature_cols)} feature columns available for HTE estimation:")
+    return combined, feature_cols, feature_df
+
+
+@app.cell
+def _(feature_df, mo):
+    mo.ui.table(feature_df, label="Feature overview")
+    return
+
+
+# ---------------------------------------------------------------------------
+# Cell: CATE estimation config
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(mo):
+    depth_slider = mo.ui.slider(
+        start=1, stop=4, step=1, value=2, label="Policy tree max depth"
+    )
+    min_seg_slider = mo.ui.slider(
+        start=0.01, stop=0.20, step=0.01, value=0.05, label="Min segment %"
+    )
+    n_bootstrap_slider = mo.ui.slider(
+        start=3, stop=20, step=1, value=5, label="Bootstrap iterations"
+    )
+    mo.md(f"""
+    ## HTE Configuration
+
+    {depth_slider} {min_seg_slider} {n_bootstrap_slider}
+    """)
+    return depth_slider, min_seg_slider, n_bootstrap_slider
+
+
+# ---------------------------------------------------------------------------
+# Cell: Feature subset selector
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(feature_cols, mo):
+    selected_features = mo.ui.multiselect(
+        options=feature_cols,
+        value=feature_cols,
+        label="Features for HTE estimation",
+    )
+    mo.md(f"""
+    ## Feature Selection
+
+    {selected_features}
+    """)
+    return (selected_features,)
+
+
+# ---------------------------------------------------------------------------
+# Cell: Run CATE estimation
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(
+    combined,
+    estimate_cates,
+    experiment_data,
+    mo,
+    pd,
+    selected_features,
+):
+    mo.stop(not selected_features.value, "Select at least one feature above.")
+
+    _active_features = selected_features.value
+
+    cate_result = estimate_cates(experiment_data, feature_columns=_active_features)
+
+    X_encoded = pd.get_dummies(combined[_active_features], drop_first=True)
+
+    mo.md(f"""
+    ## CATE Estimation
+
+    - **Model:** CausalForestDML (100 trees)
+    - **Features used:** {len(cate_result.feature_names)}
+    - **Observations:** {len(cate_result.cate_predictions):,}
+    """)
+    return X_encoded, cate_result
+
+
+# ---------------------------------------------------------------------------
+# Cell: CATE distribution
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(cate_result, mo, np):
+    _preds = cate_result.cate_predictions
+    _mean = float(np.mean(_preds))
+    _median = float(np.median(_preds))
+    _std = float(np.std(_preds))
+    _min = float(np.min(_preds))
+    _max = float(np.max(_preds))
+
+    mo.md(f"""
+    ## CATE Distribution
+
+    Distribution of individual-level treatment effect estimates across all observations.
+    The mean CATE is **{_mean:+.4f}**.
+
+    | Statistic | Value |
+    |-----------|-------|
+    | Mean | {_mean:+.4f} |
+    | Median | {_median:+.4f} |
+    | Std Dev | {_std:.4f} |
+    | Min | {_min:+.4f} |
+    | Max | {_max:+.4f} |
+    """)
+    return
+
+
+# ---------------------------------------------------------------------------
+# Cell: Feature importance
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(cate_result, mo, np, pd):
+    importance_df = pd.DataFrame({
+        "Feature": cate_result.feature_names,
+        "Importance": cate_result.feature_importances,
+    }).sort_values("Importance", ascending=False).reset_index(drop=True)
+
+    top_features = importance_df.head(10)
+
+    mo.md("## Feature Importance\n\nTop features driving treatment effect heterogeneity:")
+    return importance_df, top_features
+
+
+@app.cell
+def _(mo, top_features):
+    mo.ui.table(top_features, label="Feature importance (top 10)")
+    return
+
+
+# ---------------------------------------------------------------------------
+# Cell: Segmentation
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(
+    X_encoded,
+    cate_result,
+    depth_slider,
+    extract_segments,
+    min_seg_slider,
+    mo,
+):
+    segments = extract_segments(
+        cate_result,
+        X_encoded,
+        max_depth=depth_slider.value,
+        min_segment_pct=min_seg_slider.value,
+    )
+
+    mo.md(f"## Segments\n\nDiscovered **{len(segments)}** segments (depth={depth_slider.value}, min_pct={min_seg_slider.value:.0%}):")
+    return (segments,)
+
+
+@app.cell
+def _(mo, pd, segments):
+    if segments:
+        _seg_rows = []
+        for _i, _seg in enumerate(segments):
+            _seg_rows.append({
+                "#": _i + 1,
+                "Description": _seg.description,
+                "GATE": f"{_seg.gate_estimate:+.4f}",
+                "CI": f"[{_seg.gate_ci_low:+.4f}, {_seg.gate_ci_high:+.4f}]",
+                "N": _seg.segment_size,
+                "% of total": f"{_seg.segment_pct:.1%}",
+                "Stability": f"{_seg.stability_score:.2f}" if _seg.stability_score is not None else "—",
+            })
+        _seg_df = pd.DataFrame(_seg_rows)
+        _output = mo.ui.table(_seg_df, label="Segment results")
+    else:
+        _output = mo.md("_No segments found with current settings. Try increasing depth or decreasing min segment %._")
+    _output
+    return
+
+
+# ---------------------------------------------------------------------------
+# Cell: Stability validation
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(
+    experiment_data,
+    mo,
+    n_bootstrap_slider,
+    segments,
+    validate_stability,
+):
+    if segments:
+        validated_segments = validate_stability(
+            experiment_data,
+            segments,
+            n_bootstrap=n_bootstrap_slider.value,
+        )
+
+        _stable = [s for s in validated_segments if s.stability_score and s.stability_score >= 0.70]
+        _content = f"""
+## Stability Validation
+
+- **Bootstrap iterations:** {n_bootstrap_slider.value}
+- **Stable segments** (score >= 0.70): {len(_stable)} / {len(validated_segments)}
+"""
+    else:
+        validated_segments = []
+        _content = "_No segments to validate._"
+    mo.md(_content)
+    return (validated_segments,)
+
+
+# ---------------------------------------------------------------------------
+# Cell: SQL condition preview
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(dataclasses, mo, segment_to_sql_condition, validated_segments):
+    if validated_segments:
+        _sql_parts = ["## SQL Condition Preview\n"]
+        _sql_parts.append("These conditions can be fed back to the segment cache for targeting:\n")
+
+        for _i, _seg in enumerate(validated_segments):
+            if _seg.feature_rules:
+                _sql = segment_to_sql_condition(_seg)
+                _sql_parts.append(f"**Segment {_i + 1}:** {_seg.description}")
+                _sql_parts.append(f"```sql\nWHERE {_sql}\n```")
+                _stability = f"(stability: {_seg.stability_score:.2f})" if _seg.stability_score is not None else ""
+                _sql_parts.append(f"GATE: {_seg.gate_estimate:+.4f} {_stability}\n")
+
+        _content = "\n".join(_sql_parts)
+    else:
+        _content = "_No segments available for SQL generation._"
+    mo.md(_content)
+    return
+
+
+if __name__ == "__main__":
+    app.run()

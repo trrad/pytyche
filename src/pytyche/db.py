@@ -16,7 +16,6 @@ import uuid
 from datetime import datetime
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, mapped_column, Mapped
 
 
@@ -62,7 +61,7 @@ class ExperimentAnalysis(Base):
     n_variants: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     total_visitors: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     analyzed_at: Mapped[datetime] = mapped_column(sa.DateTime, nullable=False)
-    model_params: Mapped[dict] = mapped_column(JSONB, nullable=True)
+    model_params: Mapped[dict] = mapped_column(sa.JSON, nullable=True)
 
 
 class VariantPosterior(Base):
@@ -90,7 +89,7 @@ class VariantPosterior(Base):
     n_visitors: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     n_conversions: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     total_revenue: Mapped[float] = mapped_column(sa.Float, nullable=False)
-    extra: Mapped[dict] = mapped_column(JSONB, nullable=True)
+    extra: Mapped[dict] = mapped_column(sa.JSON, nullable=True)
 
 
 class VariantComparison(Base):
@@ -141,7 +140,7 @@ class HTESegment(Base):
     )
     experiment_id: Mapped[str] = mapped_column(sa.Text, nullable=False)
     description: Mapped[str] = mapped_column(sa.Text, nullable=False)
-    feature_rules: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    feature_rules: Mapped[dict] = mapped_column(sa.JSON, nullable=False)
     gate_estimate: Mapped[float] = mapped_column(sa.Float, nullable=False)
     gate_ci_low: Mapped[float] = mapped_column(sa.Float, nullable=False)
     gate_ci_high: Mapped[float] = mapped_column(sa.Float, nullable=False)
