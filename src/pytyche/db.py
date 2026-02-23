@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import datetime
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
@@ -60,7 +61,7 @@ class ExperimentAnalysis(Base):
     comparison_method: Mapped[str] = mapped_column(sa.Text, nullable=False)
     n_variants: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     total_visitors: Mapped[int] = mapped_column(sa.Integer, nullable=False)
-    analyzed_at: Mapped[sa.DateTime] = mapped_column(sa.DateTime, nullable=False)
+    analyzed_at: Mapped[datetime] = mapped_column(sa.DateTime, nullable=False)
     model_params: Mapped[dict] = mapped_column(JSONB, nullable=True)
 
 

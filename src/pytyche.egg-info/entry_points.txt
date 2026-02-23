@@ -1,2 +1,0 @@
-[console_scripts]
-pytyche-db-init = pytyche.db:init_cli
