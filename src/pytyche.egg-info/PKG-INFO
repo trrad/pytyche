@@ -1,0 +1,16 @@
+Metadata-Version: 2.4
+Name: pytyche
+Version: 0.1.0
+Summary: Bayesian experiment analysis for Stoa Stack
+Requires-Python: >=3.11
+Requires-Dist: pymc
+Requires-Dist: arviz
+Requires-Dist: econml
+Requires-Dist: pandas
+Requires-Dist: sqlalchemy
+Requires-Dist: psycopg2-binary
+Requires-Dist: marimo
+Requires-Dist: numpy
+Provides-Extra: dev
+Requires-Dist: pytest; extra == "dev"
+Requires-Dist: pytest-cov; extra == "dev"

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pytyche"
+version = "0.1.0"
+description = "Bayesian experiment analysis for Stoa Stack"
+requires-python = ">=3.11"
+dependencies = [
+    "pymc",
+    "arviz",
+    "econml",
+    "pandas",
+    "sqlalchemy",
+    "psycopg2-binary",
+    "marimo",
+    "numpy",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+]
+
+[project.scripts]
+pytyche-db-init = "pytyche.db:init_cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v"
