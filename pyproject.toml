@@ -38,7 +38,9 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
-addopts = "-v"
+addopts = "-v -m 'not slow'"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "statistical: marks tests that perform MCMC sampling or ML model fitting",
+    "integration: marks end-to-end pipeline tests (subset of statistical)",
 ]

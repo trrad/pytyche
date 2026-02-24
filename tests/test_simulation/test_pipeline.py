@@ -1139,6 +1139,7 @@ class TestCausalBoundaryValidation:
 
 
 @pytest.mark.slow
+@pytest.mark.statistical
 class TestMultiIterationLoopTest:
     """Task 12.3 — Multi-iteration loop test.
 
@@ -1286,6 +1287,7 @@ _SEGMENTS_REALISTIC = {
 
 
 @pytest.mark.slow
+@pytest.mark.statistical
 class TestRealisticSmallEffectScenario:
     """Validates framework handles small, realistic e-commerce effects.
 

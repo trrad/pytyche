@@ -24,13 +24,15 @@ from pytyche.contracts import AnalysisResult, ExperimentData, VariantData
 from pytyche.db import Base
 from tests.generators import make_binary_experiment
 
+pytestmark = pytest.mark.statistical
+
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
 
 RNG = np.random.default_rng(99)
 
-_FAST_SAMPLE = {"draws": 200, "tune": 100, "cores": 1, "random_seed": 42}
+_FAST_SAMPLE = {"draws": 200, "tune": 100, "cores": 2, "random_seed": 42}
 
 
 def _make_idata(
@@ -69,17 +71,6 @@ def _make_variant(name: str, n: int, p: float, seed: int) -> VariantData:
         n_conversions=int(converted.sum()),
         total_revenue=0.0,
     )
-
-
-@pytest.fixture
-def sqlite_engine() -> sa.engine.Engine:
-    """In-memory SQLite engine with pytyche schema tables."""
-    engine = sa.create_engine("sqlite:///:memory:")
-    with engine.connect() as conn:
-        conn.execute(sa.text("ATTACH DATABASE ':memory:' AS pytyche"))
-        conn.commit()
-    Base.metadata.create_all(engine)
-    return engine
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +135,17 @@ class TestExtractVariantSamples:
 class TestBestOfRestComparison:
     """Integration tests for the best_of_rest comparison path in analyze_from_data."""
 
-    @pytest.fixture
+    @pytest.fixture(scope="class")
+    def sqlite_engine(self) -> sa.engine.Engine:
+        """In-memory SQLite engine with pytyche schema tables."""
+        engine = sa.create_engine("sqlite:///:memory:")
+        with engine.connect() as conn:
+            conn.execute(sa.text("ATTACH DATABASE ':memory:' AS pytyche"))
+            conn.commit()
+        Base.metadata.create_all(engine)
+        return engine
+
+    @pytest.fixture(scope="class")
     def two_variant_bor_result(self, sqlite_engine: sa.engine.Engine) -> AnalysisResult:
         """Run best_of_rest analysis on a 2-variant binary experiment."""
         data = make_binary_experiment(
@@ -176,7 +177,7 @@ class TestBestOfRestComparison:
         names = {comp.variant_a for comp in two_variant_bor_result.comparisons}
         assert names == {"control", "treatment"}
 
-    @pytest.fixture
+    @pytest.fixture(scope="class")
     def three_variant_data(self) -> ExperimentData:
         """3-variant binary experiment: control=10%, A=15%, B=12%."""
         return ExperimentData(
@@ -189,7 +190,7 @@ class TestBestOfRestComparison:
             ],
         )
 
-    @pytest.fixture
+    @pytest.fixture(scope="class")
     def three_variant_bor_result(
         self, sqlite_engine: sa.engine.Engine, three_variant_data: ExperimentData
     ) -> AnalysisResult:
@@ -212,7 +213,7 @@ class TestBestOfRestComparison:
         assert names == {"control", "variant_a", "variant_b"}
 
     def test_best_of_rest_is_elementwise_max(
-        self, sqlite_engine: sa.engine.Engine, three_variant_data: ExperimentData
+        self, three_variant_bor_result: AnalysisResult
     ) -> None:
         """For 3 variants, best_other should be np.maximum of the other two.
 
@@ -221,15 +222,9 @@ class TestBestOfRestComparison:
         best_other is the max of control (10%) and variant_b (12%) — both lower,
         so variant_a should have the highest P(positive).
         """
-        result = analyze_from_data(
-            engine=sqlite_engine,
-            data=three_variant_data,
-            comparison_method="best_of_rest",
-            **_FAST_SAMPLE,
-        )
         p_positive_by_variant = {
             comp.variant_a: comp.probability_positive
-            for comp in result.comparisons
+            for comp in three_variant_bor_result.comparisons
         }
         # variant_a (15%) should beat best_of_rest more often than control (10%)
         assert p_positive_by_variant["variant_a"] > p_positive_by_variant["control"]
@@ -243,7 +238,17 @@ class TestBestOfRestComparison:
 class TestSingleVariantExperiment:
     """Tests for the single-variant edge case (len(variants) == 1)."""
 
-    @pytest.fixture
+    @pytest.fixture(scope="class")
+    def sqlite_engine(self) -> sa.engine.Engine:
+        """In-memory SQLite engine with pytyche schema tables."""
+        engine = sa.create_engine("sqlite:///:memory:")
+        with engine.connect() as conn:
+            conn.execute(sa.text("ATTACH DATABASE ':memory:' AS pytyche"))
+            conn.commit()
+        Base.metadata.create_all(engine)
+        return engine
+
+    @pytest.fixture(scope="class")
     def single_variant_data(self) -> ExperimentData:
         return ExperimentData(
             experiment_id="single-variant-exp",
@@ -251,7 +256,7 @@ class TestSingleVariantExperiment:
             variants=[_make_variant("only_variant", 500, 0.12, seed=401)],
         )
 
-    @pytest.fixture
+    @pytest.fixture(scope="class")
     def single_variant_result(
         self, sqlite_engine: sa.engine.Engine, single_variant_data: ExperimentData
     ) -> AnalysisResult:

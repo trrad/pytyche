@@ -15,6 +15,8 @@ from pytyche.models.binary import fit_binary
 from tests.conftest import RECOVERY, STATISTICAL
 from tests.generators import make_binary_experiment
 
+pytestmark = pytest.mark.statistical
+
 
 # ---------------------------------------------------------------------------
 # Sampling defaults for fast test runs
@@ -23,7 +25,7 @@ from tests.generators import make_binary_experiment
 _TEST_SAMPLE_KWARGS = {
     "draws": 500,
     "tune": 300,
-    "cores": 1,
+    "cores": 2,
     "chains": 2,
     "random_seed": 42,
 }
