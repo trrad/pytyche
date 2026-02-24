@@ -143,8 +143,7 @@ def analyze_from_data(
     if comparisons:
         monitoring = monitoring_recommendation(comparisons[0])
     else:
-        # Single variant — no comparison possible, continue monitoring
-        monitoring = monitoring_recommendation(comparisons[0]) if comparisons else _default_monitoring()
+        monitoring = _default_monitoring()
 
     # 7. Optional HTE discovery
     hte_segments = None
