@@ -15,9 +15,9 @@ from __future__ import annotations
 from typing import Literal
 
 import numpy as np
-import pandas as pd
 
-from pytyche.contracts import ExperimentData, VariantData
+from pytyche.contracts import ExperimentData
+from pytyche.simulation.core import _make_variant
 
 NoiseLevel = Literal["clean", "realistic", "noisy"]
 
@@ -27,48 +27,6 @@ _NOISE_PARAMS: dict[str, tuple[float, float]] = {
     "realistic": (0.05, 0.02),
     "noisy": (0.15, 0.05),
 }
-
-
-def _make_visitors_df(
-    n: int,
-    experiment_id: str,
-    variant_name: str,
-    converted: np.ndarray,
-    revenue: np.ndarray,
-    extra_cols: dict[str, np.ndarray] | None = None,
-) -> pd.DataFrame:
-    """Build a visitor DataFrame with all required columns."""
-    data: dict[str, object] = {
-        "visitor_id": [f"{variant_name}-v{i}" for i in range(n)],
-        "experiment_id": experiment_id,
-        "variant": variant_name,
-        "converted": converted.astype(int),
-        "revenue": revenue.astype(float),
-        "orders_count": converted.astype(int),  # 1 order if converted, else 0
-        "sessions_count": np.ones(n, dtype=int),
-    }
-    if extra_cols:
-        data.update(extra_cols)
-    return pd.DataFrame(data)
-
-
-def _make_variant(
-    name: str,
-    experiment_id: str,
-    converted: np.ndarray,
-    revenue: np.ndarray,
-    extra_cols: dict[str, np.ndarray] | None = None,
-) -> VariantData:
-    """Construct a VariantData from raw arrays."""
-    n = len(converted)
-    visitors = _make_visitors_df(n, experiment_id, name, converted, revenue, extra_cols)
-    return VariantData(
-        name=name,
-        visitors=visitors,
-        n_visitors=n,
-        n_conversions=int(converted.sum()),
-        total_revenue=float(revenue.sum()),
-    )
 
 
 def make_binary_experiment(
