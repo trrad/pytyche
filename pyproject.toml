@@ -17,6 +17,8 @@ dependencies = [
     "marimo",
     "numpy",
     "faker",
+    "dbt-postgres",
+    "pyyaml",
 ]
 
 [project.optional-dependencies]

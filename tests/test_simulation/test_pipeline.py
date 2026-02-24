@@ -70,6 +70,8 @@ def _make_sqlite_engine() -> sa.engine.Engine:
     sa.Table(
         "event_data",
         meta,
+        sa.Column("event_data_id", sa.String, primary_key=True),
+        sa.Column("website_id", sa.String, nullable=False),
         sa.Column("website_event_id", sa.String),
         sa.Column("data_key", sa.String),
         sa.Column("string_value", sa.String),
@@ -422,3 +424,839 @@ class TestRunSimulationPipelineOrchestration:
         call_kwargs = mock_load.call_args.kwargs
         assert call_kwargs.get("engine") is engine
         assert call_kwargs.get("experiment_id") == "test-sim-exp"
+
+
+# ---------------------------------------------------------------------------
+# @slow integration tests — hit real databases and run real dbt
+# ---------------------------------------------------------------------------
+# These tests require:
+#   - ANALYTICS_DATABASE_URL pointing to a running analytics DB
+#   - UMAMI_DATABASE_URL pointing to a running umami DB (simulation user)
+#   - `podman exec stoa-main-dev` available in the shell PATH
+#
+# Run with: pytest -m slow tests/test_simulation/test_pipeline.py
+# Skip with: pytest -m "not slow"
+# ---------------------------------------------------------------------------
+
+# Standard dbt command for integration tests
+_DBT_COMMAND = "podman exec stoa-main-dev bash -c 'cd /workspace/dbt && dbt run'"
+
+# Segment configs reused across integration tests
+_SEGMENTS_TWO = {
+    "new": {
+        "pct": 0.6,
+        "base_conv": 0.08,
+        "treatment_effect": 0.02,
+        "aov_mu": 3.81,
+        "aov_sigma": 0.5,
+        "session_propensity": 1.2,
+        "browse_depth": 2.0,
+    },
+    "returning": {
+        "pct": 0.4,
+        "base_conv": 0.15,
+        "treatment_effect": 0.08,
+        "aov_mu": 4.50,
+        "aov_sigma": 0.4,
+        "session_propensity": 2.5,
+        "browse_depth": 4.0,
+    },
+}
+
+# High-effect segment only (used in 12.3 iteration 2)
+_SEGMENTS_HIGH_ONLY = {
+    "returning": {
+        "pct": 1.0,
+        "base_conv": 0.15,
+        "treatment_effect": 0.08,
+        "aov_mu": 4.50,
+        "aov_sigma": 0.4,
+        "session_propensity": 2.5,
+        "browse_depth": 4.0,
+    },
+}
+
+
+@pytest.mark.slow
+class TestEndToEndDbtPipelineValidation:
+    """Task 12.1 — End-to-end dbt pipeline validation.
+
+    Writes simulated events to the real umami DB, runs dbt, queries
+    intermediate.experiment_visitor_outcomes, and verifies that PyTyche's
+    load_experiment() recovers correct outcomes: converted visitors, revenue,
+    and variant assignments.
+    """
+
+    def test_simulated_events_flow_through_dbt_and_load_correctly(self) -> None:
+        from pytyche.db import get_engine, get_simulation_engine
+        from pytyche.simulation.events import cleanup_simulation_data
+        from pytyche.simulation.scenarios import run_simulation_pipeline
+
+        engine = get_engine()
+        write_engine = get_simulation_engine()
+        experiment_id = "sim-test-e2e-121"
+
+        # Cleanup any stale data from a previous failed run
+        cleanup_simulation_data(write_engine, website_id=SIM_WEBSITE_ID, schema=None)
+
+        try:
+            data = run_simulation_pipeline(
+                engine=engine,
+                write_engine=write_engine,
+                experiment_id=experiment_id,
+                website_id=SIM_WEBSITE_ID,
+                segments=_SEGMENTS_TWO,
+                n_visitors=500,
+                duration_days=7,
+                seed=42,
+                metric="revenue_per_visitor",
+                dbt_command=_DBT_COMMAND,
+                cleanup_after=False,  # We cleanup manually in finally block
+            )
+
+            # 1. ExperimentData must be returned and have the correct experiment_id
+            assert data.experiment_id == experiment_id, (
+                f"Expected experiment_id={experiment_id!r}, got {data.experiment_id!r}"
+            )
+
+            # 2. Both variants must be present
+            variant_names = {v.name for v in data.variants}
+            assert "control" in variant_names, f"Expected 'control' in variants, got {variant_names}"
+            assert "treatment" in variant_names, f"Expected 'treatment' in variants, got {variant_names}"
+
+            # 3. Total visitor count must be close to n_visitors=500
+            total_visitors = sum(v.n_visitors for v in data.variants)
+            assert total_visitors > 0, "Expected at least one visitor in outcomes"
+            # Allow up to 20% variance from the simulated 500 (some visitors may not
+            # generate post-assignment events and still appear in outcomes)
+            assert 400 <= total_visitors <= 600, (
+                f"Expected ~500 visitors, got {total_visitors}"
+            )
+
+            # 4. Verify raw outcome data from the analytics DB directly
+            with engine.connect() as conn:
+                result = conn.execute(
+                    sa.text("""
+                        SELECT
+                            variant,
+                            COUNT(*) AS visitor_count,
+                            SUM(CASE WHEN converted THEN 1 ELSE 0 END) AS converters,
+                            SUM(revenue) AS total_revenue
+                        FROM intermediate.experiment_visitor_outcomes
+                        WHERE experiment_id = :eid
+                        GROUP BY variant
+                        ORDER BY variant
+                    """),
+                    {"eid": experiment_id},
+                )
+                rows = result.fetchall()
+
+            assert len(rows) == 2, f"Expected 2 variant rows, got {len(rows)}"
+
+            for row in rows:
+                variant, visitor_count, converters, total_revenue = row
+                # Each variant should have visitors
+                assert visitor_count > 0, f"Variant {variant!r} has 0 visitors"
+                # Converters must be >= 0 and <= visitor_count
+                assert 0 <= converters <= visitor_count, (
+                    f"Variant {variant!r}: converters {converters} out of range [0, {visitor_count}]"
+                )
+                # Revenue must be non-negative
+                assert total_revenue >= 0, (
+                    f"Variant {variant!r}: negative revenue {total_revenue}"
+                )
+
+            # 5. Verify treatment group has higher conversion than control
+            # (planted effect: treatment_effect > 0 for both segments)
+            rows_by_variant = {row[0]: row for row in rows}
+            ctrl = rows_by_variant["control"]
+            trt = rows_by_variant["treatment"]
+
+            ctrl_conv_rate = ctrl[2] / ctrl[1] if ctrl[1] > 0 else 0.0
+            trt_conv_rate = trt[2] / trt[1] if trt[1] > 0 else 0.0
+
+            # With n=500 and planted treatment effects (0.02 and 0.08), treatment
+            # should have a higher conversion rate. Use a lenient threshold since
+            # n=500 has sampling variance.
+            assert trt_conv_rate > ctrl_conv_rate * 0.5, (
+                f"Treatment conversion rate ({trt_conv_rate:.3f}) is unexpectedly much lower "
+                f"than control ({ctrl_conv_rate:.3f}). Planted effects may not be flowing through."
+            )
+
+            # 6. Revenue in load_experiment() is in dollars (dbt divides cents by 100)
+            # Verify revenue values are plausible dollar amounts (not cents)
+            for v in data.variants:
+                if v.n_conversions > 0:
+                    avg_revenue = v.total_revenue / v.n_conversions
+                    # aov_mu = 3.81 or 4.50 (log scale, so exp(3.81) ≈ $45, exp(4.50) ≈ $90)
+                    # Should be in dollars range, not cents range (not 4500+)
+                    assert avg_revenue < 500, (
+                        f"Variant {v.name!r}: avg revenue per conversion {avg_revenue:.2f} "
+                        "looks like cents, not dollars"
+                    )
+                    assert avg_revenue > 0.01, (
+                        f"Variant {v.name!r}: avg revenue per conversion {avg_revenue:.4f} "
+                        "is suspiciously low"
+                    )
+
+        finally:
+            cleanup_simulation_data(write_engine, website_id=SIM_WEBSITE_ID, schema=None)
+
+
+@pytest.mark.slow
+class TestCausalBoundaryValidation:
+    """Task 12.2 — Causal boundary validation.
+
+    Verifies that events with timestamps BEFORE experiment.exposed (assigned_at)
+    are NOT credited to experiment outcomes, while events AFTER are credited.
+
+    The simulation framework emits experiment.exposed first, so all outcome events
+    are already after assignment in normal scenarios. To test the boundary, this
+    test manually inserts a pre-assignment checkout event and verifies it is
+    excluded from the outcomes after dbt run.
+    """
+
+    def test_pre_assignment_event_is_excluded_from_outcomes(self) -> None:
+        import uuid
+        from datetime import datetime, timedelta, timezone
+        import json
+
+        from pytyche.db import get_engine, get_simulation_engine
+        from pytyche.simulation.events import (
+            cleanup_simulation_data,
+            DatabaseWriter,
+        )
+        from pytyche.simulation.schema import (
+            DATA_KEY_EXPERIMENTS,
+            DATA_KEY_REVENUE,
+            DATA_KEY_VISITOR_ID,
+            DATA_TYPE_NUMBER,
+            DATA_TYPE_STRING,
+            EVENT_CHECKOUT_COMPLETED,
+            EVENT_EXPERIMENT_EXPOSED,
+            EVENT_TYPE_CUSTOM,
+            DATA_KEY_EXPERIMENT_ID,
+            DATA_KEY_VARIANT,
+            DATA_KEY_SURFACE,
+        )
+
+        engine = get_engine()
+        write_engine = get_simulation_engine()
+        experiment_id = "sim-test-causal-122"
+        website_id = SIM_WEBSITE_ID
+
+        # Cleanup any stale data from a previous failed run
+        cleanup_simulation_data(write_engine, website_id=website_id, schema=None)
+
+        try:
+            # ----------------------------------------------------------------
+            # Build a minimal synthetic scenario manually so we control timestamps
+            # exactly. We need:
+            #   - T0: experiment.exposed (this becomes assigned_at)
+            #   - T0 - 60s: checkout.completed (pre-assignment — must be excluded)
+            #   - T0 + 60s: checkout.completed (post-assignment — must be included)
+            # ----------------------------------------------------------------
+            visitor_id = f"sim-causal-visitor-{uuid.uuid4().hex[:8]}"
+            variant = "treatment"
+            experiments_json = json.dumps({experiment_id: variant})
+
+            # Base time for this scenario
+            base_time = datetime(2024, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+            pre_assignment_ts = base_time - timedelta(seconds=60)
+            assignment_ts = base_time  # experiment.exposed fires at T0
+            post_assignment_ts = base_time + timedelta(seconds=60)
+
+            session_id = str(uuid.uuid4())
+            visit_id = str(uuid.uuid4())
+
+            # Revenue amounts (in cents — dbt divides by 100)
+            pre_revenue_cents = 5000   # $50.00 — must NOT appear in outcomes
+            post_revenue_cents = 7500  # $75.00 — MUST appear in outcomes
+
+            # Build table rows
+            exposed_event_id = str(uuid.uuid4())
+            pre_checkout_event_id = str(uuid.uuid4())
+            post_checkout_event_id = str(uuid.uuid4())
+
+            tables: dict[str, list[dict]] = {
+                "session": [
+                    {
+                        "session_id": session_id,
+                        "website_id": website_id,
+                        "created_at": pre_assignment_ts,
+                        "browser": "Chrome",
+                        "os": "Linux",
+                        "device": "desktop",
+                        "screen": "1920x1080",
+                        "language": "en-US",
+                        "country": "US",
+                        "region": "CA",
+                        "city": "San Francisco",
+                    }
+                ],
+                "website_event": [
+                    # Pre-assignment checkout (at T0 - 60s)
+                    {
+                        "event_id": pre_checkout_event_id,
+                        "website_id": website_id,
+                        "session_id": session_id,
+                        "created_at": pre_assignment_ts,
+                        "url_path": "",
+                        "url_query": None,
+                        "referrer_path": None,
+                        "referrer_query": None,
+                        "referrer_domain": None,
+                        "page_title": None,
+                        "event_type": EVENT_TYPE_CUSTOM,
+                        "event_name": EVENT_CHECKOUT_COMPLETED,
+                        "visit_id": visit_id,
+                        "hostname": None,
+                        "utm_source": None,
+                        "utm_medium": None,
+                        "utm_campaign": None,
+                        "utm_content": None,
+                        "utm_term": None,
+                    },
+                    # experiment.exposed (at T0 — becomes assigned_at)
+                    {
+                        "event_id": exposed_event_id,
+                        "website_id": website_id,
+                        "session_id": session_id,
+                        "created_at": assignment_ts,
+                        "url_path": "",
+                        "url_query": None,
+                        "referrer_path": None,
+                        "referrer_query": None,
+                        "referrer_domain": None,
+                        "page_title": None,
+                        "event_type": EVENT_TYPE_CUSTOM,
+                        "event_name": EVENT_EXPERIMENT_EXPOSED,
+                        "visit_id": visit_id,
+                        "hostname": None,
+                        "utm_source": None,
+                        "utm_medium": None,
+                        "utm_campaign": None,
+                        "utm_content": None,
+                        "utm_term": None,
+                    },
+                    # Post-assignment checkout (at T0 + 60s)
+                    {
+                        "event_id": post_checkout_event_id,
+                        "website_id": website_id,
+                        "session_id": session_id,
+                        "created_at": post_assignment_ts,
+                        "url_path": "",
+                        "url_query": None,
+                        "referrer_path": None,
+                        "referrer_query": None,
+                        "referrer_domain": None,
+                        "page_title": None,
+                        "event_type": EVENT_TYPE_CUSTOM,
+                        "event_name": EVENT_CHECKOUT_COMPLETED,
+                        "visit_id": visit_id,
+                        "hostname": None,
+                        "utm_source": None,
+                        "utm_medium": None,
+                        "utm_campaign": None,
+                        "utm_content": None,
+                        "utm_term": None,
+                    },
+                ],
+                "event_data": [
+                    # Pre-assignment checkout: visitor_id + experiments + revenue
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": pre_checkout_event_id,
+                        "data_key": DATA_KEY_VISITOR_ID,
+                        "string_value": visitor_id,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": pre_checkout_event_id,
+                        "data_key": DATA_KEY_EXPERIMENTS,
+                        "string_value": experiments_json,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": pre_checkout_event_id,
+                        "data_key": DATA_KEY_REVENUE,
+                        "string_value": None,
+                        "number_value": float(pre_revenue_cents),
+                        "date_value": None,
+                        "data_type": DATA_TYPE_NUMBER,
+                    },
+                    # experiment.exposed: experiment_id, variant, surface, visitor_id
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": exposed_event_id,
+                        "data_key": DATA_KEY_EXPERIMENT_ID,
+                        "string_value": experiment_id,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": exposed_event_id,
+                        "data_key": DATA_KEY_VARIANT,
+                        "string_value": variant,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": exposed_event_id,
+                        "data_key": DATA_KEY_SURFACE,
+                        "string_value": "storefront",
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": exposed_event_id,
+                        "data_key": DATA_KEY_VISITOR_ID,
+                        "string_value": visitor_id,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    # Post-assignment checkout: visitor_id + experiments + revenue
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": post_checkout_event_id,
+                        "data_key": DATA_KEY_VISITOR_ID,
+                        "string_value": visitor_id,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": post_checkout_event_id,
+                        "data_key": DATA_KEY_EXPERIMENTS,
+                        "string_value": experiments_json,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": post_checkout_event_id,
+                        "data_key": DATA_KEY_REVENUE,
+                        "string_value": None,
+                        "number_value": float(post_revenue_cents),
+                        "date_value": None,
+                        "data_type": DATA_TYPE_NUMBER,
+                    },
+                ],
+            }
+
+            # Write to the real umami DB
+            DatabaseWriter(engine=write_engine, schema=None).write(tables)
+
+            # Run dbt to materialize the analytics models
+            import subprocess
+            subprocess.run(_DBT_COMMAND, shell=True, check=True, capture_output=True)
+
+            # Query outcomes for our experiment
+            with engine.connect() as conn:
+                result = conn.execute(
+                    sa.text("""
+                        SELECT
+                            visitor_id,
+                            variant,
+                            converted,
+                            revenue
+                        FROM intermediate.experiment_visitor_outcomes
+                        WHERE experiment_id = :eid
+                    """),
+                    {"eid": experiment_id},
+                )
+                outcome_rows = result.fetchall()
+
+            # Must have exactly one outcome row for our visitor
+            assert len(outcome_rows) == 1, (
+                f"Expected 1 outcome row, got {len(outcome_rows)}: {outcome_rows}"
+            )
+
+            row_visitor_id, row_variant, row_converted, row_revenue = outcome_rows[0]
+
+            # Variant must match what we assigned
+            assert row_variant == variant, (
+                f"Expected variant={variant!r}, got {row_variant!r}"
+            )
+
+            # The visitor should be marked as converted (post-assignment checkout)
+            assert row_converted is True, (
+                "Expected converted=True (post-assignment checkout), got False. "
+                "The post-assignment event must be credited."
+            )
+
+            # Revenue must be the POST-assignment amount ($75.00), NOT pre-assignment ($50.00)
+            # Pre-assignment $50.00 (5000 cents / 100 = 50.0) must be excluded.
+            # Post-assignment $75.00 (7500 cents / 100 = 75.0) must be included.
+            expected_revenue = post_revenue_cents / 100.0  # 75.00
+            excluded_revenue = pre_revenue_cents / 100.0   # 50.00
+
+            assert abs(float(row_revenue) - expected_revenue) < 0.01, (
+                f"Expected revenue={expected_revenue:.2f} (post-assignment only), "
+                f"got {float(row_revenue):.2f}. "
+                f"If revenue is {expected_revenue + excluded_revenue:.2f}, "
+                f"the pre-assignment event was incorrectly included."
+            )
+
+        finally:
+            cleanup_simulation_data(write_engine, website_id=website_id, schema=None)
+
+    def test_post_assignment_events_are_credited(self) -> None:
+        """Events after experiment.exposed ARE credited to experiment outcomes."""
+        import uuid
+        from datetime import datetime, timedelta, timezone
+        import json
+        import subprocess
+
+        from pytyche.db import get_engine, get_simulation_engine
+        from pytyche.simulation.events import (
+            cleanup_simulation_data,
+            DatabaseWriter,
+        )
+        from pytyche.simulation.schema import (
+            DATA_KEY_EXPERIMENTS,
+            DATA_KEY_REVENUE,
+            DATA_KEY_VISITOR_ID,
+            DATA_TYPE_NUMBER,
+            DATA_TYPE_STRING,
+            EVENT_CHECKOUT_COMPLETED,
+            EVENT_EXPERIMENT_EXPOSED,
+            EVENT_TYPE_CUSTOM,
+            DATA_KEY_EXPERIMENT_ID,
+            DATA_KEY_VARIANT,
+            DATA_KEY_SURFACE,
+        )
+
+        engine = get_engine()
+        write_engine = get_simulation_engine()
+        experiment_id = "sim-test-post-assign-122b"
+        website_id = SIM_WEBSITE_ID
+
+        cleanup_simulation_data(write_engine, website_id=website_id, schema=None)
+
+        try:
+            visitor_id = f"sim-post-visitor-{uuid.uuid4().hex[:8]}"
+            variant = "control"
+            experiments_json = json.dumps({experiment_id: variant})
+            base_time = datetime(2024, 6, 2, 12, 0, 0, tzinfo=timezone.utc)
+            assignment_ts = base_time
+            post_assignment_ts = base_time + timedelta(seconds=120)
+            session_id = str(uuid.uuid4())
+            visit_id = str(uuid.uuid4())
+            post_revenue_cents = 9000  # $90.00
+
+            exposed_event_id = str(uuid.uuid4())
+            post_checkout_event_id = str(uuid.uuid4())
+
+            tables: dict[str, list[dict]] = {
+                "session": [
+                    {
+                        "session_id": session_id,
+                        "website_id": website_id,
+                        "created_at": assignment_ts,
+                        "browser": "Firefox",
+                        "os": "macOS",
+                        "device": "desktop",
+                        "screen": "2560x1440",
+                        "language": "en-US",
+                        "country": "US",
+                        "region": "NY",
+                        "city": "New York",
+                    }
+                ],
+                "website_event": [
+                    {
+                        "event_id": exposed_event_id,
+                        "website_id": website_id,
+                        "session_id": session_id,
+                        "created_at": assignment_ts,
+                        "url_path": "",
+                        "url_query": None,
+                        "referrer_path": None,
+                        "referrer_query": None,
+                        "referrer_domain": None,
+                        "page_title": None,
+                        "event_type": EVENT_TYPE_CUSTOM,
+                        "event_name": EVENT_EXPERIMENT_EXPOSED,
+                        "visit_id": visit_id,
+                        "hostname": None,
+                        "utm_source": None,
+                        "utm_medium": None,
+                        "utm_campaign": None,
+                        "utm_content": None,
+                        "utm_term": None,
+                    },
+                    {
+                        "event_id": post_checkout_event_id,
+                        "website_id": website_id,
+                        "session_id": session_id,
+                        "created_at": post_assignment_ts,
+                        "url_path": "",
+                        "url_query": None,
+                        "referrer_path": None,
+                        "referrer_query": None,
+                        "referrer_domain": None,
+                        "page_title": None,
+                        "event_type": EVENT_TYPE_CUSTOM,
+                        "event_name": EVENT_CHECKOUT_COMPLETED,
+                        "visit_id": visit_id,
+                        "hostname": None,
+                        "utm_source": None,
+                        "utm_medium": None,
+                        "utm_campaign": None,
+                        "utm_content": None,
+                        "utm_term": None,
+                    },
+                ],
+                "event_data": [
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": exposed_event_id,
+                        "data_key": DATA_KEY_EXPERIMENT_ID,
+                        "string_value": experiment_id,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": exposed_event_id,
+                        "data_key": DATA_KEY_VARIANT,
+                        "string_value": variant,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": exposed_event_id,
+                        "data_key": DATA_KEY_SURFACE,
+                        "string_value": "storefront",
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": exposed_event_id,
+                        "data_key": DATA_KEY_VISITOR_ID,
+                        "string_value": visitor_id,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": post_checkout_event_id,
+                        "data_key": DATA_KEY_VISITOR_ID,
+                        "string_value": visitor_id,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": post_checkout_event_id,
+                        "data_key": DATA_KEY_EXPERIMENTS,
+                        "string_value": experiments_json,
+                        "number_value": None,
+                        "date_value": None,
+                        "data_type": DATA_TYPE_STRING,
+                    },
+                    {
+                        "event_data_id": str(uuid.uuid4()),
+                        "website_id": website_id,
+                        "website_event_id": post_checkout_event_id,
+                        "data_key": DATA_KEY_REVENUE,
+                        "string_value": None,
+                        "number_value": float(post_revenue_cents),
+                        "date_value": None,
+                        "data_type": DATA_TYPE_NUMBER,
+                    },
+                ],
+            }
+
+            DatabaseWriter(engine=write_engine, schema=None).write(tables)
+            subprocess.run(_DBT_COMMAND, shell=True, check=True, capture_output=True)
+
+            with engine.connect() as conn:
+                result = conn.execute(
+                    sa.text("""
+                        SELECT converted, revenue
+                        FROM intermediate.experiment_visitor_outcomes
+                        WHERE experiment_id = :eid
+                    """),
+                    {"eid": experiment_id},
+                )
+                outcome_rows = result.fetchall()
+
+            assert len(outcome_rows) == 1, (
+                f"Expected 1 outcome row, got {len(outcome_rows)}"
+            )
+            row_converted, row_revenue = outcome_rows[0]
+
+            assert row_converted is True, (
+                "Expected converted=True for post-assignment checkout"
+            )
+            expected_revenue = post_revenue_cents / 100.0
+            assert abs(float(row_revenue) - expected_revenue) < 0.01, (
+                f"Expected revenue={expected_revenue:.2f}, got {float(row_revenue):.2f}"
+            )
+
+        finally:
+            cleanup_simulation_data(write_engine, website_id=website_id, schema=None)
+
+
+@pytest.mark.slow
+class TestMultiIterationLoopTest:
+    """Task 12.3 — Multi-iteration loop test.
+
+    Iteration 1: Run a scenario with two segments (high vs low treatment effect).
+    Fit the PyTyche model and get a ComparisonResult with CI width W1.
+
+    Iteration 2: Run a scenario targeting ONLY the high-effect segment.
+    Fit again and get CI width W2.
+
+    Verify: W2 < W1 because the population in iteration 2 is more homogeneous
+    (only the high-effect segment), which tightens the posterior.
+
+    This proves the "discover → refine" loop works: discovering a high-effect
+    segment and running a targeted experiment gives tighter inference.
+    """
+
+    def test_targeted_segment_produces_tighter_posteriors(self) -> None:
+        from pytyche.db import get_engine, get_simulation_engine
+        from pytyche.simulation.events import cleanup_simulation_data
+        from pytyche.simulation.scenarios import run_simulation_pipeline
+        from pytyche.analyze import analyze_from_data
+
+        engine = get_engine()
+        write_engine = get_simulation_engine()
+
+        # Use separate experiment IDs so the two iterations don't interfere
+        experiment_id_1 = "sim-test-iter1-123"
+        experiment_id_2 = "sim-test-iter2-123"
+
+        # Ensure clean state before both iterations
+        cleanup_simulation_data(write_engine, website_id=SIM_WEBSITE_ID, schema=None)
+
+        try:
+            # ------------------------------------------------------------------
+            # Iteration 1: Both segments (mixed high + low treatment effect)
+            # ------------------------------------------------------------------
+            data_1 = run_simulation_pipeline(
+                engine=engine,
+                write_engine=write_engine,
+                experiment_id=experiment_id_1,
+                website_id=SIM_WEBSITE_ID,
+                segments=_SEGMENTS_TWO,
+                n_visitors=600,
+                duration_days=14,
+                seed=1001,
+                metric="revenue_per_visitor",
+                dbt_command=_DBT_COMMAND,
+                cleanup_after=True,  # Clean up after loading
+            )
+
+            result_1 = analyze_from_data(
+                engine=engine,
+                data=data_1,
+                draws=500,
+                tune=300,
+                cores=1,
+                random_seed=42,
+            )
+
+            assert len(result_1.comparisons) > 0, (
+                "Iteration 1 must produce at least one comparison"
+            )
+            comp_1 = result_1.comparisons[0]
+            ci_width_1 = comp_1.lift_ci_high - comp_1.lift_ci_low
+
+            # ------------------------------------------------------------------
+            # Iteration 2: High-effect segment only (more homogeneous population)
+            # ------------------------------------------------------------------
+            data_2 = run_simulation_pipeline(
+                engine=engine,
+                write_engine=write_engine,
+                experiment_id=experiment_id_2,
+                website_id=SIM_WEBSITE_ID,
+                segments=_SEGMENTS_HIGH_ONLY,
+                n_visitors=600,
+                duration_days=14,
+                seed=1002,
+                metric="revenue_per_visitor",
+                dbt_command=_DBT_COMMAND,
+                cleanup_after=True,
+            )
+
+            result_2 = analyze_from_data(
+                engine=engine,
+                data=data_2,
+                draws=500,
+                tune=300,
+                cores=1,
+                random_seed=42,
+            )
+
+            assert len(result_2.comparisons) > 0, (
+                "Iteration 2 must produce at least one comparison"
+            )
+            comp_2 = result_2.comparisons[0]
+            ci_width_2 = comp_2.lift_ci_high - comp_2.lift_ci_low
+
+            # ------------------------------------------------------------------
+            # The key assertion: iteration 2 posteriors must be tighter.
+            #
+            # Reason: Iteration 1 mixes two segments:
+            #   - "new" with treatment_effect=0.02 (low)
+            #   - "returning" with treatment_effect=0.08 (high)
+            # The heterogeneity widens the posterior because the model must
+            # account for the range of individual effects.
+            #
+            # Iteration 2 contains only the "returning" segment (treatment_effect=0.08),
+            # so the population is homogeneous and the model converges tighter.
+            #
+            # We assert CI width decreases, not exact values, since MCMC is stochastic.
+            # ------------------------------------------------------------------
+            assert ci_width_2 < ci_width_1, (
+                f"Expected iteration 2 CI width ({ci_width_2:.4f}) to be narrower than "
+                f"iteration 1 CI width ({ci_width_1:.4f}). "
+                "Targeting the high-effect segment should tighten the posterior "
+                "because the population is more homogeneous."
+            )
+
+        finally:
+            # Belt-and-suspenders cleanup: ensure both experiment IDs are gone
+            cleanup_simulation_data(write_engine, website_id=SIM_WEBSITE_ID, schema=None)

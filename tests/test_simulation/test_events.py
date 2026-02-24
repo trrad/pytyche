@@ -799,6 +799,8 @@ def _make_sqlite_engine():
     sa.Table(
         "event_data",
         meta,
+        sa.Column("event_data_id", sa.String, primary_key=True),
+        sa.Column("website_id", sa.String, nullable=False),
         sa.Column("website_event_id", sa.String),
         sa.Column("data_key", sa.String),
         sa.Column("string_value", sa.String),
@@ -825,8 +827,9 @@ class TestSimWebsiteId:
     def test_sim_website_id_is_string(self) -> None:
         assert isinstance(SIM_WEBSITE_ID, str)
 
-    def test_sim_website_id_value(self) -> None:
-        assert SIM_WEBSITE_ID == "sim-website"
+    def test_sim_website_id_is_valid_uuid(self) -> None:
+        import uuid
+        uuid.UUID(SIM_WEBSITE_ID)  # raises ValueError if not valid
 
 
 class TestDatabaseWriterRealInsertion:
@@ -979,10 +982,10 @@ class TestCleanupSimulationData:
             )
             conn.execute(
                 sa.text(
-                    "INSERT INTO event_data (website_event_id, data_key, data_type) "
-                    "VALUES (:eid, :key, :dtype)"
+                    "INSERT INTO event_data (event_data_id, website_id, website_event_id, data_key, data_type) "
+                    "VALUES (:edid, :wid, :eid, :key, :dtype)"
                 ),
-                {"eid": "sim-event-1", "key": "variant", "dtype": 1},
+                {"edid": "ed-1", "wid": SIM_WEBSITE_ID, "eid": "sim-event-1", "key": "variant", "dtype": 1},
             )
         cleanup_simulation_data(engine, schema=None)
         assert _count_rows(engine, "event_data") == 0
@@ -1008,10 +1011,10 @@ class TestCleanupSimulationData:
             )
             conn.execute(
                 sa.text(
-                    "INSERT INTO event_data (website_event_id, data_key, data_type) "
-                    "VALUES (:eid, :key, :dtype)"
+                    "INSERT INTO event_data (event_data_id, website_id, website_event_id, data_key, data_type) "
+                    "VALUES (:edid, :wid, :eid, :key, :dtype)"
                 ),
-                {"eid": "prod-event-1", "key": "variant", "dtype": 1},
+                {"edid": "ed-1", "wid": "prod-website", "eid": "prod-event-1", "key": "variant", "dtype": 1},
             )
         cleanup_simulation_data(engine, schema=None)
         assert _count_rows(engine, "event_data") == 1

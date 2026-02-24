@@ -18,7 +18,7 @@ def _():
     from pytyche.comparison import compare_variants
     from pytyche.contracts import AnalysisResult, ExperimentData
     from pytyche.data import load_experiment
-    from pytyche.db import get_engine
+    from pytyche.db import get_engine, get_simulation_engine
     from pytyche.messaging import (
         describe_confidence,
         describe_expected_loss,
@@ -29,6 +29,7 @@ def _():
     from pytyche.models.router import select_model
     from pytyche.sequential import monitoring_recommendation
     from pytyche.generators import make_binary_experiment, make_revenue_experiment
+    from pytyche.simulation.scenarios import run_simulation_pipeline
 
     return (
         analyze_from_data,
@@ -39,12 +40,14 @@ def _():
         describe_recommendation,
         format_ci,
         get_engine,
+        get_simulation_engine,
         load_experiment,
         make_binary_experiment,
         make_revenue_experiment,
         mo,
         monitoring_recommendation,
         np,
+        run_simulation_pipeline,
         sa,
         select_model,
     )
@@ -53,7 +56,7 @@ def _():
 @app.cell
 def _(mo):
     data_source = mo.ui.dropdown(
-        options=["synthetic_binary", "synthetic_revenue", "live"],
+        options=["synthetic_binary", "synthetic_revenue", "simulated_pipeline", "live"],
         value="synthetic_binary",
         label="Data source",
     )
@@ -100,10 +103,12 @@ def _(
     data_source,
     experiment_id_input,
     get_engine,
+    get_simulation_engine,
     load_experiment,
     make_binary_experiment,
     make_revenue_experiment,
     mo,
+    run_simulation_pipeline,
 ):
     mo.stop(data_source.value is None, "Select a data source above.")
 
@@ -114,6 +119,35 @@ def _(
     elif data_source.value == "synthetic_revenue":
         experiment_data = make_revenue_experiment(
             n=2000, conv_rate=0.25, aov_median=55.0, aov_sigma=0.7, seed=42
+        )
+    elif data_source.value == "simulated_pipeline":
+        experiment_data = run_simulation_pipeline(
+            engine=get_engine(),
+            write_engine=get_simulation_engine(),
+            n_visitors=500,
+            duration_days=7,
+            segments={
+                "new_visitor": {
+                    "pct": 0.60,
+                    "base_conv": 0.10,
+                    "treatment_effect": 0.40,
+                    "aov_mu": 4.0,
+                    "aov_sigma": 0.5,
+                    "session_propensity": 1.0,
+                    "browse_depth": 3.0,
+                },
+                "returning": {
+                    "pct": 0.40,
+                    "base_conv": 0.18,
+                    "treatment_effect": 0.25,
+                    "aov_mu": 4.3,
+                    "aov_sigma": 0.4,
+                    "session_propensity": 1.5,
+                    "browse_depth": 4.0,
+                },
+            },
+            seed=42,
+            dbt_command="dbt run --project-dir /workspace/dbt",
         )
     else:
         engine = get_engine()

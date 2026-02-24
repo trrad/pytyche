@@ -22,6 +22,15 @@ _SCREEN_BY_DEVICE = {
     "tablet": "1024x768",
 }
 
+# Short browser and OS names compatible with the Umami schema column constraints
+# (browser varchar(20), os varchar(20)).  Umami stores parsed UA components,
+# not full user-agent strings.
+_BROWSER_CHOICES = ["chrome", "firefox", "safari", "edge", "opera"]
+_BROWSER_WEIGHTS = [0.65, 0.15, 0.12, 0.06, 0.02]
+
+_OS_CHOICES = ["Windows 10", "Mac OS", "Linux", "iOS", "Android"]
+_OS_WEIGHTS = [0.45, 0.25, 0.15, 0.10, 0.05]
+
 
 @dataclasses.dataclass
 class VisitorProfile:
@@ -74,23 +83,33 @@ class ProfileGenerator:
         device_weights = np.array(_DEVICE_WEIGHTS, dtype=float)
         assigned_devices = rng.choice(device_arr, size=n_visitors, p=device_weights)
 
+        browser_arr = np.array(_BROWSER_CHOICES)
+        browser_weights = np.array(_BROWSER_WEIGHTS, dtype=float)
+        assigned_browsers = rng.choice(browser_arr, size=n_visitors, p=browser_weights)
+
+        os_arr = np.array(_OS_CHOICES)
+        os_weights = np.array(_OS_WEIGHTS, dtype=float)
+        assigned_os = rng.choice(os_arr, size=n_visitors, p=os_weights)
+
         profiles: list[VisitorProfile] = []
         for i in range(n_visitors):
             seg_name = assigned_segments[i]
             cfg = segments[seg_name]
-            device = assigned_devices[i]
+            # Cast to Python str: rng.choice returns np.str_, which psycopg2
+            # cannot bind to Postgres varchar columns.
+            device = str(assigned_devices[i])
 
             profile = VisitorProfile(
                 visitor_id=f"{experiment_id}-v{i}",
                 segment=seg_name,
                 variant=assigned_variants[i],
                 device=device,
-                browser=fake.user_agent(),
-                os=fake.linux_platform_token(),
+                browser=str(assigned_browsers[i]),
+                os=str(assigned_os[i]),
                 language=fake.locale(),
                 country=fake.country_code(),
-                region=fake.state(),
-                city=fake.city(),
+                region=fake.state()[:20],  # Umami region is varchar(20)
+                city=fake.city()[:50],      # Umami city is varchar(50)
                 screen=_SCREEN_BY_DEVICE[device],
                 session_propensity=float(cfg["session_propensity"]),
                 browse_depth=float(cfg["browse_depth"]),

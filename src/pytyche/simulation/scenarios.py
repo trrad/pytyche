@@ -107,7 +107,7 @@ class SimulationScenario:
         surface: str = "unknown",
         variant_weights: dict[str, int | float] | None = None,
         experiment_config: str | None = None,
-        website_id: str = "sim-website",
+        website_id: str = SIM_WEBSITE_ID,
         seed: int = 42,
     ) -> None:
         self._n_visitors = n_visitors
@@ -240,6 +240,7 @@ class SimulationScenario:
 def run_simulation_pipeline(
     *,
     engine: sa.engine.Engine,
+    write_engine: sa.engine.Engine | None = None,
     experiment_id: str = "sim-exp",
     surface: str = "unknown",
     variant_weights: dict[str, int | float] | None = None,
@@ -262,14 +263,16 @@ def run_simulation_pipeline(
     Steps:
         1. Clean up any existing simulation data (fresh state).
         2. Run SimulationScenario to generate events.
-        3. Write events to the database via DatabaseWriter (schema=None for
-           SQLite, "umami" for PostgreSQL — caller provides the engine).
+        3. Write events to the database via DatabaseWriter.
         4. Run dbt via subprocess to materialize analytics models.
         5. Load the resulting experiment via load_experiment().
         6. Optionally clean up simulation data after loading.
 
     Args:
-        engine: SQLAlchemy engine connected to the database.
+        engine: SQLAlchemy engine connected to the analytics database (reads).
+        write_engine: SQLAlchemy engine for writing simulation events directly
+            to the umami database. When ``None``, falls back to ``engine``
+            (useful for SQLite-based unit tests where a single DB handles both).
         experiment_id: Experiment identifier (used when experiment_config is None).
         surface: Surface field for experiment.exposed events.
         variant_weights: Mapping of variant name to weight.
@@ -291,12 +294,18 @@ def run_simulation_pipeline(
         subprocess.CalledProcessError: If dbt exits with a non-zero code.
         ValueError: If load_experiment finds no data for the experiment_id.
     """
-    # Determine the schema from the engine dialect: SQLite has no schema support.
-    dialect = engine.dialect.name
-    schema: str | None = None if dialect == "sqlite" else "umami"
+    # When write_engine is not provided, use engine for both reads and writes.
+    # This supports SQLite-based unit tests where a single DB handles everything.
+    _write = write_engine if write_engine is not None else engine
+
+    # Determine the schema from the write engine dialect.
+    # SQLite has no schema support; Postgres writes go to umami.public directly
+    # (schema=None because we connect to the umami DB, not through FDW).
+    dialect = _write.dialect.name
+    schema: str | None = None
 
     # Step 1: Clean up any prior simulation data so we start fresh.
-    cleanup_simulation_data(engine, website_id=website_id, schema=schema)
+    cleanup_simulation_data(_write, website_id=website_id, schema=schema)
 
     # Step 2: Run the scenario to generate event rows.
     scenario = SimulationScenario(
@@ -312,17 +321,17 @@ def run_simulation_pipeline(
     )
     tables = scenario.run(start_date=start_date)
 
-    # Step 3: Write events to the database.
-    DatabaseWriter(engine=engine, schema=schema).write(tables)
+    # Step 3: Write events to the umami database.
+    DatabaseWriter(engine=_write, schema=schema).write(tables)
 
     # Step 4: Run dbt to materialise analytics models.
     subprocess.run(dbt_command, shell=True, check=True, capture_output=True)
 
-    # Step 5: Load the experiment data produced by dbt.
+    # Step 5: Load the experiment data from the analytics database.
     result = load_experiment(engine=engine, experiment_id=experiment_id, metric=metric)
 
     # Step 6: Optionally remove simulation rows now that we have the data.
     if cleanup_after:
-        cleanup_simulation_data(engine, website_id=website_id, schema=schema)
+        cleanup_simulation_data(_write, website_id=website_id, schema=schema)
 
     return result
