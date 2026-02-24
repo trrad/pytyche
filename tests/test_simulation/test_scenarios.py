@@ -178,7 +178,7 @@ class TestInlineScenarioConfiguration:
 # ---------------------------------------------------------------------------
 
 
-_YAML_PATH = "experiments/active/cta-copy-v1.yaml"
+_YAML_PATH = str(Path(__file__).resolve().parents[3] / "experiments/active/cta-copy-v1.yaml")
 
 
 class TestYamlConfigIntegration:

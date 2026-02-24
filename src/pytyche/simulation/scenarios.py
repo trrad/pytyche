@@ -8,14 +8,23 @@ Depends on Layer 3 (behavior).
 
 from __future__ import annotations
 
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import sqlalchemy as sa
 
+from pytyche.data import load_experiment
 from pytyche.simulation.behavior import generate_visitor_sessions
-from pytyche.simulation.events import DataFrameWriter, SessionWriter
+from pytyche.simulation.events import (
+    DatabaseWriter,
+    DataFrameWriter,
+    SessionWriter,
+    SIM_WEBSITE_ID,
+    cleanup_simulation_data,
+)
 from pytyche.simulation.profiles import ProfileGenerator
 
 
@@ -221,3 +230,99 @@ class SimulationScenario:
         for profile, variant in zip(profiles, assigned):
             reassigned.append(dataclasses.replace(profile, variant=variant))
         return reassigned
+
+
+# ---------------------------------------------------------------------------
+# Pipeline orchestration helper (Task 13.2)
+# ---------------------------------------------------------------------------
+
+
+def run_simulation_pipeline(
+    *,
+    engine: sa.engine.Engine,
+    experiment_id: str = "sim-exp",
+    surface: str = "unknown",
+    variant_weights: dict[str, int | float] | None = None,
+    experiment_config: str | None = None,
+    n_visitors: int = 2000,
+    duration_days: int = 14,
+    segments: dict[str, dict],
+    website_id: str = SIM_WEBSITE_ID,
+    seed: int = 42,
+    metric: str = "revenue_per_visitor",
+    dbt_command: str = "podman exec stoa-main-dev bash -c 'cd /workspace/dbt && dbt run'",
+    cleanup_after: bool = True,
+    start_date: datetime | None = None,
+):
+    """Run the full simulation pipeline: generate → write → dbt → load.
+
+    Combines SimulationScenario, DatabaseWriter, dbt run, and load_experiment
+    into a single convenience call for use in notebooks and integration tests.
+
+    Steps:
+        1. Clean up any existing simulation data (fresh state).
+        2. Run SimulationScenario to generate events.
+        3. Write events to the database via DatabaseWriter (schema=None for
+           SQLite, "umami" for PostgreSQL — caller provides the engine).
+        4. Run dbt via subprocess to materialize analytics models.
+        5. Load the resulting experiment via load_experiment().
+        6. Optionally clean up simulation data after loading.
+
+    Args:
+        engine: SQLAlchemy engine connected to the database.
+        experiment_id: Experiment identifier (used when experiment_config is None).
+        surface: Surface field for experiment.exposed events.
+        variant_weights: Mapping of variant name to weight.
+        experiment_config: Path to a storefront ExperimentConfig YAML file.
+        n_visitors: Total number of simulated visitors.
+        duration_days: Number of simulated days.
+        segments: Segment config dict for ProfileGenerator.
+        website_id: Umami website_id written to all simulated rows.
+        seed: RNG seed for reproducibility.
+        metric: Metric name passed to load_experiment().
+        dbt_command: Shell command to run dbt. Override in tests/CI.
+        cleanup_after: If True, remove simulation rows after loading.
+        start_date: UTC datetime for the start of the simulated period.
+
+    Returns:
+        ExperimentData loaded via load_experiment().
+
+    Raises:
+        subprocess.CalledProcessError: If dbt exits with a non-zero code.
+        ValueError: If load_experiment finds no data for the experiment_id.
+    """
+    # Determine the schema from the engine dialect: SQLite has no schema support.
+    dialect = engine.dialect.name
+    schema: str | None = None if dialect == "sqlite" else "umami"
+
+    # Step 1: Clean up any prior simulation data so we start fresh.
+    cleanup_simulation_data(engine, website_id=website_id, schema=schema)
+
+    # Step 2: Run the scenario to generate event rows.
+    scenario = SimulationScenario(
+        experiment_id=experiment_id,
+        surface=surface,
+        variant_weights=variant_weights,
+        experiment_config=experiment_config,
+        n_visitors=n_visitors,
+        duration_days=duration_days,
+        segments=segments,
+        website_id=website_id,
+        seed=seed,
+    )
+    tables = scenario.run(start_date=start_date)
+
+    # Step 3: Write events to the database.
+    DatabaseWriter(engine=engine, schema=schema).write(tables)
+
+    # Step 4: Run dbt to materialise analytics models.
+    subprocess.run(dbt_command, shell=True, check=True, capture_output=True)
+
+    # Step 5: Load the experiment data produced by dbt.
+    result = load_experiment(engine=engine, experiment_id=experiment_id, metric=metric)
+
+    # Step 6: Optionally remove simulation rows now that we have the data.
+    if cleanup_after:
+        cleanup_simulation_data(engine, website_id=website_id, schema=schema)
+
+    return result

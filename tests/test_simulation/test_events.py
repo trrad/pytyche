@@ -36,6 +36,8 @@ from pytyche.simulation.events import (
     DataFrameWriter,
     DatabaseWriter,
     SessionWriter,
+    SIM_WEBSITE_ID,
+    cleanup_simulation_data,
 )
 from pytyche.simulation.profiles import VisitorProfile
 from pytyche.simulation.schema import (
@@ -740,3 +742,314 @@ class TestDatabaseWriter:
         writer.write(rows)
         # Engine context manager was entered
         mock_engine.begin.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Task 13.1: DatabaseWriter real insertion tests + cleanup helper
+# ---------------------------------------------------------------------------
+
+
+def _make_sqlite_engine():
+    """Create an in-memory SQLite engine with the three Umami tables."""
+    import sqlalchemy as sa
+
+    engine = sa.create_engine("sqlite:///:memory:")
+    meta = sa.MetaData()
+
+    sa.Table(
+        "session",
+        meta,
+        sa.Column("session_id", sa.String, primary_key=True),
+        sa.Column("website_id", sa.String, nullable=False),
+        sa.Column("created_at", sa.DateTime),
+        sa.Column("browser", sa.String),
+        sa.Column("os", sa.String),
+        sa.Column("device", sa.String),
+        sa.Column("screen", sa.String),
+        sa.Column("language", sa.String),
+        sa.Column("country", sa.String),
+        sa.Column("region", sa.String),
+        sa.Column("city", sa.String),
+    )
+
+    sa.Table(
+        "website_event",
+        meta,
+        sa.Column("event_id", sa.String, primary_key=True),
+        sa.Column("website_id", sa.String, nullable=False),
+        sa.Column("session_id", sa.String),
+        sa.Column("created_at", sa.DateTime),
+        sa.Column("url_path", sa.String),
+        sa.Column("url_query", sa.String),
+        sa.Column("referrer_path", sa.String),
+        sa.Column("referrer_query", sa.String),
+        sa.Column("referrer_domain", sa.String),
+        sa.Column("page_title", sa.String),
+        sa.Column("event_type", sa.Integer),
+        sa.Column("event_name", sa.String),
+        sa.Column("visit_id", sa.String),
+        sa.Column("hostname", sa.String),
+        sa.Column("utm_source", sa.String),
+        sa.Column("utm_medium", sa.String),
+        sa.Column("utm_campaign", sa.String),
+        sa.Column("utm_content", sa.String),
+        sa.Column("utm_term", sa.String),
+    )
+
+    sa.Table(
+        "event_data",
+        meta,
+        sa.Column("website_event_id", sa.String),
+        sa.Column("data_key", sa.String),
+        sa.Column("string_value", sa.String),
+        sa.Column("number_value", sa.Float),
+        sa.Column("date_value", sa.DateTime),
+        sa.Column("data_type", sa.Integer),
+    )
+
+    meta.create_all(engine)
+    return engine
+
+
+def _count_rows(engine, table_name: str) -> int:
+    import sqlalchemy as sa
+
+    with engine.connect() as conn:
+        result = conn.execute(sa.text(f"SELECT COUNT(*) FROM {table_name}"))
+        return result.scalar()
+
+
+class TestSimWebsiteId:
+    """Tests for the SIM_WEBSITE_ID constant."""
+
+    def test_sim_website_id_is_string(self) -> None:
+        assert isinstance(SIM_WEBSITE_ID, str)
+
+    def test_sim_website_id_value(self) -> None:
+        assert SIM_WEBSITE_ID == "sim-website"
+
+
+class TestDatabaseWriterRealInsertion:
+    """Tests for DatabaseWriter using an in-memory SQLite database.
+
+    SQLite has no schemas, so DatabaseWriter accepts a schema parameter
+    (default "umami") — with schema=None the table names are used directly,
+    which is what we use for SQLite tests.
+    """
+
+    def test_write_inserts_one_session_row(self) -> None:
+        engine = _make_sqlite_engine()
+        rows = _write_rows([Land()])
+        writer = DatabaseWriter(engine=engine, schema=None)
+        writer.write(rows)
+        assert _count_rows(engine, "session") == 1
+
+    def test_write_inserts_correct_number_of_website_event_rows(self) -> None:
+        engine = _make_sqlite_engine()
+        # Land produces 1 pageview + experiment.exposed = 2 events
+        rows = _write_rows([Land()])
+        writer = DatabaseWriter(engine=engine, schema=None)
+        writer.write(rows)
+        assert _count_rows(engine, "website_event") == len(rows["website_event"])
+
+    def test_write_inserts_correct_number_of_event_data_rows(self) -> None:
+        engine = _make_sqlite_engine()
+        rows = _write_rows([Land()])
+        writer = DatabaseWriter(engine=engine, schema=None)
+        writer.write(rows)
+        assert _count_rows(engine, "event_data") == len(rows["event_data"])
+
+    def test_write_preserves_session_website_id(self) -> None:
+        import sqlalchemy as sa
+
+        engine = _make_sqlite_engine()
+        rows = _write_rows([Land()])
+        writer = DatabaseWriter(engine=engine, schema=None)
+        writer.write(rows)
+        with engine.connect() as conn:
+            result = conn.execute(sa.text("SELECT website_id FROM session"))
+            stored_website_ids = [r[0] for r in result]
+        assert stored_website_ids == [_WEBSITE_ID]
+
+    def test_write_preserves_session_id_in_events(self) -> None:
+        """website_event rows reference the session_id inserted into session."""
+        import sqlalchemy as sa
+
+        engine = _make_sqlite_engine()
+        rows = _write_rows([Land()])
+        writer = DatabaseWriter(engine=engine, schema=None)
+        writer.write(rows)
+        expected_session_id = rows["session"][0]["session_id"]
+        with engine.connect() as conn:
+            result = conn.execute(sa.text("SELECT DISTINCT session_id FROM website_event"))
+            stored_session_ids = [r[0] for r in result]
+        assert stored_session_ids == [expected_session_id]
+
+    def test_write_skips_empty_tables(self) -> None:
+        """Passing empty lists for a table should not raise and insert nothing."""
+        import sqlalchemy as sa
+
+        engine = _make_sqlite_engine()
+        rows = {"session": [], "website_event": [], "event_data": []}
+        writer = DatabaseWriter(engine=engine, schema=None)
+        writer.write(rows)  # should not raise
+        assert _count_rows(engine, "session") == 0
+
+    def test_write_with_default_schema_uses_umami_prefix(self) -> None:
+        """Default schema='umami' means SQL targets 'umami.session' etc.
+
+        This can't be fully verified in SQLite (no schemas), but we confirm
+        that DatabaseWriter defaults to schema='umami'.
+        """
+        writer = DatabaseWriter(engine=MagicMock())
+        assert writer._schema == "umami"
+
+
+class TestCleanupSimulationData:
+    """Tests for cleanup_simulation_data() helper."""
+
+    def test_cleanup_removes_sim_session_rows(self) -> None:
+        import sqlalchemy as sa
+
+        engine = _make_sqlite_engine()
+        # Insert a sim-website session row directly
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO session (session_id, website_id) VALUES (:sid, :wid)"
+                ),
+                {"sid": "sim-session-1", "wid": SIM_WEBSITE_ID},
+            )
+        cleanup_simulation_data(engine, schema=None)
+        assert _count_rows(engine, "session") == 0
+
+    def test_cleanup_leaves_non_sim_session_rows(self) -> None:
+        import sqlalchemy as sa
+
+        engine = _make_sqlite_engine()
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO session (session_id, website_id) VALUES (:sid, :wid)"
+                ),
+                {"sid": "prod-session-1", "wid": "prod-website"},
+            )
+        cleanup_simulation_data(engine, schema=None)
+        assert _count_rows(engine, "session") == 1
+
+    def test_cleanup_removes_sim_website_event_rows(self) -> None:
+        import sqlalchemy as sa
+
+        engine = _make_sqlite_engine()
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO session (session_id, website_id) VALUES (:sid, :wid)"
+                ),
+                {"sid": "sim-session-1", "wid": SIM_WEBSITE_ID},
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO website_event (event_id, website_id, session_id) "
+                    "VALUES (:eid, :wid, :sid)"
+                ),
+                {"eid": "sim-event-1", "wid": SIM_WEBSITE_ID, "sid": "sim-session-1"},
+            )
+        cleanup_simulation_data(engine, schema=None)
+        assert _count_rows(engine, "website_event") == 0
+
+    def test_cleanup_removes_event_data_for_sim_events(self) -> None:
+        """event_data rows linked to sim website_event rows are removed."""
+        import sqlalchemy as sa
+
+        engine = _make_sqlite_engine()
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO session (session_id, website_id) VALUES (:sid, :wid)"
+                ),
+                {"sid": "sim-session-1", "wid": SIM_WEBSITE_ID},
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO website_event (event_id, website_id, session_id) "
+                    "VALUES (:eid, :wid, :sid)"
+                ),
+                {"eid": "sim-event-1", "wid": SIM_WEBSITE_ID, "sid": "sim-session-1"},
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO event_data (website_event_id, data_key, data_type) "
+                    "VALUES (:eid, :key, :dtype)"
+                ),
+                {"eid": "sim-event-1", "key": "variant", "dtype": 1},
+            )
+        cleanup_simulation_data(engine, schema=None)
+        assert _count_rows(engine, "event_data") == 0
+
+    def test_cleanup_leaves_event_data_for_non_sim_events(self) -> None:
+        """event_data rows linked to non-sim events are not removed."""
+        import sqlalchemy as sa
+
+        engine = _make_sqlite_engine()
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO session (session_id, website_id) VALUES (:sid, :wid)"
+                ),
+                {"sid": "prod-session-1", "wid": "prod-website"},
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO website_event (event_id, website_id, session_id) "
+                    "VALUES (:eid, :wid, :sid)"
+                ),
+                {"eid": "prod-event-1", "wid": "prod-website", "sid": "prod-session-1"},
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO event_data (website_event_id, data_key, data_type) "
+                    "VALUES (:eid, :key, :dtype)"
+                ),
+                {"eid": "prod-event-1", "key": "variant", "dtype": 1},
+            )
+        cleanup_simulation_data(engine, schema=None)
+        assert _count_rows(engine, "event_data") == 1
+
+    def test_cleanup_uses_sim_website_id_by_default(self) -> None:
+        """cleanup_simulation_data() defaults to SIM_WEBSITE_ID when website_id is omitted."""
+        import sqlalchemy as sa
+
+        engine = _make_sqlite_engine()
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO session (session_id, website_id) VALUES (:sid, :wid)"
+                ),
+                {"sid": "sim-session-1", "wid": SIM_WEBSITE_ID},
+            )
+        # Call without explicit website_id
+        cleanup_simulation_data(engine, schema=None)
+        assert _count_rows(engine, "session") == 0
+
+    def test_cleanup_accepts_custom_website_id(self) -> None:
+        """cleanup_simulation_data() deletes rows matching the provided website_id."""
+        import sqlalchemy as sa
+
+        engine = _make_sqlite_engine()
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO session (session_id, website_id) VALUES (:sid, :wid)"
+                ),
+                {"sid": "custom-session", "wid": "custom-sim"},
+            )
+            # Also a prod row that should survive
+            conn.execute(
+                sa.text(
+                    "INSERT INTO session (session_id, website_id) VALUES (:sid, :wid)"
+                ),
+                {"sid": "prod-session", "wid": "prod-website"},
+            )
+        cleanup_simulation_data(engine, website_id="custom-sim", schema=None)
+        assert _count_rows(engine, "session") == 1

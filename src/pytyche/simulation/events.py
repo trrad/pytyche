@@ -341,18 +341,114 @@ class CsvWriter:
                 writer.writerows(rows)
 
 
-class DatabaseWriter:
-    """Inserts rows into Umami tables via SQLAlchemy."""
+# Website ID used for all simulated data — distinct from any production website.
+SIM_WEBSITE_ID = "sim-website"
 
-    def __init__(self, engine: Any) -> None:
+# Mapping from logical table name (used in the tables dict) to SQL table name.
+# Allows DatabaseWriter to qualify names with a schema (e.g., "umami.session")
+# or use them unqualified for SQLite tests (schema=None).
+_TABLE_COLUMNS: dict[str, list[str]] = {
+    "session": [
+        "session_id", "website_id", "created_at", "browser", "os", "device",
+        "screen", "language", "country", "region", "city",
+    ],
+    "website_event": [
+        "event_id", "website_id", "session_id", "created_at", "url_path",
+        "url_query", "referrer_path", "referrer_query", "referrer_domain",
+        "page_title", "event_type", "event_name", "visit_id", "hostname",
+        "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term",
+    ],
+    "event_data": [
+        "website_event_id", "data_key", "string_value", "number_value",
+        "date_value", "data_type",
+    ],
+}
+
+
+class DatabaseWriter:
+    """Inserts rows into Umami tables via SQLAlchemy.
+
+    Parameters
+    ----------
+    engine:
+        A SQLAlchemy engine.
+    schema:
+        Schema qualifier prepended to table names (e.g., ``"umami"`` produces
+        ``"umami.session"``). Pass ``None`` for unqualified names (useful for
+        SQLite, which has no schema support).
+    """
+
+    def __init__(self, engine: Any, schema: str | None = "umami") -> None:
         self._engine = engine
+        self._schema = schema
+
+    def _qualified(self, table_name: str) -> str:
+        if self._schema is None:
+            return table_name
+        return f"{self._schema}.{table_name}"
 
     def write(self, tables: dict[str, list[dict]]) -> None:
         import sqlalchemy as sa
 
         with self._engine.begin() as conn:
-            for table_name, rows in tables.items():
+            for logical_name, rows in tables.items():
                 if not rows:
                     continue
-                # TODO(13.1): Replace with proper INSERT statements and test isolation
-                conn.execute(sa.text(f"/* inserting into {table_name} */"), rows)
+                sql_table = self._qualified(logical_name)
+                columns = _TABLE_COLUMNS[logical_name]
+                col_list = ", ".join(columns)
+                bind_list = ", ".join(f":{col}" for col in columns)
+                stmt = sa.text(
+                    f"INSERT INTO {sql_table} ({col_list}) VALUES ({bind_list})"
+                )
+                conn.execute(stmt, rows)
+
+
+def cleanup_simulation_data(
+    engine: Any,
+    website_id: str = SIM_WEBSITE_ID,
+    schema: str | None = "umami",
+) -> None:
+    """Delete all rows associated with the simulation website_id.
+
+    Deletes in FK-safe order: event_data first (via subquery join to
+    website_event), then website_event, then session.
+
+    Parameters
+    ----------
+    engine:
+        A SQLAlchemy engine.
+    website_id:
+        The website_id to remove. Defaults to :data:`SIM_WEBSITE_ID`.
+    schema:
+        Schema qualifier for table names. Pass ``None`` for unqualified names.
+    """
+    import sqlalchemy as sa
+
+    def _q(name: str) -> str:
+        return name if schema is None else f"{schema}.{name}"
+
+    session_t = _q("session")
+    event_t = _q("website_event")
+    data_t = _q("event_data")
+
+    with engine.begin() as conn:
+        # 1. Delete event_data rows whose parent website_event has the sim website_id.
+        conn.execute(
+            sa.text(
+                f"DELETE FROM {data_t} WHERE website_event_id IN ("
+                f"  SELECT event_id FROM {event_t} WHERE website_id = :wid"
+                f")"
+            ),
+            {"wid": website_id},
+        )
+        # 2. Delete website_event rows.
+        conn.execute(
+            sa.text(f"DELETE FROM {event_t} WHERE website_id = :wid"),
+            {"wid": website_id},
+        )
+        # 3. Delete session rows.
+        conn.execute(
+            sa.text(f"DELETE FROM {session_t} WHERE website_id = :wid"),
+            {"wid": website_id},
+        )
