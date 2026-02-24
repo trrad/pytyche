@@ -158,5 +158,103 @@ def _(np, result):
     return
 
 
+@app.cell
+def _(analytics_engine, analyze_from_data, np, sa, umami_engine):
+    from pytyche.db import Base as _RBase
+    from pytyche.simulation.scenarios import run_simulation_pipeline as _run
+
+    # --- Realistic e-commerce scenario ---
+    # Real A/B tests see 2-10% relative lift, not 25-50%.
+    # treatment_effect is ADDITIVE on the CONSIDER→CHECKOUT transition:
+    #   new:       4.0% → 4.5% transition (+12.5% relative)
+    #   returning: 8.0% → 8.8% transition (+10% relative)
+    # With n=5000 and the full funnel (×0.72), this produces ~3-4% overall
+    # conversion with a small absolute lift — enough signal for the model
+    # to be uncertain, not conclusive.
+    realistic_segments = {
+        "new": {
+            "pct": 0.70,
+            "base_conv": 0.04,
+            "treatment_effect": 0.005,
+            "aov_mu": 4.0,
+            "aov_sigma": 0.6,
+            "session_propensity": 1.2,
+            "browse_depth": 3.0,
+        },
+        "returning": {
+            "pct": 0.30,
+            "base_conv": 0.08,
+            "treatment_effect": 0.008,
+            "aov_mu": 4.0,
+            "aov_sigma": 0.6,
+            "session_propensity": 1.5,
+            "browse_depth": 4.0,
+        },
+    }
+
+    realistic_name = "sim-realistic"
+    print(f"\n{'=' * 60}")
+    print("REALISTIC SCENARIO")
+    print(f"{'=' * 60}")
+    print(f"Experiment: {realistic_name}")
+    for _seg, _cfg in realistic_segments.items():
+        _rel_lift = _cfg["treatment_effect"] / _cfg["base_conv"] * 100
+        print(f"  {_seg} ({_cfg['pct']:.0%}): base_conv={_cfg['base_conv']}, "
+              f"effect=+{_cfg['treatment_effect']} ({_rel_lift:.1f}% relative)")
+
+    realistic_data = _run(
+        engine=analytics_engine,
+        write_engine=umami_engine,
+        experiment_id=realistic_name,
+        n_visitors=5000,
+        duration_days=14,
+        segments=realistic_segments,
+        seed=99,
+        dbt_command="dbt run --project-dir /workspace/dbt",
+        cleanup_after=False,
+    )
+
+    for _v in realistic_data.variants:
+        _conv_rate = _v.n_conversions / _v.n_visitors if _v.n_visitors else 0
+        print(f"  {_v.name}: {_v.n_visitors} visitors, "
+              f"{_v.n_conversions} conversions ({_conv_rate:.2%})")
+
+    # Analyze — small effects need more draws for stable posteriors
+    _rmem = sa.create_engine("sqlite:///:memory:")
+    with _rmem.connect() as _rc:
+        _rc.execute(sa.text("ATTACH DATABASE ':memory:' AS pytyche"))
+        _rc.commit()
+    _RBase.metadata.create_all(_rmem)
+
+    realistic_result = analyze_from_data(
+        engine=_rmem,
+        data=realistic_data,
+        draws=1000,
+        tune=500,
+        cores=1,
+        random_seed=99,
+    )
+
+    for _comp in realistic_result.comparisons:
+        _lift_mean = float(np.mean(_comp.lift_samples))
+        print(f"\n{_comp.variant_a} vs {_comp.variant_b}:")
+        print(f"  Lift (mean):   {_lift_mean:+.4f}")
+        print(f"  P(positive):   {_comp.probability_positive:.1%}")
+        print(f"  CI ({_comp.lift_ci_level:.0%}):       "
+              f"[{_comp.lift_ci_low:+.4f}, {_comp.lift_ci_high:+.4f}]")
+
+    # Key expectation: P(positive) should be moderate, NOT 100%
+    for _comp in realistic_result.comparisons:
+        if _comp.probability_positive > 0.99:
+            print(f"\n  WARNING: P(positive) = {_comp.probability_positive:.1%} "
+                  "— unexpectedly high for a small effect.")
+        else:
+            print(f"\n  OK: P(positive) = {_comp.probability_positive:.1%} "
+                  "— appropriate uncertainty for a small effect.")
+    print(f"{'=' * 60}")
+
+    return (realistic_data, realistic_result)
+
+
 if __name__ == "__main__":
     app.run()

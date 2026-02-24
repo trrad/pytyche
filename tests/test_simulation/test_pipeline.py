@@ -1260,3 +1260,113 @@ class TestMultiIterationLoopTest:
         finally:
             # Belt-and-suspenders cleanup: ensure both experiment IDs are gone
             cleanup_simulation_data(write_engine, website_id=SIM_WEBSITE_ID, schema=None)
+
+
+# Realistic small-effect segment configs
+_SEGMENTS_REALISTIC = {
+    "new": {
+        "pct": 0.70,
+        "base_conv": 0.04,
+        "treatment_effect": 0.005,  # +12.5% relative lift on consider→checkout
+        "aov_mu": 4.0,
+        "aov_sigma": 0.6,
+        "session_propensity": 1.2,
+        "browse_depth": 3.0,
+    },
+    "returning": {
+        "pct": 0.30,
+        "base_conv": 0.08,
+        "treatment_effect": 0.008,  # +10% relative lift on consider→checkout
+        "aov_mu": 4.0,
+        "aov_sigma": 0.6,
+        "session_propensity": 1.5,
+        "browse_depth": 4.0,
+    },
+}
+
+
+@pytest.mark.slow
+class TestRealisticSmallEffectScenario:
+    """Validates framework handles small, realistic e-commerce effects.
+
+    Real A/B tests typically see 2-10% relative lift, not the 25-200%
+    effects used in other tests for fast detection. With small effects,
+    the framework should produce appropriate uncertainty:
+    - P(positive) should be moderate (not 100%)
+    - The CI should be wide, likely containing 0
+    - The model should NOT false-positive with near-certainty
+    """
+
+    def test_small_effect_produces_appropriate_uncertainty(self) -> None:
+        import numpy as np
+
+        from pytyche.analyze import analyze_from_data
+        from pytyche.db import get_engine, get_simulation_engine
+        from pytyche.simulation.events import cleanup_simulation_data
+
+        engine = get_engine()
+        write_engine = get_simulation_engine()
+        experiment_id = "sim-test-realistic"
+
+        cleanup_simulation_data(write_engine, website_id=SIM_WEBSITE_ID, schema=None)
+
+        try:
+            data = run_simulation_pipeline(
+                engine=engine,
+                write_engine=write_engine,
+                experiment_id=experiment_id,
+                website_id=SIM_WEBSITE_ID,
+                segments=_SEGMENTS_REALISTIC,
+                n_visitors=5000,
+                duration_days=14,
+                seed=99,
+                metric="revenue_per_visitor",
+                dbt_command=_DBT_COMMAND,
+                cleanup_after=False,
+            )
+
+            # Pipeline must complete and return valid data
+            assert data.experiment_id == experiment_id
+            assert len(data.variants) == 2
+
+            total_visitors = sum(v.n_visitors for v in data.variants)
+            assert total_visitors > 0
+
+            # Fit the model — use more draws for stable posteriors with small effects
+            result = analyze_from_data(
+                engine=engine,
+                data=data,
+                draws=1000,
+                tune=500,
+                cores=1,
+                random_seed=99,
+            )
+
+            assert len(result.comparisons) > 0
+            comp = result.comparisons[0]
+
+            # Key assertion: the framework should NOT claim near-certainty.
+            # With treatment_effect of 0.005-0.008 on 4-8% base conversion
+            # and n=5000, there's a real but small signal. P(positive) should
+            # reflect genuine uncertainty.
+            assert comp.probability_positive < 0.99, (
+                f"P(positive) = {comp.probability_positive:.3f} — unexpectedly high "
+                f"for a small effect. The framework may be overfitting or the "
+                f"planted effect is larger than intended."
+            )
+
+            # The CI should be wide enough to reflect uncertainty.
+            # With small effects, the CI typically straddles zero.
+            ci_width = comp.lift_ci_high - comp.lift_ci_low
+            assert ci_width > 0, "CI width must be positive (posterior has spread)"
+
+            # The true effect exists (treatment_effect > 0 for both segments),
+            # so the model should detect SOME positive signal.
+            assert comp.probability_positive > 0.20, (
+                f"P(positive) = {comp.probability_positive:.3f} — unexpectedly low. "
+                f"There IS a planted positive effect; the model should detect "
+                f"at least a weak positive signal."
+            )
+
+        finally:
+            cleanup_simulation_data(write_engine, website_id=SIM_WEBSITE_ID, schema=None)
