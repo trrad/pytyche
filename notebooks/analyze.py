@@ -2,13 +2,8 @@
 
 import marimo
 
-__generated_with = "0.12.0"
+__generated_with = "0.20.2"
 app = marimo.App(width="full")
-
-
-# ---------------------------------------------------------------------------
-# Cell: Imports
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -36,11 +31,8 @@ def _():
     from pytyche.generators import make_binary_experiment, make_revenue_experiment
 
     return (
-        AnalysisResult,
-        ExperimentData,
         analyze_from_data,
         az,
-        compare_variants,
         describe_confidence,
         describe_expected_loss,
         describe_lift,
@@ -53,15 +45,9 @@ def _():
         mo,
         monitoring_recommendation,
         np,
-        pd,
         sa,
         select_model,
     )
-
-
-# ---------------------------------------------------------------------------
-# Cell: Data source selector
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -88,11 +74,6 @@ def _(mo):
     return data_source, experiment_id_input
 
 
-# ---------------------------------------------------------------------------
-# Cell: Sampler config
-# ---------------------------------------------------------------------------
-
-
 @app.cell
 def _(mo):
     draws_slider = mo.ui.slider(
@@ -111,12 +92,7 @@ def _(mo):
 
     {draws_slider} {tune_slider} {ci_width}
     """)
-    return ci_width, draws_slider, tune_slider
-
-
-# ---------------------------------------------------------------------------
-# Cell: Load data
-# ---------------------------------------------------------------------------
+    return draws_slider, tune_slider
 
 
 @app.cell
@@ -177,22 +153,11 @@ def _(
     |---------|----------|-------------|-----------|---------|-----|
     {variant_table}
     """)
-    return experiment_data, total_conversions, total_visitors, variant_names
-
-
-# ---------------------------------------------------------------------------
-# Cell: Run analysis
-# ---------------------------------------------------------------------------
+    return (experiment_data,)
 
 
 @app.cell
-def _(
-    analyze_from_data,
-    draws_slider,
-    experiment_data,
-    sa,
-    tune_slider,
-):
+def _(analyze_from_data, draws_slider, experiment_data, sa, tune_slider):
     # Use in-memory SQLite for synthetic, real engine for live
     _mem_engine = sa.create_engine("sqlite:///:memory:")
     from pytyche.db import Base as _Base
@@ -211,11 +176,6 @@ def _(
         random_seed=42,
     )
     return (result,)
-
-
-# ---------------------------------------------------------------------------
-# Cell: Decision summary
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -237,11 +197,6 @@ def _(describe_recommendation, mo, result):
 
     mo.md("\n".join(summary_parts))
     return (comp,)
-
-
-# ---------------------------------------------------------------------------
-# Cell: Decision narrative (plain English messaging)
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -279,29 +234,24 @@ def _(
         _ci_str = format_ci(comp.lift_ci_low, comp.lift_ci_high, fmt=".4f")
 
         _narrative = f"""
-## Decision Narrative
+    ## Decision Narrative
 
-We are **{_confidence}** ({comp.probability_positive:.1%}) that the treatment outperforms control.
+    We are **{_confidence}** ({comp.probability_positive:.1%}) that the treatment outperforms control.
 
-- **Lift (% terms):** {_lift_pct_str}
-- **Lift (dollar terms):** {_lift_dollar_str}
-- **Expected loss if we keep control:** {_loss_str}
-- **P(meaningful effect):** {comp.probability_meaningful:.1%}
-- **Lift credible interval ({comp.lift_ci_level:.0%}):** {_ci_str}
-"""
+    - **Lift (% terms):** {_lift_pct_str}
+    - **Lift (dollar terms):** {_lift_dollar_str}
+    - **Expected loss if we keep control:** {_loss_str}
+    - **P(meaningful effect):** {comp.probability_meaningful:.1%}
+    - **Lift credible interval ({comp.lift_ci_level:.0%}):** {_ci_str}
+    """
     else:
         _narrative = "## Decision Narrative\n\nNo comparison available (single variant)."
     mo.md(_narrative)
     return
 
 
-# ---------------------------------------------------------------------------
-# Cell: Model diagnostics
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(az, mo, result):
+def _(mo, result):
     idata = result.inference_data
 
     mo.md("## Model Diagnostics\n\n**ArviZ summary** (R-hat, ESS, posterior stats):")
@@ -309,15 +259,10 @@ def _(az, mo, result):
 
 
 @app.cell
-def _(az, idata, mo, pd):
+def _(az, idata, mo):
     summary_df = az.summary(idata, round_to=4)
     mo.ui.table(summary_df.reset_index(), label="Posterior Summary")
-    return (summary_df,)
-
-
-# ---------------------------------------------------------------------------
-# Cell: Trace plots
-# ---------------------------------------------------------------------------
+    return
 
 
 @app.cell
@@ -334,11 +279,6 @@ def _(mo):
 def _(az, idata):
     az.plot_trace(idata)
     return
-
-
-# ---------------------------------------------------------------------------
-# Cell: Divergence counts
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -362,13 +302,8 @@ def _(idata, mo):
     return
 
 
-# ---------------------------------------------------------------------------
-# Cell: Posterior distributions
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(az, idata, mo, result, select_model):
+def _(idata, mo, result, select_model):
     model_name = select_model(result.metric)
     prefix = "p" if model_name == "binary" else "rpv"
 
@@ -381,7 +316,7 @@ def _(az, idata, mo, result, select_model):
 
     Model: **{model_name}** | Primary variables: `{', '.join(var_names)}`
     """)
-    return model_name, prefix, var_names
+    return model_name, var_names
 
 
 @app.cell
@@ -390,13 +325,8 @@ def _(az, idata, var_names):
     return
 
 
-# ---------------------------------------------------------------------------
-# Cell: Prior vs posterior comparison
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(az, idata, mo):
+def _(idata, mo):
     if hasattr(idata, "prior_predictive") and idata.prior_predictive is not None:
         _prior_note = "Showing prior vs posterior overlay using ArviZ."
     else:
@@ -410,11 +340,6 @@ def _(az, idata):
     if hasattr(idata, "prior_predictive") and idata.prior_predictive is not None:
         az.plot_dist_comparison(idata)
     return
-
-
-# ---------------------------------------------------------------------------
-# Cell: Posterior predictive checks
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -471,13 +396,13 @@ def _(az, experiment_data, idata, mo, model_name, np):
     return
 
 
-# ---------------------------------------------------------------------------
-# Cell: Residual analysis
-# ---------------------------------------------------------------------------
+@app.cell
+def _():
+    return
 
 
 @app.cell
-def _(experiment_data, idata, mo, model_name, np):
+def _(experiment_data, idata, mo, model_name):
     _posterior = idata.posterior
     _residual_rows = []
 
@@ -525,11 +450,6 @@ def _(experiment_data, idata, mo, model_name, np):
     return
 
 
-# ---------------------------------------------------------------------------
-# Cell: Lift distribution
-# ---------------------------------------------------------------------------
-
-
 @app.cell
 def _(comp, mo, np):
     if comp is not None:
@@ -538,23 +458,18 @@ def _(comp, mo, np):
         _lift_ci_low = float(np.percentile(comp.lift_pct_samples, 10))
         _lift_ci_high = float(np.percentile(comp.lift_pct_samples, 90))
         _content = f"""
-## Lift Analysis
+    ## Lift Analysis
 
-| Statistic | Value |
-|-----------|-------|
-| Mean lift | {_lift_mean:+.2f}% |
-| Median lift | {_lift_median:+.2f}% |
-| 80% CI | [{_lift_ci_low:+.2f}%, {_lift_ci_high:+.2f}%] |
-"""
+    | Statistic | Value |
+    |-----------|-------|
+    | Mean lift | {_lift_mean:+.2f}% |
+    | Median lift | {_lift_median:+.2f}% |
+    | 80% CI | [{_lift_ci_low:+.2f}%, {_lift_ci_high:+.2f}%] |
+    """
     else:
         _content = "## Lift Analysis\n\nNo comparisons available (single variant)."
     mo.md(_content)
     return
-
-
-# ---------------------------------------------------------------------------
-# Cell: Revenue decomposition (revenue models only)
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -586,11 +501,6 @@ def _(idata, mo, model_name, np):
     return
 
 
-# ---------------------------------------------------------------------------
-# Cell: Monitoring threshold explorer — controls
-# ---------------------------------------------------------------------------
-
-
 @app.cell
 def _(mo):
     loss_tol = mo.ui.slider(
@@ -614,13 +524,16 @@ def _(mo):
     return fut_thresh, loss_tol, p_mean_thresh, p_pos_thresh
 
 
-# ---------------------------------------------------------------------------
-# Cell: Monitoring threshold explorer — result
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(comp, fut_thresh, loss_tol, mo, monitoring_recommendation, p_mean_thresh, p_pos_thresh):
+def _(
+    comp,
+    fut_thresh,
+    loss_tol,
+    mo,
+    monitoring_recommendation,
+    p_mean_thresh,
+    p_pos_thresh,
+):
     if comp is not None:
         _custom_rec = monitoring_recommendation(comp, thresholds={
             "expected_loss_tolerance": loss_tol.value,
@@ -633,11 +546,6 @@ def _(comp, fut_thresh, loss_tol, mo, monitoring_recommendation, p_mean_thresh, 
         _content = "_No comparison available for threshold exploration._"
     mo.md(_content)
     return
-
-
-# ---------------------------------------------------------------------------
-# Cell: Expected remaining sample
-# ---------------------------------------------------------------------------
 
 
 @app.cell
