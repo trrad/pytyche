@@ -108,7 +108,8 @@ def _make_comparison() -> ComparisonResult:
         probability_meaningful=0.85,
         expected_loss_a=0.005,
         expected_loss_b=0.015,
-        lift_samples=np.array([0.05, 0.06, 0.04]),
+        expected_loss_samples_a=np.array([0.005, 0.005, 0.005]),
+        expected_loss_samples_b=np.array([0.015, 0.015, 0.015]),
         lift_ci_low=0.02,
         lift_ci_high=0.08,
         lift_pct_samples=np.array([5.0, 6.0, 4.0]),
@@ -459,7 +460,7 @@ class TestComparisons:
                 .filter(VariantComparison.analysis_id == analysis_id)
                 .one()
             )
-            # lift_samples = [0.05, 0.06, 0.04] → mean = 0.05
+            # lift_dollar_samples = [0.05, 0.06, 0.04] → mean = 0.05
             assert comp.lift_mean == pytest.approx(0.05)
 
     def test_comparison_lift_ci(self, sqlite_engine: sa.engine.Engine) -> None:

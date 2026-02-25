@@ -193,7 +193,7 @@ class TestOrchestratorEdgeCases:
         result, engine, data = binary_result
         assert result.hte_segments is None
 
-    def test_lift_samples_are_finite(self, binary_result) -> None:
+    def test_lift_dollar_samples_are_finite(self, binary_result) -> None:
         result, engine, data = binary_result
         for comp in result.comparisons:
-            assert np.all(np.isfinite(comp.lift_samples))
+            assert np.all(np.isfinite(comp.lift_dollar_samples))

@@ -69,7 +69,8 @@ class ComparisonResult:
     probability_meaningful: float
     expected_loss_a: float
     expected_loss_b: float
-    lift_samples: np.ndarray
+    expected_loss_samples_a: np.ndarray
+    expected_loss_samples_b: np.ndarray
     lift_ci_low: float
     lift_ci_high: float
     lift_pct_samples: np.ndarray
@@ -106,6 +107,36 @@ class MonitoringRecommendation:
 
 
 @dataclasses.dataclass
+class DecompositionSamples:
+    """Posterior samples for frequency and severity lift components (revenue metrics)."""
+
+    frequency_lift_samples: np.ndarray
+    severity_lift_samples: np.ndarray
+
+
+@dataclasses.dataclass
+class SegmentComparison:
+    """Segment metadata paired with its full Bayesian posterior comparison."""
+
+    segment: SegmentResult
+    comparison: ComparisonResult
+    decomposition: DecompositionSamples | None = None
+    cate_distribution: np.ndarray | None = None
+
+
+@dataclasses.dataclass
+class ExperimentReport:
+    """Complete experiment analysis results, ready for reporting."""
+
+    experiment_id: str
+    metric: str
+    analyzed_at: datetime
+    overall: list[ComparisonResult]
+    segments: list[SegmentComparison]
+    monitoring: MonitoringRecommendation
+
+
+@dataclasses.dataclass
 class AnalysisResult:
     """Full output of a single experiment analysis run."""
 
@@ -116,3 +147,4 @@ class AnalysisResult:
     monitoring: MonitoringRecommendation
     analyzed_at: datetime
     hte_segments: list[SegmentResult] | None = None
+    hte_cate_predictions: dict[str, np.ndarray] | None = None

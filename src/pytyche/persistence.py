@@ -156,7 +156,7 @@ def persist_analysis(
                     probability_meaningful=comp.probability_meaningful,
                     expected_loss_a=comp.expected_loss_a,
                     expected_loss_b=comp.expected_loss_b,
-                    lift_mean=float(np.mean(comp.lift_samples)),
+                    lift_mean=float(np.mean(comp.lift_dollar_samples)),
                     lift_ci_low=comp.lift_ci_low,
                     lift_ci_high=comp.lift_ci_high,
                     lift_ci_level=comp.lift_ci_level,

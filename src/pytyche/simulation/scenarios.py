@@ -251,7 +251,7 @@ def run_simulation_pipeline(
     website_id: str = SIM_WEBSITE_ID,
     seed: int = 42,
     metric: str = "revenue_per_visitor",
-    dbt_command: str = "podman exec stoa-main-dev bash -c 'cd /workspace/dbt && dbt run'",
+    dbt_command: str = "dbt run --project-dir /workspace/dbt",
     cleanup_after: bool = True,
     start_date: datetime | None = None,
 ):

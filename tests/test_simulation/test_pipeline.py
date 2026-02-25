@@ -432,14 +432,14 @@ class TestRunSimulationPipelineOrchestration:
 # These tests require:
 #   - ANALYTICS_DATABASE_URL pointing to a running analytics DB
 #   - UMAMI_DATABASE_URL pointing to a running umami DB (simulation user)
-#   - `podman exec stoa-main-dev` available in the shell PATH
+#   - Running inside the pytyche container (dbt-postgres installed, /workspace/dbt mounted)
 #
 # Run with: pytest -m slow tests/test_simulation/test_pipeline.py
 # Skip with: pytest -m "not slow"
 # ---------------------------------------------------------------------------
 
 # Standard dbt command for integration tests
-_DBT_COMMAND = "podman exec stoa-main-dev bash -c 'cd /workspace/dbt && dbt run'"
+_DBT_COMMAND = "dbt run --project-dir /workspace/dbt"
 
 # Segment configs reused across integration tests
 _SEGMENTS_TWO = {
@@ -463,12 +463,48 @@ _SEGMENTS_TWO = {
     },
 }
 
-# High-effect segment only (used in 12.3 iteration 2)
-_SEGMENTS_HIGH_ONLY = {
+# Iteration 1 segments for multi-iteration loop test (task 12.3): genuine reversal
+# where one segment responds positively and the other negatively. This models the
+# prove loop's "HTE reversal" scenario where the treatment helps one segment and
+# hurts another — the negative drag cancels out the positive effect in the overall.
+_SEGMENTS_REVERSAL = {
+    "new": {
+        "pct": 0.6,
+        "base_conv": 0.08,
+        "treatment_effect": 0.02,  # positive: treatment helps new visitors
+        "aov_mu": 3.81,
+        "aov_sigma": 0.5,
+        "session_propensity": 1.2,
+        "browse_depth": 2.0,
+    },
     "returning": {
-        "pct": 1.0,
+        "pct": 0.4,
         "base_conv": 0.15,
-        "treatment_effect": 0.08,
+        "treatment_effect": -0.012,  # negative: treatment hurts returning visitors
+        "aov_mu": 4.50,
+        "aov_sigma": 0.4,
+        "session_propensity": 2.5,
+        "browse_depth": 4.0,
+    },
+}
+
+# Iteration 2 segments (task 12.3): same population as _SEGMENTS_REVERSAL but
+# non-responsive segment has treatment_effect=0 — models segment-aware treatment
+# delivery where returning visitors in the treatment arm see control content instead.
+_SEGMENTS_REVERSAL_TARGETED = {
+    "new": {
+        "pct": 0.6,
+        "base_conv": 0.08,
+        "treatment_effect": 0.02,  # preserve: responsive segment sees treatment
+        "aov_mu": 3.81,
+        "aov_sigma": 0.5,
+        "session_propensity": 1.2,
+        "browse_depth": 2.0,
+    },
+    "returning": {
+        "pct": 0.4,
+        "base_conv": 0.15,
+        "treatment_effect": 0.0,  # suppress: was negative, now sees control content
         "aov_mu": 4.50,
         "aov_sigma": 0.4,
         "session_propensity": 2.5,
@@ -1143,24 +1179,29 @@ class TestCausalBoundaryValidation:
 class TestMultiIterationLoopTest:
     """Task 12.3 — Multi-iteration loop test.
 
-    Iteration 1: Run a scenario with two segments (high vs low treatment effect).
-    Fit the PyTyche model and get a ComparisonResult with CI width W1.
+    Proves the experimentation loop extracts more value from the same traffic budget
+    by applying HTE learnings to refine the treatment strategy.
 
-    Iteration 2: Run a scenario targeting ONLY the high-effect segment.
-    Fit again and get CI width W2.
+    Iteration 1: Two segments with opposing effects (positive + negative = genuine
+    reversal). The negative segment's drag cancels out part of the positive signal,
+    producing a modest/ambiguous overall lift.
 
-    Verify: W2 < W1 because the population in iteration 2 is more homogeneous
-    (only the high-effect segment), which tightens the posterior.
+    Iteration 2: SAME population (same segments, same n_visitors, same pct
+    proportions). Segment-aware treatment delivery: the negative-effect segment
+    has treatment_effect=0 (those visitors in the treatment arm see control content
+    instead). The harmful treatment is suppressed, not the visitors.
 
-    This proves the "discover → refine" loop works: discovering a high-effect
-    segment and running a targeted experiment gives tighter inference.
+    Verify: iter2 overall dollar lift > iter1 overall dollar lift. Same visitors,
+    same budget — the refined treatment strategy extracts more revenue per visitor
+    because the negative drag is removed.
     """
 
-    def test_targeted_segment_produces_tighter_posteriors(self) -> None:
+    def test_targeted_treatment_extracts_more_value(self) -> None:
         from pytyche.db import get_engine, get_simulation_engine
         from pytyche.simulation.events import cleanup_simulation_data
         from pytyche.simulation.scenarios import run_simulation_pipeline
         from pytyche.analyze import analyze_from_data
+        import numpy as np
 
         engine = get_engine()
         write_engine = get_simulation_engine()
@@ -1174,20 +1215,22 @@ class TestMultiIterationLoopTest:
 
         try:
             # ------------------------------------------------------------------
-            # Iteration 1: Both segments (mixed high + low treatment effect)
+            # Iteration 1: Genuine reversal — positive + negative treatment effects.
+            # The returning segment's negative effect (-0.012) partially cancels the
+            # new segment's positive effect (+0.02) in the overall posterior.
             # ------------------------------------------------------------------
             data_1 = run_simulation_pipeline(
                 engine=engine,
                 write_engine=write_engine,
                 experiment_id=experiment_id_1,
                 website_id=SIM_WEBSITE_ID,
-                segments=_SEGMENTS_TWO,
+                segments=_SEGMENTS_REVERSAL,
                 n_visitors=600,
                 duration_days=14,
                 seed=1001,
                 metric="revenue_per_visitor",
                 dbt_command=_DBT_COMMAND,
-                cleanup_after=True,  # Clean up after loading
+                cleanup_after=True,
             )
 
             result_1 = analyze_from_data(
@@ -1203,17 +1246,20 @@ class TestMultiIterationLoopTest:
                 "Iteration 1 must produce at least one comparison"
             )
             comp_1 = result_1.comparisons[0]
-            ci_width_1 = comp_1.lift_ci_high - comp_1.lift_ci_low
+            lift_dollar_1 = float(np.mean(comp_1.lift_dollar_samples))
 
             # ------------------------------------------------------------------
-            # Iteration 2: High-effect segment only (more homogeneous population)
+            # Iteration 2: Same population, targeted treatment delivery.
+            # Returning visitors (negative effect) now see control content in the
+            # treatment arm (treatment_effect=0). Same n_visitors, same segment
+            # proportions — the only change is the treatment strategy.
             # ------------------------------------------------------------------
             data_2 = run_simulation_pipeline(
                 engine=engine,
                 write_engine=write_engine,
                 experiment_id=experiment_id_2,
                 website_id=SIM_WEBSITE_ID,
-                segments=_SEGMENTS_HIGH_ONLY,
+                segments=_SEGMENTS_REVERSAL_TARGETED,
                 n_visitors=600,
                 duration_days=14,
                 seed=1002,
@@ -1235,27 +1281,27 @@ class TestMultiIterationLoopTest:
                 "Iteration 2 must produce at least one comparison"
             )
             comp_2 = result_2.comparisons[0]
-            ci_width_2 = comp_2.lift_ci_high - comp_2.lift_ci_low
+            lift_dollar_2 = float(np.mean(comp_2.lift_dollar_samples))
 
             # ------------------------------------------------------------------
-            # The key assertion: iteration 2 posteriors must be tighter.
+            # The key assertion: iteration 2 extracts more revenue per visitor.
             #
-            # Reason: Iteration 1 mixes two segments:
-            #   - "new" with treatment_effect=0.02 (low)
-            #   - "returning" with treatment_effect=0.08 (high)
-            # The heterogeneity widens the posterior because the model must
-            # account for the range of individual effects.
+            # Iteration 1 weighted effect:
+            #   0.6 * (+0.02) + 0.4 * (-0.012) = +0.012 - 0.0048 = +0.0072
+            #   The returning segment's negative drag cancels ~40% of the lift.
             #
-            # Iteration 2 contains only the "returning" segment (treatment_effect=0.08),
-            # so the population is homogeneous and the model converges tighter.
+            # Iteration 2 weighted effect:
+            #   0.6 * (+0.02) + 0.4 * (0.0) = +0.012
+            #   No negative drag — the harmful treatment is suppressed.
             #
-            # We assert CI width decreases, not exact values, since MCMC is stochastic.
+            # Same visitors, same budget. The refined treatment strategy
+            # extracts more revenue per visitor by removing the negative drag.
             # ------------------------------------------------------------------
-            assert ci_width_2 < ci_width_1, (
-                f"Expected iteration 2 CI width ({ci_width_2:.4f}) to be narrower than "
-                f"iteration 1 CI width ({ci_width_1:.4f}). "
-                "Targeting the high-effect segment should tighten the posterior "
-                "because the population is more homogeneous."
+            assert lift_dollar_2 > lift_dollar_1, (
+                f"Expected iteration 2 overall lift (${lift_dollar_2:+.4f}/visitor) "
+                f"to exceed iteration 1 overall lift (${lift_dollar_1:+.4f}/visitor). "
+                "Suppressing the negative-effect segment's treatment should remove "
+                "drag and increase the overall revenue-per-visitor estimate."
             )
 
         finally:

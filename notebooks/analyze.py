@@ -618,5 +618,144 @@ def _(comp, experiment_data, mo, p_mean_thresh, p_pos_thresh):
     return
 
 
+@app.cell
+def _(mo):
+    hte_toggle = mo.ui.switch(label="Run HTE discovery")
+    mo.md(f"""
+    ## HTE Discovery
+
+    {hte_toggle}
+
+    Enable to run heterogeneous treatment effect analysis and build a full ExperimentReport.
+    """)
+    return (hte_toggle,)
+
+
+@app.cell
+def _(analyze_from_data, draws_slider, experiment_data, hte_toggle, mo, sa, tune_slider):
+    from pytyche.analyze import build_report as _build_report
+    from pytyche.db import Base as _HteBase
+
+    mo.stop(
+        not hte_toggle.value,
+        mo.md("_HTE discovery is disabled. Enable the toggle above to run._"),
+    )
+
+    _hte_engine = sa.create_engine("sqlite:///:memory:")
+    with _hte_engine.connect() as _hte_conn:
+        _hte_conn.execute(sa.text("ATTACH DATABASE ':memory:' AS pytyche"))
+        _hte_conn.commit()
+    _HteBase.metadata.create_all(_hte_engine)
+
+    hte_result = analyze_from_data(
+        engine=_hte_engine,
+        data=experiment_data,
+        draws=draws_slider.value,
+        tune=tune_slider.value,
+        cores=1,
+        random_seed=42,
+        run_hte=True,
+    )
+    report = _build_report(hte_result, experiment_data)
+    return hte_result, report
+
+
+@app.cell
+def _(mo, report):
+    from pytyche.viz import ridge_plot as _ridge_plot
+
+    _samples = [c.lift_pct_samples for c in report.overall]
+    _labels = [f"{c.variant_a} vs {c.variant_b}" for c in report.overall]
+
+    if report.segments:
+        _samples += [s.comparison.lift_pct_samples for s in report.segments]
+        _labels += [s.segment.description for s in report.segments]
+
+    _fig = _ridge_plot(samples=_samples, labels=_labels)
+    mo.ui.plotly(_fig)
+    return
+
+
+@app.cell
+def _(mo, report):
+    from pytyche.viz import density_plot as _density_plot, decomposition_chart as _decomposition_chart
+
+    _sorted_segments = sorted(
+        report.segments,
+        key=lambda s: abs(s.segment.gate_estimate),
+        reverse=True,
+    )
+
+    _sections = {}
+    for _s in _sorted_segments:
+        _comp = _s.comparison
+        _rows = [
+            f"| Lift mean | {float(__import__('numpy').mean(_comp.lift_pct_samples)):+.2f}% |",
+            f"| 80% CI | [{_comp.lift_ci_low:+.4f}, {_comp.lift_ci_high:+.4f}] |",
+            f"| P(positive) | {_comp.probability_positive:.1%} |",
+            f"| Expected loss (treat) | {_comp.expected_loss_a:.4f} |",
+            f"| Expected loss (control) | {_comp.expected_loss_b:.4f} |",
+        ]
+        _table = "| Metric | Value |\n|--------|-------|\n" + "\n".join(_rows)
+        _density_fig = _density_plot(
+            _comp.lift_pct_samples,
+            label=_s.segment.description,
+            ci_level=0.80,
+        )
+        _content = [mo.md(_table), mo.ui.plotly(_density_fig)]
+        if _s.decomposition is not None:
+            _decomp_fig = _decomposition_chart(_s.decomposition)
+            _content.append(mo.ui.plotly(_decomp_fig))
+        _sections[_s.segment.description] = mo.vstack(_content)
+
+    if _sections:
+        mo.accordion(_sections)
+    else:
+        mo.md("_No segments discovered._")
+    return
+
+
+@app.cell
+def _(comp, mo):
+    mo.stop(
+        comp is None,
+        mo.md("_No comparison available for threshold exploration._"),
+    )
+
+    threshold_slider = mo.ui.slider(
+        start=-10, stop=30, step=0.5, value=0.0, label="Lift threshold (%)"
+    )
+    threshold_slider
+    return (threshold_slider,)
+
+
+@app.cell
+def _(comp, mo, threshold_slider):
+    from pytyche.viz import threshold_explorer as _threshold_explorer
+
+    mo.stop(
+        comp is None,
+        mo.md("_No comparison available for threshold exploration._"),
+    )
+
+    _fig = _threshold_explorer(comp.lift_pct_samples, initial_threshold=threshold_slider.value)
+    mo.ui.plotly(_fig)
+    return
+
+
+@app.cell
+def _(mo, report):
+    import json as _json
+    from pytyche.export import export_report as _export_report
+
+    _exported = _export_report(report)
+    mo.download(
+        _json.dumps(_exported, indent=2).encode(),
+        filename="experiment_report.json",
+        label="Download Report",
+    )
+    return
+
+
 if __name__ == "__main__":
     app.run()

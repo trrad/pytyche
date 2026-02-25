@@ -56,14 +56,14 @@ def make_a_always_greater(n: int = 10_000) -> tuple[np.ndarray, np.ndarray]:
 class TestExpectedLoss:
     def test_identical_arrays_give_zero_loss(self) -> None:
         a, b = make_identical_samples()
-        loss_a, loss_b = expected_loss(a, b)
+        loss_a, loss_b, _, _ = expected_loss(a, b)
         assert loss_a == pytest.approx(0.0, abs=1e-10)
         assert loss_b == pytest.approx(0.0, abs=1e-10)
 
     def test_a_always_greater_loss_is_asymmetric(self) -> None:
         """When A > B always, choosing B (control) incurs all the loss."""
         a, b = make_a_always_greater()
-        loss_a, loss_b = expected_loss(a, b)
+        loss_a, loss_b, _, _ = expected_loss(a, b)
         # loss_a = E[max(b - a, 0)] = 0 because b < a always
         assert loss_a == pytest.approx(0.0, abs=1e-10)
         # loss_b = E[max(a - b, 0)] = 0.05 (the constant difference)
@@ -73,7 +73,7 @@ class TestExpectedLoss:
         rng = np.random.default_rng(0)
         a = rng.normal(0.10, 0.02, size=5000)
         b = rng.normal(0.08, 0.02, size=5000)
-        loss_a, loss_b = expected_loss(a, b)
+        loss_a, loss_b, _, _ = expected_loss(a, b)
         assert loss_a >= 0.0
         assert loss_b >= 0.0
 
@@ -81,9 +81,34 @@ class TestExpectedLoss:
         a, b = make_identical_samples(n=100)
         result = expected_loss(a, b)
         assert isinstance(result, tuple)
-        assert len(result) == 2
+        assert len(result) == 4
         assert isinstance(result[0], float)
         assert isinstance(result[1], float)
+
+    def test_returns_loss_sample_arrays(self) -> None:
+        a, b = make_identical_samples(n=1000)
+        loss_a, loss_b, loss_samples_a, loss_samples_b = expected_loss(a, b)
+        assert isinstance(loss_samples_a, np.ndarray)
+        assert isinstance(loss_samples_b, np.ndarray)
+
+    def test_loss_samples_same_length_as_input(self) -> None:
+        n = 500
+        rng = np.random.default_rng(10)
+        a = rng.normal(0.10, 0.02, size=n)
+        b = rng.normal(0.08, 0.02, size=n)
+        loss_a, loss_b, loss_samples_a, loss_samples_b = expected_loss(a, b)
+        assert len(loss_samples_a) == n
+        assert len(loss_samples_b) == n
+
+    def test_mean_of_loss_samples_a_equals_scalar(self) -> None:
+        a, b = make_identical_samples(n=1000)
+        loss_a, loss_b, loss_samples_a, loss_samples_b = expected_loss(a, b)
+        assert abs(float(np.mean(loss_samples_a)) - loss_a) < 1e-10
+
+    def test_mean_of_loss_samples_b_equals_scalar(self) -> None:
+        a, b = make_identical_samples(n=1000)
+        loss_a, loss_b, loss_samples_a, loss_samples_b = expected_loss(a, b)
+        assert abs(float(np.mean(loss_samples_b)) - loss_b) < 1e-10
 
 
 # ---------------------------------------------------------------------------
@@ -265,25 +290,46 @@ class TestCompareVariants:
         result = compare_variants(a, b, "a", "b", "compare_to_control", ci_level=0.95)
         assert result.lift_ci_level == 0.95
 
-    def test_lift_samples_are_ndarray(self) -> None:
+    def test_lift_dollar_samples_are_ndarray(self) -> None:
         a, b = make_identical_samples(n=1000)
         result = compare_variants(a, b, "a", "b", "compare_to_control")
-        assert isinstance(result.lift_samples, np.ndarray)
+        assert isinstance(result.lift_dollar_samples, np.ndarray)
 
     def test_lift_pct_samples_scale(self) -> None:
-        """lift_pct_samples should be lift_samples expressed as percentage."""
+        """lift_pct_samples should be expressed as percentage — verify same shape as lift_dollar_samples."""
         a, b = make_identical_samples(n=1000)
         result = compare_variants(a, b, "a", "b", "compare_to_control")
-        # lift_pct = (a - b) / b * 100 — verify same shape
-        assert result.lift_pct_samples.shape == result.lift_samples.shape
+        # lift_pct = (a - b) / b * 100 — verify same shape as lift_dollar_samples
+        assert result.lift_pct_samples.shape == result.lift_dollar_samples.shape
 
     def test_lift_dollar_samples_shape(self) -> None:
         a, b = make_identical_samples(n=1000)
         result = compare_variants(a, b, "a", "b", "compare_to_control")
-        assert result.lift_dollar_samples.shape == result.lift_samples.shape
+        assert isinstance(result.lift_dollar_samples, np.ndarray)
+        assert len(result.lift_dollar_samples) == 1000
 
     def test_identical_arrays_loss_near_zero(self) -> None:
         a, b = make_identical_samples(n=10_000)
         result = compare_variants(a, b, "a", "b", "compare_to_control")
         assert result.expected_loss_a == pytest.approx(0.0, abs=1e-10)
         assert result.expected_loss_b == pytest.approx(0.0, abs=1e-10)
+
+    def test_expected_loss_samples_a_is_ndarray(self) -> None:
+        a, b = make_identical_samples(n=1000)
+        result = compare_variants(a, b, "a", "b", "compare_to_control")
+        assert isinstance(result.expected_loss_samples_a, np.ndarray)
+
+    def test_expected_loss_samples_b_is_ndarray(self) -> None:
+        a, b = make_identical_samples(n=1000)
+        result = compare_variants(a, b, "a", "b", "compare_to_control")
+        assert isinstance(result.expected_loss_samples_b, np.ndarray)
+
+    def test_expected_loss_samples_a_mean_equals_scalar(self) -> None:
+        a, b = make_identical_samples(n=1000)
+        result = compare_variants(a, b, "a", "b", "compare_to_control")
+        assert abs(float(np.mean(result.expected_loss_samples_a)) - result.expected_loss_a) < 1e-10
+
+    def test_expected_loss_samples_b_mean_equals_scalar(self) -> None:
+        a, b = make_identical_samples(n=1000)
+        result = compare_variants(a, b, "a", "b", "compare_to_control")
+        assert abs(float(np.mean(result.expected_loss_samples_b)) - result.expected_loss_b) < 1e-10

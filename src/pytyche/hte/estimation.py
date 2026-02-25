@@ -28,6 +28,8 @@ EXCLUDED_COLUMNS = frozenset({
     "revenue",
     "orders_count",
     "sessions_count",
+    "assigned_at",
+    "surface",
 })
 
 
@@ -107,6 +109,14 @@ def estimate_cates(
             # get_dummies(drop_first=True) drops the first alphabetical value
             for cat in cats[1:]:
                 encoding_map[f"{col}_{cat}"] = (col, str(cat))
+
+    # Drop any datetime columns that slipped through (cannot be encoded as floats).
+    datetime_cols = [
+        col for col in features_df.columns
+        if hasattr(features_df[col], "dtype") and pd.api.types.is_datetime64_any_dtype(features_df[col])
+    ]
+    if datetime_cols:
+        features_df = features_df.drop(columns=datetime_cols)
 
     features_encoded = pd.get_dummies(features_df, drop_first=True)
     feature_names = list(features_encoded.columns)

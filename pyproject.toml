@@ -19,6 +19,9 @@ dependencies = [
     "faker",
     "dbt-postgres",
     "pyyaml",
+    "plotly",
+    "kaleido<1",
+    "scipy",
 ]
 
 [project.optional-dependencies]

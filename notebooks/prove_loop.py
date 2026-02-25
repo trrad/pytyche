@@ -1,8 +1,8 @@
-"""PyTyche Prove Loop — end-to-end simulation → analysis verification notebook.
+"""PyTyche Prove Loop — curated narrative through the virtuous experimentation loop.
 
-Generates simulated experiment data with planted treatment effects,
-writes through the full dbt pipeline, and verifies PyTyche recovers
-the effects within credible intervals.
+Walks through a concrete hypothetical experiment — "Smart upsell widget" on product
+pages — to demonstrate the full revenue model: RPV in dollars, frequency/severity
+decomposition, heterogeneous treatment effects, and targeted follow-up.
 
 Run headless:  python prove_loop.py
 """
@@ -19,159 +19,996 @@ def _():
     import numpy as np
     import sqlalchemy as sa
 
-    from pytyche.analyze import analyze_from_data
-    from pytyche.db import get_engine, get_simulation_engine
-    from pytyche.simulation.scenarios import run_simulation_pipeline
+    mo.callout(
+        mo.md("""
+    ## Smart Upsell Widget — A/B Test Walkthrough
 
-    # --- Experiment configuration ---
-    experiment_name = "sim-prove-loop"
+    Your team wants to test a **smart upsell widget** on product pages. Today,
+    customers see a generic "You might also like" section (*Standard recs*).
+    The proposed treatment replaces it with a **dynamic upsell widget** —
+    complementary products plus bundle pricing (*Smart upsell*).
 
-    # Three segments with planted heterogeneous treatment effects:
-    #   - new_visitor: 10% base conv, +40% treatment lift → 14% treatment conv
-    #   - returning:   20% base conv, +25% treatment lift → 25% treatment conv
-    #   - lapsed:      5% base conv,  +0% treatment lift  → 5% (no effect)
-    segments = {
-        "new_visitor": {
-            "pct": 0.50,
-            "base_conv": 0.10,
-            "treatment_effect": 0.40,
-            "aov_mu": 4.0,
-            "aov_sigma": 0.5,
-            "session_propensity": 1.0,
-            "browse_depth": 3.0,
+    **Primary metric:** Revenue per visitor (RPV). Not just conversion rate —
+    the revenue model decomposes RPV lift into *frequency* (do more people buy?)
+    and *severity* (do they spend more per order?).
+
+    This notebook walks the full experimentation loop:
+
+    1. **Discover** — run a broad experiment, discover where effects concentrate
+    2. **Target** — design a focused follow-up for the responsive segment
+    3. **Measure** — collect concentrated data, tighter posteriors
+    4. **Decide** — make a confident, dollar-denominated call
+
+    All data is simulated with planted ground-truth effects, so we can verify
+    the framework recovers what we planted.
+    """),
+        kind="info",
+    )
+    return mo, np, sa
+
+
+@app.cell
+def _(mo, np):
+    SCENARIO_PRESETS = {
+        "Smart upsell: HTE reversal": {
+            "n_visitors": 4000,
+            "duration_days": 14,
+            "segments": {
+                "new_visitor": {
+                    "pct": 0.55,
+                    "base_conv": 0.06,
+                    "treatment_effect": 0.02,
+                    "aov_mu": 3.8,
+                    "aov_sigma": 0.5,
+                    "session_propensity": 1.0,
+                    "browse_depth": 3.0,
+                },
+                "returning": {
+                    "pct": 0.30,
+                    "base_conv": 0.10,
+                    "treatment_effect": -0.012,
+                    "aov_mu": 4.2,
+                    "aov_sigma": 0.4,
+                    "session_propensity": 1.5,
+                    "browse_depth": 4.0,
+                },
+                "lapsed": {
+                    "pct": 0.15,
+                    "base_conv": 0.03,
+                    "treatment_effect": 0.001,
+                    "aov_mu": 3.5,
+                    "aov_sigma": 0.6,
+                    "session_propensity": 1.0,
+                    "browse_depth": 2.0,
+                },
+            },
+            "experiment_id": "sim-prove-loop",
         },
-        "returning": {
-            "pct": 0.30,
-            "base_conv": 0.20,
-            "treatment_effect": 0.25,
-            "aov_mu": 4.3,
-            "aov_sigma": 0.4,
-            "session_propensity": 1.5,
-            "browse_depth": 4.0,
-        },
-        "lapsed": {
-            "pct": 0.20,
-            "base_conv": 0.05,
-            "treatment_effect": 0.0,
-            "aov_mu": 3.8,
-            "aov_sigma": 0.6,
-            "session_propensity": 1.0,
-            "browse_depth": 2.0,
+        "Demo: Realistic": {
+            "n_visitors": 5000,
+            "duration_days": 14,
+            "segments": {
+                "new": {
+                    "pct": 0.70,
+                    "base_conv": 0.04,
+                    "treatment_effect": 0.005,
+                    "aov_mu": 4.0,
+                    "aov_sigma": 0.6,
+                    "session_propensity": 1.2,
+                    "browse_depth": 3.0,
+                },
+                "returning": {
+                    "pct": 0.30,
+                    "base_conv": 0.08,
+                    "treatment_effect": 0.008,
+                    "aov_mu": 4.0,
+                    "aov_sigma": 0.6,
+                    "session_propensity": 1.5,
+                    "browse_depth": 4.0,
+                },
+            },
+            "experiment_id": "sim-prove-loop-realistic",
         },
     }
 
-    analytics_engine = get_engine()
-    umami_engine = get_simulation_engine()
+    VARIANT_LABELS = {"control": "Standard recs", "treatment": "Smart upsell"}
 
-    print(f"Experiment: {experiment_name}")
-    print(f"Segments: {list(segments.keys())}")
-    print(f"Analytics DB: {analytics_engine.url}")
-    print(f"Umami DB: {umami_engine.url}")
+    scenario_dropdown = mo.ui.dropdown(
+        options=list(SCENARIO_PRESETS.keys()) + ["Custom"],
+        value="Smart upsell: HTE reversal",
+        label="Scenario",
+    )
+    seed_slider = mo.ui.slider(
+        start=0, stop=100, step=1, value=42,
+        label="Random seed",
+    )
 
+    # Custom fields
+    custom_n = mo.ui.number(value=2000, start=500, stop=20000, step=500, label="n_visitors")
+    custom_days = mo.ui.number(value=14, start=7, stop=60, step=1, label="duration_days")
+
+    # Preset config table with computed RPV columns
+    _preset_table_rows = []
+    for _pname, _pcfg in SCENARIO_PRESETS.items():
+        for _sname, _scfg in _pcfg["segments"].items():
+            _base_conv = _scfg["base_conv"]
+            _treat_conv = _base_conv + _scfg["treatment_effect"]
+            _aov_mu = _scfg["aov_mu"]
+            _aov_sigma = _scfg["aov_sigma"]
+            # Lognormal mean: exp(mu + sigma^2/2)
+            _expected_aov = float(np.exp(_aov_mu + _aov_sigma**2 / 2))
+            _base_rpv = _base_conv * _expected_aov
+            _treat_rpv = _treat_conv * _expected_aov
+            _rpv_delta = _treat_rpv - _base_rpv
+            _preset_table_rows.append(
+                f"| {_pname} | {_sname} | {_scfg['pct']:.0%} | "
+                f"{_base_conv:.1%} | {_scfg['treatment_effect']:+.3f} | "
+                f"${_expected_aov:.2f} | ${_base_rpv:.2f} | "
+                f"${_treat_rpv:.2f} ({_rpv_delta:+.2f}) |"
+            )
+    _preset_table = (
+        "| Preset | Segment | Mix % | Base Conv | Effect | E[AOV] | Base RPV | Treat RPV |\n"
+        "|--------|---------|-------|-----------|--------|--------|----------|-----------|\n"
+        + "\n".join(_preset_table_rows)
+    )
+
+    mo.hstack([
+        mo.vstack([scenario_dropdown, seed_slider]),
+        mo.accordion({
+            "Scenario Details": mo.md(_preset_table),
+            "Custom Configuration": mo.vstack([custom_n, custom_days]),
+        }),
+    ])
     return (
-        analytics_engine,
-        analyze_from_data,
-        experiment_name,
-        mo,
-        np,
-        sa,
-        segments,
-        umami_engine,
+        SCENARIO_PRESETS,
+        VARIANT_LABELS,
+        custom_days,
+        custom_n,
+        scenario_dropdown,
+        seed_slider,
     )
 
 
 @app.cell
-def _(analytics_engine, experiment_name, segments, umami_engine):
-    # Run the full simulation pipeline: generate → write → dbt → load
-    experiment_data = run_simulation_pipeline(
+def _(
+    SCENARIO_PRESETS,
+    VARIANT_LABELS,
+    custom_days,
+    custom_n,
+    mo,
+    scenario_dropdown,
+    seed_slider,
+):
+    from pytyche.db import (
+        Base as _Base,
+        get_engine as _get_engine,
+        get_simulation_engine as _get_sim_engine,
+    )
+    from pytyche.simulation.scenarios import run_simulation_pipeline as _run_sim
+
+    mo.stop(scenario_dropdown.value is None, mo.md("_Select a scenario above._"))
+
+    iter1_seed = seed_slider.value
+
+    if scenario_dropdown.value == "Custom":
+        iter1_cfg = {
+            "n_visitors": int(custom_n.value),
+            "duration_days": int(custom_days.value),
+            "segments": {
+                "new_visitor": {
+                    "pct": 0.55,
+                    "base_conv": 0.06,
+                    "treatment_effect": 0.02,
+                    "aov_mu": 3.8,
+                    "aov_sigma": 0.5,
+                    "session_propensity": 1.0,
+                    "browse_depth": 3.0,
+                },
+                "returning": {
+                    "pct": 0.45,
+                    "base_conv": 0.10,
+                    "treatment_effect": -0.01,
+                    "aov_mu": 4.2,
+                    "aov_sigma": 0.5,
+                    "session_propensity": 1.5,
+                    "browse_depth": 4.0,
+                },
+            },
+            "experiment_id": "sim-prove-loop-custom",
+        }
+    else:
+        iter1_cfg = SCENARIO_PRESETS[scenario_dropdown.value]
+
+    analytics_engine = _get_engine()
+    umami_engine = _get_sim_engine()
+
+    print(f"Iter 1 simulation: experiment_id={iter1_cfg['experiment_id']}, "
+          f"n={iter1_cfg['n_visitors']}, seed={iter1_seed}")
+
+    experiment_data = _run_sim(
         engine=analytics_engine,
         write_engine=umami_engine,
-        experiment_id=experiment_name,
-        n_visitors=2000,
-        duration_days=14,
-        segments=segments,
-        seed=42,
-        dbt_command="dbt run --project-dir /workspace/dbt",
-        cleanup_after=False,  # Keep data for inspection
+        experiment_id=iter1_cfg["experiment_id"],
+        n_visitors=iter1_cfg["n_visitors"],
+        duration_days=iter1_cfg["duration_days"],
+        segments=iter1_cfg["segments"],
+        seed=iter1_seed,
+        cleanup_after=False,
     )
 
-    total_visitors = sum(v.n_visitors for v in experiment_data.variants)
-    total_conversions = sum(v.n_conversions for v in experiment_data.variants)
-    print(f"\n--- Simulation Complete ---")
-    print(f"Total visitors loaded: {total_visitors}")
-    print(f"Total conversions: {total_conversions}")
-    for v in experiment_data.variants:
-        conv_rate = v.n_conversions / v.n_visitors if v.n_visitors else 0
-        print(f"  {v.name}: {v.n_visitors} visitors, {v.n_conversions} conversions ({conv_rate:.2%})")
+    _total_visitors = sum(v.n_visitors for v in experiment_data.variants)
+    _total_rev = sum(v.total_revenue for v in experiment_data.variants if v.total_revenue)
+    _overall_rpv = _total_rev / _total_visitors if _total_visitors else 0.0
 
-    return (experiment_data,)
+    print(f"Total visitors: {_total_visitors:,}")
+    print(f"Total revenue: ${_total_rev:,.2f}")
+    print(f"Overall RPV: ${_overall_rpv:.4f}")
+
+    _variant_rows = []
+    for _v in experiment_data.variants:
+        _label = VARIANT_LABELS.get(_v.name, _v.name)
+        _cr = _v.n_conversions / _v.n_visitors if _v.n_visitors else 0.0
+        _rev = _v.total_revenue if _v.total_revenue else 0.0
+        _rpv = _rev / _v.n_visitors if _v.n_visitors else 0.0
+        _variant_rows.append(
+            f"| {_label} | {_v.n_visitors:,} | ${_rpv:.4f} | "
+            f"${_rev:,.2f} | {_cr:.2%} |"
+        )
+        print(f"  {_label} ({_v.name}): {_v.n_visitors} visitors, "
+              f"RPV=${_rpv:.4f}, conv={_cr:.2%}")
+    _variant_table = "\n".join(_variant_rows)
+
+    # Ground truth accordion
+    _gt_rows = []
+    if experiment_data.ground_truth:
+        for _seg_name, _seg_gt in experiment_data.ground_truth.items():
+            if isinstance(_seg_gt, dict) and "treatment_effect" in _seg_gt:
+                _gt_rows.append(
+                    f"| {_seg_name} | {_seg_gt.get('base_conv', '—')} | "
+                    f"{_seg_gt.get('treatment_effect', '—')} |"
+                )
+    _gt_table = (
+        "| Segment | Base Conv | Planted Effect |\n"
+        "|---------|-----------|----------------|\n"
+        + ("\n".join(_gt_rows) if _gt_rows else "| — | — | — |")
+    )
+
+    mo.vstack([
+        mo.hstack([
+            mo.stat(label="Total Visitors", value=f"{_total_visitors:,}"),
+            mo.stat(label="Total Revenue", value=f"${_total_rev:,.2f}"),
+            mo.stat(label="Overall RPV", value=f"${_overall_rpv:.4f}"),
+        ]),
+        mo.md(f"""
+    ### Variant Summary
+
+    | Variant | Visitors | RPV | Revenue | Conv Rate |
+    |---------|----------|-----|---------|-----------|
+    {_variant_table}
+        """),
+        mo.accordion({"Ground Truth (Planted Effects)": mo.md(_gt_table)}),
+    ])
+    return analytics_engine, experiment_data, iter1_cfg, iter1_seed, umami_engine
 
 
 @app.cell
-def _(analyze_from_data, experiment_data, sa):
-    # Analyze with MCMC — use in-memory SQLite for persistence (same as analyze.py)
-    from pytyche.db import Base as _Base
+def _(VARIANT_LABELS, experiment_data, mo, np, sa, seed_slider):
+    from pytyche.analyze import (
+        analyze_from_data as _analyze,
+        build_report as _build_report,
+        extract_decomposition as _extract_decomposition,
+    )
+    from pytyche.db import Base as _Base2
 
-    _mem_engine = sa.create_engine("sqlite:///:memory:")
-    with _mem_engine.connect() as _conn:
+    _mem = sa.create_engine("sqlite:///:memory:")
+    with _mem.connect() as _conn:
         _conn.execute(sa.text("ATTACH DATABASE ':memory:' AS pytyche"))
         _conn.commit()
-    _Base.metadata.create_all(_mem_engine)
+    _Base2.metadata.create_all(_mem)
 
-    result = analyze_from_data(
-        engine=_mem_engine,
+    result = _analyze(
+        engine=_mem,
         data=experiment_data,
         draws=500,
         tune=300,
         cores=1,
-        random_seed=42,
+        random_seed=seed_slider.value,
+        run_hte=True,
+    )
+    report = _build_report(result, experiment_data)
+
+    _comp = result.comparisons[0] if result.comparisons else None
+    _rec = result.monitoring.recommendation.upper()
+    _rec_kind = {"SHIP": "success", "STOP": "danger", "CONTINUE": "warn"}.get(_rec, "info")
+    _p_pos = result.monitoring.probability_positive
+
+    # Both % and $ lift
+    _lift_pct = float(np.mean(_comp.lift_pct_samples)) if _comp is not None else 0.0
+    _lift_dollar = float(np.mean(_comp.lift_dollar_samples)) if _comp is not None else 0.0
+
+    # Overall decomposition: frequency (conversion) vs severity (AOV)
+    _decomp = _extract_decomposition(result.inference_data, "control", "treatment")
+    _freq_mean = float(np.mean(_decomp.frequency_lift_samples))
+    _sev_mean = float(np.mean(_decomp.severity_lift_samples))
+    _total_decomp = abs(_freq_mean) + abs(_sev_mean)
+    _freq_pct = abs(_freq_mean) / _total_decomp * 100 if _total_decomp > 0 else 50.0
+    _sev_pct = abs(_sev_mean) / _total_decomp * 100 if _total_decomp > 0 else 50.0
+
+    print(f"\nIter 1 analysis complete")
+    print(f"P(positive): {_p_pos:.1%}")
+    print(f"RPV lift: {_lift_pct:+.2f}% (${_lift_dollar:+.4f}/visitor)")
+    print(f"Decomposition: ~{_freq_pct:.0f}% conversion, ~{_sev_pct:.0f}% AOV")
+    print(f"Recommendation: {_rec}")
+
+    # Decomposition narrative
+    if _lift_dollar >= 0:
+        _decomp_narrative = (
+            f"Of the **+${_lift_dollar:.2f}/visitor** lift: "
+            f"~{_freq_pct:.0f}% from more buyers (conversion), "
+            f"~{_sev_pct:.0f}% from higher order values (AOV)."
+        )
+    else:
+        _decomp_narrative = (
+            f"The **${_lift_dollar:.2f}/visitor** effect decomposes: "
+            f"~{_freq_pct:.0f}% from conversion changes, "
+            f"~{_sev_pct:.0f}% from order value changes."
+        )
+
+    # Recommendation narrative
+    if _rec == "SHIP":
+        _rec_narrative = "The evidence supports shipping. Expected loss is minimal."
+    elif _rec == "STOP":
+        _rec_narrative = "The treatment appears to hurt revenue. Consider stopping."
+    else:
+        _rec_narrative = (
+            "The overall signal is ambiguous — the posterior straddles zero. "
+            "But this mixes multiple segments. **Check HTE below** for hidden heterogeneity."
+        )
+
+    _detail_rows = []
+    for _c in result.comparisons:
+        _c_dollar = float(np.mean(_c.lift_dollar_samples))
+        _c_pct = float(np.mean(_c.lift_pct_samples))
+        _detail_rows.append(
+            f"| {VARIANT_LABELS.get(_c.variant_a, _c.variant_a)} vs "
+            f"{VARIANT_LABELS.get(_c.variant_b, _c.variant_b)} | "
+            f"{_c_pct:+.2f}% | ${_c_dollar:+.4f} | "
+            f"[{_c.lift_ci_low:+.4f}, {_c.lift_ci_high:+.4f}] | "
+            f"{_c.probability_positive:.1%} |"
+        )
+    _detail_table = (
+        "| Comparison | RPV Lift (%) | RPV Lift ($) | 80% CI | P(positive) |\n"
+        "|-----------|-------------|-------------|--------|-------------|\n"
+        + "\n".join(_detail_rows)
     )
 
-    print(f"\n--- Analysis Complete ---")
-    print(f"Model fitted: {result.metric}")
-    print(f"Comparisons: {len(result.comparisons)}")
-    print(f"Monitoring recommendation: {result.monitoring.recommendation}")
+    mo.vstack([
+        mo.hstack([
+            mo.stat(label="RPV Lift (%)", value=f"{_lift_pct:+.2f}%"),
+            mo.stat(label="RPV Lift ($)", value=f"${_lift_dollar:+.4f}"),
+            mo.stat(label="Recommendation", value=_rec),
+        ]),
+        mo.callout(mo.md(f"**{_rec}** — {_rec_narrative}"), kind=_rec_kind),
+        mo.md(f"""
+    ### Revenue Decomposition
 
-    return (result,)
+    {_decomp_narrative}
+
+    ### Overall Comparison Detail
+
+    {_detail_table}
+        """),
+    ])
+    return report, result
 
 
 @app.cell
-def _(np, result):
-    # Summary output — structured for headless verification
-    print("\n" + "=" * 60)
-    print("PROVE LOOP RESULTS")
-    print("=" * 60)
+def _(mo, result):
+    _comp0 = result.comparisons[0] if result.comparisons else None
+    mo.stop(_comp0 is None, mo.md("_No comparisons available._"))
 
-    for comp in result.comparisons:
-        lift_mean = float(np.mean(comp.lift_samples))
-        print(f"\n{comp.variant_a} vs {comp.variant_b}:")
-        print(f"  Lift (mean):        {lift_mean:+.4f}")
-        print(f"  P(positive):        {comp.probability_positive:.1%}")
-        print(f"  P(meaningful):      {comp.probability_meaningful:.1%}")
-        print(f"  Expected loss (A):  {comp.expected_loss_a:.4f}")
-        print(f"  Expected loss (B):  {comp.expected_loss_b:.4f}")
-        print(f"  CI ({comp.lift_ci_level:.0%}):            [{comp.lift_ci_low:+.4f}, {comp.lift_ci_high:+.4f}]")
+    threshold_slider = mo.ui.slider(
+        start=-0.50, stop=2.00, step=0.05, value=0.0,
+        label="RPV lift threshold ($)",
+    )
+    threshold_slider
+    return (threshold_slider,)
 
-    rec = result.monitoring
-    print(f"\nRecommendation: {rec.recommendation.upper()}")
-    print("=" * 60)
+
+@app.cell
+def _(mo, result, threshold_slider):
+    from pytyche.viz import ridge_plot as _ridge_plot, threshold_explorer as _threshold_explorer
+
+    _comp0 = result.comparisons[0]
+
+    _ridge_fig = _ridge_plot(
+        samples=[_comp0.lift_dollar_samples],
+        labels=["Overall RPV Lift ($)"],
+    )
+    _ridge_fig.update_layout(xaxis_title="RPV Lift ($)")
+
+    _thresh_fig = _threshold_explorer(
+        _comp0.lift_dollar_samples,
+        initial_threshold=threshold_slider.value,
+    )
+    _thresh_fig.update_layout(xaxis_title="RPV Lift ($)")
+
+    mo.vstack([
+        mo.md("### Overall Posterior — RPV Lift Distribution ($)"),
+        mo.hstack([
+            mo.ui.plotly(_ridge_fig),
+            mo.ui.plotly(_thresh_fig),
+        ]),
+    ])
     return
 
 
 @app.cell
-def _(analytics_engine, analyze_from_data, np, sa, umami_engine):
-    from pytyche.db import Base as _RBase
-    from pytyche.simulation.scenarios import run_simulation_pipeline as _run
+def _(experiment_data, mo, np, report, result):
+    from pytyche.viz import (
+        ridge_plot as _ridge_plot2,
+        density_plot as _density_plot,
+        decomposition_chart as _decomp_chart,
+    )
 
-    # --- Realistic e-commerce scenario ---
-    # Real A/B tests see 2-10% relative lift, not 25-50%.
-    # treatment_effect is ADDITIVE on the CONSIDER→CHECKOUT transition:
-    #   new:       4.0% → 4.5% transition (+12.5% relative)
-    #   returning: 8.0% → 8.8% transition (+10% relative)
-    # With n=5000 and the full funnel (×0.72), this produces ~3-4% overall
-    # conversion with a small absolute lift — enough signal for the model
-    # to be uncertain, not conclusive.
-    realistic_segments = {
+    mo.stop(
+        not report.segments,
+        mo.md("_No HTE segments discovered. Try the 'Smart upsell: HTE reversal' scenario._"),
+    )
+
+    _comp0 = result.comparisons[0] if result.comparisons else None
+    _total_n = sum(v.n_visitors for v in experiment_data.variants)
+
+    # Stacked ridge: overall + per-segment, dollar-denominated
+    _all_samples = [_comp0.lift_dollar_samples] if _comp0 else []
+    _all_labels = [f"Overall (n={_total_n:,})"]
+    for _sc in report.segments:
+        _all_samples.append(_sc.comparison.lift_dollar_samples)
+        _pct_label = f", {_sc.segment.segment_pct:.0%} of traffic" if _sc.segment.segment_pct else ""
+        _all_labels.append(
+            f"{_sc.segment.description} (n={_sc.segment.segment_size:,}{_pct_label})"
+        )
+
+    _stacked_fig = _ridge_plot2(samples=_all_samples, labels=_all_labels)
+    _stacked_fig.update_layout(xaxis_title="RPV Lift ($)")
+
+    # Segment summary table + headless output
+    print("\nSegment Posterior Summary:")
+    print(f"{'Segment':<20} {'Traffic%':>8} {'n':>6} {'$ Lift':>10} "
+          f"{'GATE':>8} {'Stability':>10} {'P(+)':>8}")
+    print("-" * 80)
+
+    _seg_rows = []
+    for _sc in report.segments:
+        _c = _sc.comparison
+        _seg = _sc.segment
+        _dollar_lift = float(np.mean(_c.lift_dollar_samples))
+        _pct_lift = float(np.mean(_c.lift_pct_samples))
+        _stab = f"{_seg.stability_score:.2f}" if _seg.stability_score is not None else "—"
+        _gate = f"{_seg.gate_estimate:+.4f}" if _seg.gate_estimate else "—"
+        _traf = f"{_seg.segment_pct:.0%}" if _seg.segment_pct else "—"
+
+        print(
+            f"{_seg.description:<20} {_traf:>8} {_seg.segment_size:>6,} "
+            f"${_dollar_lift:>+9.4f} "
+            f"{_gate:>8} {_stab:>10} "
+            f"{_c.probability_positive:>8.1%}"
+        )
+        _seg_rows.append(
+            f"| {_seg.description} | {_traf} | {_seg.segment_size:,} | "
+            f"${_dollar_lift:+.4f} | {_pct_lift:+.2f}% | "
+            f"{_gate} | "
+            f"[{_c.lift_ci_low:+.4f}, {_c.lift_ci_high:+.4f}] | "
+            f"{_c.probability_positive:.1%} | {_stab} |"
+        )
+    _seg_table = (
+        "| Segment | Traffic % | n | Dollar Lift | % Lift | GATE | 80% CI | P(+) | Stability |\n"
+        "|---------|-----------|---|-------------|--------|------|--------|------|-----------|\n"
+        + "\n".join(_seg_rows)
+    )
+
+    # Per-segment drill-down with decomposition narratives
+    _sections = {}
+    for _sc in report.segments:
+        _c = _sc.comparison
+        _seg = _sc.segment
+        _dfig = _density_plot(
+            _c.lift_dollar_samples, label=_seg.description, ci_level=0.80,
+        )
+        _dfig.update_layout(xaxis_title="RPV Lift ($)")
+
+        _content = [
+            mo.md(f"**Feature rules:** `{_seg.feature_rules}`"),
+            mo.md(f"**SQL condition:** `{_seg.sql_condition or 'N/A'}`"),
+        ]
+
+        # Per-segment decomposition narrative
+        if _sc.decomposition is not None:
+            _sf = float(np.mean(_sc.decomposition.frequency_lift_samples))
+            _ss = float(np.mean(_sc.decomposition.severity_lift_samples))
+            _st = abs(_sf) + abs(_ss)
+            _sfp = abs(_sf) / _st * 100 if _st > 0 else 50.0
+            _ssp = abs(_ss) / _st * 100 if _st > 0 else 50.0
+            _content.append(
+                mo.md(f"**Decomposition:** ~{_sfp:.0f}% from conversion, ~{_ssp:.0f}% from AOV")
+            )
+            _dcomp_fig = _decomp_chart(
+                _sc.decomposition, title=f"{_seg.description} — Decomposition"
+            )
+            _content.append(mo.ui.plotly(_dcomp_fig))
+
+        if _seg.stability_score is not None:
+            _content.append(
+                mo.md(f"**Stability score:** {_seg.stability_score:.2f} (bootstrap consistency)")
+            )
+
+        _content.append(mo.ui.plotly(_dfig))
+        _sections[_seg.description] = mo.vstack(_content)
+
+    mo.vstack([
+        mo.md("### HTE Discovery — Segment Posteriors ($)"),
+        mo.ui.plotly(_stacked_fig),
+        mo.md(f"""
+    ### Segment Posterior Summary
+
+    {_seg_table}
+        """),
+        mo.md("### Per-Segment Drill-Down"),
+        mo.accordion(_sections),
+    ])
+    return
+
+
+@app.cell
+def _(mo, np, report, result):
+    mo.stop(not report.segments, mo.md("_No segments to summarize._"))
+
+    # Best segment: highest P(positive)
+    best_segment = max(report.segments, key=lambda s: s.comparison.probability_positive)
+    _best_dollar = float(np.mean(best_segment.comparison.lift_dollar_samples))
+    _best_n = best_segment.segment.segment_size
+    _best_pp = best_segment.comparison.probability_positive
+    _best_traf = f"{best_segment.segment.segment_pct:.0%}" if best_segment.segment.segment_pct else "—"
+    _best_sql = best_segment.segment.sql_condition or f"segment_type = '{best_segment.segment.description}'"
+
+    # Worst segment: lowest P(positive) — likely negative effect
+    _worst = min(report.segments, key=lambda s: s.comparison.probability_positive)
+    _worst_dollar = float(np.mean(_worst.comparison.lift_dollar_samples))
+    _worst_pp = _worst.comparison.probability_positive
+    _worst_name = _worst.segment.description
+
+    # Overall recommendation
+    _rec_iter1 = result.monitoring.recommendation.upper()
+
+    print(f"\nIter 1 Conclusions:")
+    print(f"  Best segment: {best_segment.segment.description} (n={_best_n:,}, "
+          f"lift=${_best_dollar:+.4f}/visitor, P(+)={_best_pp:.1%})")
+    print(f"  Worst segment: {_worst_name} (lift=${_worst_dollar:+.4f}/visitor, "
+          f"P(+)={_worst_pp:.1%})")
+    print(f"  SQL: {_best_sql}")
+
+    mo.callout(
+        mo.md(f"""
+    ### Iteration 1 Conclusions
+
+    **The widget helps new visitors but hurts returning visitors** — a genuine reversal.
+
+    **Best segment:** `{best_segment.segment.description}` ({_best_traf} of traffic) —
+    **+${_best_dollar:.2f}/visitor**, P(positive) = {_best_pp:.1%}.
+    Smart upsell reduces purchase anxiety for first-time shoppers — conversion up.
+
+    **Negative signal:** `{_worst_name}` — **${_worst_dollar:.2f}/visitor**,
+    P(positive) = {_worst_pp:.1%}.
+    Returning customers find the upsell pushy — conversion drops.
+
+    **Recommendation:** Run a focused follow-up targeting `{best_segment.segment.description}` only.
+    Show Smart upsell to new visitors, keep Standard recs for returning ones.
+
+    **Targeting SQL:**
+    ```sql
+    {_best_sql}
+    ```
+    """),
+        kind="success",
+    )
+    return (best_segment,)
+
+
+@app.cell
+def _(best_segment, experiment_data, iter1_cfg, mo):
+    _total_n1 = sum(v.n_visitors for v in experiment_data.variants)
+    _seg_name = best_segment.segment.description
+    _sql = best_segment.segment.sql_condition or f"segment_type = '{_seg_name}'"
+
+    # Build iter2 segments: same population, same proportions, same n_visitors.
+    # Only change: non-responsive segments have treatment_effect set to 0.0
+    # (they still arrive and get assigned, but the treatment arm shows them control
+    # content — the targeting happens within treatment, not at the door).
+    _iter2_segments = {}
+    for _name, _seg in iter1_cfg["segments"].items():
+        if _name == _seg_name:
+            # Responsive segment: preserve treatment_effect
+            _iter2_segments[_name] = dict(_seg)
+        else:
+            # Non-responsive segment: suppress treatment (treatment_effect = 0.0)
+            _iter2_segments[_name] = {**_seg, "treatment_effect": 0.0}
+
+    iter2_config = {
+        "experiment_id": "sim-prove-loop-iter2",
+        "n_visitors": _total_n1,
+        "duration_days": iter1_cfg.get("duration_days", 14),
+        "segments": _iter2_segments,
+        "targeting_sql": _sql,
+    }
+
+    print(f"\nPivot: same {_total_n1:,} visitors arrive. "
+          f"Treatment arm shows Smart upsell only to '{_seg_name}'; "
+          f"all others see Standard recs.")
+
+    # Build segment mix table for narrative
+    _mix_rows = []
+    for _name, _seg in iter1_cfg["segments"].items():
+        _te1 = _seg["treatment_effect"]
+        _te2 = _iter2_segments[_name]["treatment_effect"]
+        _mix_rows.append(
+            f"| `{_name}` | {_seg['pct']:.0%} | {_te1:+.3f} | {_te2:+.3f} |"
+        )
+    _mix_table = "\n".join(_mix_rows)
+
+    mo.callout(
+        mo.md(f"""
+    ### Act 3: Targeted Treatment Delivery
+
+    Iteration 1 revealed a **reversal**: Smart upsell helps `{_seg_name}` but
+    hurts other segments. The smart move isn't to ship or kill — it's to **target**.
+
+    **Same visitors arrive. Same assignment. Different treatment strategy.**
+    Returning visitors in the treatment arm see Standard recs instead of Smart upsell.
+
+    | Parameter | Iteration 1 | Iteration 2 |
+    |-----------|-------------|-------------|
+    | n_visitors | {_total_n1:,} | {_total_n1:,} |
+    | Segment mix | Same | Same |
+    | Treatment in control arm | Standard recs | Standard recs |
+    | Treatment in treatment arm | Smart upsell (all) | Smart upsell (`{_seg_name}` only) |
+    | experiment_id | `sim-prove-loop` | `sim-prove-loop-iter2` |
+
+    **Per-segment treatment effect:**
+
+    | Segment | Mix | Iter 1 effect | Iter 2 effect |
+    |---------|-----|---------------|---------------|
+    {_mix_table}
+
+    **Why this works:** The loop doesn't create signal — it removes drag. By suppressing
+    the harmful treatment for non-responsive segments, the overall lift improves because
+    positive and negative effects no longer cancel out.
+
+    **Prediction:** Overall RPV lift will increase. The negative drag that pulled iter 1's
+    lift toward zero will be eliminated, and the decision will become confident.
+    """),
+        kind="warn",
+    )
+    return (iter2_config,)
+
+
+@app.cell
+def _(VARIANT_LABELS, analytics_engine, iter1_seed, iter2_config, mo, umami_engine):
+    from pytyche.simulation.scenarios import run_simulation_pipeline as _run_sim2
+
+    print(f"\nIter 2 simulation: {iter2_config['experiment_id']}")
+
+    experiment_data_2 = _run_sim2(
+        engine=analytics_engine,
+        write_engine=umami_engine,
+        experiment_id=iter2_config["experiment_id"],
+        n_visitors=iter2_config["n_visitors"],
+        duration_days=iter2_config["duration_days"],
+        segments=iter2_config["segments"],
+        seed=iter1_seed + 1,
+        cleanup_after=False,
+    )
+
+    _total2 = sum(v.n_visitors for v in experiment_data_2.variants)
+    _rev2 = sum(v.total_revenue for v in experiment_data_2.variants if v.total_revenue)
+    _rpv2 = _rev2 / _total2 if _total2 else 0.0
+
+    print(f"Total visitors: {_total2:,}")
+    print(f"Total revenue: ${_rev2:,.2f}")
+    print(f"Overall RPV: ${_rpv2:.4f}")
+
+    _v2_rows = []
+    for _v in experiment_data_2.variants:
+        _label = VARIANT_LABELS.get(_v.name, _v.name)
+        _cr = _v.n_conversions / _v.n_visitors if _v.n_visitors else 0.0
+        _rev = _v.total_revenue if _v.total_revenue else 0.0
+        _rpv = _rev / _v.n_visitors if _v.n_visitors else 0.0
+        _v2_rows.append(
+            f"| {_label} | {_v.n_visitors:,} | ${_rpv:.4f} | "
+            f"${_rev:,.2f} | {_cr:.2%} |"
+        )
+        print(f"  {_label} ({_v.name}): {_v.n_visitors} visitors, "
+              f"RPV=${_rpv:.4f}, conv={_cr:.2%}")
+    _v2_table = "\n".join(_v2_rows)
+
+    mo.vstack([
+        mo.md("### Iteration 2 — Targeted Simulation"),
+        mo.hstack([
+            mo.stat(label="Total Visitors", value=f"{_total2:,}"),
+            mo.stat(label="Total Revenue", value=f"${_rev2:,.2f}"),
+            mo.stat(label="Overall RPV", value=f"${_rpv2:.4f}"),
+        ]),
+        mo.md(f"""
+    | Variant | Visitors | RPV | Revenue | Conv Rate |
+    |---------|----------|-----|---------|-----------|
+    {_v2_table}
+        """),
+    ])
+    return (experiment_data_2,)
+
+
+@app.cell
+def _(VARIANT_LABELS, experiment_data_2, iter1_seed, mo, np, sa):
+    from pytyche.analyze import (
+        analyze_from_data as _analyze2,
+        build_report as _build_report2,
+        extract_decomposition as _extract_decomp2,
+    )
+    from pytyche.db import Base as _Base3
+
+    _mem2 = sa.create_engine("sqlite:///:memory:")
+    with _mem2.connect() as _conn2:
+        _conn2.execute(sa.text("ATTACH DATABASE ':memory:' AS pytyche"))
+        _conn2.commit()
+    _Base3.metadata.create_all(_mem2)
+
+    result_2 = _analyze2(
+        engine=_mem2,
+        data=experiment_data_2,
+        draws=500,
+        tune=300,
+        cores=1,
+        random_seed=iter1_seed + 1,
+        run_hte=True,
+    )
+
+    _comp2 = result_2.comparisons[0] if result_2.comparisons else None
+    _rec2 = result_2.monitoring.recommendation.upper()
+    _rec2_kind = {"SHIP": "success", "STOP": "danger", "CONTINUE": "warn"}.get(_rec2, "info")
+    _p_pos2 = result_2.monitoring.probability_positive
+    _lift_pct2 = float(np.mean(_comp2.lift_pct_samples)) if _comp2 is not None else 0.0
+    _lift_dollar2 = float(np.mean(_comp2.lift_dollar_samples)) if _comp2 is not None else 0.0
+
+    # Decomposition
+    _decomp2 = _extract_decomp2(result_2.inference_data, "control", "treatment")
+    _freq2 = float(np.mean(_decomp2.frequency_lift_samples))
+    _sev2 = float(np.mean(_decomp2.severity_lift_samples))
+    _total_d2 = abs(_freq2) + abs(_sev2)
+    _freq_pct2 = abs(_freq2) / _total_d2 * 100 if _total_d2 > 0 else 50.0
+    _sev_pct2 = abs(_sev2) / _total_d2 * 100 if _total_d2 > 0 else 50.0
+
+    print(f"\nIter 2 analysis complete")
+    print(f"P(positive): {_p_pos2:.1%}")
+    print(f"RPV lift: {_lift_pct2:+.2f}% (${_lift_dollar2:+.4f}/visitor)")
+    print(f"Decomposition: ~{_freq_pct2:.0f}% conversion, ~{_sev_pct2:.0f}% AOV")
+    print(f"Recommendation: {_rec2}")
+
+    _d2_rows = []
+    for _c in result_2.comparisons:
+        _c_dollar = float(np.mean(_c.lift_dollar_samples))
+        _c_pct = float(np.mean(_c.lift_pct_samples))
+        _d2_rows.append(
+            f"| {VARIANT_LABELS.get(_c.variant_a, _c.variant_a)} vs "
+            f"{VARIANT_LABELS.get(_c.variant_b, _c.variant_b)} | "
+            f"{_c_pct:+.2f}% | ${_c_dollar:+.4f} | "
+            f"[{_c.lift_ci_low:+.4f}, {_c.lift_ci_high:+.4f}] | "
+            f"{_c.probability_positive:.1%} |"
+        )
+    _d2_table = (
+        "| Comparison | RPV Lift (%) | RPV Lift ($) | 80% CI | P(positive) |\n"
+        "|-----------|-------------|-------------|--------|-------------|\n"
+        + "\n".join(_d2_rows)
+    )
+
+    mo.vstack([
+        mo.md("### Iteration 2 — Analysis"),
+        mo.hstack([
+            mo.stat(label="RPV Lift (%)", value=f"{_lift_pct2:+.2f}%"),
+            mo.stat(label="RPV Lift ($)", value=f"${_lift_dollar2:+.4f}"),
+            mo.stat(label="Recommendation", value=_rec2),
+        ]),
+        mo.callout(
+            mo.md(f"**{_rec2}** — ~{_freq_pct2:.0f}% from conversion, ~{_sev_pct2:.0f}% from AOV"),
+            kind=_rec2_kind,
+        ),
+        mo.md(f"""
+    ### Iteration 2 Comparison Detail
+
+    {_d2_table}
+        """),
+    ])
+    return (result_2,)
+
+
+@app.cell
+def _(experiment_data, experiment_data_2, mo, np, result, result_2):
+    from pytyche.viz import (
+        ridge_plot as _ridge_plot3,
+        quantile_dotplot as _qdotplot,
+    )
+
+    # Apples-to-apples: both are overall (full population) comparisons
+    _comp1_overall = result.comparisons[0] if result.comparisons else None
+    _comp2_overall = result_2.comparisons[0] if result_2.comparisons else None
+    mo.stop(
+        _comp1_overall is None or _comp2_overall is None,
+        mo.md("_Comparisons not available._"),
+    )
+
+    _iter1_total_n = sum(v.n_visitors for v in experiment_data.variants)
+    _iter2_total_n = sum(v.n_visitors for v in experiment_data_2.variants)
+
+    # Dollar-denominated metrics — both on full population
+    # No underscore prefix: these cross cell boundaries to Cell 13
+    lift1_dollar = float(np.mean(_comp1_overall.lift_dollar_samples))
+    lift2_dollar = float(np.mean(_comp2_overall.lift_dollar_samples))
+
+    # Dollar CI for each iteration
+    _dollar_ci1_low = float(np.quantile(_comp1_overall.lift_dollar_samples, 0.10))
+    _dollar_ci1_high = float(np.quantile(_comp1_overall.lift_dollar_samples, 0.90))
+    dollar_ci1_width = _dollar_ci1_high - _dollar_ci1_low
+
+    _dollar_ci2_low = float(np.quantile(_comp2_overall.lift_dollar_samples, 0.10))
+    _dollar_ci2_high = float(np.quantile(_comp2_overall.lift_dollar_samples, 0.90))
+    dollar_ci2_width = _dollar_ci2_high - _dollar_ci2_low
+
+    dollar_ci_change_pct = (
+        (dollar_ci2_width - dollar_ci1_width) / dollar_ci1_width * 100
+        if dollar_ci1_width > 0 else 0.0
+    )
+
+    el1 = _comp1_overall.expected_loss_a
+    el2 = _comp2_overall.expected_loss_a
+    el_change_pct = (el2 - el1) / el1 * 100 if el1 > 0 else 0.0
+
+    lift_change = lift2_dollar - lift1_dollar
+
+    print(f"\nIteration comparison (both on full population):")
+    print(f"  Iter 1 (all visitors, n={_iter1_total_n:,}): "
+          f"$ lift=${lift1_dollar:+.4f}, "
+          f"$ CI=[${_dollar_ci1_low:+.4f}, ${_dollar_ci1_high:+.4f}]")
+    print(f"  Iter 2 (targeted treatment, n={_iter2_total_n:,}): "
+          f"$ lift=${lift2_dollar:+.4f}, "
+          f"$ CI=[${_dollar_ci2_low:+.4f}, ${_dollar_ci2_high:+.4f}]")
+    print(f"  Lift improvement: ${lift_change:+.4f}/visitor")
+    print(f"  Dollar CI width change: {dollar_ci_change_pct:+.1f}%")
+    print(f"  Expected loss change: {el_change_pct:+.1f}%")
+
+    # Side-by-side ridge plot — dollar-denominated, both on full population
+    _compare_fig = _ridge_plot3(
+        samples=[_comp1_overall.lift_dollar_samples, _comp2_overall.lift_dollar_samples],
+        labels=[
+            f"Iter 1: all visitors (n={_iter1_total_n:,})",
+            f"Iter 2: targeted treatment (n={_iter2_total_n:,})",
+        ],
+    )
+    _compare_fig.update_layout(xaxis_title="RPV Lift ($)")
+
+    # Quantile dotplot for iter 2 — dollar threshold
+    n_above_iter2 = int(
+        np.sum(_comp2_overall.lift_dollar_samples > 0)
+        / len(_comp2_overall.lift_dollar_samples) * 100
+    )
+    _dot_fig = _qdotplot(_comp2_overall.lift_dollar_samples, n_dots=100, threshold=0.0)
+    _dot_fig.update_layout(xaxis_title="RPV Lift ($)")
+
+    print(f"  Quantile dotplot iter 2: ~{n_above_iter2} of 100 dots above zero")
+
+    _cmp_table = f"""
+    | Metric | Iter 1: all visitors | Iter 2: targeted treatment | Change |
+    |--------|---------------------|---------------------------|--------|
+    | Sample size | {_iter1_total_n:,} | {_iter2_total_n:,} | same |
+    | Population | Full | Full | same |
+    | RPV Lift ($) | ${lift1_dollar:+.4f} | ${lift2_dollar:+.4f} | **${lift_change:+.4f}** |
+    | P(positive) | {_comp1_overall.probability_positive:.1%} | {_comp2_overall.probability_positive:.1%} | — |
+    | Dollar 80% CI | [${_dollar_ci1_low:+.4f}, ${_dollar_ci1_high:+.4f}] | [${_dollar_ci2_low:+.4f}, ${_dollar_ci2_high:+.4f}] | — |
+    | Dollar CI width | ${dollar_ci1_width:.4f} | ${dollar_ci2_width:.4f} | **{dollar_ci_change_pct:+.1f}%** |
+    | Expected loss | {el1:.4f} | {el2:.4f} | **{el_change_pct:+.1f}%** |
+    """
+
+    mo.vstack([
+        mo.md("### The Loop Proof — Iteration Comparison"),
+        mo.ui.plotly(_compare_fig),
+        mo.md(f"### Quantile Dotplot — Iteration 2\n\n**~{n_above_iter2} of 100 dots above zero**"),
+        mo.ui.plotly(_dot_fig),
+        mo.md(f"### Quantitative Comparison\n{_cmp_table}"),
+    ])
+    return (
+        dollar_ci1_width,
+        dollar_ci2_width,
+        dollar_ci_change_pct,
+        el1,
+        el2,
+        el_change_pct,
+        lift1_dollar,
+        lift2_dollar,
+        lift_change,
+        n_above_iter2,
+    )
+
+
+@app.cell
+def _(
+    dollar_ci1_width,
+    dollar_ci2_width,
+    dollar_ci_change_pct,
+    el1,
+    el2,
+    el_change_pct,
+    experiment_data_2,
+    lift1_dollar,
+    lift2_dollar,
+    lift_change,
+    mo,
+    n_above_iter2,
+    np,
+    result_2,
+):
+    _rec_final = result_2.monitoring.recommendation.upper()
+    _iter2_n = sum(v.n_visitors for v in experiment_data_2.variants)
+
+    _comp2 = result_2.comparisons[0]
+    _dollar_lift = float(np.mean(_comp2.lift_dollar_samples))
+
+    # Business projection: monthly revenue impact based on cleaner lift estimate
+    _monthly_visitors = 10000
+    _monthly_revenue_impact = _dollar_lift * _monthly_visitors
+
+    mo.callout(
+        mo.md(f"""
+    ### Loop Proof Complete
+
+    **Same visitors. Same traffic budget. Different treatment strategy.**
+
+    Iteration 1's overall lift was **${lift1_dollar:+.2f}/visitor** — positive and negative
+    effects partially cancelling. By suppressing the harmful treatment for non-responsive
+    segments, iteration 2 achieves **${lift2_dollar:+.2f}/visitor** — a
+    **${lift_change:+.2f}/visitor improvement** from the same traffic.
+
+    | Metric | Iter 1: all visitors | Iter 2: targeted treatment | Improvement |
+    |--------|---------------------|--------------------------|-------------|
+    | RPV Lift ($) | ${lift1_dollar:+.4f} | ${lift2_dollar:+.4f} | **${lift_change:+.4f}** |
+    | Dollar CI width | ${dollar_ci1_width:.4f} | ${dollar_ci2_width:.4f} | **{dollar_ci_change_pct:+.1f}%** |
+    | Expected loss | {el1:.4f} | {el2:.4f} | **{el_change_pct:+.1f}%** |
+    | Dots above zero | — | {n_above_iter2}/100 | — |
+
+    **The mechanism:** The loop doesn't create signal — it removes drag by targeting
+    treatment where it helps. In iteration 1, the returning-visitor segment's negative
+    response dragged down the overall lift. In iteration 2, those same {_iter2_n:,}
+    visitors arrive, but non-responsive segments see Standard recs in both arms —
+    the harmful treatment is suppressed, not the visitors.
+
+    **Dollar impact:** At {_monthly_visitors:,} visitors/month,
+    the +${_dollar_lift:.2f}/visitor lift translates to
+    **+${_monthly_revenue_impact:,.0f}/month** in incremental revenue.
+
+    **Final decision:** {_rec_final}
+    """),
+        kind="success",
+    )
+    return
+
+
+@app.cell
+def _(mo, np, sa):
+    from pytyche.analyze import analyze_from_data as _analyze3
+    from pytyche.db import (
+        Base as _Base4,
+        get_engine as _get_engine3,
+        get_simulation_engine as _get_sim3,
+    )
+    from pytyche.simulation.scenarios import run_simulation_pipeline as _run_sim3
+
+    _real_segs = {
         "new": {
             "pct": 0.70,
             "base_conv": 0.04,
@@ -192,41 +1029,37 @@ def _(analytics_engine, analyze_from_data, np, sa, umami_engine):
         },
     }
 
-    realistic_name = "sim-realistic"
-    print(f"\n{'=' * 60}")
-    print("REALISTIC SCENARIO")
-    print(f"{'=' * 60}")
-    print(f"Experiment: {realistic_name}")
-    for _seg, _cfg in realistic_segments.items():
-        _rel_lift = _cfg["treatment_effect"] / _cfg["base_conv"] * 100
-        print(f"  {_seg} ({_cfg['pct']:.0%}): base_conv={_cfg['base_conv']}, "
-              f"effect=+{_cfg['treatment_effect']} ({_rel_lift:.1f}% relative)")
+    _real_engine = _get_engine3()
+    _real_umami = _get_sim3()
 
-    realistic_data = _run(
-        engine=analytics_engine,
-        write_engine=umami_engine,
-        experiment_id=realistic_name,
+    print(f"\n{'=' * 60}")
+    print("ACT 5: HONEST UNCERTAINTY")
+    print(f"{'=' * 60}")
+    print("n=5000, effects: +0.5pp (new), +0.8pp (returning)")
+
+    realistic_data = _run_sim3(
+        engine=_real_engine,
+        write_engine=_real_umami,
+        experiment_id="sim-prove-loop-realistic-v2",
         n_visitors=5000,
         duration_days=14,
-        segments=realistic_segments,
+        segments=_real_segs,
         seed=99,
-        dbt_command="dbt run --project-dir /workspace/dbt",
         cleanup_after=False,
     )
 
     for _v in realistic_data.variants:
-        _conv_rate = _v.n_conversions / _v.n_visitors if _v.n_visitors else 0
-        print(f"  {_v.name}: {_v.n_visitors} visitors, "
-              f"{_v.n_conversions} conversions ({_conv_rate:.2%})")
+        _cr = _v.n_conversions / _v.n_visitors if _v.n_visitors else 0.0
+        _rpv = _v.total_revenue / _v.n_visitors if _v.n_visitors and _v.total_revenue else 0.0
+        print(f"  {_v.name}: {_v.n_visitors} visitors, conv={_cr:.2%}, RPV=${_rpv:.4f}")
 
-    # Analyze — small effects need more draws for stable posteriors
     _rmem = sa.create_engine("sqlite:///:memory:")
     with _rmem.connect() as _rc:
         _rc.execute(sa.text("ATTACH DATABASE ':memory:' AS pytyche"))
         _rc.commit()
-    _RBase.metadata.create_all(_rmem)
+    _Base4.metadata.create_all(_rmem)
 
-    realistic_result = analyze_from_data(
+    realistic_result = _analyze3(
         engine=_rmem,
         data=realistic_data,
         draws=1000,
@@ -235,25 +1068,156 @@ def _(analytics_engine, analyze_from_data, np, sa, umami_engine):
         random_seed=99,
     )
 
-    for _comp in realistic_result.comparisons:
-        _lift_mean = float(np.mean(_comp.lift_samples))
-        print(f"\n{_comp.variant_a} vs {_comp.variant_b}:")
-        print(f"  Lift (mean):   {_lift_mean:+.4f}")
-        print(f"  P(positive):   {_comp.probability_positive:.1%}")
-        print(f"  CI ({_comp.lift_ci_level:.0%}):       "
-              f"[{_comp.lift_ci_low:+.4f}, {_comp.lift_ci_high:+.4f}]")
+    _real_comp = realistic_result.comparisons[0] if realistic_result.comparisons else None
+    _real_pp = realistic_result.monitoring.probability_positive
+    _real_rec = realistic_result.monitoring.recommendation.upper()
+    _real_lift_pct = float(np.mean(_real_comp.lift_pct_samples)) if _real_comp is not None else 0.0
+    _real_lift_dollar = float(np.mean(_real_comp.lift_dollar_samples)) if _real_comp is not None else 0.0
 
-    # Key expectation: P(positive) should be moderate, NOT 100%
-    for _comp in realistic_result.comparisons:
-        if _comp.probability_positive > 0.99:
-            print(f"\n  WARNING: P(positive) = {_comp.probability_positive:.1%} "
-                  "— unexpectedly high for a small effect.")
-        else:
-            print(f"\n  OK: P(positive) = {_comp.probability_positive:.1%} "
-                  "— appropriate uncertainty for a small effect.")
-    print(f"{'=' * 60}")
+    print(f"\nRealistic result:")
+    print(f"  P(positive): {_real_pp:.1%}")
+    print(f"  RPV lift: {_real_lift_pct:+.2f}% (${_real_lift_dollar:+.4f}/visitor)")
+    if _real_comp:
+        _real_dollar_ci_low = float(np.quantile(_real_comp.lift_dollar_samples, 0.10))
+        _real_dollar_ci_high = float(np.quantile(_real_comp.lift_dollar_samples, 0.90))
+        print(f"  Dollar 80% CI: [${_real_dollar_ci_low:+.4f}, ${_real_dollar_ci_high:+.4f}]")
+    print(f"  Recommendation: {_real_rec}")
+    if _real_pp > 0.99:
+        print(f"  WARNING: P(positive)={_real_pp:.1%} unexpectedly high for a small effect.")
+    else:
+        print(f"  OK: P(positive)={_real_pp:.1%} — appropriate uncertainty.")
 
-    return (realistic_data, realistic_result)
+    _real_kind = {"SHIP": "success", "STOP": "danger", "CONTINUE": "warn"}.get(_real_rec, "info")
+
+    _real_rows = []
+    for _rc2 in realistic_result.comparisons:
+        _rc2_dollar = float(np.mean(_rc2.lift_dollar_samples))
+        _rc2_pct = float(np.mean(_rc2.lift_pct_samples))
+        _real_rows.append(
+            f"| {_rc2.variant_a} vs {_rc2.variant_b} | "
+            f"{_rc2_pct:+.2f}% | ${_rc2_dollar:+.4f} | "
+            f"[{_rc2.lift_ci_low:+.4f}, {_rc2.lift_ci_high:+.4f}] | "
+            f"{_rc2.probability_positive:.1%} |"
+        )
+    _real_table = (
+        "| Comparison | RPV Lift (%) | RPV Lift ($) | 80% CI | P(positive) |\n"
+        "|-----------|-------------|-------------|--------|-------------|\n"
+        + "\n".join(_real_rows)
+    )
+
+    mo.vstack([
+        mo.callout(
+            mo.md("""
+    ### Act 5: Honest Uncertainty
+
+    The demo above uses **planted effects of 25-40%** relative lift — far larger
+    than real e-commerce experiments. Real A/B tests typically see **+0.5-2
+    percentage points** of absolute lift on conversion rates.
+
+    This section shows what the framework looks like when it **doesn't have
+    a clear answer**. The simulation uses n=5,000 visitors with small additive
+    effects (+0.005 and +0.008 on conversion rate).
+            """),
+            kind="warn",
+        ),
+        mo.hstack([
+            mo.stat(label="P(positive)", value=f"{_real_pp:.1%}"),
+            mo.stat(label="RPV Lift ($)", value=f"${_real_lift_dollar:+.4f}"),
+            mo.stat(label="Recommendation", value=_real_rec),
+        ]),
+        mo.callout(mo.md(f"**{_real_rec}**"), kind=_real_kind),
+        mo.md(f"\n{_real_table}"),
+    ])
+    return (realistic_result,)
+
+
+@app.cell
+def _(mo, np, realistic_result):
+    from pytyche.viz import (
+        ridge_plot as _ridge_plot4,
+        quantile_dotplot as _qdotplot2,
+    )
+
+    _real_comp = realistic_result.comparisons[0] if realistic_result.comparisons else None
+    mo.stop(_real_comp is None, mo.md("_No realistic comparison available._"))
+
+    # Dollar-denominated
+    _dollar_ci_low = float(np.quantile(_real_comp.lift_dollar_samples, 0.10))
+    _dollar_ci_high = float(np.quantile(_real_comp.lift_dollar_samples, 0.90))
+
+    n_above_realistic = int(
+        np.sum(_real_comp.lift_dollar_samples > 0) / len(_real_comp.lift_dollar_samples) * 100
+    )
+
+    print(f"\nRealistic viz: ~{n_above_realistic} of 100 dots above zero")
+    print(f"  Dollar 80% CI: [${_dollar_ci_low:+.4f}, ${_dollar_ci_high:+.4f}]")
+
+    _real_ridge = _ridge_plot4(
+        samples=[_real_comp.lift_dollar_samples],
+        labels=["Realistic scenario (n=5,000)"],
+    )
+    _real_ridge.update_layout(xaxis_title="RPV Lift ($)")
+
+    _real_dots = _qdotplot2(_real_comp.lift_dollar_samples, n_dots=100, threshold=0.0)
+    _real_dots.update_layout(xaxis_title="RPV Lift ($)")
+
+    mo.vstack([
+        mo.md("### Realistic Scenario — Posterior Visualization ($)"),
+        mo.md(
+            f"**{n_above_realistic} of 100 dots above zero** — "
+            f"the 80% CI is [${_dollar_ci_low:.2f}, ${_dollar_ci_high:.2f}] — "
+            f"that spans zero"
+        ),
+        mo.hstack([
+            mo.ui.plotly(_real_ridge),
+            mo.ui.plotly(_real_dots),
+        ]),
+    ])
+    return (n_above_realistic,)
+
+
+@app.cell
+def _(mo, n_above_realistic, np, realistic_result):
+    _real_pp = realistic_result.monitoring.probability_positive
+    _real_rec = realistic_result.monitoring.recommendation
+
+    _real_comp = realistic_result.comparisons[0] if realistic_result.comparisons else None
+    _real_dollar_lift = float(np.mean(_real_comp.lift_dollar_samples)) if _real_comp else 0.0
+    _dollar_ci_low = float(np.quantile(_real_comp.lift_dollar_samples, 0.10)) if _real_comp else 0.0
+    _dollar_ci_high = float(np.quantile(_real_comp.lift_dollar_samples, 0.90)) if _real_comp else 0.0
+
+    mo.callout(
+        mo.md(f"""
+    ### What You Just Saw
+
+    **P(positive) = {_real_pp:.1%}. Recommendation: {_real_rec.upper()}.**
+    The 80% CI is [${_dollar_ci_low:.2f}, ${_dollar_ci_high:.2f}] — that spans zero.
+    Approximately {n_above_realistic} of 100 probability mass units sit above zero.
+    That's not a confident shipping decision.
+
+    **This is what honest uncertainty looks like.** The framework did not false-positive.
+    It did not force a decision where none was warranted. It said "{_real_rec}" because
+    the evidence is genuinely ambiguous.
+
+    ### The Big Picture
+
+    The virtuous loop compounds this honest uncertainty into confident decisions:
+
+    1. **Discover** — broad experiment reveals *where* effects concentrate (HTE)
+    2. **Target** — suppress treatment for non-responsive segments
+    3. **Measure** — same visitors, cleaner signal, higher overall lift
+    4. **Decide** — from ambiguous to confident, without inflating Type I error
+
+    A single large experiment with mixed effects produces wide posteriors.
+    A sequence of targeted experiments — each informed by the last — produces
+    actionable decisions with the same total sample size.
+
+    **The loop doesn't create signal that isn't there.
+    It concentrates your measurement power where the signal is.**
+    """),
+        kind="info",
+    )
+    return
 
 
 if __name__ == "__main__":

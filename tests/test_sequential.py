@@ -38,6 +38,8 @@ def make_comparison(
 ) -> ComparisonResult:
     rng = np.random.default_rng(0)
     samples = rng.normal(0.0, 0.01, size=1000)
+    loss_samples_a = np.full(1000, expected_loss_a)
+    loss_samples_b = np.full(1000, expected_loss_b)
     return ComparisonResult(
         variant_a="treatment",
         variant_b="control",
@@ -46,7 +48,8 @@ def make_comparison(
         probability_meaningful=probability_meaningful,
         expected_loss_a=expected_loss_a,
         expected_loss_b=expected_loss_b,
-        lift_samples=samples,
+        expected_loss_samples_a=loss_samples_a,
+        expected_loss_samples_b=loss_samples_b,
         lift_ci_low=-0.01,
         lift_ci_high=0.01,
         lift_pct_samples=samples * 100,

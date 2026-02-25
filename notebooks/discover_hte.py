@@ -376,6 +376,141 @@ def _(
 
 
 # ---------------------------------------------------------------------------
+# Cell: Segment posterior computation
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(experiment_data, mo, validated_segments):
+    from pytyche.analyze import analyze_segment as _analyze_segment
+
+    mo.stop(not validated_segments, "No validated segments available.")
+
+    segment_posteriors = []
+    for _seg in validated_segments:
+        _comp = _analyze_segment(
+            experiment_data,
+            _seg,
+            experiment_data.metric,
+            random_seed=42,
+            n_samples=10_000,
+        )
+        segment_posteriors.append((_seg, _comp))
+
+    mo.md(f"## Segment Posteriors\n\nComputed Bayesian posteriors for {len(segment_posteriors)} segments.")
+    return (segment_posteriors,)
+
+
+# ---------------------------------------------------------------------------
+# Cell: Per-segment density plots
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(mo, np, segment_posteriors):
+    from pytyche.viz import density_plot as _density_plot
+
+    mo.stop(not segment_posteriors, "No segment posteriors computed.")
+
+    _accordion_items = {}
+    for _seg, _comp in segment_posteriors:
+        _lift_mean = float(np.mean(_comp.lift_pct_samples))
+        _ci_low = float(np.percentile(_comp.lift_pct_samples, 10))
+        _ci_high = float(np.percentile(_comp.lift_pct_samples, 90))
+
+        _fig = _density_plot(_comp.lift_pct_samples, label=_seg.description, ci_level=0.80)
+
+        _summary = f"""
+**{_seg.description}** (n={_seg.segment_size})
+
+| Metric | Value |
+|--------|-------|
+| Lift (mean) | {_lift_mean:+.2f}% |
+| 80% CI | [{_ci_low:+.2f}%, {_ci_high:+.2f}%] |
+| P(positive) | {_comp.probability_positive:.1%} |
+| Expected loss | {_comp.expected_loss_b:.4f} |
+| GATE estimate | {_seg.gate_estimate:+.4f} |
+"""
+        _accordion_items[_seg.description] = mo.vstack([
+            mo.md(_summary),
+            mo.ui.plotly(_fig),
+        ])
+
+    mo.accordion(_accordion_items)
+    return
+
+
+# ---------------------------------------------------------------------------
+# Cell: Per-segment CATE distribution
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(cate_result, combined, mo, np, validated_segments):
+    from pytyche.analyze import _apply_feature_rules
+    from pytyche.viz import density_plot as _density_plot_cate
+
+    mo.stop(not validated_segments, "No validated segments for CATE visualization.")
+
+    _cate_items = {}
+    for _seg in validated_segments:
+        _mask = _apply_feature_rules(combined, _seg.feature_rules)
+        _seg_cates = cate_result.cate_predictions[_mask.values]
+        _mean = float(np.mean(_seg_cates))
+        _std = float(np.std(_seg_cates))
+
+        _content = [mo.md(f"**CATE distribution** — mean: {_mean:+.4f}, std: {_std:.4f}, n={len(_seg_cates)}")]
+
+        # KDE requires non-constant data; skip density plot if variance is negligible
+        if _std > 1e-10 and len(_seg_cates) > 1:
+            _fig = _density_plot_cate(_seg_cates, label=f"CATE: {_seg.description}", ci_level=0.80)
+            _content.append(mo.ui.plotly(_fig))
+        else:
+            _content.append(mo.md(f"_Constant CATE values ({_mean:+.4f}) — density plot not applicable._"))
+
+        _cate_items[f"{_seg.description} (n={len(_seg_cates)}, mean={_mean:+.4f})"] = mo.vstack(_content)
+
+    mo.vstack([
+        mo.md("## Per-Segment CATE Distributions\n\nIndividual-level treatment effect estimates within each segment."),
+        mo.accordion(_cate_items),
+    ])
+    return
+
+
+# ---------------------------------------------------------------------------
+# Cell: SQL + posterior context
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(mo, np, segment_posteriors, segment_to_sql_condition):
+    from pytyche.viz import density_plot as _density_plot2
+
+    mo.stop(not segment_posteriors, "No segment posteriors for SQL context.")
+
+    _viz_items = {}
+
+    for _seg, _comp in segment_posteriors:
+        if _seg.feature_rules:
+            _sql = segment_to_sql_condition(_seg)
+            _p_pos = _comp.probability_positive
+            _lift_mean = float(np.mean(_comp.lift_pct_samples))
+
+            _fig = _density_plot2(_comp.lift_pct_samples, label=_seg.description, ci_level=0.80)
+
+            _viz_items[f"{_seg.description} — P(positive)={_p_pos:.1%}"] = mo.vstack([
+                mo.md(f"```sql\nWHERE {_sql}\n```\nMean lift: {_lift_mean:+.2f}% | P(positive): {_p_pos:.1%}"),
+                mo.ui.plotly(_fig),
+            ])
+
+    mo.vstack([
+        mo.md("## SQL Conditions with Posterior Context\n"),
+        mo.accordion(_viz_items),
+    ])
+    return
+
+
+# ---------------------------------------------------------------------------
 # Cell: SQL condition preview
 # ---------------------------------------------------------------------------
 
