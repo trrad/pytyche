@@ -536,5 +536,60 @@ def _(dataclasses, mo, segment_to_sql_condition, validated_segments):
     return
 
 
+# ---------------------------------------------------------------------------
+# Cell: Segment registration
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(mo, validated_segments):
+    mo.stop(not validated_segments, mo.callout(mo.md("No validated segments to register."), kind="warn"))
+
+    segment_options = {
+        f"{_s.description} (GATE {_s.gate_estimate:+.4f})": _s
+        for _s in validated_segments
+    }
+    segment_selector = mo.ui.dropdown(
+        options=list(segment_options.keys()),
+        label="Select segment to register",
+    )
+    register_button = mo.ui.run_button(label="Register this segment")
+
+    mo.vstack([
+        mo.md("## Register Segment\n\nSelect a validated segment and click **Register this segment** to generate a YAML definition file. Review the file and commit it via git."),
+        segment_selector,
+        register_button,
+    ])
+    return register_button, segment_options, segment_selector
+
+
+@app.cell
+def _(experiment_data, mo, register_button, segment_options, segment_selector):
+    from pathlib import Path as _Path
+    from pytyche.segments.register import (
+        register_segment as _register_segment,
+        SegmentRegistryConflictError as _SegmentRegistryConflictError,
+    )
+
+    mo.stop(not register_button.value, "Click **Register this segment** to generate a YAML definition file.")
+    mo.stop(segment_selector.value is None, "Select a segment above before registering.")
+
+    _selected_segment = segment_options[segment_selector.value]
+    _registry_path = _Path("segments/definitions")
+
+    try:
+        _yaml_path = _register_segment(_selected_segment, experiment_data.experiment_id, _registry_path)
+        _yaml_contents = _yaml_path.read_text()
+        _output = mo.vstack([
+            mo.callout(mo.md(f"Segment registered at `{_yaml_path}`. Review the file below and commit via git."), kind="success"),
+            mo.md(f"```yaml\n{_yaml_contents}\n```"),
+        ])
+    except _SegmentRegistryConflictError as _err:
+        _output = mo.callout(mo.md(f"**Conflict:** {_err}\n\nA definition for this segment already exists. Delete the existing file or choose a different segment."), kind="warn")
+
+    _output
+    return
+
+
 if __name__ == "__main__":
     app.run()

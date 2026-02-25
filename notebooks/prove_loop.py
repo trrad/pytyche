@@ -615,6 +615,54 @@ def _(mo, np, report, result):
 
 
 @app.cell
+def _(best_segment, experiment_data, mo):
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+    from pytyche.segments.register import (
+        register_segment as _register_seg,
+        SegmentRegistryConflictError as _ConflictError,
+    )
+
+    _tmp_dir = _tempfile.mkdtemp(prefix="prove_loop_reg_")
+
+    try:
+        _yaml_path = _register_seg(
+            best_segment.segment,
+            experiment_data.experiment_id,
+            _Path(_tmp_dir),
+        )
+        _yaml_contents = _yaml_path.read_text()
+
+        print(f"\nRegistered segment: {_yaml_path}")
+        print(_yaml_contents)
+
+        mo.callout(
+            mo.md(f"""
+### Segment Registration
+
+The best segment has been written to the registry:
+
+**Path:** `{_yaml_path.name}`
+
+```yaml
+{_yaml_contents}
+```
+
+In production, this YAML file would be committed to the `segments/definitions/`
+directory in git. The dbt publish pipeline picks it up automatically on the next
+`dbt run` — no manual wiring required.
+"""),
+            kind="info",
+        )
+    except _ConflictError as _e:
+        mo.callout(
+            mo.md(f"**Segment already registered:** {_e}"),
+            kind="warn",
+        )
+    return ()
+
+
+@app.cell
 def _(best_segment, iter1_cfg, mo):
     from pytyche.iteration import (
         build_iteration_config as _build_iter_cfg,
@@ -949,6 +997,30 @@ def _(
     """),
         kind="success",
     )
+    return
+
+
+# ---------------------------------------------------------------------------
+# Cell: JSON summary (machine-readable output for headless validation)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(iteration_comparison, experiment_data, experiment_data_2):
+    import dataclasses as _dc
+    import json as _json
+    from pathlib import Path as _JsonPath
+
+    _summary = {
+        "version": 1,
+        "experiment_id_1": experiment_data.experiment_id,
+        "experiment_id_2": experiment_data_2.experiment_id,
+        "comparison": _dc.asdict(iteration_comparison),
+    }
+
+    _out = _JsonPath("/tmp/prove_loop_summary.json")
+    _out.write_text(_json.dumps(_summary, indent=2))
+    print(f"Loop summary written to {_out}")
     return
 
 
