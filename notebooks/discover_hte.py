@@ -102,7 +102,8 @@ def _(
     else:
         engine = get_engine()
         experiment_data = load_experiment(
-            engine, experiment_id_input.value, metric="conversion_rate"
+            engine, experiment_id_input.value, metric="conversion_rate",
+            segment_scope="pre_experiment",
         )
 
     variant_names = [v.name for v in experiment_data.variants]
@@ -575,7 +576,7 @@ def _(experiment_data, mo, register_button, segment_options, segment_selector):
     mo.stop(segment_selector.value is None, "Select a segment above before registering.")
 
     _selected_segment = segment_options[segment_selector.value]
-    _registry_path = _Path("segments/definitions")
+    _registry_path = _Path(__file__).resolve().parents[2] / "segments" / "definitions"
 
     try:
         _yaml_path = _register_segment(_selected_segment, experiment_data.experiment_id, _registry_path)

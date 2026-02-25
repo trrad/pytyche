@@ -67,6 +67,7 @@ def analyze_experiment(
     metric: str,
     comparison_method: str = "compare_to_control",
     run_hte: bool = False,
+    segment_scope: str = "current",
     **sample_kwargs: Any,
 ) -> AnalysisResult:
     """Run the full analysis pipeline for an experiment.
@@ -77,13 +78,16 @@ def analyze_experiment(
         metric: Metric name (determines which model to use).
         comparison_method: ``"compare_to_control"`` or ``"best_of_rest"``.
         run_hte: If True, run heterogeneous treatment effect discovery.
+        segment_scope: Which segment table to join for enrichment.
+            ``'current'`` (default) joins ``analytics.segment_cache``.
+            ``'pre_experiment'`` joins ``intermediate.experiment_pre_segments``.
         **sample_kwargs: Passed through to the PyMC sampler (draws, tune, etc.).
 
     Returns:
         A fully populated AnalysisResult, also persisted to the database.
     """
     # 1. Load data
-    data = load_experiment(engine, experiment_id, metric)
+    data = load_experiment(engine, experiment_id, metric, segment_scope=segment_scope)
 
     return analyze_from_data(
         engine=engine,

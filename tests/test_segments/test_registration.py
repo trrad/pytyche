@@ -145,41 +145,22 @@ class TestNumericRuleConversion:
 
 
 class TestCompoundRuleConversion:
-    def test_two_feature_rules_produce_compound_key(self) -> None:
-        segment = make_segment({"lifecycle_stage": "active_buyer", "sessions_count": {">": 10}})
-        result = rules_to_definition(segment.feature_rules, segment, "exp_001")
-        # Key should combine feature names in snake_case
-        assert "lifecycle_stage" in result.key
-        assert "sessions_count" in result.key
+    """Compound rules_to_definition() now raises NotImplementedError.
 
-    def test_compound_key_uses_and_separator(self) -> None:
-        segment = make_segment({"lifecycle_stage": "active_buyer", "sessions_count": {">": 10}})
-        result = rules_to_definition(segment.feature_rules, segment, "exp_001")
-        assert result.key == "lifecycle_stage_and_sessions_count"
+    Compound YAML generation was removed in the fail-closed guard (Patch 4).
+    These tests verify the rejection behavior. Proper conjunction support
+    will be added in Step 2.3 (CausalML adapter).
+    """
 
-    def test_compound_key_is_valid_snake_case(self) -> None:
-        import re
-        snake_case_re = re.compile(r"^[a-z][a-z0-9]*(_[a-z0-9]+)*$")
+    def test_two_feature_rules_raises_not_implemented(self) -> None:
         segment = make_segment({"lifecycle_stage": "active_buyer", "sessions_count": {">": 10}})
-        result = rules_to_definition(segment.feature_rules, segment, "exp_001")
-        assert snake_case_re.match(result.key), f"Key '{result.key}' is not valid snake_case"
+        with pytest.raises(NotImplementedError):
+            rules_to_definition(segment.feature_rules, segment, "exp_001")
 
-    def test_compound_rules_includes_categorical_condition(self) -> None:
-        segment = make_segment({"lifecycle_stage": "active_buyer", "sessions_count": {">": 10}})
-        result = rules_to_definition(segment.feature_rules, segment, "exp_001")
-        # The categorical part must appear somewhere in the rules
-        assert "conditions" in result.rules
-
-    def test_compound_rules_type_is_categorical_when_mixed(self) -> None:
-        """When combining categorical and numeric, the type is categorical."""
-        segment = make_segment({"lifecycle_stage": "active_buyer", "sessions_count": {">": 10}})
-        result = rules_to_definition(segment.feature_rules, segment, "exp_001")
-        assert result.type == "categorical"
-
-    def test_two_categorical_features_produce_compound_key(self) -> None:
+    def test_two_categorical_features_raises_not_implemented(self) -> None:
         segment = make_segment({"customer_type": "returning", "device": "mobile"})
-        result = rules_to_definition(segment.feature_rules, segment, "exp_001")
-        assert result.key == "customer_type_and_device"
+        with pytest.raises(NotImplementedError):
+            rules_to_definition(segment.feature_rules, segment, "exp_001")
 
 
 # ---------------------------------------------------------------------------
@@ -298,12 +279,12 @@ class TestRegisterSegmentHappyPath:
         path = register_segment(segment, "cta-copy-v1", tmp_path)
         assert path.name == "sessions_count.yaml"
 
-    def test_compound_feature_rules_produce_compound_filename(self, tmp_path: pytest.FixtureRequest) -> None:
+    def test_compound_feature_rules_rejected_at_registration(self, tmp_path: pytest.FixtureRequest) -> None:
         segment = make_segment_with_stability(
             {"lifecycle_stage": "active_buyer", "sessions_count": {">": 10}}
         )
-        path = register_segment(segment, "cta-copy-v1", tmp_path)
-        assert path.name == "lifecycle_stage_and_sessions_count.yaml"
+        with pytest.raises(ValueError, match="Compound segment registration not yet supported"):
+            register_segment(segment, "cta-copy-v1", tmp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -347,3 +328,83 @@ class TestRegisterSegmentConflict:
         )
         with pytest.raises(ValueError, match="stability_score"):
             register_segment(segment, "cta-copy-v1", tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Compound feature_rules guard
+# ---------------------------------------------------------------------------
+
+
+class TestCompoundRegistrationGuard:
+    def test_two_feature_rules_raises_value_error(self, tmp_path: pytest.FixtureRequest) -> None:
+        segment = make_segment_with_stability(
+            {"lifecycle_stage": "active_buyer", "sessions_count": {">": 10}}
+        )
+        with pytest.raises(ValueError, match="Compound segment registration not yet supported"):
+            register_segment(segment, "cta-copy-v1", tmp_path)
+
+    def test_three_feature_rules_raises_value_error(self, tmp_path: pytest.FixtureRequest) -> None:
+        segment = make_segment_with_stability(
+            {"lifecycle_stage": "active_buyer", "sessions_count": {">": 10}, "device": "mobile"}
+        )
+        with pytest.raises(ValueError, match="Compound segment registration not yet supported"):
+            register_segment(segment, "cta-copy-v1", tmp_path)
+
+    def test_error_message_includes_feature_count(self, tmp_path: pytest.FixtureRequest) -> None:
+        segment = make_segment_with_stability(
+            {"lifecycle_stage": "active_buyer", "sessions_count": {">": 10}}
+        )
+        with pytest.raises(ValueError, match="2 features"):
+            register_segment(segment, "cta-copy-v1", tmp_path)
+
+    def test_single_feature_rules_still_works(self, tmp_path: pytest.FixtureRequest) -> None:
+        segment = make_segment_with_stability({"lifecycle_stage": "active_buyer"})
+        path = register_segment(segment, "cta-copy-v1", tmp_path)
+        assert path.exists()
+
+
+# ---------------------------------------------------------------------------
+# Notebook registry path resolution
+# ---------------------------------------------------------------------------
+
+
+class TestNotebookRegistryPath:
+    """Verify the path expression in discover_hte.py resolves to the right place.
+
+    The notebook uses:
+        _Path(__file__).resolve().parents[2] / "segments" / "definitions"
+
+    where __file__ = <repo>/pytyche/notebooks/discover_hte.py
+    so parents[2] = <repo>/ and the result = <repo>/segments/definitions/
+
+    These tests use the REAL notebook file to avoid false confidence from
+    reconstructed paths.
+    """
+
+    @staticmethod
+    def _resolve_registry_path() -> "tuple[Path, Path]":
+        """Apply the same expression the notebook uses, on the real file."""
+        from pathlib import Path
+
+        notebook = Path(__file__).resolve().parents[3] / "pytyche" / "notebooks" / "discover_hte.py"
+        assert notebook.exists(), f"Notebook not found at {notebook}"
+        resolved = notebook.resolve().parents[2] / "segments" / "definitions"
+        return notebook, resolved
+
+    def test_notebook_file_exists(self) -> None:
+        notebook, _ = self._resolve_registry_path()
+        assert notebook.is_file()
+
+    def test_registry_path_ends_with_segments_definitions(self) -> None:
+        _, resolved = self._resolve_registry_path()
+        assert resolved.parts[-2:] == ("segments", "definitions")
+
+    def test_registry_path_parent_is_repo_root_not_pytyche(self) -> None:
+        """segments/ should be at repo root, not inside pytyche/."""
+        _, resolved = self._resolve_registry_path()
+        # resolved = <repo>/segments/definitions → parent = <repo>/segments → parent = <repo>
+        repo_root = resolved.parent.parent
+        assert (repo_root / "pytyche").is_dir(), (
+            f"Expected repo root at {repo_root}, but pytyche/ not found there"
+        )
+        assert resolved.parent.parent.name != "pytyche"

@@ -48,6 +48,13 @@ def register_segment(
             "register_segment() requires a stability_score on the SegmentResult"
         )
 
+    if len(segment.feature_rules) > 1:
+        raise ValueError(
+            f"Compound segment registration not yet supported "
+            f"(got {len(segment.feature_rules)} features: {list(segment.feature_rules)}). "
+            f"Register single-feature segments only."
+        )
+
     provenance: dict[str, Any] = {
         "source_experiment_id": experiment_id,
         "discovered_at": datetime.now(tz=timezone.utc).isoformat(),
@@ -178,23 +185,11 @@ def _build_numeric_rules(feature: str, thresholds: dict[str, Any]) -> dict[str, 
 def _build_compound_rules(feature_rules: dict[str, Any]) -> dict[str, Any]:
     """Build a categorical rules block covering multiple features.
 
-    Each feature produces one condition entry. Numeric features are
-    represented as a threshold signal reference; categorical features use
-    equality conditions.
+    Not yet implemented — compound registration is guarded by a ValueError
+    in register_segment(). This stub exists for forward-compatibility with
+    Step 2.3 (CausalML adapter) which will add proper conjunction support.
     """
-    conditions: list[dict[str, Any]] = []
-    for feature, value in feature_rules.items():
-        if _is_numeric_rule(value):
-            # Numeric feature: embed operator comparisons as the condition
-            condition: dict[str, Any] = {"signal": feature}
-            for operator, threshold_value in value.items():
-                yaml_op = _OPERATOR_MAP[operator]
-                condition[yaml_op] = threshold_value
-            conditions.append({"condition": condition, "value": feature})
-        else:
-            conditions.append({
-                "condition": {"signal": feature, "equals": value},
-                "value": value,
-            })
-
-    return {"conditions": conditions, "default": None}
+    raise NotImplementedError(
+        "Compound rule YAML generation is not yet supported. "
+        "register_segment() should reject compound rules before reaching this point."
+    )

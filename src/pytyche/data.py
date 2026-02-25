@@ -122,11 +122,18 @@ def load_experiment(
     else:
         query = _QUERY
 
-    df = pd.read_sql(
-        query,
-        engine,
-        params={"experiment_id": experiment_id},
-    )
+    if segment_scope == "pre_experiment":
+        try:
+            df = pd.read_sql(query, engine, params={"experiment_id": experiment_id})
+        except pd.errors.DatabaseError as exc:
+            if "experiment_pre_segments" in str(exc).lower():
+                raise CausalGateError(
+                    "Table intermediate.experiment_pre_segments does not exist. "
+                    "Run the dbt pipeline before using segment_scope='pre_experiment'."
+                ) from exc
+            raise
+    else:
+        df = pd.read_sql(query, engine, params={"experiment_id": experiment_id})
 
     if df.empty:
         raise ValueError(

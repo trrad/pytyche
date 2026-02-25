@@ -872,3 +872,63 @@ class TestBuildReport:
         result, data = binary_hte_result_for_report
         report = build_report(result, data, **_FAST_SAMPLE)
         assert report.metric == result.metric
+
+
+# ---------------------------------------------------------------------------
+# analyze_experiment — segment_scope threading
+# ---------------------------------------------------------------------------
+
+
+class TestAnalyzeExperimentSegmentScope:
+    """Verify analyze_experiment() passes segment_scope to load_experiment().
+
+    Both load_experiment and analyze_from_data are mocked — this is a pure
+    argument-threading test with no Bayesian fitting.
+    """
+
+    def test_segment_scope_forwarded_to_load_experiment(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from pytyche.analyze import analyze_experiment
+
+        dummy_data = make_binary_experiment(
+            n_control=50, n_treat=50, p_control=0.1, p_treat=0.12, seed=1
+        )
+        dummy_result = MagicMock()
+
+        with (
+            patch("pytyche.analyze.load_experiment", return_value=dummy_data) as mock_load,
+            patch("pytyche.analyze.analyze_from_data", return_value=dummy_result),
+        ):
+            engine = _make_sqlite_engine()
+            analyze_experiment(
+                engine, "test-exp", "conversion_rate",
+                segment_scope="pre_experiment",
+            )
+            mock_load.assert_called_once_with(
+                engine, "test-exp", "conversion_rate",
+                segment_scope="pre_experiment",
+            )
+
+    def test_default_segment_scope_is_current(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from pytyche.analyze import analyze_experiment
+
+        dummy_data = make_binary_experiment(
+            n_control=50, n_treat=50, p_control=0.1, p_treat=0.12, seed=1
+        )
+        dummy_result = MagicMock()
+
+        with (
+            patch("pytyche.analyze.load_experiment", return_value=dummy_data) as mock_load,
+            patch("pytyche.analyze.analyze_from_data", return_value=dummy_result),
+        ):
+            engine = _make_sqlite_engine()
+            analyze_experiment(
+                engine, "test-exp", "conversion_rate",
+            )
+            mock_load.assert_called_once_with(
+                engine, "test-exp", "conversion_rate",
+                segment_scope="current",
+            )

@@ -571,7 +571,7 @@ def _(mo, np, report, result):
     _best_traf = f"{best_segment.segment.segment_pct:.0%}" if best_segment.segment.segment_pct else "—"
     _best_sql = best_segment.segment.sql_condition or f"segment_type = '{best_segment.segment.description}'"
 
-    # Worst segment: lowest P(positive) — likely negative effect
+    # Worst segment: lowest P(positive)
     _worst = min(report.segments, key=lambda s: s.comparison.probability_positive)
     _worst_dollar = float(np.mean(_worst.comparison.lift_dollar_samples))
     _worst_pp = _worst.comparison.probability_positive
@@ -587,22 +587,61 @@ def _(mo, np, report, result):
           f"P(+)={_worst_pp:.1%})")
     print(f"  SQL: {_best_sql}")
 
+    # --- Data-conditional narratives ---
+
+    # Headline: characterize the spread across segments
+    if _worst_dollar < 0 and _best_dollar > 0:
+        _headline = "**Effects reverse across segments** — treatment helps some visitors and hurts others."
+    elif _worst_dollar >= 0 and _best_dollar > 0:
+        _headline = "**Treatment is positive across segments**, but effect strength varies."
+    else:
+        _headline = "**Mixed or negative effects across segments.**"
+
+    # Best segment narrative
+    _best_narrative = (
+        f"**Best segment:** `{best_segment.segment.description}` ({_best_traf} of traffic) — "
+        f"**${_best_dollar:+.2f}/visitor**, P(positive) = {_best_pp:.1%}."
+    )
+
+    # Worst segment narrative — conditional on sign
+    if _worst_dollar < 0:
+        _worst_label = "Negative signal"
+        _worst_detail = "Treatment hurts this segment."
+    elif _worst_pp < 0.5:
+        _worst_label = "Uncertain segment"
+        _worst_detail = "Posterior leans negative despite positive mean lift."
+    else:
+        _worst_label = "Weakest segment"
+        _worst_detail = "Effect is positive but weaker than best segment."
+
+    _worst_narrative = (
+        f"**{_worst_label}:** `{_worst_name}` — **${_worst_dollar:+.2f}/visitor**, "
+        f"P(positive) = {_worst_pp:.1%}. {_worst_detail}"
+    )
+
+    # Recommendation: conditional on whether there's a real negative segment to avoid
+    if _worst_dollar < 0:
+        _rec_narrative = (
+            f"**Recommendation:** Run a focused follow-up targeting `{best_segment.segment.description}` only. "
+            f"Show Smart upsell to that segment, keep Standard recs for `{_worst_name}`."
+        )
+    else:
+        _rec_narrative = (
+            f"**Recommendation:** Run a focused follow-up targeting `{best_segment.segment.description}` "
+            f"where the effect is strongest."
+        )
+
     mo.callout(
         mo.md(f"""
     ### Iteration 1 Conclusions
 
-    **The widget helps new visitors but hurts returning visitors** — a genuine reversal.
+    {_headline}
 
-    **Best segment:** `{best_segment.segment.description}` ({_best_traf} of traffic) —
-    **+${_best_dollar:.2f}/visitor**, P(positive) = {_best_pp:.1%}.
-    Smart upsell reduces purchase anxiety for first-time shoppers — conversion up.
+    {_best_narrative}
 
-    **Negative signal:** `{_worst_name}` — **${_worst_dollar:.2f}/visitor**,
-    P(positive) = {_worst_pp:.1%}.
-    Returning customers find the upsell pushy — conversion drops.
+    {_worst_narrative}
 
-    **Recommendation:** Run a focused follow-up targeting `{best_segment.segment.description}` only.
-    Show Smart upsell to new visitors, keep Standard recs for returning ones.
+    {_rec_narrative}
 
     **Targeting SQL:**
     ```sql
@@ -690,15 +729,51 @@ def _(best_segment, iter1_cfg, mo):
         )
     _mix_table = "\n".join(_mix_rows)
 
+    # Characterize non-target segments from iter1 config
+    _non_target_effects = {
+        _name: _seg["treatment_effect"]
+        for _name, _seg in iter1_cfg["segments"].items()
+        if _name != _seg_name
+    }
+    _has_negative_non_target = any(_te < 0 for _te in _non_target_effects.values())
+
+    if _has_negative_non_target:
+        _iter2_headline = (
+            f"Iteration 1 revealed a **reversal**: Smart upsell helps `{_seg_name}` but "
+            f"hurts other segments. The smart move isn't to ship or kill — it's to **target**."
+        )
+        _iter2_mechanism = (
+            "**Why this works:** The loop doesn't create signal — it removes drag. By suppressing "
+            "the harmful treatment for non-responsive segments, the overall lift improves because "
+            "positive and negative effects no longer cancel out."
+        )
+        _iter2_prediction = (
+            "**Prediction:** Overall RPV lift will increase. The negative drag that pulled iter 1's "
+            "lift toward zero will be eliminated, and the decision will become confident."
+        )
+    else:
+        _iter2_headline = (
+            f"Iteration 1 found `{_seg_name}` responds most strongly. "
+            f"**Targeting concentrates the sample** on the responsive segment for a tighter posterior."
+        )
+        _iter2_mechanism = (
+            "**Why this works:** By concentrating the treatment on the segment with the strongest "
+            "effect, more of the sample contributes useful signal. Weaker-effect segments no longer "
+            "dilute the overall estimate."
+        )
+        _iter2_prediction = (
+            "**Prediction:** The posterior will tighten. With signal concentrated instead of spread "
+            "across segments, the credible interval should narrow."
+        )
+
     mo.callout(
         mo.md(f"""
     ### Act 3: Targeted Treatment Delivery
 
-    Iteration 1 revealed a **reversal**: Smart upsell helps `{_seg_name}` but
-    hurts other segments. The smart move isn't to ship or kill — it's to **target**.
+    {_iter2_headline}
 
     **Same visitors arrive. Same assignment. Different treatment strategy.**
-    Returning visitors in the treatment arm see Standard recs instead of Smart upsell.
+    Non-target visitors in the treatment arm see Standard recs instead of Smart upsell.
 
     | Parameter | Iteration 1 | Iteration 2 |
     |-----------|-------------|-------------|
@@ -714,12 +789,9 @@ def _(best_segment, iter1_cfg, mo):
     |---------|-----|---------------|---------------|
     {_mix_table}
 
-    **Why this works:** The loop doesn't create signal — it removes drag. By suppressing
-    the harmful treatment for non-responsive segments, the overall lift improves because
-    positive and negative effects no longer cancel out.
+    {_iter2_mechanism}
 
-    **Prediction:** Overall RPV lift will increase. The negative drag that pulled iter 1's
-    lift toward zero will be eliminated, and the decision will become confident.
+    {_iter2_prediction}
     """),
         kind="warn",
     )
@@ -965,16 +1037,54 @@ def _(
     _monthly_visitors = 10000
     _monthly_revenue_impact = iteration_comparison.lift_2 * _monthly_visitors
 
+    # Data-conditional mechanism narrative
+    _improved = iteration_comparison.lift_delta > 0
+    _had_cancellation = iteration_comparison.lift_1 < iteration_comparison.lift_2 and iteration_comparison.lift_1 >= 0
+
+    if _had_cancellation:
+        _dynamics = (
+            f"Iteration 1's overall lift was **${iteration_comparison.lift_1:+.2f}/visitor** — "
+            f"positive and negative effects partially cancelling. By suppressing the treatment "
+            f"for non-responsive segments, iteration 2 achieves "
+            f"**${iteration_comparison.lift_2:+.2f}/visitor** — a "
+            f"**${iteration_comparison.lift_delta:+.2f}/visitor improvement** from the same traffic."
+        )
+        _mechanism = (
+            f"**The mechanism:** The loop removes drag by targeting treatment where it helps. "
+            f"In iteration 1, weaker or negative segments diluted the overall lift. "
+            f"In iteration 2, those same {_iter2_n:,} visitors arrive, but non-responsive "
+            f"segments see Standard recs in both arms — dilution is eliminated."
+        )
+    elif _improved:
+        _dynamics = (
+            f"Iteration 1's overall lift was **${iteration_comparison.lift_1:+.2f}/visitor**. "
+            f"Concentrating on the responsive segment, iteration 2 achieves "
+            f"**${iteration_comparison.lift_2:+.2f}/visitor** — a "
+            f"**${iteration_comparison.lift_delta:+.2f}/visitor improvement** from the same traffic."
+        )
+        _mechanism = (
+            f"**The mechanism:** By concentrating the sample on the strongest segment, "
+            f"the posterior tightens and the signal-to-noise ratio improves."
+        )
+    else:
+        _dynamics = (
+            f"Iteration 1's overall lift was **${iteration_comparison.lift_1:+.2f}/visitor**. "
+            f"Iteration 2 achieved **${iteration_comparison.lift_2:+.2f}/visitor** "
+            f"(**${iteration_comparison.lift_delta:+.2f}/visitor** change)."
+        )
+        _mechanism = (
+            f"**Note:** Targeting did not improve the lift estimate in this run. "
+            f"This can happen when the effect is already well-estimated or when "
+            f"the targeted segment's advantage is small relative to noise."
+        )
+
     mo.callout(
         mo.md(f"""
     ### Loop Proof Complete
 
     **Same visitors. Same traffic budget. Different treatment strategy.**
 
-    Iteration 1's overall lift was **${iteration_comparison.lift_1:+.2f}/visitor** — positive and negative
-    effects partially cancelling. By suppressing the harmful treatment for non-responsive
-    segments, iteration 2 achieves **${iteration_comparison.lift_2:+.2f}/visitor** — a
-    **${iteration_comparison.lift_delta:+.2f}/visitor improvement** from the same traffic.
+    {_dynamics}
 
     | Metric | Iter 1: all visitors | Iter 2: targeted treatment | Improvement |
     |--------|---------------------|--------------------------|-------------|
@@ -983,15 +1093,11 @@ def _(
     | Expected loss | {iteration_comparison.expected_loss_1:.4f} | {iteration_comparison.expected_loss_2:.4f} | **{el_change_pct:+.1f}%** |
     | Dots above zero | — | {n_above_iter2}/100 | — |
 
-    **The mechanism:** The loop doesn't create signal — it removes drag by targeting
-    treatment where it helps. In iteration 1, the returning-visitor segment's negative
-    response dragged down the overall lift. In iteration 2, those same {_iter2_n:,}
-    visitors arrive, but non-responsive segments see Standard recs in both arms —
-    the harmful treatment is suppressed, not the visitors.
+    {_mechanism}
 
     **Dollar impact:** At {_monthly_visitors:,} visitors/month,
-    the +${iteration_comparison.lift_2:.2f}/visitor lift translates to
-    **+${_monthly_revenue_impact:,.0f}/month** in incremental revenue.
+    the ${iteration_comparison.lift_2:+.2f}/visitor lift translates to
+    **${_monthly_revenue_impact:+,.0f}/month** in incremental revenue.
 
     **Final decision:** {_rec_final}
     """),

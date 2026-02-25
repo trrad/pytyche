@@ -628,6 +628,108 @@ class TestLoadExperimentCausalGateError:
 
 
 # ---------------------------------------------------------------------------
+# Missing experiment_pre_segments table → CausalGateError
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def engine_no_pre_segments_table() -> sa.engine.Engine:
+    """Engine with outcomes data but NO experiment_pre_segments table at all.
+
+    Unlike engine_empty_pre_segments (table exists, no rows), this engine
+    lacks the table entirely — simulating a state before dbt has ever run
+    the pre-segment materialization.
+    """
+    engine = sa.create_engine("sqlite:///:memory:")
+
+    with engine.connect() as conn:
+        conn.execute(sa.text("ATTACH DATABASE ':memory:' AS intermediate"))
+        conn.execute(sa.text("ATTACH DATABASE ':memory:' AS analytics"))
+
+        conn.execute(sa.text("""
+            CREATE TABLE intermediate.experiment_visitor_outcomes (
+                visitor_id TEXT NOT NULL,
+                experiment_id TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                assigned_at TEXT,
+                surface TEXT,
+                converted INTEGER,
+                revenue REAL,
+                orders_count INTEGER,
+                sessions_count INTEGER,
+                viewed_product INTEGER,
+                added_to_cart INTEGER,
+                started_checkout INTEGER,
+                submitted_review INTEGER,
+                review_rating REAL,
+                shared_product INTEGER
+            )
+        """))
+        conn.execute(sa.text("""
+            CREATE TABLE analytics.segment_cache (
+                visitor_id TEXT NOT NULL,
+                lifecycle_stage TEXT,
+                engagement_level TEXT,
+                order_count_30d TEXT,
+                refreshed_at TEXT
+            )
+        """))
+        # NOTE: intermediate.experiment_pre_segments is NOT created
+
+        conn.execute(sa.text("""
+            INSERT INTO intermediate.experiment_visitor_outcomes VALUES
+            ('v1', 'exp-001', 'control', '2024-01-01', 'homepage', 1, 50.0, 1, 2, 1, 1, 1, 0, NULL, 0)
+        """))
+        conn.execute(sa.text("""
+            INSERT INTO analytics.segment_cache VALUES
+            ('v1', 'active', 'high', '5', '2024-01-15')
+        """))
+
+        conn.commit()
+
+    return engine
+
+
+class TestLoadExperimentMissingPreSegmentsTable:
+    def test_missing_table_raises_causal_gate_error(
+        self, engine_no_pre_segments_table
+    ) -> None:
+        with pytest.raises(CausalGateError):
+            load_experiment(
+                engine_no_pre_segments_table, "exp-001",
+                segment_scope="pre_experiment",
+            )
+
+    def test_missing_table_error_mentions_dbt(
+        self, engine_no_pre_segments_table
+    ) -> None:
+        with pytest.raises(CausalGateError, match="dbt"):
+            load_experiment(
+                engine_no_pre_segments_table, "exp-001",
+                segment_scope="pre_experiment",
+            )
+
+    def test_missing_table_does_not_raise_raw_database_error(
+        self, engine_no_pre_segments_table
+    ) -> None:
+        # Must raise CausalGateError, not the raw DatabaseError/OperationalError
+        with pytest.raises(CausalGateError) as exc_info:
+            load_experiment(
+                engine_no_pre_segments_table, "exp-001",
+                segment_scope="pre_experiment",
+            )
+        # The original DB error should be chained (for debugging), not the raised type
+        assert exc_info.value.__cause__ is not None
+
+    def test_default_scope_unaffected_by_missing_pre_segments_table(
+        self, engine_no_pre_segments_table
+    ) -> None:
+        # Default scope uses segment_cache, not experiment_pre_segments
+        result = load_experiment(engine_no_pre_segments_table, "exp-001")
+        assert isinstance(result, ExperimentData)
+
+
+# ---------------------------------------------------------------------------
 # Invalid segment_scope parameter
 # ---------------------------------------------------------------------------
 

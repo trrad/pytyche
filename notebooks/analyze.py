@@ -152,7 +152,8 @@ def _(
     else:
         engine = get_engine()
         experiment_data = load_experiment(
-            engine, experiment_id_input.value, metric="revenue_per_visitor"
+            engine, experiment_id_input.value, metric="revenue_per_visitor",
+            segment_scope="pre_experiment",
         )
 
     variant_names = [v.name for v in experiment_data.variants]
