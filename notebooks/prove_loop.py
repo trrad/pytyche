@@ -616,8 +616,10 @@ def _(mo, np, report, result):
 
 @app.cell
 def _(best_segment, experiment_data, iter1_cfg, mo):
+    from pytyche.iteration import match_segment_to_config_key as _match_key
+
     _total_n1 = sum(v.n_visitors for v in experiment_data.variants)
-    _seg_name = best_segment.segment.description
+    _seg_name = _match_key(best_segment.segment.feature_rules, iter1_cfg["segments"])
     _sql = best_segment.segment.sql_condition or f"segment_type = '{_seg_name}'"
 
     # Build iter2 segments: same population, same proportions, same n_visitors.
