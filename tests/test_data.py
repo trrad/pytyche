@@ -14,7 +14,7 @@ import sqlalchemy as sa
 import pandas as pd
 import pytest
 
-from pytyche.contracts import ExperimentData, VariantData
+from pytyche.contracts import CausalGateError, ExperimentData, VariantData
 from pytyche.data import load_experiment
 
 
@@ -348,3 +348,295 @@ class TestLoadExperimentMissingError:
     ) -> None:
         with pytest.raises(ValueError, match="nonexistent-experiment"):
             load_experiment(sqlite_engine, "nonexistent-experiment")
+
+
+# ---------------------------------------------------------------------------
+# Fixture: pre-experiment segment scope
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def engine_with_pre_segments() -> sa.engine.Engine:
+    """Engine with both segment_cache (current-state) and experiment_pre_segments (long format).
+
+    Designed to prove the correct table is joined: v1 is "active" in segment_cache
+    (current state) but was "new" at experiment assignment time (pre-experiment state).
+    The pre-experiment scope must return "new", not "active".
+
+    v2 has no row in experiment_pre_segments to test LEFT JOIN semantics.
+    """
+    engine = sa.create_engine("sqlite:///:memory:")
+
+    with engine.connect() as conn:
+        conn.execute(sa.text("ATTACH DATABASE ':memory:' AS intermediate"))
+        conn.execute(sa.text("ATTACH DATABASE ':memory:' AS analytics"))
+
+        conn.execute(sa.text("""
+            CREATE TABLE intermediate.experiment_visitor_outcomes (
+                visitor_id TEXT NOT NULL,
+                experiment_id TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                assigned_at TEXT,
+                surface TEXT,
+                converted INTEGER,
+                revenue REAL,
+                orders_count INTEGER,
+                sessions_count INTEGER,
+                viewed_product INTEGER,
+                added_to_cart INTEGER,
+                started_checkout INTEGER,
+                submitted_review INTEGER,
+                review_rating REAL,
+                shared_product INTEGER
+            )
+        """))
+        conn.execute(sa.text("""
+            CREATE TABLE analytics.segment_cache (
+                visitor_id TEXT NOT NULL,
+                lifecycle_stage TEXT,
+                engagement_level TEXT,
+                order_count_30d TEXT,
+                refreshed_at TEXT
+            )
+        """))
+        conn.execute(sa.text("""
+            CREATE TABLE intermediate.experiment_pre_segments (
+                visitor_id TEXT NOT NULL,
+                experiment_id TEXT NOT NULL,
+                attribute_key TEXT NOT NULL,
+                attribute_value TEXT,
+                computed_at TEXT
+            )
+        """))
+
+        # Two control visitors for exp-001
+        conn.execute(sa.text("""
+            INSERT INTO intermediate.experiment_visitor_outcomes VALUES
+            ('v1', 'exp-001', 'control', '2024-01-01', 'homepage', 1, 50.0, 1, 2, 1, 1, 1, 0, NULL, 0),
+            ('v2', 'exp-001', 'control', '2024-01-01', 'homepage', 0, 0.0,  0, 1, 1, 0, 0, 0, NULL, 0)
+        """))
+
+        # Current-state segment_cache: v1 is now "active"/"high"/5 orders
+        # These are deliberately different from pre-experiment values to detect wrong-table joins
+        conn.execute(sa.text("""
+            INSERT INTO analytics.segment_cache VALUES
+            ('v1', 'active', 'high', '5', '2024-01-15'),
+            ('v2', 'active', 'medium', '3', '2024-01-15')
+        """))
+
+        # Pre-experiment segments in long format: v1 was "new"/"low"/0 orders at assignment
+        # v2 has NO pre-segment rows (tests LEFT JOIN — must return NULL, not error)
+        conn.execute(sa.text("""
+            INSERT INTO intermediate.experiment_pre_segments VALUES
+            ('v1', 'exp-001', 'lifecycle_stage',  'new',  '2024-01-01'),
+            ('v1', 'exp-001', 'engagement_level', 'low',  '2024-01-01'),
+            ('v1', 'exp-001', 'order_count_30d',  '0',    '2024-01-01')
+        """))
+
+        conn.commit()
+
+    return engine
+
+
+@pytest.fixture
+def engine_empty_pre_segments() -> sa.engine.Engine:
+    """Engine where experiment_pre_segments exists but has no rows for the experiment."""
+    engine = sa.create_engine("sqlite:///:memory:")
+
+    with engine.connect() as conn:
+        conn.execute(sa.text("ATTACH DATABASE ':memory:' AS intermediate"))
+        conn.execute(sa.text("ATTACH DATABASE ':memory:' AS analytics"))
+
+        conn.execute(sa.text("""
+            CREATE TABLE intermediate.experiment_visitor_outcomes (
+                visitor_id TEXT NOT NULL,
+                experiment_id TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                assigned_at TEXT,
+                surface TEXT,
+                converted INTEGER,
+                revenue REAL,
+                orders_count INTEGER,
+                sessions_count INTEGER,
+                viewed_product INTEGER,
+                added_to_cart INTEGER,
+                started_checkout INTEGER,
+                submitted_review INTEGER,
+                review_rating REAL,
+                shared_product INTEGER
+            )
+        """))
+        conn.execute(sa.text("""
+            CREATE TABLE analytics.segment_cache (
+                visitor_id TEXT NOT NULL,
+                lifecycle_stage TEXT,
+                engagement_level TEXT,
+                order_count_30d TEXT,
+                refreshed_at TEXT
+            )
+        """))
+        conn.execute(sa.text("""
+            CREATE TABLE intermediate.experiment_pre_segments (
+                visitor_id TEXT NOT NULL,
+                experiment_id TEXT NOT NULL,
+                attribute_key TEXT NOT NULL,
+                attribute_value TEXT,
+                computed_at TEXT
+            )
+        """))
+
+        conn.execute(sa.text("""
+            INSERT INTO intermediate.experiment_visitor_outcomes VALUES
+            ('v1', 'exp-001', 'control', '2024-01-01', 'homepage', 1, 50.0, 1, 2, 1, 1, 1, 0, NULL, 0)
+        """))
+        conn.execute(sa.text("""
+            INSERT INTO analytics.segment_cache VALUES
+            ('v1', 'active', 'high', '5', '2024-01-15')
+        """))
+        # experiment_pre_segments is intentionally left empty
+
+        conn.commit()
+
+    return engine
+
+
+# ---------------------------------------------------------------------------
+# Pre-experiment segment scope
+# ---------------------------------------------------------------------------
+
+
+class TestLoadExperimentPreExperimentScope:
+    def test_returns_pre_experiment_lifecycle_stage_not_current_state(
+        self, engine_with_pre_segments
+    ) -> None:
+        # v1 is "active" in segment_cache but was "new" at assignment — must get "new"
+        result = load_experiment(
+            engine_with_pre_segments, "exp-001", segment_scope="pre_experiment"
+        )
+        control = next(v for v in result.variants if v.name == "control")
+        v1_row = control.visitors[control.visitors["visitor_id"] == "v1"]
+        assert len(v1_row) == 1
+        assert v1_row.iloc[0]["lifecycle_stage"] == "new"
+
+    def test_returns_pre_experiment_engagement_level_not_current_state(
+        self, engine_with_pre_segments
+    ) -> None:
+        # v1 is "high" in segment_cache but was "low" at assignment — must get "low"
+        result = load_experiment(
+            engine_with_pre_segments, "exp-001", segment_scope="pre_experiment"
+        )
+        control = next(v for v in result.variants if v.name == "control")
+        v1_row = control.visitors[control.visitors["visitor_id"] == "v1"]
+        assert len(v1_row) == 1
+        assert v1_row.iloc[0]["engagement_level"] == "low"
+
+    def test_returns_pre_experiment_order_count_not_current_state(
+        self, engine_with_pre_segments
+    ) -> None:
+        # v1 has order_count_30d=5 in segment_cache but was 0 at assignment — must get 0
+        result = load_experiment(
+            engine_with_pre_segments, "exp-001", segment_scope="pre_experiment"
+        )
+        control = next(v for v in result.variants if v.name == "control")
+        v1_row = control.visitors[control.visitors["visitor_id"] == "v1"]
+        assert len(v1_row) == 1
+        assert v1_row.iloc[0]["order_count_30d"] == 0
+
+    def test_outcome_columns_still_present_with_pre_experiment_scope(
+        self, engine_with_pre_segments
+    ) -> None:
+        result = load_experiment(
+            engine_with_pre_segments, "exp-001", segment_scope="pre_experiment"
+        )
+        control = next(v for v in result.variants if v.name == "control")
+        for col in ("visitor_id", "converted", "revenue", "variant"):
+            assert col in control.visitors.columns, f"Missing column: {col}"
+
+    def test_order_count_30d_cast_to_integer_with_pre_experiment_scope(
+        self, engine_with_pre_segments
+    ) -> None:
+        result = load_experiment(
+            engine_with_pre_segments, "exp-001", segment_scope="pre_experiment"
+        )
+        for variant in result.variants:
+            dtype = variant.visitors["order_count_30d"].dtype
+            assert pd.api.types.is_integer_dtype(dtype), (
+                f"Expected integer dtype, got {dtype} for variant {variant.name!r}"
+            )
+
+    def test_visitor_without_pre_segments_row_gets_null_lifecycle_stage(
+        self, engine_with_pre_segments
+    ) -> None:
+        # v2 has no rows in experiment_pre_segments — LEFT JOIN must yield NULL
+        result = load_experiment(
+            engine_with_pre_segments, "exp-001", segment_scope="pre_experiment"
+        )
+        control = next(v for v in result.variants if v.name == "control")
+        v2_row = control.visitors[control.visitors["visitor_id"] == "v2"]
+        assert len(v2_row) == 1
+        assert pd.isna(v2_row.iloc[0]["lifecycle_stage"])
+
+
+# ---------------------------------------------------------------------------
+# CausalGateError on missing pre-experiment data
+# ---------------------------------------------------------------------------
+
+
+class TestLoadExperimentCausalGateError:
+    def test_empty_pre_segments_table_raises_causal_gate_error(
+        self, engine_empty_pre_segments
+    ) -> None:
+        with pytest.raises(CausalGateError):
+            load_experiment(
+                engine_empty_pre_segments, "exp-001", segment_scope="pre_experiment"
+            )
+
+    def test_causal_gate_error_message_contains_experiment_id(
+        self, engine_empty_pre_segments
+    ) -> None:
+        with pytest.raises(CausalGateError, match="exp-001"):
+            load_experiment(
+                engine_empty_pre_segments, "exp-001", segment_scope="pre_experiment"
+            )
+
+    def test_causal_gate_error_message_instructs_dbt_pipeline(
+        self, engine_empty_pre_segments
+    ) -> None:
+        with pytest.raises(CausalGateError, match="dbt"):
+            load_experiment(
+                engine_empty_pre_segments, "exp-001", segment_scope="pre_experiment"
+            )
+
+    def test_default_scope_still_works_without_pre_segments_table(
+        self, sqlite_engine
+    ) -> None:
+        # sqlite_engine has no experiment_pre_segments table at all —
+        # default scope must not attempt to use it (backwards compatible)
+        result = load_experiment(sqlite_engine, "exp-001")
+        assert isinstance(result, ExperimentData)
+
+    def test_nonexistent_experiment_with_pre_experiment_scope_raises_value_error(
+        self, engine_empty_pre_segments
+    ) -> None:
+        # A nonexistent experiment should raise ValueError, not CausalGateError,
+        # even when pre_experiment scope is requested
+        with pytest.raises(ValueError, match="nonexistent-experiment"):
+            load_experiment(
+                engine_empty_pre_segments, "nonexistent-experiment",
+                segment_scope="pre_experiment",
+            )
+
+
+# ---------------------------------------------------------------------------
+# Invalid segment_scope parameter
+# ---------------------------------------------------------------------------
+
+
+class TestLoadExperimentInvalidScope:
+    def test_invalid_segment_scope_raises_value_error(self, sqlite_engine) -> None:
+        with pytest.raises(ValueError, match="Invalid segment_scope"):
+            load_experiment(sqlite_engine, "exp-001", segment_scope="invalid")
+
+    def test_typo_segment_scope_raises_value_error(self, sqlite_engine) -> None:
+        with pytest.raises(ValueError, match="Invalid segment_scope"):
+            load_experiment(sqlite_engine, "exp-001", segment_scope="preexperiment")

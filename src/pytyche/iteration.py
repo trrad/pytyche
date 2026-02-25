@@ -7,7 +7,17 @@ results. Extracted here for testability and future expansion (task 8.1).
 
 from __future__ import annotations
 
+import copy
 from typing import Any
+
+import numpy as np
+
+from pytyche.contracts import (
+    AnalysisResult,
+    ExperimentReport,
+    IterationComparison,
+    SegmentResult,
+)
 
 
 def match_segment_to_config_key(
@@ -39,4 +49,131 @@ def match_segment_to_config_key(
     raise ValueError(
         f"Cannot match segment (rules: {feature_rules}) "
         f"to any config key in {list(config_segments)}"
+    )
+
+
+def select_target_segment(
+    report: ExperimentReport,
+    strategy: str,
+) -> SegmentResult:
+    """Select the best segment from an ExperimentReport's segments list.
+
+    Filters to stable segments only (stability_score is not None), then applies
+    the selection strategy to pick one.
+
+    Args:
+        report: The experiment report containing segment comparisons.
+        strategy: Selection strategy — ``"highest_gate"`` returns the segment
+            with the maximum ``gate_estimate``; ``"largest"`` returns the
+            segment with the maximum ``segment_pct``.
+
+    Returns:
+        The selected :class:`SegmentResult`.
+
+    Raises:
+        ValueError: If there are no segments, or no stable segments.
+    """
+    if not report.segments:
+        raise ValueError("No segments in report.")
+
+    stable = [
+        sc.segment
+        for sc in report.segments
+        if sc.segment.stability_score is not None
+    ]
+
+    if not stable:
+        raise ValueError("No stable segments found (all have stability_score=None).")
+
+    if strategy == "highest_gate":
+        return max(stable, key=lambda s: s.gate_estimate)
+    elif strategy == "largest":
+        return max(stable, key=lambda s: s.segment_pct)
+    else:
+        raise ValueError(f"Unknown strategy: {strategy!r}")
+
+
+def build_iteration_config(
+    base_config: dict[str, Any],
+    target_segment: SegmentResult,
+    experiment_id: str,
+) -> dict[str, Any]:
+    """Build an iteration-2 config from a base config and a target segment.
+
+    Copies the base config, sets the new experiment_id, preserves the
+    treatment_effect for the target segment's config key, and zeroes out
+    treatment_effect for all other segment config keys.
+
+    Args:
+        base_config: The base experiment config dict with a ``"segments"`` key.
+        target_segment: The :class:`SegmentResult` selected for targeting.
+        experiment_id: The new experiment ID to assign in the output config.
+
+    Returns:
+        A new config dict ready for iteration 2.
+
+    Raises:
+        ValueError: If the segment's feature_rules cannot be matched to any
+            key in ``base_config["segments"]``.
+    """
+    config = copy.deepcopy(base_config)
+    config["experiment_id"] = experiment_id
+
+    config_segments: dict[str, Any] = config["segments"]
+    target_key = match_segment_to_config_key(
+        target_segment.feature_rules, config_segments
+    )
+
+    for key, seg_cfg in config_segments.items():
+        if key != target_key:
+            seg_cfg["treatment_effect"] = 0.0
+
+    return config
+
+
+def compare_iterations(
+    result_1: AnalysisResult,
+    result_2: AnalysisResult,
+) -> IterationComparison:
+    """Compare two experiment iteration analysis results.
+
+    Args:
+        result_1: Analysis result from iteration 1.
+        result_2: Analysis result from iteration 2.
+
+    Returns:
+        An :class:`IterationComparison` summarising the lift delta, CI width
+        change, and expected-loss values across the two iterations.
+    """
+    if not result_1.comparisons:
+        raise ValueError("result_1 has no comparisons.")
+    if not result_2.comparisons:
+        raise ValueError("result_2 has no comparisons.")
+
+    comp_1 = result_1.comparisons[0]
+    comp_2 = result_2.comparisons[0]
+
+    lift_1 = float(np.mean(comp_1.lift_dollar_samples))
+    lift_2 = float(np.mean(comp_2.lift_dollar_samples))
+    lift_delta = lift_2 - lift_1
+
+    ci_width_1 = comp_1.lift_ci_high - comp_1.lift_ci_low
+    ci_width_2 = comp_2.lift_ci_high - comp_2.lift_ci_low
+    if ci_width_1 == 0.0:
+        raise ValueError(
+            "ci_width_1 is zero; cannot compute ci_width_change_pct. "
+            "Iteration 1 CI has zero width."
+        )
+    ci_width_change_pct = (ci_width_2 - ci_width_1) / ci_width_1 * 100
+
+    return IterationComparison(
+        lift_1=lift_1,
+        lift_2=lift_2,
+        lift_delta=lift_delta,
+        improved=lift_delta > 0,
+        ci_width_1=ci_width_1,
+        ci_width_2=ci_width_2,
+        ci_width_change_pct=ci_width_change_pct,
+        expected_loss_1=result_1.monitoring.expected_loss_control,
+        expected_loss_2=result_2.monitoring.expected_loss_control,
     )

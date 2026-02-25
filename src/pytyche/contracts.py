@@ -18,6 +18,10 @@ if TYPE_CHECKING:
     from arviz import InferenceData
 
 
+class CausalGateError(Exception):
+    """Raised when causally valid pre-experiment data is unavailable."""
+
+
 @dataclasses.dataclass
 class BetaPrior:
     """Prior distribution parameters for a Beta-distributed conversion rate."""
@@ -148,3 +152,18 @@ class AnalysisResult:
     analyzed_at: datetime
     hte_segments: list[SegmentResult] | None = None
     hte_cate_predictions: dict[str, np.ndarray] | None = None
+
+
+@dataclasses.dataclass
+class IterationComparison:
+    """Structured comparison between two experiment iterations."""
+
+    lift_1: float  # iter1 mean dollar lift
+    lift_2: float  # iter2 mean dollar lift
+    lift_delta: float  # lift_2 - lift_1
+    improved: bool  # lift_delta > 0
+    ci_width_1: float  # iter1 80% CI width
+    ci_width_2: float  # iter2 80% CI width
+    ci_width_change_pct: float  # (width_2 - width_1) / width_1 * 100
+    expected_loss_1: float  # iter1 expected loss (control)
+    expected_loss_2: float  # iter2 expected loss (control)

@@ -615,35 +615,20 @@ def _(mo, np, report, result):
 
 
 @app.cell
-def _(best_segment, experiment_data, iter1_cfg, mo):
-    from pytyche.iteration import match_segment_to_config_key as _match_key
+def _(best_segment, iter1_cfg, mo):
+    from pytyche.iteration import (
+        build_iteration_config as _build_iter_cfg,
+        match_segment_to_config_key as _match_key,
+    )
 
-    _total_n1 = sum(v.n_visitors for v in experiment_data.variants)
+    iter2_config = _build_iter_cfg(iter1_cfg, best_segment.segment, "sim-prove-loop-iter2")
+
     _seg_name = _match_key(best_segment.segment.feature_rules, iter1_cfg["segments"])
     _sql = best_segment.segment.sql_condition or f"segment_type = '{_seg_name}'"
 
-    # Build iter2 segments: same population, same proportions, same n_visitors.
-    # Only change: non-responsive segments have treatment_effect set to 0.0
-    # (they still arrive and get assigned, but the treatment arm shows them control
-    # content — the targeting happens within treatment, not at the door).
-    _iter2_segments = {}
-    for _name, _seg in iter1_cfg["segments"].items():
-        if _name == _seg_name:
-            # Responsive segment: preserve treatment_effect
-            _iter2_segments[_name] = dict(_seg)
-        else:
-            # Non-responsive segment: suppress treatment (treatment_effect = 0.0)
-            _iter2_segments[_name] = {**_seg, "treatment_effect": 0.0}
+    _total_n = iter2_config["n_visitors"]
 
-    iter2_config = {
-        "experiment_id": "sim-prove-loop-iter2",
-        "n_visitors": _total_n1,
-        "duration_days": iter1_cfg.get("duration_days", 14),
-        "segments": _iter2_segments,
-        "targeting_sql": _sql,
-    }
-
-    print(f"\nPivot: same {_total_n1:,} visitors arrive. "
+    print(f"\nPivot: same {_total_n:,} visitors arrive. "
           f"Treatment arm shows Smart upsell only to '{_seg_name}'; "
           f"all others see Standard recs.")
 
@@ -651,7 +636,7 @@ def _(best_segment, experiment_data, iter1_cfg, mo):
     _mix_rows = []
     for _name, _seg in iter1_cfg["segments"].items():
         _te1 = _seg["treatment_effect"]
-        _te2 = _iter2_segments[_name]["treatment_effect"]
+        _te2 = iter2_config["segments"][_name]["treatment_effect"]
         _mix_rows.append(
             f"| `{_name}` | {_seg['pct']:.0%} | {_te1:+.3f} | {_te2:+.3f} |"
         )
@@ -669,7 +654,7 @@ def _(best_segment, experiment_data, iter1_cfg, mo):
 
     | Parameter | Iteration 1 | Iteration 2 |
     |-----------|-------------|-------------|
-    | n_visitors | {_total_n1:,} | {_total_n1:,} |
+    | n_visitors | {_total_n:,} | {_total_n:,} |
     | Segment mix | Same | Same |
     | Treatment in control arm | Standard recs | Standard recs |
     | Treatment in treatment arm | Smart upsell (all) | Smart upsell (`{_seg_name}` only) |
@@ -833,6 +818,7 @@ def _(VARIANT_LABELS, experiment_data_2, iter1_seed, mo, np, sa):
 
 @app.cell
 def _(experiment_data, experiment_data_2, mo, np, result, result_2):
+    from pytyche.iteration import compare_iterations as _compare_iterations
     from pytyche.viz import (
         ridge_plot as _ridge_plot3,
         quantile_dotplot as _qdotplot,
@@ -849,40 +835,24 @@ def _(experiment_data, experiment_data_2, mo, np, result, result_2):
     _iter1_total_n = sum(v.n_visitors for v in experiment_data.variants)
     _iter2_total_n = sum(v.n_visitors for v in experiment_data_2.variants)
 
-    # Dollar-denominated metrics — both on full population
-    # No underscore prefix: these cross cell boundaries to Cell 13
-    lift1_dollar = float(np.mean(_comp1_overall.lift_dollar_samples))
-    lift2_dollar = float(np.mean(_comp2_overall.lift_dollar_samples))
+    # Structured comparison via iteration module
+    iteration_comparison = _compare_iterations(result, result_2)
 
-    # Dollar CI for each iteration
-    _dollar_ci1_low = float(np.quantile(_comp1_overall.lift_dollar_samples, 0.10))
-    _dollar_ci1_high = float(np.quantile(_comp1_overall.lift_dollar_samples, 0.90))
-    dollar_ci1_width = _dollar_ci1_high - _dollar_ci1_low
-
-    _dollar_ci2_low = float(np.quantile(_comp2_overall.lift_dollar_samples, 0.10))
-    _dollar_ci2_high = float(np.quantile(_comp2_overall.lift_dollar_samples, 0.90))
-    dollar_ci2_width = _dollar_ci2_high - _dollar_ci2_low
-
-    dollar_ci_change_pct = (
-        (dollar_ci2_width - dollar_ci1_width) / dollar_ci1_width * 100
-        if dollar_ci1_width > 0 else 0.0
+    el_change_pct = (
+        (iteration_comparison.expected_loss_2 - iteration_comparison.expected_loss_1)
+        / iteration_comparison.expected_loss_1 * 100
+        if iteration_comparison.expected_loss_1 > 0 else 0.0
     )
-
-    el1 = _comp1_overall.expected_loss_a
-    el2 = _comp2_overall.expected_loss_a
-    el_change_pct = (el2 - el1) / el1 * 100 if el1 > 0 else 0.0
-
-    lift_change = lift2_dollar - lift1_dollar
 
     print(f"\nIteration comparison (both on full population):")
     print(f"  Iter 1 (all visitors, n={_iter1_total_n:,}): "
-          f"$ lift=${lift1_dollar:+.4f}, "
-          f"$ CI=[${_dollar_ci1_low:+.4f}, ${_dollar_ci1_high:+.4f}]")
+          f"$ lift=${iteration_comparison.lift_1:+.4f}, "
+          f"$ CI=[${_comp1_overall.lift_ci_low:+.4f}, ${_comp1_overall.lift_ci_high:+.4f}]")
     print(f"  Iter 2 (targeted treatment, n={_iter2_total_n:,}): "
-          f"$ lift=${lift2_dollar:+.4f}, "
-          f"$ CI=[${_dollar_ci2_low:+.4f}, ${_dollar_ci2_high:+.4f}]")
-    print(f"  Lift improvement: ${lift_change:+.4f}/visitor")
-    print(f"  Dollar CI width change: {dollar_ci_change_pct:+.1f}%")
+          f"$ lift=${iteration_comparison.lift_2:+.4f}, "
+          f"$ CI=[${_comp2_overall.lift_ci_low:+.4f}, ${_comp2_overall.lift_ci_high:+.4f}]")
+    print(f"  Lift improvement: ${iteration_comparison.lift_delta:+.4f}/visitor")
+    print(f"  Dollar CI width change: {iteration_comparison.ci_width_change_pct:+.1f}%")
     print(f"  Expected loss change: {el_change_pct:+.1f}%")
 
     # Side-by-side ridge plot — dollar-denominated, both on full population
@@ -910,11 +880,11 @@ def _(experiment_data, experiment_data_2, mo, np, result, result_2):
     |--------|---------------------|---------------------------|--------|
     | Sample size | {_iter1_total_n:,} | {_iter2_total_n:,} | same |
     | Population | Full | Full | same |
-    | RPV Lift ($) | ${lift1_dollar:+.4f} | ${lift2_dollar:+.4f} | **${lift_change:+.4f}** |
+    | RPV Lift ($) | ${iteration_comparison.lift_1:+.4f} | ${iteration_comparison.lift_2:+.4f} | **${iteration_comparison.lift_delta:+.4f}** |
     | P(positive) | {_comp1_overall.probability_positive:.1%} | {_comp2_overall.probability_positive:.1%} | — |
-    | Dollar 80% CI | [${_dollar_ci1_low:+.4f}, ${_dollar_ci1_high:+.4f}] | [${_dollar_ci2_low:+.4f}, ${_dollar_ci2_high:+.4f}] | — |
-    | Dollar CI width | ${dollar_ci1_width:.4f} | ${dollar_ci2_width:.4f} | **{dollar_ci_change_pct:+.1f}%** |
-    | Expected loss | {el1:.4f} | {el2:.4f} | **{el_change_pct:+.1f}%** |
+    | Dollar 80% CI | [${_comp1_overall.lift_ci_low:+.4f}, ${_comp1_overall.lift_ci_high:+.4f}] | [${_comp2_overall.lift_ci_low:+.4f}, ${_comp2_overall.lift_ci_high:+.4f}] | — |
+    | Dollar CI width | ${iteration_comparison.ci_width_1:.4f} | ${iteration_comparison.ci_width_2:.4f} | **{iteration_comparison.ci_width_change_pct:+.1f}%** |
+    | Expected loss | {iteration_comparison.expected_loss_1:.4f} | {iteration_comparison.expected_loss_2:.4f} | **{el_change_pct:+.1f}%** |
     """
 
     mo.vstack([
@@ -925,45 +895,27 @@ def _(experiment_data, experiment_data_2, mo, np, result, result_2):
         mo.md(f"### Quantitative Comparison\n{_cmp_table}"),
     ])
     return (
-        dollar_ci1_width,
-        dollar_ci2_width,
-        dollar_ci_change_pct,
-        el1,
-        el2,
         el_change_pct,
-        lift1_dollar,
-        lift2_dollar,
-        lift_change,
+        iteration_comparison,
         n_above_iter2,
     )
 
 
 @app.cell
 def _(
-    dollar_ci1_width,
-    dollar_ci2_width,
-    dollar_ci_change_pct,
-    el1,
-    el2,
     el_change_pct,
     experiment_data_2,
-    lift1_dollar,
-    lift2_dollar,
-    lift_change,
+    iteration_comparison,
     mo,
     n_above_iter2,
-    np,
     result_2,
 ):
     _rec_final = result_2.monitoring.recommendation.upper()
     _iter2_n = sum(v.n_visitors for v in experiment_data_2.variants)
 
-    _comp2 = result_2.comparisons[0]
-    _dollar_lift = float(np.mean(_comp2.lift_dollar_samples))
-
     # Business projection: monthly revenue impact based on cleaner lift estimate
     _monthly_visitors = 10000
-    _monthly_revenue_impact = _dollar_lift * _monthly_visitors
+    _monthly_revenue_impact = iteration_comparison.lift_2 * _monthly_visitors
 
     mo.callout(
         mo.md(f"""
@@ -971,16 +923,16 @@ def _(
 
     **Same visitors. Same traffic budget. Different treatment strategy.**
 
-    Iteration 1's overall lift was **${lift1_dollar:+.2f}/visitor** — positive and negative
+    Iteration 1's overall lift was **${iteration_comparison.lift_1:+.2f}/visitor** — positive and negative
     effects partially cancelling. By suppressing the harmful treatment for non-responsive
-    segments, iteration 2 achieves **${lift2_dollar:+.2f}/visitor** — a
-    **${lift_change:+.2f}/visitor improvement** from the same traffic.
+    segments, iteration 2 achieves **${iteration_comparison.lift_2:+.2f}/visitor** — a
+    **${iteration_comparison.lift_delta:+.2f}/visitor improvement** from the same traffic.
 
     | Metric | Iter 1: all visitors | Iter 2: targeted treatment | Improvement |
     |--------|---------------------|--------------------------|-------------|
-    | RPV Lift ($) | ${lift1_dollar:+.4f} | ${lift2_dollar:+.4f} | **${lift_change:+.4f}** |
-    | Dollar CI width | ${dollar_ci1_width:.4f} | ${dollar_ci2_width:.4f} | **{dollar_ci_change_pct:+.1f}%** |
-    | Expected loss | {el1:.4f} | {el2:.4f} | **{el_change_pct:+.1f}%** |
+    | RPV Lift ($) | ${iteration_comparison.lift_1:+.4f} | ${iteration_comparison.lift_2:+.4f} | **${iteration_comparison.lift_delta:+.4f}** |
+    | Dollar CI width | ${iteration_comparison.ci_width_1:.4f} | ${iteration_comparison.ci_width_2:.4f} | **{iteration_comparison.ci_width_change_pct:+.1f}%** |
+    | Expected loss | {iteration_comparison.expected_loss_1:.4f} | {iteration_comparison.expected_loss_2:.4f} | **{el_change_pct:+.1f}%** |
     | Dots above zero | — | {n_above_iter2}/100 | — |
 
     **The mechanism:** The loop doesn't create signal — it removes drag by targeting
@@ -990,7 +942,7 @@ def _(
     the harmful treatment is suppressed, not the visitors.
 
     **Dollar impact:** At {_monthly_visitors:,} visitors/month,
-    the +${_dollar_lift:.2f}/visitor lift translates to
+    the +${iteration_comparison.lift_2:.2f}/visitor lift translates to
     **+${_monthly_revenue_impact:,.0f}/month** in incremental revenue.
 
     **Final decision:** {_rec_final}
