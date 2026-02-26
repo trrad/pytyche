@@ -296,6 +296,33 @@ class TestSegmentRevenue:
                 f"expected RPV={expected_rpv:.4f}"
             )
 
+    def test_treatment_aov_mu_shift_affects_segment_truth_rpv(self) -> None:
+        """treatment_aov_mu_shift must scale treatment segment RPV in ground truth."""
+        segments = {
+            "only": {
+                "pct": 1.0,
+                "base_conv": 0.10,
+                "treatment_effect": 0.0,
+                "aov_mu": math.log(60.0),
+                "aov_sigma": 0.5,
+                "treatment_aov_mu_shift": 0.10,
+            }
+        }
+        exp = generate_segment_experiment(
+            n_visitors=2000,
+            segments=segments,
+            metric="revenue_per_visitor",
+            seed=7,
+            experiment_id="aov-shift-truth",
+        )
+        gt = exp.ground_truth
+        ctrl = gt["segment_rpv"]["only"]["control"]
+        treat = gt["segment_rpv"]["only"]["treatment"]
+        expected_ratio = math.exp(0.10)
+
+        assert abs((treat / ctrl) - expected_ratio) < 1e-10
+        assert abs(gt["truth_lift"] - (treat - ctrl)) < 1e-10
+
     def test_ground_truth_contains_per_segment_rpv(
         self, experiment: ExperimentData
     ) -> None:

@@ -24,6 +24,39 @@ from pytyche.db import (
 from pytyche.models.metrics import get_metric_spec
 
 
+def _resolve_variant_names(
+    result: AnalysisResult,
+    experiment_data: ExperimentData | None,
+    prefix: str,
+) -> list[str]:
+    """Resolve expected variant names for posterior extraction.
+
+    Priority:
+    1) experiment_data variant order (most reliable),
+    2) comparison result names (excluding synthetic labels),
+    3) canonical-prefix parse fallback from posterior vars.
+    """
+    if experiment_data is not None:
+        return [v.name for v in experiment_data.variants]
+
+    names: list[str] = []
+    seen: set[str] = set()
+    for comp in result.comparisons:
+        for name in (comp.variant_a, comp.variant_b):
+            if name == "best_of_rest" or name in seen:
+                continue
+            seen.add(name)
+            names.append(name)
+    if names:
+        return names
+
+    parsed: list[str] = []
+    for var_name in result.inference_data.posterior.data_vars:
+        if var_name.startswith(f"{prefix}_"):
+            parsed.append(var_name[len(prefix) + 1 :])
+    return parsed
+
+
 def persist_analysis(
     engine: sa.engine.Engine,
     result: AnalysisResult,
@@ -47,11 +80,16 @@ def persist_analysis(
     spec = get_metric_spec(result.metric)
     prefix = spec.canonical_posterior_prefix
     posterior = result.inference_data.posterior
+    variant_names = _resolve_variant_names(result, experiment_data, prefix)
     variant_vars: dict[str, str] = {}
-    for var_name in posterior.data_vars:
-        if var_name.startswith(f"{prefix}_"):
-            variant_name = var_name[len(prefix) + 1:]
-            variant_vars[variant_name] = var_name
+    for variant_name in variant_names:
+        var_name = f"{prefix}_{variant_name}"
+        if var_name not in posterior.data_vars:
+            raise KeyError(
+                f"Expected posterior variable {var_name!r} not found for metric "
+                f"{result.metric!r}."
+            )
+        variant_vars[variant_name] = var_name
 
     # Build lookup for experiment_data variant metadata
     variant_meta: dict[str, dict[str, int | float]] = {}

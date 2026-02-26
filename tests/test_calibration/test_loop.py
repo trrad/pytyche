@@ -118,12 +118,15 @@ class TestLoopCalibration:
         """When a segment is found, iter2 fields are populated."""
         found = [r for r in loop_records if r.target_segment_description is not None]
         for r in found:
+            assert r.target_segment_key is not None
             assert r.iter2_truth_lift is not None
             assert r.iter2_est_lift_mean is not None
             assert r.iter2_decision is not None
             assert r.iter2_decision_correct is not None
             assert r.lift_improved is not None
             assert r.lift_delta is not None
+            if r.beneficial_segment_name is not None:
+                assert r.correct_targeting is not None
 
     def test_iter2_fields_none_when_no_segment(
         self, loop_records: list[LoopCalibrationRecord]
@@ -151,6 +154,7 @@ class TestLoopCalibration:
         assert "segment_discovery_rate" in summary
         assert "mean_selection_gap" in summary
         assert "lift_improvement_rate" in summary
+        assert "correct_targeting_rate" in summary
 
     def test_summary_discovery_rate_is_fraction(
         self, loop_records: list[LoopCalibrationRecord]

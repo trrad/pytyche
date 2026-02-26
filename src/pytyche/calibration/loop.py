@@ -44,8 +44,11 @@ class LoopCalibrationRecord:
     iter1_est_lift_mean: float
     iter1_decision: str
     # Segment discovery
+    beneficial_segment_name: str | None
     target_segment_description: str | None
+    target_segment_key: str | None
     target_segment_gate: float | None
+    correct_targeting: bool | None
     discovery_gate: float | None
     estimation_gate: float | None
     selection_gap: float | None
@@ -120,7 +123,13 @@ def run_loop_calibration(
         iter1_truth_lift = float(gt.get("truth_lift", 0.0))
 
         # 4. Analyze iter1 (full experiment, discovery sample).
-        iter1_result = analyze_fn(discovery_data)
+        iter1_result = analyze_fn(estimation_data)
+        if iter1_result.hte_segments is not None:
+            raise ValueError(
+                "analyze_fn returned non-None hte_segments — the caller must "
+                "construct analyze_fn with run_hte=False. HTE discovery is the "
+                "loop runner's responsibility."
+            )
         comp1 = iter1_result.comparisons[0]
         iter1_est_lift_mean = float(np.mean(comp1.lift_dollar_samples))
 
@@ -140,8 +149,11 @@ def run_loop_calibration(
                 iter1_truth_lift=iter1_truth_lift,
                 iter1_est_lift_mean=iter1_est_lift_mean,
                 iter1_decision=iter1_result.monitoring.recommendation,
+                beneficial_segment_name=beneficial_segment_name,
                 target_segment_description=None,
+                target_segment_key=None,
                 target_segment_gate=None,
+                correct_targeting=None,
                 discovery_gate=None,
                 estimation_gate=None,
                 selection_gap=None,
@@ -161,16 +173,34 @@ def run_loop_calibration(
         if disc_gate is not None and est_gate is not None:
             selection_gap = disc_gate - est_gate
 
+        target_segment_key = _segment_key_from_description(target_seg.description)
+        correct_targeting = (
+            target_segment_key == beneficial_segment_name
+            if beneficial_segment_name is not None
+            else None
+        )
+
         # 8. Build iteration-2 experiment using the target segment's parameters.
         iter2_data = _build_iter2_experiment(
             scenario_config=scenario_config,
-            target_segment_name=_segment_key_from_description(target_seg.description),
+            target_segment_name=target_segment_key,
             n_visitors=n_visitors,
             seed=seed + 10000,  # Different seed for iter2 data
         )
 
-        # 9. Analyze iteration-2 data.
-        iter2_result = analyze_fn(iter2_data)
+        # 9. Analyze iteration-2 data (estimation split for apples-to-apples comparison).
+        _iter2_discovery_data, iter2_estimation_data = split_experiment_data(
+            iter2_data,
+            split_ratio=split_ratio,
+            split_seed=seed + 10000,
+        )
+        iter2_result = analyze_fn(iter2_estimation_data)
+        if iter2_result.hte_segments is not None:
+            raise ValueError(
+                "analyze_fn returned non-None hte_segments — the caller must "
+                "construct analyze_fn with run_hte=False. HTE discovery is the "
+                "loop runner's responsibility."
+            )
         comp2 = iter2_result.comparisons[0]
         iter2_est_lift_mean = float(np.mean(comp2.lift_dollar_samples))
 
@@ -212,8 +242,11 @@ def run_loop_calibration(
             iter1_truth_lift=iter1_truth_lift,
             iter1_est_lift_mean=iter1_est_lift_mean,
             iter1_decision=iter1_result.monitoring.recommendation,
+            beneficial_segment_name=beneficial_segment_name,
             target_segment_description=target_seg.description,
+            target_segment_key=target_segment_key,
             target_segment_gate=target_seg.gate_estimate,
+            correct_targeting=correct_targeting,
             discovery_gate=disc_gate,
             estimation_gate=est_gate,
             selection_gap=selection_gap,
@@ -234,7 +267,7 @@ def compute_loop_summary(records: list[LoopCalibrationRecord]) -> dict[str, Any]
     Returns:
         Dict with keys: n_seeds, n_segments_found, segment_discovery_rate,
         mean_selection_gap, mean_lift_delta, lift_improvement_rate,
-        iter2_decision_accuracy.
+        iter2_decision_accuracy, correct_targeting_rate.
     """
     n = len(records)
     if n == 0:
@@ -262,6 +295,13 @@ def compute_loop_summary(records: list[LoopCalibrationRecord]) -> dict[str, Any]
         else None
     )
 
+    targeted = [r for r in found if r.correct_targeting is not None]
+    correct_targeting_rate = (
+        sum(1 for r in targeted if r.correct_targeting) / len(targeted)
+        if targeted
+        else None
+    )
+
     return {
         "n_seeds": n,
         "n_segments_found": n_found,
@@ -270,6 +310,7 @@ def compute_loop_summary(records: list[LoopCalibrationRecord]) -> dict[str, Any]
         "mean_lift_delta": mean_delta,
         "lift_improvement_rate": improvement_rate,
         "iter2_decision_accuracy": accuracy,
+        "correct_targeting_rate": correct_targeting_rate,
     }
 
 
@@ -288,7 +329,7 @@ def _select_target_segment(
 
     if beneficial_segment_name is not None:
         for seg in segments:
-            if beneficial_segment_name in seg.description:
+            if _segment_key_from_description(seg.description) == beneficial_segment_name:
                 return seg
 
     # Fallback: highest positive GATE
@@ -301,7 +342,7 @@ def _select_target_segment(
 def _segment_key_from_description(description: str) -> str:
     """Extract the segment key name from a segment description string.
 
-    Handles descriptions like "segment = target" -> "target".
+    Handles descriptions like "segment = loyal_customers" -> "loyal_customers".
     """
     if "=" in description:
         return description.split("=")[-1].strip()
@@ -332,7 +373,7 @@ def _build_iter2_experiment(
 
     return generate_segment_experiment(
         n_visitors=n_visitors,
-        segments={"target": target_cfg},
+        segments={target_segment_name: target_cfg},
         metric=scenario_config["metric"],
         seed=seed,
         experiment_id=f"{scenario_config['id']}-iter2-seed{seed}",
