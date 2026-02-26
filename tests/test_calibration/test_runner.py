@@ -18,7 +18,12 @@ import pytest
 import sqlalchemy as sa
 
 from pytyche.calibration.record import CalibrationRecord
-from pytyche.calibration.runner import _split_experiment_data, run_calibration, _compute_raw_gate
+from pytyche.calibration.helpers import compute_raw_gate, split_experiment_data
+from pytyche.calibration.runner import run_calibration
+
+# Backward-compatible aliases
+_split_experiment_data = split_experiment_data
+_compute_raw_gate = compute_raw_gate
 from pytyche.calibration.scenarios import NEAR_NULL, REVERSAL
 from pytyche.contracts import ExperimentData, VariantData
 from pytyche.db import Base

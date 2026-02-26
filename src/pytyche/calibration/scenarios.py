@@ -154,5 +154,54 @@ REVERSAL: dict = {
         "ship_threshold": 0.005,
         "null_epsilon": 0.002,
         "expected_decision": "stop",
+        "beneficial_segment": "target",
+    },
+}
+
+# ---------------------------------------------------------------------------
+# REVENUE_REVERSAL: Dual-channel reversal (conversion + AOV effects)
+# Target segment: +3pp conversion, +5% AOV shift; others: -2pp, -8% AOV drag.
+# Overall RPV likely negative; segment-level HTE on revenue must detect harm.
+# Uses generate_segment_experiment-style segment config with treatment_aov_mu_shift.
+# ---------------------------------------------------------------------------
+
+REVENUE_REVERSAL: dict = {
+    "id": "revenue_reversal",
+    "description": (
+        "Revenue reversal: target segment (+3pp conv, +5% AOV, 30% of traffic) "
+        "benefits on both channels; other segments (-2pp conv, -8% AOV, 70%) are "
+        "harmed on both. Overall RPV impact is negative — segment-level revenue HTE "
+        "must detect the harm."
+    ),
+    "metric": "revenue_per_visitor",
+    "base_conv": 0.10,
+    "conv_effect": None,  # per-segment effects in segments dict
+    "aov_effect": None,
+    "feature_config": {},
+    "segments": {
+        "target": {
+            "pct": 0.3,
+            "base_conv": 0.10,
+            "treatment_effect": 0.03,
+            "aov_mu": math.log(60.0),
+            "aov_sigma": 0.5,
+            "treatment_aov_mu_shift": 0.05,  # ~5% AOV boost
+        },
+        "others": {
+            "pct": 0.7,
+            "base_conv": 0.10,
+            "treatment_effect": -0.02,
+            "aov_mu": math.log(60.0),
+            "aov_sigma": 0.5,
+            "treatment_aov_mu_shift": -0.08,  # ~8% AOV drag
+        },
+    },
+    "base_aov_mu": math.log(60.0),
+    "base_aov_sigma": 0.5,
+    "oracle": {
+        "ship_threshold": 1.00,
+        "null_epsilon": 0.20,
+        "expected_decision": "stop",
+        "beneficial_segment": "target",
     },
 }

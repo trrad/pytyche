@@ -120,6 +120,8 @@ def generate_segment_experiment(
 
             if metric == "revenue_per_visitor":
                 aov_mu = cfg["aov_mu"]
+                if apply_treatment:
+                    aov_mu += cfg.get("treatment_aov_mu_shift", 0.0)
                 aov_sigma = cfg["aov_sigma"]
                 n_conv = int(seg_converted.sum())
                 if n_conv > 0:
@@ -166,10 +168,12 @@ def generate_segment_experiment(
             cfg = segments[seg_name]
             aov_mu = cfg["aov_mu"]
             aov_sigma = cfg["aov_sigma"]
-            e_lognormal = math.exp(aov_mu + aov_sigma ** 2 / 2)
-            ctrl_rpv = cfg["base_conv"] * e_lognormal
+            e_lognormal_ctrl = math.exp(aov_mu + aov_sigma ** 2 / 2)
+            ctrl_rpv = cfg["base_conv"] * e_lognormal_ctrl
+            treat_aov_mu = aov_mu + cfg.get("treatment_aov_mu_shift", 0.0)
+            e_lognormal_treat = math.exp(treat_aov_mu + aov_sigma ** 2 / 2)
             treat_conv = float(np.clip(cfg["base_conv"] + cfg["treatment_effect"], 0.0, 1.0))
-            treat_rpv = treat_conv * e_lognormal
+            treat_rpv = treat_conv * e_lognormal_treat
             segment_rpv[seg_name] = {"control": ctrl_rpv, "treatment": treat_rpv}
         ground_truth["segment_rpv"] = segment_rpv
         # Weighted RPV lift across segments (pcts already normalized at L81)
