@@ -7,6 +7,7 @@ sampling utilities, and random number generation used by higher layers.
 
 from __future__ import annotations
 
+import itertools
 import math
 from typing import Callable
 
@@ -171,6 +172,24 @@ def generate_segment_experiment(
             treat_rpv = treat_conv * e_lognormal
             segment_rpv[seg_name] = {"control": ctrl_rpv, "treatment": treat_rpv}
         ground_truth["segment_rpv"] = segment_rpv
+        # Weighted RPV lift across segments (pcts already normalized at L81)
+        truth_lift = sum(
+            float(pcts[i]) * (segment_rpv[seg_names[i]]["treatment"] - segment_rpv[seg_names[i]]["control"])
+            for i in range(len(seg_names))
+        )
+    else:
+        # Conversion-rate metric: weighted clipped conversion effect across segments
+        truth_lift = sum(
+            float(pcts[i]) * (
+                float(np.clip(
+                    segments[seg_names[i]]["base_conv"] + segments[seg_names[i]]["treatment_effect"],
+                    0.0, 1.0
+                )) - segments[seg_names[i]]["base_conv"]
+            )
+            for i in range(len(seg_names))
+        )
+
+    ground_truth["truth_lift"] = truth_lift
 
     return ExperimentData(
         experiment_id=experiment_id,
@@ -180,15 +199,168 @@ def generate_segment_experiment(
     )
 
 
+def generate_causalml_experiment(
+    n_visitors: int = 5000,
+    seed: int = 42,
+    experiment_id: str = "causalml-exp",
+) -> ExperimentData:
+    """Generate experiment data using causalml's synthetic uplift classification dataset.
+
+    Requires the optional ``causalml`` package. Uses
+    ``causalml.dataset.make_uplift_classification`` to generate a feature matrix
+    with per-observation true treatment effects.
+
+    The dataset is configured with both positive and negative uplift features to
+    produce a realistic mix of positive, neutral, and negative individual treatment
+    effects (ITE). This ensures oracle dominance holds: routing visitors with
+    true_effect > 0 to treatment outperforms both treat-all and treat-none policies.
+
+    Parameters
+    ----------
+    n_visitors:
+        Total number of visitors, split evenly between control and treatment.
+        Must be even; causalml generates n_visitors // 2 samples per arm.
+    seed:
+        Random seed passed to ``make_uplift_classification`` for reproducibility.
+    experiment_id:
+        Identifier stored on the returned ``ExperimentData``.
+
+    Returns
+    -------
+    ExperimentData
+        Experiment with two variants ("control" and "treatment"). Feature columns
+        from causalml (``x*``) are stored as extra columns in each variant's
+        visitors DataFrame. Ground truth contains:
+        - ``true_effect``: numpy array of per-observation true treatment effects
+          from the treatment variant (values: -1, 0, 1).
+        - ``source``: ``"causalml"``.
+
+    Raises
+    ------
+    ValueError
+        If ``n_visitors`` is odd.
+    ImportError
+        If ``causalml`` is not installed.
+    """
+    if n_visitors % 2 != 0:
+        raise ValueError("n_visitors must be even (split evenly between control and treatment)")
+
+    try:
+        from causalml.dataset import make_uplift_classification
+    except ImportError:
+        raise ImportError(
+            "causalml is required for generate_causalml_experiment(). "
+            "Install it with: pip install pytyche[causalml]"
+        )
+
+    n_per_arm = n_visitors // 2
+
+    df, x_names = make_uplift_classification(
+        n_samples=n_per_arm,
+        treatment_name=["control", "treatment"],
+        y_name="conversion",
+        n_classification_features=10,
+        n_classification_informative=5,
+        n_uplift_increase_dict={"treatment": 2},
+        n_uplift_decrease_dict={"treatment": 5},
+        delta_uplift_increase_dict={"treatment": 0.3},
+        delta_uplift_decrease_dict={"treatment": 0.3},
+        n_uplift_increase_mix_informative_dict={"treatment": 1},
+        n_uplift_decrease_mix_informative_dict={"treatment": 2},
+        positive_class_proportion=0.5,
+        random_seed=seed,
+    )
+
+    ctrl_df = df[df["treatment_group_key"] == "control"].reset_index(drop=True)
+    treat_df = df[df["treatment_group_key"] == "treatment"].reset_index(drop=True)
+
+    ctrl_converted = ctrl_df["conversion"].to_numpy(dtype=int)
+    ctrl_revenue = np.zeros(len(ctrl_df), dtype=float)
+    ctrl_extra: dict[str, np.ndarray] = {
+        col: ctrl_df[col].to_numpy() for col in x_names
+    }
+
+    treat_converted = treat_df["conversion"].to_numpy(dtype=int)
+    treat_revenue = np.zeros(len(treat_df), dtype=float)
+    treat_extra: dict[str, np.ndarray] = {
+        col: treat_df[col].to_numpy() for col in x_names
+    }
+
+    control = _make_variant("control", experiment_id, ctrl_converted, ctrl_revenue, ctrl_extra)
+    treatment = _make_variant(
+        "treatment", experiment_id, treat_converted, treat_revenue, treat_extra
+    )
+
+    true_effect = treat_df["treatment_effect"].to_numpy()
+    ground_truth: dict = {
+        "true_effect": true_effect,
+        "source": "causalml",
+    }
+
+    return ExperimentData(
+        experiment_id=experiment_id,
+        metric="conversion_rate",
+        variants=[control, treatment],
+        ground_truth=ground_truth,
+    )
+
+
 def generate_custom_hte_experiment(
     n_visitors: int,
     base_conv: float,
-    effect_fn: Callable,
     feature_config: dict,
+    conv_effect_fn: Callable,
+    aov_effect_fn: Callable | None = None,
+    base_aov_mu: float | None = None,
+    base_aov_sigma: float | None = None,
+    metric: str = "conversion_rate",
     seed: int = 42,
     experiment_id: str = "hte-exp",
 ) -> ExperimentData:
-    """Generate experiment with custom heterogeneous treatment effects."""
+    """Generate experiment with custom heterogeneous treatment effects.
+
+    Parameters
+    ----------
+    n_visitors:
+        Total number of visitors (split evenly between control and treatment).
+    base_conv:
+        Baseline conversion rate for control visitors.
+    feature_config:
+        Mapping of feature name to ``{"values": [...], "weights": [...]}``.
+    conv_effect_fn:
+        Callable ``(features: dict) -> float`` returning the per-visitor
+        conversion rate lift for treatment visitors.
+    aov_effect_fn:
+        Callable ``(features: dict) -> float`` returning the per-visitor shift
+        to the LogNormal mu for treatment converters' AOV. Only used when
+        ``metric="revenue_per_visitor"``.
+    base_aov_mu:
+        Mean parameter (log-scale) of the LogNormal AOV distribution. Required
+        when ``metric="revenue_per_visitor"``.
+    base_aov_sigma:
+        Sigma parameter of the LogNormal AOV distribution. Required when
+        ``metric="revenue_per_visitor"``.
+    metric:
+        ``"conversion_rate"`` (default) or ``"revenue_per_visitor"``.
+    seed:
+        Random seed for reproducibility.
+    experiment_id:
+        Identifier stored on the returned ``ExperimentData``.
+    """
+    _VALID_METRICS = ("conversion_rate", "revenue_per_visitor")
+    if metric not in _VALID_METRICS:
+        raise ValueError(f"Unknown metric {metric!r}. Expected one of {_VALID_METRICS}")
+
+    if metric == "revenue_per_visitor":
+        if base_aov_mu is None or base_aov_sigma is None:
+            raise ValueError(
+                "base_aov_mu and base_aov_sigma are required when metric='revenue_per_visitor'"
+            )
+        if aov_effect_fn is None:
+            raise ValueError(
+                "aov_effect_fn is required when metric='revenue_per_visitor'"
+            )
+
     rng = np.random.default_rng(seed)
 
     n_control = n_visitors // 2
@@ -210,17 +382,28 @@ def generate_custom_hte_experiment(
     ctrl_features = _assign_features(n_control)
     treat_features = _assign_features(n_treat)
 
-    # Control: uniform base_conv for all visitors
+    # Control: uniform base_conv for all visitors; revenue from LogNormal if RPV metric.
     ctrl_converted = rng.binomial(1, base_conv, size=n_control)
     ctrl_revenue = np.zeros(n_control, dtype=float)
 
-    # Treatment: per-visitor rate = base_conv + effect_fn(visitor_features)
+    if metric == "revenue_per_visitor":
+        for i in range(n_control):
+            if ctrl_converted[i]:
+                ctrl_revenue[i] = rng.lognormal(mean=base_aov_mu, sigma=base_aov_sigma)
+
+    # Treatment: per-visitor conversion rate = base_conv + conv_effect_fn(features).
+    # For RPV metric, converters also get AOV from LogNormal(base_aov_mu + aov_effect, sigma).
     treat_converted = np.zeros(n_treat, dtype=int)
     treat_revenue = np.zeros(n_treat, dtype=float)
     for i in range(n_treat):
         visitor_features = {fname: treat_features[fname][i] for fname in feature_names}
-        p = float(np.clip(base_conv + effect_fn(visitor_features), 0.0, 1.0))
+        p = float(np.clip(base_conv + conv_effect_fn(visitor_features), 0.0, 1.0))
         treat_converted[i] = rng.binomial(1, p)
+        if metric == "revenue_per_visitor" and treat_converted[i]:
+            aov_mu_shift = aov_effect_fn(visitor_features)
+            treat_revenue[i] = rng.lognormal(
+                mean=base_aov_mu + aov_mu_shift, sigma=base_aov_sigma
+            )
 
     control = _make_variant(
         "control",
@@ -237,14 +420,69 @@ def generate_custom_hte_experiment(
         extra_cols=treat_features,
     )
 
-    ground_truth = {
-        "effect_fn": effect_fn,
+    # Build weighted feature combos for truth computation.
+    # Handles feature_config={} as one empty combo with weight 1.0.
+    if feature_names:
+        feature_items: list[list[tuple]] = []
+        for fname in feature_names:
+            cfg = feature_config[fname]
+            vals = cfg["values"]
+            raw_wts = cfg.get("weights")
+            if raw_wts is None:
+                raw_wts = [1.0 / len(vals)] * len(vals)
+            # Normalize weights (match generation-side normalization)
+            total = sum(raw_wts)
+            wts = [w / total for w in raw_wts]
+            feature_items.append(list(zip(vals, wts)))
+        feature_combos = list(itertools.product(*feature_items))
+    else:
+        # Empty feature config: single combo, weight 1.0
+        feature_combos = [()]
+
+    # Build ground truth: compute weighted-expectation numeric scalars.
+    truth_conv_effect = 0.0
+    truth_aov_effect = 0.0
+    truth_treatment_outcome = 0.0
+
+    for combo in feature_combos:
+        features = {fname: vw[0] for fname, vw in zip(feature_names, combo)}
+        joint_weight = math.prod(vw[1] for vw in combo) if combo else 1.0
+
+        ce = float(conv_effect_fn(features))
+        truth_conv_effect += joint_weight * (float(np.clip(base_conv + ce, 0.0, 1.0)) - base_conv)
+
+        ae = float(aov_effect_fn(features)) if aov_effect_fn is not None else 0.0
+        truth_aov_effect += joint_weight * ae
+
+        if metric == "revenue_per_visitor":
+            treat_p = float(np.clip(base_conv + ce, 0.0, 1.0))
+            treat_severity = math.exp(base_aov_mu + ae + base_aov_sigma ** 2 / 2)
+            truth_treatment_outcome += joint_weight * treat_p * treat_severity
+
+    if metric == "revenue_per_visitor":
+        ctrl_severity = math.exp(base_aov_mu + base_aov_sigma ** 2 / 2)
+        control_outcome = base_conv * ctrl_severity
+        truth_lift = truth_treatment_outcome - control_outcome
+    else:
+        truth_lift = truth_conv_effect
+
+    ground_truth: dict = {
+        # Oracle-ready numeric scalars
+        "truth_conv_effect": truth_conv_effect,
+        "truth_aov_effect": truth_aov_effect,
+        "truth_lift": truth_lift,
+        # Callable refs (debug/diagnostic only)
+        "conv_effect_fn": conv_effect_fn,
+        "aov_effect_fn": aov_effect_fn,
+        # Base params
         "base_conv": base_conv,
+        "base_aov_mu": base_aov_mu,
+        "base_aov_sigma": base_aov_sigma,
     }
 
     return ExperimentData(
         experiment_id=experiment_id,
-        metric="conversion_rate",
+        metric=metric,
         variants=[control, treatment],
         ground_truth=ground_truth,
     )

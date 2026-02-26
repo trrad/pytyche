@@ -432,7 +432,7 @@ class TestCustomHte:
         return generate_custom_hte_experiment(
             n_visitors=10_000,
             base_conv=0.10,
-            effect_fn=effect_fn,
+            conv_effect_fn=effect_fn,
             feature_config=self.FEATURE_CONFIG,
             seed=42,
             experiment_id="test-hte",
@@ -453,14 +453,14 @@ class TestCustomHte:
     def test_experiment_id_is_set(self, experiment: ExperimentData) -> None:
         assert experiment.experiment_id == "test-hte"
 
-    def test_effect_fn_reference_stored_in_ground_truth(
+    def test_conv_effect_fn_reference_stored_in_ground_truth(
         self, experiment: ExperimentData
     ) -> None:
-        """ground_truth must include the effect_fn callable reference."""
+        """ground_truth must include the conv_effect_fn callable reference."""
         gt = experiment.ground_truth
         assert gt is not None
-        assert "effect_fn" in gt
-        assert callable(gt["effect_fn"])
+        assert "conv_effect_fn" in gt
+        assert callable(gt["conv_effect_fn"])
 
     def test_ground_truth_contains_base_conv(self, experiment: ExperimentData) -> None:
         gt = experiment.ground_truth
@@ -546,7 +546,7 @@ class TestCustomHte:
         kwargs = dict(
             n_visitors=500,
             base_conv=0.10,
-            effect_fn=effect_fn,
+            conv_effect_fn=effect_fn,
             feature_config=self.FEATURE_CONFIG,
             seed=99,
         )
@@ -560,14 +560,14 @@ class TestCustomHte:
         r1 = generate_custom_hte_experiment(
             n_visitors=1000,
             base_conv=0.10,
-            effect_fn=effect_fn,
+            conv_effect_fn=effect_fn,
             feature_config=self.FEATURE_CONFIG,
             seed=1,
         )
         r2 = generate_custom_hte_experiment(
             n_visitors=1000,
             base_conv=0.10,
-            effect_fn=effect_fn,
+            conv_effect_fn=effect_fn,
             feature_config=self.FEATURE_CONFIG,
             seed=2,
         )
@@ -576,3 +576,756 @@ class TestCustomHte:
         assert not (
             ctrl1.visitors["converted"].values == ctrl2.visitors["converted"].values
         ).all()
+
+
+# ---------------------------------------------------------------------------
+# Task 1.1: Revenue HTE via dual effect functions
+# ---------------------------------------------------------------------------
+
+
+class TestRevenueHte:
+    """Tests for generate_custom_hte_experiment() with metric='revenue_per_visitor'."""
+
+    FEATURE_CONFIG: dict = {
+        "engagement_score": {
+            "values": [0.2, 0.5, 0.8],
+            "weights": [0.5, 0.3, 0.2],
+        }
+    }
+
+    # Constant effect functions simplify ground truth math
+    CONV_EFFECT = 0.05
+    AOV_EFFECT = 0.3
+    BASE_CONV = 0.10
+    BASE_AOV_MU = math.log(50.0)
+    BASE_AOV_SIGMA = 0.5
+
+    @pytest.fixture(scope="class")
+    def experiment(self) -> ExperimentData:
+        conv_effect_fn = lambda features: self.CONV_EFFECT  # noqa: E731
+        aov_effect_fn = lambda features: self.AOV_EFFECT  # noqa: E731
+        return generate_custom_hte_experiment(
+            n_visitors=10_000,
+            base_conv=self.BASE_CONV,
+            conv_effect_fn=conv_effect_fn,
+            aov_effect_fn=aov_effect_fn,
+            base_aov_mu=self.BASE_AOV_MU,
+            base_aov_sigma=self.BASE_AOV_SIGMA,
+            feature_config=self.FEATURE_CONFIG,
+            metric="revenue_per_visitor",
+            seed=42,
+            experiment_id="test-revenue-hte",
+        )
+
+    def test_returns_experiment_data(self, experiment: ExperimentData) -> None:
+        assert isinstance(experiment, ExperimentData)
+
+    def test_metric_is_revenue_per_visitor(self, experiment: ExperimentData) -> None:
+        assert experiment.metric == "revenue_per_visitor"
+
+    def test_experiment_id_is_set(self, experiment: ExperimentData) -> None:
+        assert experiment.experiment_id == "test-revenue-hte"
+
+    def test_has_two_variants(self, experiment: ExperimentData) -> None:
+        assert len(experiment.variants) == 2
+
+    def test_variant_names_are_control_and_treatment(
+        self, experiment: ExperimentData
+    ) -> None:
+        names = {v.name for v in experiment.variants}
+        assert names == {"control", "treatment"}
+
+    def test_control_converters_have_positive_revenue(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Control converters must have positive revenue from LogNormal(base_aov_mu, base_aov_sigma)."""
+        control = next(v for v in experiment.variants if v.name == "control")
+        df = control.visitors
+        converters = df[df["converted"] == 1]
+        assert (converters["revenue"] > 0).all()
+
+    def test_treatment_converters_have_positive_revenue(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Treatment converters must have positive revenue from LogNormal(base_aov_mu + aov_effect, sigma)."""
+        treatment = next(v for v in experiment.variants if v.name == "treatment")
+        df = treatment.visitors
+        converters = df[df["converted"] == 1]
+        assert (converters["revenue"] > 0).all()
+
+    def test_non_converters_have_zero_revenue(self, experiment: ExperimentData) -> None:
+        for variant in experiment.variants:
+            df = variant.visitors
+            non_converters = df[df["converted"] == 0]
+            assert (non_converters["revenue"] == 0.0).all()
+
+    def test_control_converts_at_base_conv_rate(self, experiment: ExperimentData) -> None:
+        """Control group overall conversion rate should recover base_conv = 0.10."""
+        control = next(v for v in experiment.variants if v.name == "control")
+        observed = control.n_conversions / control.n_visitors
+        assert abs(observed - self.BASE_CONV) < RECOVERY
+
+    def test_treatment_converts_at_base_plus_effect_rate(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Treatment group should convert at base_conv + conv_effect."""
+        treatment = next(v for v in experiment.variants if v.name == "treatment")
+        observed = treatment.n_conversions / treatment.n_visitors
+        expected = self.BASE_CONV + self.CONV_EFFECT
+        assert abs(observed - expected) < RECOVERY
+
+    def test_control_aov_approximates_lognormal_mean(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Control AOV (mean revenue among converters) should recover E[LogNormal(base_aov_mu, sigma)]."""
+        control = next(v for v in experiment.variants if v.name == "control")
+        df = control.visitors
+        converters = df[df["converted"] == 1]
+        observed_aov = converters["revenue"].mean()
+        expected_aov = math.exp(self.BASE_AOV_MU + self.BASE_AOV_SIGMA ** 2 / 2)
+        assert abs(observed_aov - expected_aov) / expected_aov < RECOVERY
+
+    def test_treatment_aov_approximates_shifted_lognormal_mean(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Treatment AOV should recover E[LogNormal(base_aov_mu + aov_effect, sigma)]."""
+        treatment = next(v for v in experiment.variants if v.name == "treatment")
+        df = treatment.visitors
+        converters = df[df["converted"] == 1]
+        observed_aov = converters["revenue"].mean()
+        expected_aov = math.exp(
+            self.BASE_AOV_MU + self.AOV_EFFECT + self.BASE_AOV_SIGMA ** 2 / 2
+        )
+        assert abs(observed_aov - expected_aov) / expected_aov < RECOVERY
+
+    def test_ground_truth_contains_conv_effect_fn(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert gt is not None
+        assert "conv_effect_fn" in gt
+        assert callable(gt["conv_effect_fn"])
+
+    def test_ground_truth_contains_aov_effect_fn(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert "aov_effect_fn" in gt
+        assert callable(gt["aov_effect_fn"])
+
+    def test_ground_truth_contains_base_conv(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert "base_conv" in gt
+        assert abs(gt["base_conv"] - self.BASE_CONV) < 1e-10
+
+    def test_ground_truth_contains_base_aov_mu(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert "base_aov_mu" in gt
+        assert abs(gt["base_aov_mu"] - self.BASE_AOV_MU) < 1e-10
+
+    def test_ground_truth_contains_base_aov_sigma(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert "base_aov_sigma" in gt
+        assert abs(gt["base_aov_sigma"] - self.BASE_AOV_SIGMA) < 1e-10
+
+    def test_ground_truth_truth_conv_effect_is_float(
+        self, experiment: ExperimentData
+    ) -> None:
+        """truth_conv_effect must be a float equal to the weighted expectation of conv_effect_fn."""
+        gt = experiment.ground_truth
+        assert "truth_conv_effect" in gt
+        assert isinstance(gt["truth_conv_effect"], float)
+        assert abs(gt["truth_conv_effect"] - self.CONV_EFFECT) < 1e-10
+
+    def test_ground_truth_truth_aov_effect_is_float(
+        self, experiment: ExperimentData
+    ) -> None:
+        """truth_aov_effect must be a float equal to the weighted expectation of aov_effect_fn."""
+        gt = experiment.ground_truth
+        assert "truth_aov_effect" in gt
+        assert isinstance(gt["truth_aov_effect"], float)
+        assert abs(gt["truth_aov_effect"] - self.AOV_EFFECT) < 1e-10
+
+    def test_ground_truth_contains_truth_lift(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert "truth_lift" in gt
+
+    def test_ground_truth_truth_lift_value(self, experiment: ExperimentData) -> None:
+        """truth_lift = treatment_rpv - control_rpv using E[LogNormal] formula."""
+        gt = experiment.ground_truth
+        # control_rpv = base_conv * E[LogNormal(base_aov_mu, sigma)]
+        e_ctrl = math.exp(self.BASE_AOV_MU + self.BASE_AOV_SIGMA ** 2 / 2)
+        control_rpv = self.BASE_CONV * e_ctrl
+        # treatment_rpv = (base_conv + conv_effect) * E[LogNormal(base_aov_mu + aov_effect, sigma)]
+        treat_conv = self.BASE_CONV + self.CONV_EFFECT
+        e_treat = math.exp(self.BASE_AOV_MU + self.AOV_EFFECT + self.BASE_AOV_SIGMA ** 2 / 2)
+        treatment_rpv = treat_conv * e_treat
+        expected_lift = treatment_rpv - control_rpv
+        assert abs(gt["truth_lift"] - expected_lift) < 1e-10
+
+
+# ---------------------------------------------------------------------------
+# Task 1.3: Revenue HTE decomposition validation
+# ---------------------------------------------------------------------------
+
+
+class TestRevenueHteDecomposition:
+    """Tests ground truth decomposition math for RPV with opposing conv/AOV effects."""
+
+    FEATURE_CONFIG: dict = {
+        "engagement_score": {
+            "values": [0.5],
+            "weights": [1.0],
+        }
+    }
+
+    # Opposing effects: conversion increases, AOV decreases
+    BASE_CONV = 0.20
+    CONV_EFFECT = 0.05   # positive
+    AOV_EFFECT = -0.4    # negative (decreases AOV)
+    BASE_AOV_MU = math.log(80.0)
+    BASE_AOV_SIGMA = 0.4
+
+    @pytest.fixture(scope="class")
+    def experiment(self) -> ExperimentData:
+        conv_effect_fn = lambda features: self.CONV_EFFECT  # noqa: E731
+        aov_effect_fn = lambda features: self.AOV_EFFECT  # noqa: E731
+        return generate_custom_hte_experiment(
+            n_visitors=20_000,
+            base_conv=self.BASE_CONV,
+            conv_effect_fn=conv_effect_fn,
+            aov_effect_fn=aov_effect_fn,
+            base_aov_mu=self.BASE_AOV_MU,
+            base_aov_sigma=self.BASE_AOV_SIGMA,
+            feature_config=self.FEATURE_CONFIG,
+            metric="revenue_per_visitor",
+            seed=42,
+            experiment_id="test-decomp",
+        )
+
+    def test_truth_lift_formula_with_opposing_effects(
+        self, experiment: ExperimentData
+    ) -> None:
+        """truth_lift = treatment_rpv - control_rpv computed from decomposition."""
+        gt = experiment.ground_truth
+        # control_rpv = base_conv * E[LogNormal(base_aov_mu, sigma)]
+        e_ctrl = math.exp(self.BASE_AOV_MU + self.BASE_AOV_SIGMA ** 2 / 2)
+        control_rpv = self.BASE_CONV * e_ctrl
+        # treatment_rpv = (base_conv + conv_effect) * E[LogNormal(base_aov_mu + aov_effect, sigma)]
+        treat_conv = self.BASE_CONV + self.CONV_EFFECT
+        e_treat = math.exp(
+            self.BASE_AOV_MU + self.AOV_EFFECT + self.BASE_AOV_SIGMA ** 2 / 2
+        )
+        treatment_rpv = treat_conv * e_treat
+        expected_lift = treatment_rpv - control_rpv
+        # With opposing effects, lift may be negative
+        assert abs(gt["truth_lift"] - expected_lift) < 1e-10
+
+    def test_conv_effect_increases_treatment_conversion(
+        self, experiment: ExperimentData
+    ) -> None:
+        """With positive conv_effect, treatment conversion > control conversion."""
+        control = next(v for v in experiment.variants if v.name == "control")
+        treatment = next(v for v in experiment.variants if v.name == "treatment")
+        ctrl_rate = control.n_conversions / control.n_visitors
+        treat_rate = treatment.n_conversions / treatment.n_visitors
+        assert treat_rate > ctrl_rate
+
+    def test_aov_effect_decreases_treatment_aov(self, experiment: ExperimentData) -> None:
+        """With negative aov_effect, treatment AOV < control AOV."""
+        control = next(v for v in experiment.variants if v.name == "control")
+        treatment = next(v for v in experiment.variants if v.name == "treatment")
+        ctrl_df = control.visitors
+        treat_df = treatment.visitors
+        ctrl_aov = ctrl_df[ctrl_df["converted"] == 1]["revenue"].mean()
+        treat_aov = treat_df[treat_df["converted"] == 1]["revenue"].mean()
+        assert treat_aov < ctrl_aov
+
+    def test_observed_lift_rpv_approximates_truth_lift(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Observed RPV lift from simulation should recover truth_lift within RECOVERY (relative)."""
+        gt = experiment.ground_truth
+        control = next(v for v in experiment.variants if v.name == "control")
+        treatment = next(v for v in experiment.variants if v.name == "treatment")
+        ctrl_rpv = control.visitors["revenue"].mean()
+        treat_rpv = treatment.visitors["revenue"].mean()
+        observed_lift = treat_rpv - ctrl_rpv
+        truth_lift = gt["truth_lift"]
+        # Use absolute tolerance scaled to the magnitude of control RPV
+        e_ctrl = math.exp(self.BASE_AOV_MU + self.BASE_AOV_SIGMA ** 2 / 2)
+        control_rpv_true = self.BASE_CONV * e_ctrl
+        assert abs(observed_lift - truth_lift) / control_rpv_true < RECOVERY
+
+
+# ---------------------------------------------------------------------------
+# Truth contract: conversion metric, order invariance, empty feature config
+# ---------------------------------------------------------------------------
+
+
+class TestTruthLiftConversionMetric:
+    """truth_lift for conversion_rate metric equals truth_conv_effect."""
+
+    def test_ground_truth_truth_lift_for_conversion_metric(self) -> None:
+        """With metric='conversion_rate', truth_lift == truth_conv_effect."""
+        conv_effect = 0.02
+        exp = generate_custom_hte_experiment(
+            n_visitors=200,
+            base_conv=0.10,
+            conv_effect_fn=lambda _: conv_effect,
+            feature_config={"__constant__": {"values": ["all"], "weights": [1.0]}},
+            metric="conversion_rate",
+            seed=42,
+        )
+        gt = exp.ground_truth
+        assert "truth_lift" in gt
+        assert abs(gt["truth_lift"] - conv_effect) < 1e-10
+        assert abs(gt["truth_lift"] - gt["truth_conv_effect"]) < 1e-10
+
+
+class TestTruthLiftFeatureOrderInvariance:
+    """truth_lift must be order-independent (weighted expectation)."""
+
+    def test_ground_truth_truth_lift_feature_order_invariance(self) -> None:
+        """truth_lift is identical regardless of value/weight ordering in feature_config."""
+        fc_a = {
+            "tier": {
+                "values": ["gold", "silver", "bronze"],
+                "weights": [0.2, 0.5, 0.3],
+            }
+        }
+        fc_b = {
+            "tier": {
+                "values": ["bronze", "gold", "silver"],
+                "weights": [0.3, 0.2, 0.5],
+            }
+        }
+        effects = {"gold": 0.05, "silver": 0.02, "bronze": 0.01}
+        conv_fn = lambda f: effects[f["tier"]]  # noqa: E731
+
+        exp_a = generate_custom_hte_experiment(
+            n_visitors=200,
+            base_conv=0.10,
+            conv_effect_fn=conv_fn,
+            feature_config=fc_a,
+            metric="conversion_rate",
+            seed=42,
+        )
+        exp_b = generate_custom_hte_experiment(
+            n_visitors=200,
+            base_conv=0.10,
+            conv_effect_fn=conv_fn,
+            feature_config=fc_b,
+            metric="conversion_rate",
+            seed=42,
+        )
+        assert abs(exp_a.ground_truth["truth_lift"] - exp_b.ground_truth["truth_lift"]) < 1e-10
+
+
+class TestTruthLiftEmptyFeatureConfig:
+    """truth_lift with feature_config={} (single empty combo, weight 1.0)."""
+
+    def test_ground_truth_truth_lift_empty_feature_config(self) -> None:
+        """With feature_config={}, truth_lift is computed from a single combo."""
+        conv_effect = 0.03
+        exp = generate_custom_hte_experiment(
+            n_visitors=200,
+            base_conv=0.10,
+            conv_effect_fn=lambda _: conv_effect,
+            feature_config={},
+            metric="conversion_rate",
+            seed=42,
+        )
+        gt = exp.ground_truth
+        assert "truth_lift" in gt
+        assert abs(gt["truth_lift"] - conv_effect) < 1e-10
+
+
+class TestTruthLiftClipping:
+    """truth_lift must reflect clipped conversion probabilities, not raw effects."""
+
+    FEATURE_CONFIG: dict = {
+        "__constant__": {"values": ["all"], "weights": [1.0]}
+    }
+
+    def test_truth_lift_clips_when_effect_exceeds_ceiling(self) -> None:
+        """base_conv=0.95 + effect=0.20 clips to 1.0 → truth_lift should be 0.05, not 0.20."""
+        exp = generate_custom_hte_experiment(
+            n_visitors=200,
+            base_conv=0.95,
+            conv_effect_fn=lambda _: 0.20,
+            feature_config=self.FEATURE_CONFIG,
+            metric="conversion_rate",
+            seed=42,
+        )
+        gt = exp.ground_truth
+        assert abs(gt["truth_lift"] - 0.05) < 1e-10
+
+    def test_truth_lift_clips_when_effect_below_floor(self) -> None:
+        """base_conv=0.05 + effect=-0.10 clips to 0.0 → truth_lift should be -0.05, not -0.10."""
+        exp = generate_custom_hte_experiment(
+            n_visitors=200,
+            base_conv=0.05,
+            conv_effect_fn=lambda _: -0.10,
+            feature_config=self.FEATURE_CONFIG,
+            metric="conversion_rate",
+            seed=42,
+        )
+        gt = exp.ground_truth
+        assert abs(gt["truth_lift"] - (-0.05)) < 1e-10
+
+    def test_segment_truth_lift_clips_conversion(self) -> None:
+        """generate_segment_experiment truth_lift must reflect clipped probability."""
+        segments = {
+            "high_conv": {"pct": 1.0, "base_conv": 0.95, "treatment_effect": 0.20},
+        }
+        exp = generate_segment_experiment(
+            n_visitors=1000,
+            segments=segments,
+            metric="conversion_rate",
+            seed=42,
+        )
+        gt = exp.ground_truth
+        assert abs(gt["truth_lift"] - 0.05) < 1e-10
+
+
+# ---------------------------------------------------------------------------
+# Task 3.1: CausalML experiment generation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.slow
+class TestCausalMLExperiment:
+    """Tests for generate_causalml_experiment() using the causalml library.
+
+    Uses n_visitors=5000 for statistical power. All tests share a single
+    class-scoped fixture to avoid redundant data generation.
+    """
+
+    causalml = pytest.importorskip("causalml")
+
+    @pytest.fixture(scope="class")
+    def experiment(self) -> ExperimentData:
+        from pytyche.simulation.core import generate_causalml_experiment
+
+        return generate_causalml_experiment(n_visitors=5000, seed=42)
+
+    def test_returns_experiment_data(self, experiment: ExperimentData) -> None:
+        assert isinstance(experiment, ExperimentData)
+
+    def test_has_two_variants(self, experiment: ExperimentData) -> None:
+        assert len(experiment.variants) == 2
+
+    def test_variant_names_are_control_and_treatment(self, experiment: ExperimentData) -> None:
+        names = {v.name for v in experiment.variants}
+        assert names == {"control", "treatment"}
+
+    def test_total_visitor_count(self, experiment: ExperimentData) -> None:
+        """Total visitors should equal n_visitors."""
+        total = sum(v.n_visitors for v in experiment.variants)
+        assert total == 5000
+
+    def test_feature_columns_present_in_visitors(self, experiment: ExperimentData) -> None:
+        """Feature columns (x*) from causalml should appear in visitor DataFrames."""
+        for variant in experiment.variants:
+            feature_cols = [c for c in variant.visitors.columns if c.startswith("x")]
+            assert len(feature_cols) > 0, (
+                f"variant '{variant.name}': no feature columns found in visitors DataFrame"
+            )
+
+    def test_ground_truth_contains_true_effect(self, experiment: ExperimentData) -> None:
+        """ground_truth must include 'true_effect' array."""
+        gt = experiment.ground_truth
+        assert gt is not None
+        assert "true_effect" in gt
+
+    def test_ground_truth_true_effect_is_finite(self, experiment: ExperimentData) -> None:
+        """true_effect array must be finite (no NaN or Inf)."""
+        gt = experiment.ground_truth
+        te = gt["true_effect"]
+        assert isinstance(te, np.ndarray)
+        assert np.isfinite(te).all(), "true_effect contains non-finite values"
+
+    def test_ground_truth_true_effect_has_variation(self, experiment: ExperimentData) -> None:
+        """true_effect array must not be constant — needs variation across visitors."""
+        gt = experiment.ground_truth
+        te = gt["true_effect"]
+        assert te.nunique() > 1 if hasattr(te, "nunique") else len(np.unique(te)) > 1, (
+            "true_effect is constant — no variation across visitors"
+        )
+
+    def test_ground_truth_source_is_causalml(self, experiment: ExperimentData) -> None:
+        """ground_truth must record source='causalml'."""
+        gt = experiment.ground_truth
+        assert gt.get("source") == "causalml"
+
+    def test_conversion_rates_are_non_degenerate(self, experiment: ExperimentData) -> None:
+        """Neither variant should have all-0 or all-1 converted column."""
+        for variant in experiment.variants:
+            converted = variant.visitors["converted"]
+            assert converted.sum() > 0, (
+                f"variant '{variant.name}': all conversions are 0"
+            )
+            assert converted.sum() < len(converted), (
+                f"variant '{variant.name}': all conversions are 1"
+            )
+
+    def test_revenue_is_zero(self, experiment: ExperimentData) -> None:
+        """CausalML experiment uses binary outcome; revenue should be zero for all visitors."""
+        for variant in experiment.variants:
+            assert (variant.visitors["revenue"] == 0.0).all()
+            assert variant.total_revenue == 0.0
+
+    def test_signal_monotonicity_treatment_effect_bins(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Higher true uplift bins should show higher observed treatment-control conversion delta.
+
+        Bins visitors by true_effect value (causalml uses -1, 0, 1).
+        Spearman rho between bin rank and observed conversion delta must be > 0.5.
+        """
+        from scipy import stats
+
+        gt = experiment.ground_truth
+        te_arr = gt["true_effect"]
+
+        treatment = next(v for v in experiment.variants if v.name == "treatment")
+        ctrl_mean = next(v for v in experiment.variants if v.name == "control").visitors[
+            "converted"
+        ].mean()
+
+        treat_df = treatment.visitors.copy()
+        treat_df["true_effect"] = te_arr
+
+        unique_te = sorted(np.unique(te_arr))
+        bin_deltas = []
+        bin_ranks = []
+        for te_val in unique_te:
+            mask = treat_df["true_effect"] == te_val
+            if mask.sum() == 0:
+                continue
+            observed_treat_rate = treat_df.loc[mask, "converted"].mean()
+            delta = observed_treat_rate - ctrl_mean
+            bin_deltas.append(float(delta))
+            bin_ranks.append(float(te_val))
+
+        rho, _ = stats.spearmanr(bin_ranks, bin_deltas)
+        assert rho > 0.5, (
+            f"Spearman rho={rho:.3f} < 0.5: higher true uplift bins do not show "
+            f"monotonically higher observed conversion deltas. "
+            f"bins={bin_ranks}, deltas={bin_deltas}"
+        )
+
+    def test_oracle_dominance(self, experiment: ExperimentData) -> None:
+        """Oracle policy (treat if true_effect > 0) must outperform treat-all and treat-none.
+
+        Oracle assigns treatment-group visitors with true_effect > 0 to treatment
+        (keeping their observed outcome), and routes all other visitors to control
+        (approximated by the control mean). Treat-none = control mean. Treat-all =
+        treatment mean.
+        """
+        gt = experiment.ground_truth
+        te_arr = gt["true_effect"]
+
+        control = next(v for v in experiment.variants if v.name == "control")
+        treatment = next(v for v in experiment.variants if v.name == "treatment")
+
+        ctrl_mean = control.visitors["converted"].mean()
+        treat_all_mean = treatment.visitors["converted"].mean()
+        treat_none_mean = ctrl_mean
+
+        n_total = control.n_visitors + treatment.n_visitors
+
+        # Oracle: route te>0 treatment visitors to treatment, everyone else to control.
+        treat_df = treatment.visitors.copy()
+        treat_df["true_effect"] = te_arr
+
+        n_te_pos = int((te_arr > 0).sum())
+        oracle_outcome = (n_te_pos * 1.0 + (n_total - n_te_pos) * ctrl_mean) / n_total
+
+        assert oracle_outcome > treat_all_mean, (
+            f"Oracle ({oracle_outcome:.4f}) does not beat treat-all ({treat_all_mean:.4f})"
+        )
+        assert oracle_outcome > treat_none_mean, (
+            f"Oracle ({oracle_outcome:.4f}) does not beat treat-none ({treat_none_mean:.4f})"
+        )
+
+    def test_causalml_odd_n_visitors_raises_valueerror(self) -> None:
+        """generate_causalml_experiment with odd n_visitors must raise ValueError."""
+        from pytyche.simulation.core import generate_causalml_experiment
+
+        with pytest.raises(ValueError, match="n_visitors must be even"):
+            generate_causalml_experiment(n_visitors=5001)
+
+
+# ---------------------------------------------------------------------------
+# Task 3.2: CausalML import error handling
+# ---------------------------------------------------------------------------
+
+
+class TestCausalMLImportError:
+    """Tests that generate_causalml_experiment raises ImportError when causalml is missing."""
+
+    def test_raises_import_error_when_causalml_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Calling generate_causalml_experiment without causalml raises ImportError."""
+        import sys
+
+        # Remove causalml from sys.modules and block future imports
+        modules_to_remove = [k for k in sys.modules if k.startswith("causalml")]
+        for mod in modules_to_remove:
+            monkeypatch.delitem(sys.modules, mod)
+
+        import builtins
+
+        real_import = builtins.__import__
+
+        def mock_import(name: str, *args: object, **kwargs: object) -> object:
+            if name.startswith("causalml"):
+                raise ImportError(f"No module named '{name}'")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", mock_import)
+
+        # Also remove core module cache so it re-evaluates the lazy import
+        core_key = "pytyche.simulation.core"
+        if core_key in sys.modules:
+            monkeypatch.delitem(sys.modules, core_key)
+
+        from pytyche.simulation.core import generate_causalml_experiment  # noqa: F401 (re-import after patch)
+
+        # Reload to pick up the patched import environment
+        import importlib
+        import pytyche.simulation.core as core_mod
+        importlib.reload(core_mod)
+        generate_causalml_experiment_reloaded = core_mod.generate_causalml_experiment
+
+        with pytest.raises(ImportError, match="causalml"):
+            generate_causalml_experiment_reloaded(n_visitors=100, seed=42)
+
+
+# ---------------------------------------------------------------------------
+# Task 3.3: CausalML actionability classification
+# ---------------------------------------------------------------------------
+
+
+class TestClassifySegmentActionability:
+    """Tests for classify_segment_actionability().
+
+    Segments whose feature_rules keys are all present in the segment registry
+    are labeled 'deployable'. Segments with keys absent from the registry are
+    labeled 'analysis_only'.
+    """
+
+    def _make_segment(self, feature_rules: dict) -> "SegmentResult":
+        from pytyche.contracts import SegmentResult
+
+        return SegmentResult(
+            description="test segment",
+            feature_rules=feature_rules,
+            gate_estimate=0.05,
+            gate_ci_low=0.01,
+            gate_ci_high=0.09,
+            segment_size=200,
+            segment_pct=0.2,
+        )
+
+    def _write_registry_yaml(self, tmp_path: Path, key: str) -> None:
+        """Write a minimal valid segment definition YAML for the given key."""
+        yaml_content = f"""\
+key: {key}
+description: Test segment definition for {key}
+type: categorical
+rules:
+  values:
+    - a
+    - b
+"""
+        (tmp_path / f"{key}.yaml").write_text(yaml_content)
+
+    def test_deployable_when_all_feature_rules_match_registry(
+        self, tmp_path: Path
+    ) -> None:
+        """A segment whose feature_rules key is in the registry is 'deployable'."""
+        from pytyche.calibration.actionability import classify_segment_actionability
+
+        self._write_registry_yaml(tmp_path, "engagement_level")
+        segment = self._make_segment({"engagement_level": {"op": ">", "value": 0.5}})
+        result = classify_segment_actionability(segment, tmp_path)
+        assert result == "deployable"
+
+    def test_analysis_only_when_feature_rules_not_in_registry(
+        self, tmp_path: Path
+    ) -> None:
+        """A segment whose feature_rules key is absent from the registry is 'analysis_only'."""
+        from pytyche.calibration.actionability import classify_segment_actionability
+
+        self._write_registry_yaml(tmp_path, "engagement_level")
+        segment = self._make_segment({"x1": {"op": ">", "value": 0.3}})
+        result = classify_segment_actionability(segment, tmp_path)
+        assert result == "analysis_only"
+
+    def test_analysis_only_when_any_feature_rule_not_in_registry(
+        self, tmp_path: Path
+    ) -> None:
+        """If any feature_rules key is missing from the registry, result is 'analysis_only'."""
+        from pytyche.calibration.actionability import classify_segment_actionability
+
+        self._write_registry_yaml(tmp_path, "engagement_level")
+        segment = self._make_segment(
+            {
+                "engagement_level": {"op": ">", "value": 0.5},
+                "x2": {"op": "==", "value": "high"},
+            }
+        )
+        result = classify_segment_actionability(segment, tmp_path)
+        assert result == "analysis_only"
+
+    def test_deployable_when_multiple_feature_rules_all_in_registry(
+        self, tmp_path: Path
+    ) -> None:
+        """All feature_rules keys present in registry → 'deployable'."""
+        from pytyche.calibration.actionability import classify_segment_actionability
+
+        self._write_registry_yaml(tmp_path, "engagement_level")
+        self._write_registry_yaml(tmp_path, "lifecycle_stage")
+        segment = self._make_segment(
+            {
+                "engagement_level": {"op": ">", "value": 0.5},
+                "lifecycle_stage": {"op": "==", "value": "active"},
+            }
+        )
+        result = classify_segment_actionability(segment, tmp_path)
+        assert result == "deployable"
+
+    def test_analysis_only_logs_explanation(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """When result is 'analysis_only', a log message is emitted explaining why."""
+        import logging
+
+        from pytyche.calibration.actionability import classify_segment_actionability
+
+        self._write_registry_yaml(tmp_path, "engagement_level")
+        segment = self._make_segment({"arbitrary_causalml_feature": {"op": ">", "value": 0.1}})
+        with caplog.at_level(logging.INFO, logger="pytyche.calibration.actionability"):
+            classify_segment_actionability(segment, tmp_path)
+        assert any(
+            "analysis_only" in record.message or "arbitrary_causalml_feature" in record.message
+            for record in caplog.records
+        ), f"Expected log about analysis_only or unknown key, got: {[r.message for r in caplog.records]}"
+
+    def test_deployable_returns_literal_string(self, tmp_path: Path) -> None:
+        """Return value is the literal string 'deployable', not a truthy object."""
+        from pytyche.calibration.actionability import classify_segment_actionability
+
+        self._write_registry_yaml(tmp_path, "lifecycle_stage")
+        segment = self._make_segment({"lifecycle_stage": {"op": "==", "value": "new"}})
+        result = classify_segment_actionability(segment, tmp_path)
+        assert result == "deployable"
+        assert isinstance(result, str)
+
+    def test_analysis_only_returns_literal_string(self, tmp_path: Path) -> None:
+        """Return value is the literal string 'analysis_only', not a truthy object."""
+        from pytyche.calibration.actionability import classify_segment_actionability
+
+        self._write_registry_yaml(tmp_path, "lifecycle_stage")
+        segment = self._make_segment({"unknown_col": {"op": "==", "value": "x"}})
+        result = classify_segment_actionability(segment, tmp_path)
+        assert result == "analysis_only"
+        assert isinstance(result, str)

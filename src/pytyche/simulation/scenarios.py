@@ -8,6 +8,7 @@ Depends on Layer 3 (behavior).
 
 from __future__ import annotations
 
+import math
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -72,6 +73,45 @@ def _load_experiment_config(yaml_path: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Preset segment configs
+# ---------------------------------------------------------------------------
+
+#: Realistic e-commerce segment config with small (1-3%) treatment effects.
+#: Suitable for statistical power calibration studies.
+#: aov_mu values are math.log(median_aov) so the LogNormal median equals the
+#: target AOV: new=$55, returning=$75, lapsed=$45.
+SMALL_EFFECT_ECOMMERCE: dict[str, dict] = {
+    "new": {
+        "pct": 0.6,
+        "base_conv": 0.04,
+        "treatment_effect": 0.01,
+        "aov_mu": math.log(55),
+        "aov_sigma": 0.5,
+        "session_propensity": 1.2,
+        "browse_depth": 2.0,
+    },
+    "returning": {
+        "pct": 0.3,
+        "base_conv": 0.12,
+        "treatment_effect": 0.02,
+        "aov_mu": math.log(75),
+        "aov_sigma": 0.4,
+        "session_propensity": 2.5,
+        "browse_depth": 4.0,
+    },
+    "lapsed": {
+        "pct": 0.1,
+        "base_conv": 0.03,
+        "treatment_effect": 0.01,
+        "aov_mu": math.log(45),
+        "aov_sigma": 0.6,
+        "session_propensity": 0.8,
+        "browse_depth": 1.5,
+    },
+}
+
+
+# ---------------------------------------------------------------------------
 # SimulationScenario (Tasks 11.1, 11.3)
 # ---------------------------------------------------------------------------
 
@@ -109,10 +149,15 @@ class SimulationScenario:
         experiment_config: str | None = None,
         website_id: str = SIM_WEBSITE_ID,
         seed: int = 42,
+        effect_scale: float = 1.0,
     ) -> None:
         self._n_visitors = n_visitors
         self._duration_days = duration_days
-        self._segments = segments
+        self._effect_scale = effect_scale
+        self._segments = {
+            name: {**cfg, "treatment_effect": cfg["treatment_effect"] * effect_scale}
+            for name, cfg in segments.items()
+        }
         self._website_id = website_id
         self._seed = seed
 
