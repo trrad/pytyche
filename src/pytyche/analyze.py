@@ -28,36 +28,37 @@ from pytyche.contracts import (
 )
 from pytyche.data import load_experiment
 from pytyche.models.binary import fit_binary
+from pytyche.models.metrics import get_metric_spec
 from pytyche.models.revenue import fit_revenue
-from pytyche.models.router import select_model
 from pytyche.persistence import persist_analysis
 from pytyche.sequential import monitoring_recommendation
 
 
-# Primary posterior variable prefix per model type.
-_MODEL_PREFIXES: dict[str, str] = {
-    "binary": "p",
-    "hurdle_lognormal": "rpv",
-    "lognormal_only": "rpv",
-}
-
-
 def _extract_variant_samples(
     idata: Any,
-    model_name: str,
+    prefix: str,
+    variant_names: list[str],
 ) -> dict[str, np.ndarray]:
     """Extract flattened posterior samples per variant from InferenceData.
 
+    Args:
+        idata: ArviZ InferenceData with a fitted posterior.
+        prefix: Canonical posterior prefix (e.g. "p", "rpv").
+        variant_names: Expected variant names to extract.
+
     Returns:
         Dict mapping variant name to 1-d numpy array of posterior draws.
+
+    Raises:
+        KeyError: If an expected posterior variable is not found.
     """
-    prefix = _MODEL_PREFIXES[model_name]
     posterior = idata.posterior
     result: dict[str, np.ndarray] = {}
-    for var_name in posterior.data_vars:
-        if var_name.startswith(f"{prefix}_"):
-            variant_name = var_name[len(prefix) + 1 :]
-            result[variant_name] = posterior[var_name].values.flatten()
+    for name in variant_names:
+        var_name = f"{prefix}_{name}"
+        if var_name not in posterior.data_vars:
+            raise KeyError(f"Expected posterior variable {var_name!r} not found.")
+        result[name] = posterior[var_name].values.flatten()
     return result
 
 
@@ -111,7 +112,8 @@ def analyze_from_data(
     synthetic data directly.
     """
     # 2. Route to model
-    model_name = select_model(data.metric)
+    spec = get_metric_spec(data.metric)
+    model_name = spec.model_id
 
     # 3. Fit model
     if model_name == "binary":
@@ -120,8 +122,10 @@ def analyze_from_data(
         idata = fit_revenue(data, comparison_method, **sample_kwargs)
 
     # 4. Extract posterior samples per variant
-    variant_samples = _extract_variant_samples(idata, model_name)
     variant_names = [v.name for v in data.variants]
+    variant_samples = _extract_variant_samples(
+        idata, spec.canonical_posterior_prefix, variant_names
+    )
 
     # 5. Compare variants
     comparisons = []
@@ -361,7 +365,8 @@ def analyze_segment(
     Returns:
         A ComparisonResult comparing treatment vs control within the segment.
     """
-    model_name = select_model(metric)
+    spec = get_metric_spec(metric)
+    model_name = spec.model_id
 
     filtered = filter_visitors_by_segment(data, segment)
 
@@ -396,7 +401,10 @@ def analyze_segment(
         mcmc_kwargs.update(sample_kwargs)
 
         idata = fit_revenue(filtered, "compare_to_control", **mcmc_kwargs)
-        variant_samples = _extract_variant_samples(idata, model_name)
+        filtered_variant_names = [v.name for v in filtered.variants]
+        variant_samples = _extract_variant_samples(
+            idata, spec.canonical_posterior_prefix, filtered_variant_names
+        )
 
         control_name = filtered.variants[0].name
         treatment_name = filtered.variants[1].name
@@ -432,7 +440,8 @@ def build_report(
     Returns:
         A fully populated ExperimentReport.
     """
-    model_name = select_model(result.metric)
+    spec = get_metric_spec(result.metric)
+    model_name = spec.model_id
     segments: list[SegmentComparison] = []
 
     if result.hte_segments:
@@ -445,7 +454,10 @@ def build_report(
                 # Revenue: single MCMC fit gives both comparison and decomposition
                 filtered = filter_visitors_by_segment(data, seg)
                 idata = fit_revenue(filtered, "compare_to_control", **sample_kwargs)
-                variant_samples = _extract_variant_samples(idata, model_name)
+                filtered_variant_names = [v.name for v in filtered.variants]
+                variant_samples = _extract_variant_samples(
+                    idata, spec.canonical_posterior_prefix, filtered_variant_names
+                )
 
                 control_name = filtered.variants[0].name
                 treatment_name = filtered.variants[1].name

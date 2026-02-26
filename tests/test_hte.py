@@ -16,15 +16,18 @@ Ground truth principles:
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from tests.generators import make_hte_experiment
-from pytyche.contracts import SegmentResult
+from pytyche.contracts import ExperimentData, SegmentResult, VariantData
 from pytyche.hte.estimation import CATEResult, estimate_cates
 from pytyche.hte.segmentation import extract_segments
 from pytyche.hte.validation import validate_stability
+from pytyche.simulation.core import generate_segment_experiment
 
 pytestmark = pytest.mark.statistical
 
@@ -322,3 +325,97 @@ class TestStability:
         assert updated.experiment_id == original.experiment_id
         # stability_score is the only field that should differ
         assert updated.stability_score != original.stability_score
+
+
+# ---------------------------------------------------------------------------
+# Revenue metric HTE tests (MetricSpec integration)
+# ---------------------------------------------------------------------------
+
+
+class TestRevenueHTE:
+    """estimate_cates on revenue metric uses revenue column and recovers planted effects."""
+
+    @pytest.fixture(scope="class")
+    def revenue_data_and_result(self) -> tuple:
+        """Generate a revenue experiment with planted segment effects and fit CATE."""
+        data = generate_segment_experiment(
+            n_visitors=6000,
+            segments={
+                "high_value": {
+                    "pct": 0.5,
+                    "base_conv": 0.10,
+                    "treatment_effect": 0.03,
+                    "aov_mu": math.log(80.0),
+                    "aov_sigma": 0.4,
+                },
+                "low_value": {
+                    "pct": 0.5,
+                    "base_conv": 0.10,
+                    "treatment_effect": -0.01,
+                    "aov_mu": math.log(30.0),
+                    "aov_sigma": 0.4,
+                },
+            },
+            metric="revenue_per_visitor",
+            seed=42,
+        )
+        result = estimate_cates(data, feature_columns=["segment"])
+        return data, result
+
+    def test_revenue_cate_positive_for_high_value(self, revenue_data_and_result: tuple) -> None:
+        """High-value segment with +3pp conversion effect has higher revenue CATEs."""
+        data, result = revenue_data_and_result
+        combined = pd.concat([v.visitors for v in data.variants], ignore_index=True)
+
+        high_mask = combined["segment"] == "high_value"
+        low_mask = combined["segment"] == "low_value"
+
+        mean_cate_high = result.cate_predictions[high_mask.values].mean()
+        mean_cate_low = result.cate_predictions[low_mask.values].mean()
+
+        assert mean_cate_high > mean_cate_low, (
+            f"Expected high_value CATE ({mean_cate_high:.4f}) > "
+            f"low_value CATE ({mean_cate_low:.4f})"
+        )
+
+
+class TestHTESupportsGuard:
+    """estimate_cates raises ValueError for metrics where supports_hte=False."""
+
+    def test_aov_metric_raises(self) -> None:
+        """average_order_value metric raises ValueError from supports_hte guard."""
+        rng = np.random.default_rng(42)
+        n = 200
+        converted = rng.binomial(1, 0.5, size=n)
+        revenue = np.where(converted, rng.lognormal(3.0, 0.5, size=n), 0.0)
+
+        visitors_ctrl = pd.DataFrame({
+            "visitor_id": [f"c-{i}" for i in range(n)],
+            "experiment_id": "aov-test",
+            "variant": "control",
+            "converted": converted.astype(int),
+            "revenue": revenue,
+            "orders_count": converted.astype(int),
+            "sessions_count": np.ones(n, dtype=int),
+        })
+        visitors_treat = pd.DataFrame({
+            "visitor_id": [f"t-{i}" for i in range(n)],
+            "experiment_id": "aov-test",
+            "variant": "treatment",
+            "converted": converted.astype(int),
+            "revenue": revenue,
+            "orders_count": converted.astype(int),
+            "sessions_count": np.ones(n, dtype=int),
+        })
+
+        data = ExperimentData(
+            experiment_id="aov-test",
+            metric="average_order_value",
+            variants=[
+                VariantData(name="control", visitors=visitors_ctrl, n_visitors=n, n_conversions=int(converted.sum()), total_revenue=float(revenue.sum())),
+                VariantData(name="treatment", visitors=visitors_treat, n_visitors=n, n_conversions=int(converted.sum()), total_revenue=float(revenue.sum())),
+            ],
+        )
+
+        with pytest.raises(ValueError, match="does not support HTE"):
+            estimate_cates(data)

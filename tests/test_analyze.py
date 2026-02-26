@@ -101,25 +101,25 @@ def _make_variant(name: str, n: int, p: float, seed: int) -> VariantData:
 
 
 class TestExtractVariantSamples:
-    """Unit tests for posterior variable extraction by model prefix."""
+    """Unit tests for posterior variable extraction by prefix + variant_names."""
 
     def test_binary_model_extracts_p_prefixed_vars(self) -> None:
         _, idata = _make_idata(("control", "treatment"), prefix="p")
-        result = _extract_variant_samples(idata, "binary")
+        result = _extract_variant_samples(idata, "p", ["control", "treatment"])
         assert set(result.keys()) == {"control", "treatment"}
 
     def test_revenue_model_extracts_rpv_prefixed_vars(self) -> None:
         _, idata = _make_idata(("control", "treatment"), prefix="rpv")
-        result = _extract_variant_samples(idata, "hurdle_lognormal")
+        result = _extract_variant_samples(idata, "rpv", ["control", "treatment"])
         assert set(result.keys()) == {"control", "treatment"}
 
     def test_lognormal_only_extracts_rpv_prefixed_vars(self) -> None:
         _, idata = _make_idata(("control", "treatment"), prefix="rpv")
-        result = _extract_variant_samples(idata, "lognormal_only")
+        result = _extract_variant_samples(idata, "rpv", ["control", "treatment"])
         assert set(result.keys()) == {"control", "treatment"}
 
     def test_ignores_non_matching_vars(self) -> None:
-        """Variables like mu_control or sigma_treatment should not be extracted."""
+        """Only requested variant names are extracted — mu_control is not requested."""
         posterior_data = {
             "p_control": RNG.beta(10, 90, size=(2, 100)),
             "p_treatment": RNG.beta(10, 90, size=(2, 100)),
@@ -127,25 +127,25 @@ class TestExtractVariantSamples:
             "sigma_treatment": RNG.normal(size=(2, 100)),
         }
         idata = az.from_dict(posterior=posterior_data)
-        result = _extract_variant_samples(idata, "binary")
+        result = _extract_variant_samples(idata, "p", ["control", "treatment"])
         assert set(result.keys()) == {"control", "treatment"}
 
     def test_samples_are_flattened_1d(self) -> None:
         """Posterior samples should be flattened from (chains, draws) to 1-d."""
         chains, draws = 2, 500
         _, idata = _make_idata(("control",), prefix="p", chains=chains, draws=draws)
-        result = _extract_variant_samples(idata, "binary")
+        result = _extract_variant_samples(idata, "p", ["control"])
         assert result["control"].ndim == 1
         assert result["control"].shape == (chains * draws,)
 
-    def test_unknown_model_raises_keyerror(self) -> None:
+    def test_missing_variant_raises_keyerror(self) -> None:
         _, idata = _make_idata(("control",), prefix="p")
-        with pytest.raises(KeyError):
-            _extract_variant_samples(idata, "unknown_model")
+        with pytest.raises(KeyError, match="Expected posterior variable"):
+            _extract_variant_samples(idata, "p", ["control", "nonexistent"])
 
     def test_three_variants_extracted(self) -> None:
         _, idata = _make_idata(("control", "variant_a", "variant_b"), prefix="p")
-        result = _extract_variant_samples(idata, "binary")
+        result = _extract_variant_samples(idata, "p", ["control", "variant_a", "variant_b"])
         assert set(result.keys()) == {"control", "variant_a", "variant_b"}
 
 

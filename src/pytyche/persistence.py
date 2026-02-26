@@ -7,7 +7,6 @@ HTESegment rows from an AnalysisResult and optional ExperimentData.
 
 from __future__ import annotations
 
-import re
 import uuid
 
 import arviz as az
@@ -22,51 +21,7 @@ from pytyche.db import (
     VariantComparison,
     VariantPosterior,
 )
-
-
-# Posterior variable prefixes by metric type.
-# For binary metrics (conversion_rate, etc.) the prefix is "p".
-# For revenue metrics the prefix is "rpv".
-# The revenue model also produces "psi" (purchase probability) variables.
-_REVENUE_KEYWORDS = ("revenue",)
-_PREFIXES_BINARY = ("p",)
-_PREFIXES_REVENUE = ("rpv", "psi")
-
-
-def _detect_prefixes(metric: str) -> tuple[str, ...]:
-    """Return the posterior variable prefixes for the given metric."""
-    if any(kw in metric.lower() for kw in _REVENUE_KEYWORDS):
-        return _PREFIXES_REVENUE
-    return _PREFIXES_BINARY
-
-
-def _extract_variant_vars(
-    idata: az.InferenceData,
-    prefixes: tuple[str, ...],
-) -> dict[str, str]:
-    """Map variant names to their posterior variable names.
-
-    Returns:
-        Dict of {variant_name: var_name} — e.g. {"control": "p_control"}.
-        Only the first matching prefix is used per variant to avoid duplication.
-    """
-    posterior = idata.posterior
-    all_vars = list(posterior.data_vars)
-
-    # Build pattern for any of the prefixes: ^(p|rpv|psi)_(.+)$
-    prefix_pattern = "|".join(re.escape(p) for p in prefixes)
-    pattern = re.compile(rf"^({prefix_pattern})_(.+)$")
-
-    # Collect unique variant names, keeping first match per variant
-    variant_map: dict[str, str] = {}
-    for var_name in all_vars:
-        m = pattern.match(var_name)
-        if m:
-            variant_name = m.group(2)
-            if variant_name not in variant_map:
-                variant_map[variant_name] = var_name
-
-    return variant_map
+from pytyche.models.metrics import get_metric_spec
 
 
 def persist_analysis(
@@ -89,8 +44,14 @@ def persist_analysis(
     Returns:
         The generated ``analysis_id`` UUID for the persisted analysis.
     """
-    prefixes = _detect_prefixes(result.metric)
-    variant_vars = _extract_variant_vars(result.inference_data, prefixes)
+    spec = get_metric_spec(result.metric)
+    prefix = spec.canonical_posterior_prefix
+    posterior = result.inference_data.posterior
+    variant_vars: dict[str, str] = {}
+    for var_name in posterior.data_vars:
+        if var_name.startswith(f"{prefix}_"):
+            variant_name = var_name[len(prefix) + 1:]
+            variant_vars[variant_name] = var_name
 
     # Build lookup for experiment_data variant metadata
     variant_meta: dict[str, dict[str, int | float]] = {}
