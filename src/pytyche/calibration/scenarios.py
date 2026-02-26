@@ -119,7 +119,37 @@ CANNIBALIZATION: dict = {
 }
 
 # ---------------------------------------------------------------------------
-# REVERSAL: +3pp for target segment (30%), -2pp for others (70%)
+# SMALL_POSITIVE_SEMANTIC: +3pp CA (30%), +1pp US (70%) — country heterogeneity
+# Weighted truth: 0.3 × 0.03 + 0.7 × 0.01 = 0.016 > ship_threshold 0.005
+# Uses dict-shaped conv_effect in scenario config — runner builds callable.
+# ---------------------------------------------------------------------------
+
+SMALL_POSITIVE_SEMANTIC: dict = {
+    "id": "small_positive_semantic",
+    "description": "Small positive with country heterogeneity: CA +3pp, US +1pp.",
+    "metric": "conversion_rate",
+    "base_conv": 0.10,
+    "conv_effect": {"country": {"CA": 0.03, "US": 0.01}},
+    "aov_effect": 0.0,
+    "feature_config": {
+        "country": {
+            "values": ["CA", "US"],
+            "weights": [0.3, 0.7],
+            "labels": {"CA": "Canadian visitors", "US": "U.S. visitors"},
+        },
+    },
+    "segments": {},
+    "base_aov_mu": None,
+    "base_aov_sigma": None,
+    "oracle": {
+        "ship_threshold": 0.005,
+        "null_epsilon": 0.002,
+        "expected_decision": "ship",
+    },
+}
+
+# ---------------------------------------------------------------------------
+# REVERSAL: +3pp for loyal customers (30%), -2pp for new visitors (70%)
 # Overall lift ≈ flat; segment harm must be detected.
 # Uses generate_segment_experiment-style segment config.
 # ---------------------------------------------------------------------------
@@ -127,9 +157,9 @@ CANNIBALIZATION: dict = {
 REVERSAL: dict = {
     "id": "reversal",
     "description": (
-        "Simpson's reversal: target segment (+3pp, 30% of traffic) benefits, "
-        "other segments (-2pp, 70%) are harmed. Overall lift is near-flat but "
-        "segment-level analysis must detect the harm."
+        "Simpson's reversal: loyal customers (+3pp, 30% of traffic) benefit from "
+        "the treatment, but new visitors (-2pp, 70%) are harmed. Overall lift is "
+        "near-flat — segment-level analysis must detect the harm."
     ),
     "metric": "conversion_rate",
     "base_conv": 0.10,
@@ -137,12 +167,12 @@ REVERSAL: dict = {
     "aov_effect": None,
     "feature_config": {},
     "segments": {
-        "target": {
+        "loyal_customers": {
             "pct": 0.3,
             "base_conv": 0.10,
             "treatment_effect": 0.03,
         },
-        "others": {
+        "new_visitors": {
             "pct": 0.7,
             "base_conv": 0.10,
             "treatment_effect": -0.02,
@@ -154,13 +184,13 @@ REVERSAL: dict = {
         "ship_threshold": 0.005,
         "null_epsilon": 0.002,
         "expected_decision": "stop",
-        "beneficial_segment": "target",
+        "beneficial_segment": "loyal_customers",
     },
 }
 
 # ---------------------------------------------------------------------------
 # REVENUE_REVERSAL: Dual-channel reversal (conversion + AOV effects)
-# Target segment: +3pp conversion, +5% AOV shift; others: -2pp, -8% AOV drag.
+# Repeat buyers: +3pp conversion, +5% AOV; first-time visitors: -2pp, -8% AOV.
 # Overall RPV likely negative; segment-level HTE on revenue must detect harm.
 # Uses generate_segment_experiment-style segment config with treatment_aov_mu_shift.
 # ---------------------------------------------------------------------------
@@ -168,10 +198,10 @@ REVERSAL: dict = {
 REVENUE_REVERSAL: dict = {
     "id": "revenue_reversal",
     "description": (
-        "Revenue reversal: target segment (+3pp conv, +5% AOV, 30% of traffic) "
-        "benefits on both channels; other segments (-2pp conv, -8% AOV, 70%) are "
-        "harmed on both. Overall RPV impact is negative — segment-level revenue HTE "
-        "must detect the harm."
+        "Revenue reversal: repeat buyers (+3pp conv, +5% AOV, 30% of traffic) "
+        "benefit on both channels; first-time visitors (-2pp conv, -8% AOV, 70%) "
+        "are harmed on both. Overall RPV impact is negative — segment-level revenue "
+        "HTE must detect the harm."
     ),
     "metric": "revenue_per_visitor",
     "base_conv": 0.10,
@@ -179,7 +209,7 @@ REVENUE_REVERSAL: dict = {
     "aov_effect": None,
     "feature_config": {},
     "segments": {
-        "target": {
+        "repeat_buyers": {
             "pct": 0.3,
             "base_conv": 0.10,
             "treatment_effect": 0.03,
@@ -187,7 +217,7 @@ REVENUE_REVERSAL: dict = {
             "aov_sigma": 0.5,
             "treatment_aov_mu_shift": 0.05,  # ~5% AOV boost
         },
-        "others": {
+        "first_time_visitors": {
             "pct": 0.7,
             "base_conv": 0.10,
             "treatment_effect": -0.02,
@@ -202,6 +232,6 @@ REVENUE_REVERSAL: dict = {
         "ship_threshold": 1.00,
         "null_epsilon": 0.20,
         "expected_decision": "stop",
-        "beneficial_segment": "target",
+        "beneficial_segment": "repeat_buyers",
     },
 }

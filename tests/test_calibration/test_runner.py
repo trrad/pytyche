@@ -125,6 +125,77 @@ class TestSplitExperimentData:
 
 
 # ---------------------------------------------------------------------------
+# TestDictEffectSpecValidation — fast unit tests for runner dict-spec guards
+# ---------------------------------------------------------------------------
+
+
+class TestDictEffectSpecValidation:
+    """Dict-shaped effect specs should fail closed with clear ValueErrors."""
+
+    @staticmethod
+    def _scenario_template() -> dict:
+        return {
+            "id": "dict-spec-validation",
+            "description": "test scenario for dict effect spec validation",
+            "metric": "conversion_rate",
+            "base_conv": 0.10,
+            "conv_effect": {"country": {"CA": 0.02, "US": 0.01}},
+            "aov_effect": 0.0,
+            "feature_config": {
+                "country": {
+                    "values": ["CA", "US"],
+                    "weights": [0.5, 0.5],
+                }
+            },
+            "segments": {},
+            "base_aov_mu": None,
+            "base_aov_sigma": None,
+            "oracle": {
+                "ship_threshold": 0.005,
+                "null_epsilon": 0.002,
+                "expected_decision": "continue",
+            },
+        }
+
+    @staticmethod
+    def _unused_analyze_fn(_data: ExperimentData):
+        raise AssertionError("analyze_fn should not be called for invalid effect specs")
+
+    def test_unknown_feature_in_dict_spec_raises_valueerror(self) -> None:
+        cfg = self._scenario_template()
+        cfg["conv_effect"] = {"unknown_feature": {"CA": 0.02}}
+        with pytest.raises(ValueError, match="unknown feature"):
+            run_calibration(
+                scenario_config=cfg,
+                seeds=[1],
+                analyze_fn=self._unused_analyze_fn,
+                n_visitors=100,
+            )
+
+    def test_unknown_value_in_dict_spec_raises_valueerror(self) -> None:
+        cfg = self._scenario_template()
+        cfg["conv_effect"] = {"country": {"CA": 0.02, "XX": 0.01}}
+        with pytest.raises(ValueError, match="unknown value key"):
+            run_calibration(
+                scenario_config=cfg,
+                seeds=[1],
+                analyze_fn=self._unused_analyze_fn,
+                n_visitors=100,
+            )
+
+    def test_missing_value_in_dict_spec_raises_valueerror(self) -> None:
+        cfg = self._scenario_template()
+        cfg["conv_effect"] = {"country": {"CA": 0.02}}  # missing US
+        with pytest.raises(ValueError, match="missing value key"):
+            run_calibration(
+                scenario_config=cfg,
+                seeds=[1],
+                analyze_fn=self._unused_analyze_fn,
+                n_visitors=100,
+            )
+
+
+# ---------------------------------------------------------------------------
 # TestCalibrationRunner — calibration-marked integration tests (NEAR_NULL)
 # ---------------------------------------------------------------------------
 
@@ -289,7 +360,7 @@ class TestComputeRawGate:
         """Raw GATE is treatment conv rate minus control conv rate within segment."""
         from pytyche.contracts import SegmentResult
 
-        # Build a small experiment where "segment=target" has known conversion rates.
+        # Build a small experiment where "segment=loyal_customers" has known conversion rates.
         data = generate_segment_experiment(
             n_visitors=2000,
             segments=REVERSAL["segments"],
@@ -297,8 +368,8 @@ class TestComputeRawGate:
             seed=42,
         )
         segment = SegmentResult(
-            description="segment = target",
-            feature_rules={"segment": "target"},
+            description="segment = loyal_customers",
+            feature_rules={"segment": "loyal_customers"},
             gate_estimate=0.0,  # placeholder — not used by _compute_raw_gate
             gate_ci_low=0.0,
             gate_ci_high=0.0,

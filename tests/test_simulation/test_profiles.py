@@ -296,7 +296,7 @@ class TestProfileParameterization:
                     f"{p.treatment_effect} vs {first_val}"
                 )
 
-    def test_faker_metadata_browser_is_string(
+    def test_metadata_browser_is_string(
         self, profiles: list[VisitorProfile]
     ) -> None:
         """browser field must be a non-empty string."""
@@ -308,7 +308,7 @@ class TestProfileParameterization:
                 f"visitor_id={p.visitor_id!r}: browser is empty string"
             )
 
-    def test_faker_metadata_os_is_string(self, profiles: list[VisitorProfile]) -> None:
+    def test_metadata_os_is_string(self, profiles: list[VisitorProfile]) -> None:
         """os field must be a non-empty string."""
         for p in profiles:
             assert isinstance(p.os, str), (
@@ -318,7 +318,7 @@ class TestProfileParameterization:
                 f"visitor_id={p.visitor_id!r}: os is empty string"
             )
 
-    def test_faker_metadata_language_is_string(
+    def test_metadata_language_is_string(
         self, profiles: list[VisitorProfile]
     ) -> None:
         """language field must be a non-empty string."""
@@ -330,7 +330,7 @@ class TestProfileParameterization:
                 f"visitor_id={p.visitor_id!r}: language is empty string"
             )
 
-    def test_faker_metadata_country_is_string(
+    def test_metadata_country_is_string(
         self, profiles: list[VisitorProfile]
     ) -> None:
         """country field must be a non-empty string."""
@@ -342,7 +342,7 @@ class TestProfileParameterization:
                 f"visitor_id={p.visitor_id!r}: country is empty string"
             )
 
-    def test_faker_metadata_region_is_string(
+    def test_metadata_region_is_string(
         self, profiles: list[VisitorProfile]
     ) -> None:
         """region field must be a non-empty string."""
@@ -351,7 +351,7 @@ class TestProfileParameterization:
                 f"visitor_id={p.visitor_id!r}: region is {type(p.region).__name__}"
             )
 
-    def test_faker_metadata_city_is_string(self, profiles: list[VisitorProfile]) -> None:
+    def test_metadata_city_is_string(self, profiles: list[VisitorProfile]) -> None:
         """city field must be a non-empty string."""
         for p in profiles:
             assert isinstance(p.city, str), (
@@ -403,3 +403,49 @@ class TestProfileParameterization:
             assert p.visitor_id.startswith("test-exp-"), (
                 f"visitor_id={p.visitor_id!r} does not start with 'test-exp-'"
             )
+
+
+# ---------------------------------------------------------------------------
+# Geo bundle pool tests
+# ---------------------------------------------------------------------------
+
+
+class TestGeoBundlePool:
+    """Tests for static geo bundle pool: variety, coherence, performance, schema fit."""
+
+    def test_geo_variety_with_large_population(self) -> None:
+        """At least 10 unique countries and 10 unique regions when N >= 1000."""
+        gen = ProfileGenerator(seed=99)
+        profiles = gen.generate(n_visitors=1000, segments=SEGMENTS, experiment_id="variety")
+        countries = {p.country for p in profiles}
+        regions = {p.region for p in profiles}
+        assert len(countries) >= 10
+        assert len(regions) >= 10
+
+    def test_geo_fields_are_coherent(self) -> None:
+        """Each profile's (language, country, region, city) must be a known bundle."""
+        from pytyche.simulation.profiles import _GEO_BUNDLES
+
+        gen = ProfileGenerator(seed=42)
+        profiles = gen.generate(n_visitors=100, segments=SEGMENTS, experiment_id="coherent")
+        bundle_set = set(_GEO_BUNDLES)
+        for p in profiles:
+            assert (p.language, p.country, p.region, p.city) in bundle_set
+
+    def test_profile_generation_performance(self) -> None:
+        """10,000 profiles in under 0.5 seconds (regression guard)."""
+        import time
+
+        gen = ProfileGenerator(seed=42)
+        start = time.perf_counter()
+        gen.generate(n_visitors=10_000, segments=SEGMENTS, experiment_id="perf")
+        elapsed = time.perf_counter() - start
+        assert elapsed < 0.5, f"generation took {elapsed:.2f}s, expected < 0.5s"
+
+    def test_umami_field_length_constraints(self) -> None:
+        """region <= 20 chars, city <= 50 chars (Umami varchar limits)."""
+        gen = ProfileGenerator(seed=42)
+        profiles = gen.generate(n_visitors=500, segments=SEGMENTS, experiment_id="lengths")
+        for p in profiles:
+            assert len(p.region) <= 20, f"region too long: {p.region!r} ({len(p.region)})"
+            assert len(p.city) <= 50, f"city too long: {p.city!r} ({len(p.city)})"

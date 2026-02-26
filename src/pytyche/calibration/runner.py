@@ -16,7 +16,7 @@ Per-seed flow:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 
@@ -34,6 +34,70 @@ from pytyche.contracts import AnalysisResult, ExperimentData, SegmentResult, Var
 # Backward-compatible aliases for existing callers and tests.
 _split_experiment_data = split_experiment_data
 _compute_raw_gate = compute_raw_gate
+
+
+def _build_effect_fn(
+    spec: Any,
+    feature_config: dict,
+    effect_name: str,
+) -> Callable[[dict], float] | None:
+    """Build a per-visitor effect callable from scalar or dict spec.
+
+    Dict specs are validated fail-closed against feature_config to avoid
+    opaque KeyError failures during generation.
+    """
+    if spec is None:
+        return None
+
+    if isinstance(spec, dict):
+        for fname, value_map in spec.items():
+            if fname not in feature_config:
+                raise ValueError(
+                    f"{effect_name} references unknown feature {fname!r}. "
+                    f"Known features: {sorted(feature_config)}"
+                )
+            if not isinstance(value_map, dict):
+                raise ValueError(
+                    f"{effect_name}[{fname!r}] must be a mapping of value->effect."
+                )
+
+            values = feature_config[fname].get("values", [])
+            allowed = set(values)
+            value_keys = set(value_map.keys())
+
+            non_string = [k for k in value_map.keys() if not isinstance(k, str)]
+            if non_string:
+                raise ValueError(
+                    f"{effect_name}[{fname!r}] has non-string key(s): {non_string!r}"
+                )
+
+            unknown = value_keys - allowed
+            if unknown:
+                raise ValueError(
+                    f"{effect_name}[{fname!r}] has unknown value key(s): {sorted(unknown)}. "
+                    f"Allowed: {sorted(allowed)}"
+                )
+
+            missing = allowed - value_keys
+            if missing:
+                raise ValueError(
+                    f"{effect_name}[{fname!r}] is missing value key(s): {sorted(missing)}"
+                )
+
+            for val, raw_effect in value_map.items():
+                try:
+                    float(raw_effect)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"{effect_name}[{fname!r}][{val!r}] must be numeric; "
+                        f"got {raw_effect!r}"
+                    ) from exc
+
+        return lambda f, _spec=spec: float(
+            sum(float(_spec[fname][f[fname]]) for fname in _spec)
+        )
+
+    return lambda _f, _spec=spec: float(_spec)
 
 
 def _should_run_hte(scenario_config: dict) -> bool:
@@ -156,12 +220,15 @@ def run_calibration(
         else:
             ce = scenario_config["conv_effect"]
             ae = scenario_config["aov_effect"]
+            conv_effect_fn = _build_effect_fn(ce, scenario_config["feature_config"], "conv_effect")
+            aov_effect_fn = _build_effect_fn(ae, scenario_config["feature_config"], "aov_effect")
+
             data = generate_custom_hte_experiment(
                 n_visitors=n_visitors,
                 base_conv=scenario_config["base_conv"],
                 feature_config=scenario_config["feature_config"],
-                conv_effect_fn=lambda _f, _ce=ce: _ce,
-                aov_effect_fn=(lambda _f, _ae=ae: _ae) if ae is not None else None,
+                conv_effect_fn=conv_effect_fn,
+                aov_effect_fn=aov_effect_fn,
                 base_aov_mu=scenario_config.get("base_aov_mu"),
                 base_aov_sigma=scenario_config.get("base_aov_sigma"),
                 metric=scenario_config["metric"],

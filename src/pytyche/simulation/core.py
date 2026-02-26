@@ -309,6 +309,63 @@ def generate_causalml_experiment(
     )
 
 
+def _validate_feature_labels(feature_config: dict) -> None:
+    """Validate label maps in feature_config entries.
+
+    Called when any feature_config entry has a ``labels`` key. Raises
+    ``ValueError`` on any of:
+
+    1. Label keys don't exactly match the ``values`` set (extra or missing).
+    2. Any label value is not a string.
+    3. Duplicate label strings within a single feature.
+    """
+    for fname, cfg in feature_config.items():
+        if "labels" not in cfg:
+            continue
+        labels = cfg["labels"]
+        if labels is None:
+            raise ValueError(
+                f"Feature '{fname}': labels must be a mapping of value->label, got None"
+            )
+        if not isinstance(labels, dict):
+            raise ValueError(
+                f"Feature '{fname}': labels must be a mapping, got {type(labels).__name__}"
+            )
+
+        values_set = set(cfg["values"])
+        label_keys = set(labels.keys())
+
+        # 1. Keys must exactly match values
+        extra = label_keys - values_set
+        missing = values_set - label_keys
+        if extra or missing:
+            parts = []
+            if extra:
+                parts.append(f"extra label keys {extra}")
+            if missing:
+                parts.append(f"missing label keys {missing}")
+            raise ValueError(
+                f"Feature '{fname}': label map mismatch — {', '.join(parts)}"
+            )
+
+        # 2. All values must be strings
+        for val, label in labels.items():
+            if not isinstance(label, str):
+                raise ValueError(
+                    f"Feature '{fname}': label for value {val!r} must be a string, "
+                    f"got {type(label).__name__}"
+                )
+
+        # 3. No duplicate labels
+        seen: set[str] = set()
+        for val, label in labels.items():
+            if label in seen:
+                raise ValueError(
+                    f"Feature '{fname}': duplicate label {label!r}"
+                )
+            seen.add(label)
+
+
 def generate_custom_hte_experiment(
     n_visitors: int,
     base_conv: float,
@@ -364,6 +421,11 @@ def generate_custom_hte_experiment(
             raise ValueError(
                 "aov_effect_fn is required when metric='revenue_per_visitor'"
             )
+
+    # Validate label maps (fail-closed) before any data generation.
+    has_labels = any("labels" in cfg for cfg in feature_config.values())
+    if has_labels:
+        _validate_feature_labels(feature_config)
 
     rng = np.random.default_rng(seed)
 
@@ -444,16 +506,29 @@ def generate_custom_hte_experiment(
         feature_combos = [()]
 
     # Build ground truth: compute weighted-expectation numeric scalars.
+    # When labels are configured, also accumulate per-feature-value effects.
     truth_conv_effect = 0.0
     truth_aov_effect = 0.0
     truth_treatment_outcome = 0.0
+
+    # Per-feature-value effect accumulators: {fname: {val: {ce_sum, ae_sum, weight_sum}}}
+    _group_effects: dict[str, dict] = {}
+    if has_labels:
+        for fname in feature_names:
+            cfg = feature_config[fname]
+            if "labels" in cfg:
+                _group_effects[fname] = {
+                    val: {"ce_sum": 0.0, "ae_sum": 0.0, "weight_sum": 0.0}
+                    for val in cfg["values"]
+                }
 
     for combo in feature_combos:
         features = {fname: vw[0] for fname, vw in zip(feature_names, combo)}
         joint_weight = math.prod(vw[1] for vw in combo) if combo else 1.0
 
         ce = float(conv_effect_fn(features))
-        truth_conv_effect += joint_weight * (float(np.clip(base_conv + ce, 0.0, 1.0)) - base_conv)
+        clipped_ce = float(np.clip(base_conv + ce, 0.0, 1.0)) - base_conv
+        truth_conv_effect += joint_weight * clipped_ce
 
         ae = float(aov_effect_fn(features)) if aov_effect_fn is not None else 0.0
         truth_aov_effect += joint_weight * ae
@@ -463,12 +538,48 @@ def generate_custom_hte_experiment(
             treat_severity = math.exp(base_aov_mu + ae + base_aov_sigma ** 2 / 2)
             truth_treatment_outcome += joint_weight * treat_p * treat_severity
 
+        # Accumulate per-feature-value effects for labeled features.
+        for fname in _group_effects:
+            val = features[fname]
+            acc = _group_effects[fname][val]
+            acc["ce_sum"] += joint_weight * clipped_ce
+            acc["ae_sum"] += joint_weight * ae
+            acc["weight_sum"] += joint_weight
+
     if metric == "revenue_per_visitor":
         ctrl_severity = math.exp(base_aov_mu + base_aov_sigma ** 2 / 2)
         control_outcome = base_conv * ctrl_severity
         truth_lift = truth_treatment_outcome - control_outcome
     else:
         truth_lift = truth_conv_effect
+
+    # Build semantic label metadata (None when no labels configured).
+    if has_labels:
+        feature_value_labels: dict | None = {
+            fname: dict(feature_config[fname]["labels"])
+            for fname in _group_effects
+        }
+        expected_effects_by_feature_value: dict | None = {
+            fname: {
+                val: {
+                    "conv_effect": (
+                        acc["ce_sum"] / acc["weight_sum"]
+                        if acc["weight_sum"] > 0.0
+                        else 0.0
+                    ),
+                    "aov_effect": (
+                        acc["ae_sum"] / acc["weight_sum"]
+                        if acc["weight_sum"] > 0.0
+                        else 0.0
+                    ),
+                }
+                for val, acc in vals.items()
+            }
+            for fname, vals in _group_effects.items()
+        }
+    else:
+        feature_value_labels = None
+        expected_effects_by_feature_value = None
 
     ground_truth: dict = {
         # Oracle-ready numeric scalars
@@ -482,6 +593,9 @@ def generate_custom_hte_experiment(
         "base_conv": base_conv,
         "base_aov_mu": base_aov_mu,
         "base_aov_sigma": base_aov_sigma,
+        # Semantic label metadata (None when no labels configured)
+        "feature_value_labels": feature_value_labels,
+        "expected_effects_by_feature_value": expected_effects_by_feature_value,
     }
 
     return ExperimentData(

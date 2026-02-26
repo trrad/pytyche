@@ -17,6 +17,7 @@ from pytyche.calibration.scenarios import (
     NEAR_NULL,
     REVERSAL,
     SMALL_POSITIVE,
+    SMALL_POSITIVE_SEMANTIC,
 )
 from pytyche.simulation.core import (
     generate_custom_hte_experiment,
@@ -237,3 +238,106 @@ class TestPresetSmokeGeneration:
         # truth_lift = 0.3 * 0.03 + 0.7 * (-0.02) = 0.009 - 0.014 = -0.005
         expected = 0.3 * 0.03 + 0.7 * (-0.02)
         assert abs(gt["truth_lift"] - expected) < 1e-10
+
+
+# ---------------------------------------------------------------------------
+# Task 14.x: SMALL_POSITIVE_SEMANTIC preset
+# ---------------------------------------------------------------------------
+
+
+class TestSmallPositiveSemanticPreset:
+    """SMALL_POSITIVE_SEMANTIC preset has correct structure and generates valid data."""
+
+    def test_is_dict(self) -> None:
+        assert isinstance(SMALL_POSITIVE_SEMANTIC, dict)
+
+    def test_has_required_keys(self) -> None:
+        missing = _REQUIRED_KEYS - SMALL_POSITIVE_SEMANTIC.keys()
+        assert not missing, f"Missing keys: {missing}"
+
+    def test_has_required_oracle_keys(self) -> None:
+        oracle = SMALL_POSITIVE_SEMANTIC["oracle"]
+        missing = _REQUIRED_ORACLE_KEYS - oracle.keys()
+        assert not missing, f"Missing oracle keys: {missing}"
+
+    def test_id(self) -> None:
+        assert SMALL_POSITIVE_SEMANTIC["id"] == "small_positive_semantic"
+
+    def test_expected_decision_is_ship(self) -> None:
+        assert SMALL_POSITIVE_SEMANTIC["oracle"]["expected_decision"] == "ship"
+
+    def test_conv_effect_is_dict(self) -> None:
+        """conv_effect is dict-shaped (per-country), not scalar."""
+        ce = SMALL_POSITIVE_SEMANTIC["conv_effect"]
+        assert isinstance(ce, dict)
+        assert "country" in ce
+
+    def test_feature_config_has_labels(self) -> None:
+        """feature_config must include labels for semantic rendering."""
+        fc = SMALL_POSITIVE_SEMANTIC["feature_config"]
+        assert "country" in fc
+        assert "labels" in fc["country"]
+        labels = fc["country"]["labels"]
+        assert labels["CA"] == "Canadian visitors"
+        assert labels["US"] == "U.S. visitors"
+
+    def test_generates_experiment_via_runner_callable(self) -> None:
+        """Dict-shaped conv_effect can be converted to callable and generate data."""
+        cfg = SMALL_POSITIVE_SEMANTIC
+        ce = cfg["conv_effect"]
+        # Build callable the same way runner.py does
+        conv_effect_fn = lambda f, _spec=ce: sum(
+            _spec[fname][f[fname]] for fname in _spec
+        )
+        exp = generate_custom_hte_experiment(
+            n_visitors=_SMALL_N,
+            base_conv=cfg["base_conv"],
+            feature_config=cfg["feature_config"],
+            conv_effect_fn=conv_effect_fn,
+            metric="conversion_rate",
+            seed=42,
+        )
+        assert exp is not None
+        assert len(exp.variants) == 2
+
+    def test_truth_lift_matches_weighted_expectation(self) -> None:
+        """truth_lift = 0.3 * 0.03 + 0.7 * 0.01 = 0.016."""
+        cfg = SMALL_POSITIVE_SEMANTIC
+        ce = cfg["conv_effect"]
+        conv_effect_fn = lambda f, _spec=ce: sum(
+            _spec[fname][f[fname]] for fname in _spec
+        )
+        exp = generate_custom_hte_experiment(
+            n_visitors=_SMALL_N,
+            base_conv=cfg["base_conv"],
+            feature_config=cfg["feature_config"],
+            conv_effect_fn=conv_effect_fn,
+            metric="conversion_rate",
+            seed=42,
+        )
+        gt = exp.ground_truth
+        # 0.3 * 0.03 + 0.7 * 0.01 = 0.009 + 0.007 = 0.016
+        expected = 0.3 * 0.03 + 0.7 * 0.01
+        assert abs(gt["truth_lift"] - expected) < 1e-10
+
+    def test_ground_truth_has_semantic_metadata(self) -> None:
+        """Ground truth must include feature_value_labels and expected_effects_by_feature_value."""
+        cfg = SMALL_POSITIVE_SEMANTIC
+        ce = cfg["conv_effect"]
+        conv_effect_fn = lambda f, _spec=ce: sum(
+            _spec[fname][f[fname]] for fname in _spec
+        )
+        exp = generate_custom_hte_experiment(
+            n_visitors=_SMALL_N,
+            base_conv=cfg["base_conv"],
+            feature_config=cfg["feature_config"],
+            conv_effect_fn=conv_effect_fn,
+            metric="conversion_rate",
+            seed=42,
+        )
+        gt = exp.ground_truth
+        assert gt["feature_value_labels"] is not None
+        assert gt["feature_value_labels"]["country"]["CA"] == "Canadian visitors"
+        assert gt["expected_effects_by_feature_value"] is not None
+        assert abs(gt["expected_effects_by_feature_value"]["country"]["CA"]["conv_effect"] - 0.03) < 1e-10
+        assert abs(gt["expected_effects_by_feature_value"]["country"]["US"]["conv_effect"] - 0.01) < 1e-10

@@ -15,6 +15,8 @@ from __future__ import annotations
 import math
 from typing import Callable
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -1356,3 +1358,534 @@ rules:
         result = classify_segment_actionability(segment, tmp_path)
         assert result == "analysis_only"
         assert isinstance(result, str)
+
+
+# ---------------------------------------------------------------------------
+# Tasks 14.1–14.4: Semantic feature-vocab, effect linkage, truth metadata,
+#                  label-map validation — RED phase
+# ---------------------------------------------------------------------------
+
+# Shared feature config with semantic string values and labels for these tasks.
+_COUNTRY_FEATURE_CONFIG: dict = {
+    "country": {
+        "values": ["CA", "US", "GB"],
+        "weights": [0.40, 0.50, 0.10],
+        "labels": {
+            "CA": "Canadian visitors",
+            "US": "U.S. visitors",
+            "GB": "U.K. visitors",
+        },
+    }
+}
+
+# Per-country conversion effects: CA > US > GB
+# Effects are spaced wide enough for reliable ordering with GB at 10% weight.
+_COUNTRY_CONV_EFFECT: dict = {
+    "country": {"CA": 0.08, "US": 0.04, "GB": 0.005}
+}
+
+# Callable equivalent for the callable-path label tests
+def _country_conv_effect_fn(features: dict) -> float:
+    return {"CA": 0.08, "US": 0.04, "GB": 0.005}[features["country"]]
+
+
+class TestSemanticFeatureVocab:
+    """Task 14.1 — Semantic feature-vocab generation.
+
+    generate_custom_hte_experiment() accepts business-readable categorical
+    string values in feature_config. Sampled frequencies roughly align to
+    configured weights for large N. Seeded reproducibility preserved.
+    """
+
+    N = 10_000
+
+    @pytest.fixture(scope="class")
+    def experiment(self) -> ExperimentData:
+        return generate_custom_hte_experiment(
+            n_visitors=self.N,
+            base_conv=0.10,
+            conv_effect_fn=_country_conv_effect_fn,
+            feature_config=_COUNTRY_FEATURE_CONFIG,
+            seed=42,
+            experiment_id="test-semantic-vocab",
+        )
+
+    def test_returns_experiment_data(self, experiment: ExperimentData) -> None:
+        assert isinstance(experiment, ExperimentData)
+
+    def test_feature_column_present_in_visitor_df(
+        self, experiment: ExperimentData
+    ) -> None:
+        """'country' column must appear in both variant visitor DataFrames."""
+        for variant in experiment.variants:
+            assert "country" in variant.visitors.columns, (
+                f"variant '{variant.name}': 'country' column missing"
+            )
+
+    def test_feature_values_are_semantic_strings(
+        self, experiment: ExperimentData
+    ) -> None:
+        """All sampled country values must be string members of the configured values list."""
+        allowed = {"CA", "US", "GB"}
+        for variant in experiment.variants:
+            actual = set(variant.visitors["country"].unique())
+            assert actual.issubset(allowed), (
+                f"variant '{variant.name}': unexpected values {actual - allowed}"
+            )
+
+    def test_sampled_frequencies_align_to_weights_within_recovery(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Observed country proportions should be within RECOVERY of configured weights."""
+        cfg = _COUNTRY_FEATURE_CONFIG["country"]
+        expected = dict(zip(cfg["values"], cfg["weights"]))
+        for variant in experiment.variants:
+            n = len(variant.visitors)
+            for country, weight in expected.items():
+                observed = (variant.visitors["country"] == country).sum() / n
+                assert abs(observed - weight) < RECOVERY, (
+                    f"variant '{variant.name}', country '{country}': "
+                    f"observed={observed:.3f}, expected={weight:.3f}, tol={RECOVERY}"
+                )
+
+    def test_seeded_reproducibility(self) -> None:
+        """Same seed must produce identical visitor DataFrames."""
+        kwargs = dict(
+            n_visitors=500,
+            base_conv=0.10,
+            conv_effect_fn=_country_conv_effect_fn,
+            feature_config=_COUNTRY_FEATURE_CONFIG,
+            seed=7,
+            experiment_id="repro-test",
+        )
+        r1 = generate_custom_hte_experiment(**kwargs)
+        r2 = generate_custom_hte_experiment(**kwargs)
+        for v1, v2 in zip(r1.variants, r2.variants):
+            pd.testing.assert_frame_equal(v1.visitors, v2.visitors)
+
+    def test_different_seeds_produce_different_data(self) -> None:
+        """Different seeds must produce different visitor data."""
+        r1 = generate_custom_hte_experiment(
+            n_visitors=1000,
+            base_conv=0.10,
+            conv_effect_fn=_country_conv_effect_fn,
+            feature_config=_COUNTRY_FEATURE_CONFIG,
+            seed=1,
+        )
+        r2 = generate_custom_hte_experiment(
+            n_visitors=1000,
+            base_conv=0.10,
+            conv_effect_fn=_country_conv_effect_fn,
+            feature_config=_COUNTRY_FEATURE_CONFIG,
+            seed=2,
+        )
+        ctrl1 = next(v for v in r1.variants if v.name == "control")
+        ctrl2 = next(v for v in r2.variants if v.name == "control")
+        assert not (
+            ctrl1.visitors["converted"].values == ctrl2.visitors["converted"].values
+        ).all()
+
+
+class TestEffectLinkage:
+    """Task 14.2 — Effect-linkage correctness.
+
+    Planted heterogeneous effects tied to semantic feature values are reflected
+    in conversion outcomes: CA (effect=0.08) should show larger observed lift
+    than US (effect=0.04), and US larger than GB (effect=0.005).
+    """
+
+    N = 10_000
+
+    @pytest.fixture(scope="class")
+    def experiment(self) -> ExperimentData:
+        return generate_custom_hte_experiment(
+            n_visitors=self.N,
+            base_conv=0.10,
+            conv_effect_fn=_country_conv_effect_fn,
+            feature_config=_COUNTRY_FEATURE_CONFIG,
+            seed=42,
+            experiment_id="test-effect-linkage",
+        )
+
+    def _observed_lift(
+        self,
+        experiment: ExperimentData,
+        country: str,
+    ) -> float:
+        control = next(v for v in experiment.variants if v.name == "control")
+        treatment = next(v for v in experiment.variants if v.name == "treatment")
+        ctrl_df = control.visitors[control.visitors["country"] == country]
+        treat_df = treatment.visitors[treatment.visitors["country"] == country]
+        return float(treat_df["converted"].mean() - ctrl_df["converted"].mean())
+
+    def test_ca_effect_greater_than_us_effect(
+        self, experiment: ExperimentData
+    ) -> None:
+        """CA has configured effect 0.08 > US effect 0.04; observed lifts must reflect this."""
+        ca_lift = self._observed_lift(experiment, "CA")
+        us_lift = self._observed_lift(experiment, "US")
+        assert ca_lift > us_lift, (
+            f"CA lift={ca_lift:.4f} not > US lift={us_lift:.4f}"
+        )
+
+    def test_us_effect_greater_than_gb_effect(
+        self, experiment: ExperimentData
+    ) -> None:
+        """US has configured effect 0.04 > GB effect 0.005; observed lifts must reflect this."""
+        us_lift = self._observed_lift(experiment, "US")
+        gb_lift = self._observed_lift(experiment, "GB")
+        assert us_lift > gb_lift, (
+            f"US lift={us_lift:.4f} not > GB lift={gb_lift:.4f}"
+        )
+
+    def test_ca_observed_lift_recovers_configured_effect(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Observed CA lift should recover configured effect 0.08 within RECOVERY."""
+        ca_lift = self._observed_lift(experiment, "CA")
+        assert abs(ca_lift - 0.08) < RECOVERY, (
+            f"CA observed lift={ca_lift:.4f}, expected ~0.08, tol={RECOVERY}"
+        )
+
+    def test_us_observed_lift_recovers_configured_effect(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Observed US lift should recover configured effect 0.04 within RECOVERY."""
+        us_lift = self._observed_lift(experiment, "US")
+        assert abs(us_lift - 0.04) < RECOVERY, (
+            f"US observed lift={us_lift:.4f}, expected ~0.04, tol={RECOVERY}"
+        )
+
+    def test_ground_truth_truth_conv_effect_matches_weighted_expectation(
+        self, experiment: ExperimentData
+    ) -> None:
+        """truth_conv_effect must be the weight-averaged clipped per-value effect."""
+        gt = experiment.ground_truth
+        cfg = _COUNTRY_FEATURE_CONFIG["country"]
+        weights = dict(zip(cfg["values"], cfg["weights"]))
+        base_conv = 0.10
+        expected = sum(
+            weights[country] * (
+                float(np.clip(base_conv + effect, 0.0, 1.0)) - base_conv
+            )
+            for country, effect in _COUNTRY_CONV_EFFECT["country"].items()
+        )
+        assert abs(gt["truth_conv_effect"] - expected) < 1e-10, (
+            f"truth_conv_effect={gt['truth_conv_effect']:.8f}, expected={expected:.8f}"
+        )
+
+
+class TestSemanticTruthMetadata:
+    """Task 14.3 — Semantic truth metadata contract.
+
+    When semantic labels are configured, ground_truth must include:
+    - feature_value_labels: {fname: {val: label}}
+    - expected_effects_by_feature_value: {fname: {val: {conv_effect: float, aov_effect: float}}}
+
+    Both must be JSON-serializable.
+    When labels are not configured, these keys must be None or absent.
+    """
+
+    N = 5_000
+
+    @pytest.fixture(scope="class")
+    def experiment_with_labels(self) -> ExperimentData:
+        return generate_custom_hte_experiment(
+            n_visitors=self.N,
+            base_conv=0.10,
+            conv_effect_fn=_country_conv_effect_fn,
+            feature_config=_COUNTRY_FEATURE_CONFIG,
+            seed=42,
+            experiment_id="test-truth-meta-labels",
+        )
+
+    @pytest.fixture(scope="class")
+    def experiment_without_labels(self) -> ExperimentData:
+        """Feature config without labels — metadata keys should be None."""
+        fc_no_labels: dict = {
+            "country": {
+                "values": ["CA", "US", "GB"],
+                "weights": [0.40, 0.50, 0.10],
+                # no 'labels' key
+            }
+        }
+        return generate_custom_hte_experiment(
+            n_visitors=self.N,
+            base_conv=0.10,
+            conv_effect_fn=_country_conv_effect_fn,
+            feature_config=fc_no_labels,
+            seed=42,
+            experiment_id="test-truth-meta-no-labels",
+        )
+
+    def test_feature_value_labels_present_when_configured(
+        self, experiment_with_labels: ExperimentData
+    ) -> None:
+        """ground_truth must contain 'feature_value_labels' when labels are configured."""
+        gt = experiment_with_labels.ground_truth
+        assert "feature_value_labels" in gt, (
+            "'feature_value_labels' missing from ground_truth"
+        )
+
+    def test_feature_value_labels_structure(
+        self, experiment_with_labels: ExperimentData
+    ) -> None:
+        """feature_value_labels must be a dict keyed by feature name with value→label dicts."""
+        gt = experiment_with_labels.ground_truth
+        fvl = gt["feature_value_labels"]
+        assert isinstance(fvl, dict)
+        assert "country" in fvl
+        assert fvl["country"]["CA"] == "Canadian visitors"
+        assert fvl["country"]["US"] == "U.S. visitors"
+        assert fvl["country"]["GB"] == "U.K. visitors"
+
+    def test_expected_effects_by_feature_value_present_when_configured(
+        self, experiment_with_labels: ExperimentData
+    ) -> None:
+        """ground_truth must contain 'expected_effects_by_feature_value' when labels are configured."""
+        gt = experiment_with_labels.ground_truth
+        assert "expected_effects_by_feature_value" in gt, (
+            "'expected_effects_by_feature_value' missing from ground_truth"
+        )
+
+    def test_expected_effects_by_feature_value_structure(
+        self, experiment_with_labels: ExperimentData
+    ) -> None:
+        """expected_effects_by_feature_value must have {fname: {val: {conv_effect: float, aov_effect: float}}}."""
+        gt = experiment_with_labels.ground_truth
+        esv = gt["expected_effects_by_feature_value"]
+        assert isinstance(esv, dict)
+        assert "country" in esv
+        for val in ("CA", "US", "GB"):
+            assert val in esv["country"], f"value '{val}' missing from expected_effects_by_feature_value"
+            entry = esv["country"][val]
+            assert "conv_effect" in entry
+            assert "aov_effect" in entry
+            assert isinstance(entry["conv_effect"], float)
+            assert isinstance(entry["aov_effect"], float)
+
+    def test_effect_surface_uses_clipped_convention(
+        self, experiment_with_labels: ExperimentData
+    ) -> None:
+        """expected_effects_by_feature_value uses clip(base+effect,0,1)-base convention."""
+        gt = experiment_with_labels.ground_truth
+        esv = gt["expected_effects_by_feature_value"]
+        base_conv = 0.10
+        for country, raw_effect in _COUNTRY_CONV_EFFECT["country"].items():
+            clipped_effect = float(np.clip(base_conv + raw_effect, 0.0, 1.0)) - base_conv
+            stored_effect = esv["country"][country]["conv_effect"]
+            assert abs(stored_effect - clipped_effect) < 1e-10, (
+                f"country '{country}': stored={stored_effect:.8f}, "
+                f"expected clipped={clipped_effect:.8f}"
+            )
+
+    def test_ca_conv_effect_greater_than_us_in_effect_surface(
+        self, experiment_with_labels: ExperimentData
+    ) -> None:
+        """expected_effects_by_feature_value must reflect ordering: CA > US > GB."""
+        esv = experiment_with_labels.ground_truth["expected_effects_by_feature_value"]
+        assert esv["country"]["CA"]["conv_effect"] > esv["country"]["US"]["conv_effect"]
+        assert esv["country"]["US"]["conv_effect"] > esv["country"]["GB"]["conv_effect"]
+
+    def test_metadata_is_json_serializable_with_labels(
+        self, experiment_with_labels: ExperimentData
+    ) -> None:
+        """feature_value_labels and expected_effects_by_feature_value must serialize to JSON."""
+        gt = experiment_with_labels.ground_truth
+        payload = {
+            "feature_value_labels": gt["feature_value_labels"],
+            "expected_effects_by_feature_value": gt["expected_effects_by_feature_value"],
+        }
+        # Must not raise
+        serialized = json.dumps(payload)
+        roundtripped = json.loads(serialized)
+        assert roundtripped["feature_value_labels"]["country"]["CA"] == "Canadian visitors"
+
+    def test_feature_value_labels_none_when_not_configured(
+        self, experiment_without_labels: ExperimentData
+    ) -> None:
+        """Without labels in feature_config, feature_value_labels must be None (or absent)."""
+        gt = experiment_without_labels.ground_truth
+        value = gt.get("feature_value_labels")
+        assert value is None, (
+            f"expected None when labels not configured, got {value!r}"
+        )
+
+    def test_effect_surface_none_when_not_configured(
+        self, experiment_without_labels: ExperimentData
+    ) -> None:
+        """Without labels in feature_config, expected_effects_by_feature_value must be None (or absent)."""
+        gt = experiment_without_labels.ground_truth
+        value = gt.get("expected_effects_by_feature_value")
+        assert value is None, (
+            f"expected None when labels not configured, got {value!r}"
+        )
+
+
+class TestLabelsWithCallablePath:
+    """Task 14.3 (callable path) — labels metadata works with legacy conv_effect_fn= path.
+
+    When feature_config includes 'labels' AND conv_effect_fn is provided (instead of
+    conv_effect dict), ground_truth must still include feature_value_labels and
+    expected_effects_by_feature_value.
+    """
+
+    N = 5_000
+
+    @pytest.fixture(scope="class")
+    def experiment(self) -> ExperimentData:
+        return generate_custom_hte_experiment(
+            n_visitors=self.N,
+            base_conv=0.10,
+            conv_effect_fn=_country_conv_effect_fn,
+            feature_config=_COUNTRY_FEATURE_CONFIG,
+            seed=42,
+            experiment_id="test-labels-callable",
+        )
+
+    def test_feature_value_labels_present_with_callable_path(
+        self, experiment: ExperimentData
+    ) -> None:
+        """Labels metadata must be populated even when using conv_effect_fn= path."""
+        gt = experiment.ground_truth
+        assert "feature_value_labels" in gt
+        fvl = gt["feature_value_labels"]
+        assert fvl is not None
+        assert fvl["country"]["CA"] == "Canadian visitors"
+
+    def test_expected_effects_by_feature_value_present_with_callable_path(
+        self, experiment: ExperimentData
+    ) -> None:
+        """expected_effects_by_feature_value must be populated when using conv_effect_fn= path."""
+        gt = experiment.ground_truth
+        assert "expected_effects_by_feature_value" in gt
+        esv = gt["expected_effects_by_feature_value"]
+        assert esv is not None
+        assert "country" in esv
+        for val in ("CA", "US", "GB"):
+            assert val in esv["country"]
+
+
+class TestLabelMapValidation:
+    """Task 14.4 — Fail-closed label-map validation.
+
+    Invalid label maps must raise ValueError immediately, before any data is
+    generated: unknown values, missing value labels, duplicate labels, non-string
+    labels.
+    """
+
+    BASE_CONV = 0.10
+    N = 100
+
+    def _make_experiment(self, feature_config: dict) -> ExperimentData:
+        return generate_custom_hte_experiment(
+            n_visitors=self.N,
+            base_conv=self.BASE_CONV,
+            conv_effect_fn=lambda _f: 0.02,
+            feature_config=feature_config,
+            seed=42,
+        )
+
+    def test_unknown_value_in_labels_raises_valueerror(self) -> None:
+        """Label map with a value not in 'values' list must raise ValueError."""
+        fc = {
+            "country": {
+                "values": ["CA", "US"],
+                "weights": [0.5, 0.5],
+                "labels": {
+                    "CA": "Canadian visitors",
+                    "US": "U.S. visitors",
+                    "XX": "Unknown country",  # XX is not in values
+                },
+            }
+        }
+        with pytest.raises(ValueError, match="label"):
+            self._make_experiment(fc)
+
+    def test_missing_label_for_configured_value_raises_valueerror(self) -> None:
+        """Label map that omits a configured value must raise ValueError."""
+        fc = {
+            "country": {
+                "values": ["CA", "US", "GB"],
+                "weights": [0.4, 0.5, 0.1],
+                "labels": {
+                    "CA": "Canadian visitors",
+                    "US": "U.S. visitors",
+                    # GB is missing
+                },
+            }
+        }
+        with pytest.raises(ValueError, match="label"):
+            self._make_experiment(fc)
+
+    def test_duplicate_labels_within_feature_raises_valueerror(self) -> None:
+        """Two values sharing the same label string must raise ValueError."""
+        fc = {
+            "country": {
+                "values": ["CA", "US"],
+                "weights": [0.5, 0.5],
+                "labels": {
+                    "CA": "North American visitors",
+                    "US": "North American visitors",  # duplicate label
+                },
+            }
+        }
+        with pytest.raises(ValueError, match="label"):
+            self._make_experiment(fc)
+
+    def test_non_string_label_raises_valueerror(self) -> None:
+        """A label value that is not a string must raise ValueError."""
+        fc = {
+            "country": {
+                "values": ["CA", "US"],
+                "weights": [0.5, 0.5],
+                "labels": {
+                    "CA": "Canadian visitors",
+                    "US": 42,  # not a string
+                },
+            }
+        }
+        with pytest.raises(ValueError, match="label"):
+            self._make_experiment(fc)
+
+    def test_none_labels_raises_valueerror(self) -> None:
+        """labels=None must fail closed with a clear ValueError."""
+        fc = {
+            "country": {
+                "values": ["CA", "US"],
+                "weights": [0.5, 0.5],
+                "labels": None,
+            }
+        }
+        with pytest.raises(ValueError, match="labels"):
+            self._make_experiment(fc)
+
+
+class TestSemanticMetadataEdgeCases:
+    """Edge-case guards for semantic metadata generation."""
+
+    def test_zero_weight_value_does_not_crash_metadata(self) -> None:
+        """Zero-weight labeled values should not trigger division-by-zero in metadata."""
+        fc = {
+            "country": {
+                "values": ["CA", "US"],
+                "weights": [1.0, 0.0],
+                "labels": {
+                    "CA": "Canadian visitors",
+                    "US": "U.S. visitors",
+                },
+            }
+        }
+        exp = generate_custom_hte_experiment(
+            n_visitors=200,
+            base_conv=0.10,
+            conv_effect_fn=lambda f: {"CA": 0.02, "US": 0.04}[f["country"]],
+            feature_config=fc,
+            seed=42,
+        )
+        gt = exp.ground_truth
+        metadata = gt["expected_effects_by_feature_value"]
+        assert isinstance(metadata["country"]["CA"]["conv_effect"], float)
+        assert isinstance(metadata["country"]["US"]["conv_effect"], float)
+        assert metadata["country"]["US"]["conv_effect"] == 0.0
+
