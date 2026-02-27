@@ -70,7 +70,8 @@ class ComparisonResult:
     variant_b: str
     method: str  # "compare_to_control" or "best_of_rest"
     probability_positive: float
-    probability_meaningful: float
+    probability_better: float
+    probability_harmful: float
     expected_loss_a: float
     expected_loss_b: float
     expected_loss_samples_a: np.ndarray
@@ -106,7 +107,8 @@ class MonitoringRecommendation:
     expected_loss_control: float
     expected_loss_treatment: float
     probability_positive: float
-    probability_meaningful: float
+    probability_better: float
+    probability_harmful: float
     thresholds: dict[str, float]
 
 
@@ -152,6 +154,7 @@ class AnalysisResult:
     analyzed_at: datetime
     hte_segments: list[SegmentResult] | None = None
     hte_cate_predictions: dict[str, np.ndarray] | None = None
+    hte_cate_all: np.ndarray | None = None  # shape (n_samples,), aligned with concat(variants.visitors)
 
 
 @dataclasses.dataclass

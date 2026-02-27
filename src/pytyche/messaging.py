@@ -113,7 +113,7 @@ def describe_recommendation(rec: MonitoringRecommendation) -> str:
     """
     confidence = describe_confidence(rec.probability_positive)
     pct_positive = rec.probability_positive * 100.0
-    pct_meaningful = rec.probability_meaningful * 100.0
+    pct_meaningful = rec.probability_better * 100.0
 
     if rec.recommendation == "ship":
         return (

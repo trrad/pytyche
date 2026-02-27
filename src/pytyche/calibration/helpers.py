@@ -85,12 +85,16 @@ def split_experiment_data(
     return discovery, estimation
 
 
-def discover_segments(data: ExperimentData) -> list[SegmentResult]:
-    """Run the HTE discovery pipeline on data. Returns discovered segments.
+def discover_segments(data: ExperimentData) -> tuple[list[SegmentResult], np.ndarray]:
+    """Run the HTE discovery pipeline on data.
 
     Runs: estimate_cates -> extract_segments -> validate_stability.
     Does not generate SQL conditions (runner does not need them).
-    Returns empty list if no segments are found.
+
+    Returns:
+        A tuple of (segments, cate_all) where cate_all is the full
+        per-observation CATE array aligned with concat(variants.visitors).
+        segments may be empty if no segments are found.
     """
     import pandas as pd
 
@@ -107,7 +111,7 @@ def discover_segments(data: ExperimentData) -> list[SegmentResult]:
     segments = extract_segments(cate_result, X_encoded)
     segments = validate_stability(data, segments, n_bootstrap=5)
 
-    return segments
+    return segments, cate_result.cate_predictions
 
 
 def compute_raw_gate(data: ExperimentData, segment: SegmentResult) -> float | None:

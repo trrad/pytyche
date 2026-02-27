@@ -72,7 +72,8 @@ def make_comparison_result(
         variant_b=variant_b,
         method="compare_to_control",
         probability_positive=0.95,
-        probability_meaningful=0.72,
+        probability_better=0.72,
+        probability_harmful=0.05,
         expected_loss_a=0.001,
         expected_loss_b=0.003,
         expected_loss_samples_a=loss_samples,
@@ -90,7 +91,8 @@ def make_monitoring_recommendation() -> MonitoringRecommendation:
         expected_loss_control=0.002,
         expected_loss_treatment=0.004,
         probability_positive=0.85,
-        probability_meaningful=0.60,
+        probability_better=0.60,
+        probability_harmful=0.05,
         thresholds={"meaningful_lift": 0.02, "max_loss": 0.01},
     )
 
@@ -222,7 +224,8 @@ class TestComparisonResult:
             variant_b="b",
             method="best_of_rest",
             probability_positive=0.5,
-            probability_meaningful=0.3,
+            probability_better=0.3,
+            probability_harmful=0.1,
             expected_loss_a=0.01,
             expected_loss_b=0.01,
             expected_loss_samples_a=loss_samples,
@@ -253,7 +256,8 @@ class TestComparisonResult:
             variant_b="b",
             method="compare_to_control",
             probability_positive=0.9,
-            probability_meaningful=0.7,
+            probability_better=0.7,
+            probability_harmful=0.05,
             expected_loss_a=0.001,
             expected_loss_b=0.002,
             expected_loss_samples_a=loss_samples,
@@ -269,7 +273,7 @@ class TestComparisonResult:
     def test_stores_probability_fields(self) -> None:
         cr = make_comparison_result()
         assert cr.probability_positive == 0.95
-        assert cr.probability_meaningful == 0.72
+        assert cr.probability_better == 0.72
 
     def test_stores_expected_loss_fields(self) -> None:
         cr = make_comparison_result()
@@ -348,7 +352,8 @@ class TestMonitoringRecommendation:
             expected_loss_control=0.001,
             expected_loss_treatment=0.002,
             probability_positive=0.97,
-            probability_meaningful=0.90,
+            probability_better=0.90,
+            probability_harmful=0.01,
             thresholds={},
         )
         assert mr.recommendation == "ship"
@@ -359,7 +364,8 @@ class TestMonitoringRecommendation:
             expected_loss_control=0.05,
             expected_loss_treatment=0.001,
             probability_positive=0.10,
-            probability_meaningful=0.05,
+            probability_better=0.05,
+            probability_harmful=0.80,
             thresholds={"max_loss": 0.01},
         )
         assert mr.recommendation == "stop"
@@ -376,7 +382,7 @@ class TestMonitoringRecommendation:
     def test_stores_probability_fields(self) -> None:
         mr = make_monitoring_recommendation()
         assert mr.probability_positive == 0.85
-        assert mr.probability_meaningful == 0.60
+        assert mr.probability_better == 0.60
 
     def test_stores_thresholds_dict(self) -> None:
         thresholds = {"meaningful_lift": 0.02, "max_loss": 0.01}

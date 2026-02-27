@@ -31,10 +31,12 @@ def make_record(**kwargs) -> CalibrationRecord:
         analysis_mode="honest_estimate",
         split_seed=7,
         split_ratio=0.5,
-        truth_lift=0.05,
-        truth_metric="conversion_rate",
-        truth_conv_effect=0.02,
-        truth_aov_effect=0.03,
+        effect=0.05,
+        metric_id="conversion_rate",
+        metric_family="binary",
+        effect_components={"conv_effect": 0.02},
+        estimator_id="causal_forest_dml",
+        estimator_config_hash=None,
         est_lift_mean=0.048,
         ci_low=0.01,
         ci_high=0.09,
@@ -82,21 +84,42 @@ class TestCalibrationRecordFields:
         rec = make_record(split_ratio=0.8)
         assert rec.split_ratio == 0.8
 
-    def test_stores_truth_lift(self) -> None:
-        rec = make_record(truth_lift=0.10)
-        assert rec.truth_lift == 0.10
+    def test_stores_effect(self) -> None:
+        rec = make_record(effect=0.10)
+        assert rec.effect == 0.10
 
-    def test_stores_truth_metric(self) -> None:
-        rec = make_record(truth_metric="revenue_per_visitor")
-        assert rec.truth_metric == "revenue_per_visitor"
+    def test_stores_metric_id(self) -> None:
+        rec = make_record(metric_id="revenue_per_visitor")
+        assert rec.metric_id == "revenue_per_visitor"
 
-    def test_stores_truth_conv_effect(self) -> None:
-        rec = make_record(truth_conv_effect=0.03)
-        assert rec.truth_conv_effect == 0.03
+    def test_stores_metric_family(self) -> None:
+        rec = make_record(metric_family="continuous")
+        assert rec.metric_family == "continuous"
 
-    def test_stores_truth_aov_effect(self) -> None:
-        rec = make_record(truth_aov_effect=0.07)
-        assert rec.truth_aov_effect == 0.07
+    def test_stores_effect_components(self) -> None:
+        components = {"conv_effect": 0.03, "aov_effect": 0.07}
+        rec = make_record(effect_components=components)
+        assert rec.effect_components == components
+
+    def test_effect_components_is_dict(self) -> None:
+        rec = make_record(effect_components={"conv_effect": 0.02})
+        assert isinstance(rec.effect_components, dict)
+
+    def test_does_not_have_truth_lift(self) -> None:
+        rec = make_record()
+        assert not hasattr(rec, "truth_lift")
+
+    def test_does_not_have_truth_metric(self) -> None:
+        rec = make_record()
+        assert not hasattr(rec, "truth_metric")
+
+    def test_does_not_have_truth_conv_effect(self) -> None:
+        rec = make_record()
+        assert not hasattr(rec, "truth_conv_effect")
+
+    def test_does_not_have_truth_aov_effect(self) -> None:
+        rec = make_record()
+        assert not hasattr(rec, "truth_aov_effect")
 
     def test_stores_est_lift_mean(self) -> None:
         rec = make_record(est_lift_mean=0.055)
@@ -195,6 +218,55 @@ class TestCalibrationRecordFields:
 
 
 # ---------------------------------------------------------------------------
+# CalibrationRecord — estimator identity fields (Task 9.2)
+# ---------------------------------------------------------------------------
+
+
+class TestEstimatorIdentityFields:
+    def test_stores_estimator_id(self) -> None:
+        rec = make_record(estimator_id="causal_forest_dml")
+        assert rec.estimator_id == "causal_forest_dml"
+
+    def test_estimator_id_is_required(self) -> None:
+        """estimator_id has no default — omitting it raises TypeError."""
+        defaults = dict(
+            scenario_id="scenario-001",
+            seed=42,
+            analysis_mode="honest_estimate",
+            split_seed=7,
+            split_ratio=0.5,
+            effect=0.05,
+            metric_id="conversion_rate",
+            metric_family="binary",
+            effect_components={"conv_effect": 0.02},
+            # estimator_id intentionally omitted
+            estimator_config_hash=None,
+            est_lift_mean=0.048,
+            ci_low=0.01,
+            ci_high=0.09,
+            p_positive=0.92,
+            expected_loss=0.003,
+            decision="ship",
+            decision_correct=True,
+            regret=0.0,
+            regret_cpm=0.0,
+            selection_gap=0.002,
+            harmful_segment_detected=False,
+            segment_deployable=True,
+        )
+        with pytest.raises(TypeError):
+            CalibrationRecord(**defaults)
+
+    def test_stores_estimator_config_hash_string(self) -> None:
+        rec = make_record(estimator_config_hash="abc123def456")
+        assert rec.estimator_config_hash == "abc123def456"
+
+    def test_stores_estimator_config_hash_none(self) -> None:
+        rec = make_record(estimator_config_hash=None)
+        assert rec.estimator_config_hash is None
+
+
+# ---------------------------------------------------------------------------
 # CalibrationRecord.to_dict() — serialization
 # ---------------------------------------------------------------------------
 
@@ -219,10 +291,12 @@ class TestCalibrationRecordToDict:
             "analysis_mode",
             "split_seed",
             "split_ratio",
-            "truth_lift",
-            "truth_metric",
-            "truth_conv_effect",
-            "truth_aov_effect",
+            "effect",
+            "metric_id",
+            "metric_family",
+            "effect_components",
+            "estimator_id",
+            "estimator_config_hash",
             "est_lift_mean",
             "ci_low",
             "ci_high",
@@ -237,6 +311,24 @@ class TestCalibrationRecordToDict:
             "segment_deployable",
         }
         assert required_keys.issubset(result.keys())
+
+    def test_to_dict_includes_estimator_id(self) -> None:
+        rec = make_record(estimator_id="causal_forest_dml")
+        result = rec.to_dict()
+        assert result["estimator_id"] == "causal_forest_dml"
+
+    def test_to_dict_includes_estimator_config_hash_none(self) -> None:
+        rec = make_record(estimator_config_hash=None)
+        result = rec.to_dict()
+        assert "estimator_config_hash" in result
+        assert result["estimator_config_hash"] is None
+
+    def test_to_dict_estimator_config_hash_none_is_json_serializable(self) -> None:
+        rec = make_record(estimator_config_hash=None)
+        result = rec.to_dict()
+        serialized = json.dumps(result)
+        parsed = json.loads(serialized)
+        assert parsed["estimator_config_hash"] is None
 
     def test_to_dict_is_json_serializable(self) -> None:
         rec = make_record()
@@ -266,12 +358,12 @@ class TestCalibrationRecordToDict:
 
     def test_to_dict_preserves_numeric_types(self) -> None:
         rec = make_record(
-            truth_lift=0.05,
+            effect=0.05,
             p_positive=0.92,
             regret_cpm=5.0,
         )
         result = rec.to_dict()
-        assert isinstance(result["truth_lift"], float)
+        assert isinstance(result["effect"], float)
         assert isinstance(result["p_positive"], float)
         assert isinstance(result["regret_cpm"], float)
 
@@ -280,6 +372,12 @@ class TestCalibrationRecordToDict:
         result = rec.to_dict()
         assert result["decision_correct"] is True
         assert result["harmful_segment_detected"] is False
+
+    def test_to_dict_includes_effect_components_dict(self) -> None:
+        components = {"conv_effect": 0.02, "aov_effect": 0.03}
+        rec = make_record(effect_components=components)
+        result = rec.to_dict()
+        assert result["effect_components"] == components
 
 
 # ---------------------------------------------------------------------------
@@ -293,6 +391,9 @@ class TestSchemaVersion:
 
     def test_schema_version_is_positive(self) -> None:
         assert SCHEMA_VERSION >= 1
+
+    def test_schema_version_is_2(self) -> None:
+        assert SCHEMA_VERSION == 2
 
 
 # ---------------------------------------------------------------------------

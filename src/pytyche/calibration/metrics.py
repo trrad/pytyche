@@ -17,20 +17,20 @@ from pytyche.calibration.record import CalibrationRecord
 
 
 def oracle_decision(
-    truth_lift: float,
+    effect: float,
     ship_threshold: float,
     null_epsilon: float,
 ) -> Literal["ship", "continue", "stop"]:
-    """Return the oracle's ideal decision given truth and practical significance thresholds.
+    """Return the oracle's ideal decision given effect and practical significance thresholds.
 
     Uses asymmetric boundaries:
-        truth_lift > ship_threshold  → "ship"   (strict >)
-        truth_lift < -null_epsilon   → "stop"   (strict <)
-        otherwise                    → "continue"
+        effect > ship_threshold  → "ship"   (strict >)
+        effect < -null_epsilon   → "stop"   (strict <)
+        otherwise                → "continue"
     """
-    if truth_lift > ship_threshold:
+    if effect > ship_threshold:
         return "ship"
-    if truth_lift < -null_epsilon:
+    if effect < -null_epsilon:
         return "stop"
     return "continue"
 
@@ -54,7 +54,7 @@ def evaluate_decision(
     ship_threshold: float = oracle_config["ship_threshold"]
     null_epsilon: float = oracle_config["null_epsilon"]
 
-    oracle = oracle_decision(record.truth_lift, ship_threshold, null_epsilon)
+    oracle = oracle_decision(record.effect, ship_threshold, null_epsilon)
 
     # Decision correctness: oracle "ship" → only "ship" is correct.
     # Oracle "stop" or "continue" → any non-ship decision is correct.
@@ -63,18 +63,22 @@ def evaluate_decision(
     else:
         decision_correct = record.decision != "ship"
 
-    # Regret:
+    # Regret (both branches use ground truth for consistency):
     #   Correct decision    → 0.0
-    #   False ship          → max(expected_loss, 0.0)
-    #   Missed win          → max(truth_lift, 0.0)
+    #   False ship          → max(-truth_lift, 0.0)  (cost of shipping a harmful treatment)
+    #   Missed win          → max(truth_lift, 0.0)   (cost of NOT shipping a beneficial one)
+    #
+    # Edge case: false ship with positive truth_lift → regret = 0.  The oracle says
+    # "continue" (below ship_threshold) but shipping a beneficial treatment causes no
+    # harm.  Decision correctness and regret measure different things.
     if decision_correct:
         regret = 0.0
     elif record.decision == "ship":
-        # False ship
-        regret = max(record.expected_loss, 0.0)
+        # False ship — regret is the actual harm from shipping
+        regret = max(-record.effect, 0.0)
     else:
         # Missed win (oracle said "ship", decision was not "ship")
-        regret = max(record.truth_lift, 0.0)
+        regret = max(record.effect, 0.0)
 
     regret_cpm = regret * 1000.0
 
@@ -123,18 +127,18 @@ def compute_scorecard_metrics(
     for scenario_id, group in groups.items():
         n = len(group)
 
-        # Coverage rate: fraction where ci_low <= truth_lift <= ci_high
+        # Coverage rate: fraction where ci_low <= effect <= ci_high
         coverage_count = sum(
-            1 for r in group if r.ci_low <= r.truth_lift <= r.ci_high
+            1 for r in group if r.ci_low <= r.effect <= r.ci_high
         )
         coverage_rate = coverage_count / n if n > 0 else None
 
-        # Bias: mean(est_lift_mean - truth_lift)
-        bias = sum(r.est_lift_mean - r.truth_lift for r in group) / n if n > 0 else None
+        # Bias: mean(est_lift_mean - effect)
+        bias = sum(r.est_lift_mean - r.effect for r in group) / n if n > 0 else None
 
-        # RMSE: sqrt(mean((est_lift_mean - truth_lift)^2))
+        # RMSE: sqrt(mean((est_lift_mean - effect)^2))
         rmse = math.sqrt(
-            sum((r.est_lift_mean - r.truth_lift) ** 2 for r in group) / n
+            sum((r.est_lift_mean - r.effect) ** 2 for r in group) / n
         ) if n > 0 else None
 
         # False ship rate: fraction where decision == "ship" and decision_correct is False

@@ -165,8 +165,9 @@ def analyze_from_data(
     # 7. Optional HTE discovery
     hte_segments = None
     hte_cate_predictions = None
+    hte_cate_all = None
     if run_hte and len(variant_names) >= 2:
-        hte_segments, hte_cate_predictions = _run_hte_pipeline(data)
+        hte_segments, hte_cate_predictions, hte_cate_all = _run_hte_pipeline(data)
 
     # 8. Build result
     result = AnalysisResult(
@@ -178,6 +179,7 @@ def analyze_from_data(
         analyzed_at=datetime.now(timezone.utc),
         hte_segments=hte_segments,
         hte_cate_predictions=hte_cate_predictions,
+        hte_cate_all=hte_cate_all,
     )
 
     # 9. Persist
@@ -232,13 +234,14 @@ def _apply_feature_rules(
 
 def _run_hte_pipeline(
     data: ExperimentData,
-) -> tuple[list[SegmentResult], dict[str, np.ndarray]]:
+) -> tuple[list[SegmentResult], dict[str, np.ndarray], np.ndarray]:
     """Run the full HTE discovery pipeline: estimate -> segment -> validate -> SQL.
 
     Returns:
-        A tuple of (enriched_segments, cate_per_segment) where cate_per_segment
-        maps segment description to the CATE predictions array for visitors in
-        that segment.
+        A tuple of (enriched_segments, cate_per_segment, cate_all) where
+        cate_per_segment maps segment description to the CATE predictions array
+        for visitors in that segment, and cate_all is the full per-observation
+        CATE array aligned with concat(variants.visitors).
     """
     from pytyche.hte.estimation import estimate_cates
     from pytyche.hte.feedback import segment_to_sql_condition
@@ -277,7 +280,7 @@ def _run_hte_pipeline(
         mask = _apply_feature_rules(combined, seg.feature_rules)
         cate_per_segment[seg.description] = cate_result.cate_predictions[mask.values]
 
-    return enriched, cate_per_segment
+    return enriched, cate_per_segment, cate_result.cate_predictions
 
 
 def _default_monitoring():
@@ -289,7 +292,8 @@ def _default_monitoring():
         expected_loss_control=0.0,
         expected_loss_treatment=0.0,
         probability_positive=0.5,
-        probability_meaningful=0.0,
+        probability_better=0.0,
+        probability_harmful=0.0,
         thresholds={},
     )
 

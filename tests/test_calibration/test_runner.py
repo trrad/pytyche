@@ -196,6 +196,193 @@ class TestDictEffectSpecValidation:
 
 
 # ---------------------------------------------------------------------------
+# Tasks 5.1, 5.2, 5.3: Runner truth boundary tests (fail-closed + contract)
+# ---------------------------------------------------------------------------
+
+
+class TestRunnerTruthBoundary:
+    """Tasks 5.1-5.3: Runner fail-closed truth extraction and contract fields.
+
+    Uses a fast stub analyze_fn to avoid MCMC. Focuses on the truth extraction
+    boundary, not the analysis quality.
+    """
+
+    @staticmethod
+    def _stub_analyze_fn(data: ExperimentData) -> "AnalysisResult":
+        """Minimal AnalysisResult stub — bypasses MCMC for truth boundary tests."""
+        from datetime import datetime, timezone
+        from unittest.mock import MagicMock
+
+        from pytyche.contracts import (
+            AnalysisResult,
+            ComparisonResult,
+            MonitoringRecommendation,
+        )
+
+        n = 100
+        mock_comparison = ComparisonResult(
+            variant_a="treatment",
+            variant_b="control",
+            method="compare_to_control",
+            probability_positive=0.5,
+            probability_better=0.1,
+            probability_harmful=0.1,
+            expected_loss_a=0.01,
+            expected_loss_b=0.01,
+            expected_loss_samples_a=np.zeros(n),
+            expected_loss_samples_b=np.zeros(n),
+            lift_ci_low=-0.1,
+            lift_ci_high=0.1,
+            lift_pct_samples=np.zeros(n),
+            lift_dollar_samples=np.random.default_rng(42).normal(0.01, 0.02, n),
+        )
+        mock_monitoring = MonitoringRecommendation(
+            recommendation="continue",
+            expected_loss_control=0.01,
+            expected_loss_treatment=0.01,
+            probability_positive=0.5,
+            probability_better=0.1,
+            probability_harmful=0.1,
+            thresholds={},
+        )
+        return AnalysisResult(
+            experiment_id=data.experiment_id,
+            metric=data.metric,
+            inference_data=MagicMock(),
+            comparisons=[mock_comparison],
+            monitoring=mock_monitoring,
+            analyzed_at=datetime.now(timezone.utc),
+            hte_segments=None,
+        )
+
+    def test_records_have_effect_field(self) -> None:
+        """Task 5.2: Records from runner have 'effect' field (not truth_lift)."""
+        records = run_calibration(
+            scenario_config=NEAR_NULL,
+            seeds=[1],
+            analyze_fn=self._stub_analyze_fn,
+            n_visitors=200,
+        )
+        for r in records:
+            assert hasattr(r, "effect"), "CalibrationRecord missing 'effect' field"
+            assert isinstance(r.effect, float)
+
+    def test_records_have_metric_id(self) -> None:
+        """Task 5.2: Records have metric_id matching scenario metric."""
+        records = run_calibration(
+            scenario_config=NEAR_NULL,
+            seeds=[1],
+            analyze_fn=self._stub_analyze_fn,
+            n_visitors=200,
+        )
+        for r in records:
+            assert r.metric_id == NEAR_NULL["metric"]
+
+    def test_records_have_metric_family(self) -> None:
+        """Task 5.2: Records have non-empty metric_family."""
+        records = run_calibration(
+            scenario_config=NEAR_NULL,
+            seeds=[1],
+            analyze_fn=self._stub_analyze_fn,
+            n_visitors=200,
+        )
+        for r in records:
+            assert isinstance(r.metric_family, str)
+            assert r.metric_family != "", "metric_family should not be empty"
+
+    def test_records_have_effect_components(self) -> None:
+        """Task 5.2: Records have non-empty effect_components dict."""
+        records = run_calibration(
+            scenario_config=NEAR_NULL,
+            seeds=[1],
+            analyze_fn=self._stub_analyze_fn,
+            n_visitors=200,
+        )
+        for r in records:
+            assert isinstance(r.effect_components, dict)
+            assert len(r.effect_components) > 0, "effect_components should not be empty"
+
+    def test_records_have_estimator_id(self) -> None:
+        """Task 5.2: Records have estimator_id field."""
+        records = run_calibration(
+            scenario_config=NEAR_NULL,
+            seeds=[1],
+            analyze_fn=self._stub_analyze_fn,
+            n_visitors=200,
+        )
+        for r in records:
+            assert isinstance(r.estimator_id, str)
+            assert r.estimator_id != ""
+
+    def test_fail_closed_on_missing_truth_fields(self) -> None:
+        """Task 5.1 + 5.3: Runner errors when ground_truth lacks contract fields.
+
+        Generators that don't emit 'effect', 'metric_id', etc. must cause
+        extract_calibration_truth() to raise ValueError — no silent 0.0 defaults.
+        """
+        from unittest.mock import patch
+
+        real_gen = generate_custom_hte_experiment
+
+        # Patch the generator to return data without contract fields
+        def _broken_generator(**kwargs):
+            data = real_gen(**kwargs)
+            # Strip contract fields from ground_truth
+            gt = dict(data.ground_truth)
+            gt.pop("effect", None)
+            gt.pop("metric_id", None)
+            gt.pop("metric_family", None)
+            gt.pop("effect_components", None)
+            return ExperimentData(
+                experiment_id=data.experiment_id,
+                metric=data.metric,
+                variants=data.variants,
+                ground_truth=gt,
+            )
+
+        with patch(
+            "pytyche.simulation.core.generate_custom_hte_experiment",
+            side_effect=_broken_generator,
+        ):
+            with pytest.raises(ValueError, match="effect"):
+                run_calibration(
+                    scenario_config=NEAR_NULL,
+                    seeds=[1],
+                    analyze_fn=self._stub_analyze_fn,
+                    n_visitors=200,
+                )
+
+    def test_no_silent_fallback_on_missing_ground_truth(self) -> None:
+        """Task 5.3: Runner does not silently produce records with effect=0.0
+        when ground_truth is missing — it must raise."""
+        from unittest.mock import patch
+
+        real_gen = generate_custom_hte_experiment
+
+        # Patch generator to return data with empty ground_truth
+        def _empty_gt_generator(**kwargs):
+            data = real_gen(**kwargs)
+            return ExperimentData(
+                experiment_id=data.experiment_id,
+                metric=data.metric,
+                variants=data.variants,
+                ground_truth={},
+            )
+
+        with patch(
+            "pytyche.simulation.core.generate_custom_hte_experiment",
+            side_effect=_empty_gt_generator,
+        ):
+            with pytest.raises(ValueError):
+                run_calibration(
+                    scenario_config=NEAR_NULL,
+                    seeds=[1],
+                    analyze_fn=self._stub_analyze_fn,
+                    n_visitors=200,
+                )
+
+
+# ---------------------------------------------------------------------------
 # TestCalibrationRunner — calibration-marked integration tests (NEAR_NULL)
 # ---------------------------------------------------------------------------
 
@@ -264,11 +451,11 @@ class TestCalibrationRunner:
         for r in near_null_records:
             assert r.scenario_id == NEAR_NULL["id"]
 
-    def test_truth_lift_matches_ground_truth(self, near_null_records: list[CalibrationRecord]) -> None:
-        """truth_lift is approximately NEAR_NULL conv_effect (0.001)."""
+    def test_effect_matches_ground_truth(self, near_null_records: list[CalibrationRecord]) -> None:
+        """effect is approximately NEAR_NULL conv_effect (0.001)."""
         for r in near_null_records:
-            assert abs(r.truth_lift - NEAR_NULL["conv_effect"]) < 1e-6, (
-                f"Seed {r.seed}: truth_lift={r.truth_lift!r}, expected ~{NEAR_NULL['conv_effect']}"
+            assert abs(r.effect - NEAR_NULL["conv_effect"]) < 1e-6, (
+                f"Seed {r.seed}: effect={r.effect!r}, expected ~{NEAR_NULL['conv_effect']}"
             )
 
     def test_split_ratio_stored(self, near_null_records: list[CalibrationRecord]) -> None:
@@ -478,7 +665,8 @@ class TestAnalyzeFnGuard:
             variant_b="control",
             method="compare_to_control",
             probability_positive=0.5,
-            probability_meaningful=0.1,
+            probability_better=0.1,
+            probability_harmful=0.1,
             expected_loss_a=0.01,
             expected_loss_b=0.01,
             expected_loss_samples_a=np.zeros(100),
@@ -493,7 +681,8 @@ class TestAnalyzeFnGuard:
             expected_loss_control=0.01,
             expected_loss_treatment=0.01,
             probability_positive=0.5,
-            probability_meaningful=0.1,
+            probability_better=0.1,
+            probability_harmful=0.1,
             thresholds={},
         )
         mock_result = AnalysisResult(

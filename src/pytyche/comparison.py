@@ -7,7 +7,8 @@ and return scalar statistics or ComparisonResult dataclasses.
 Functions:
     expected_loss(samples_a, samples_b) -> tuple[float, float, np.ndarray, np.ndarray]
     probability_positive(samples_a, samples_b) -> float
-    probability_meaningful(samples_a, samples_b, threshold) -> float
+    probability_better(samples_a, samples_b, threshold) -> float
+    probability_harmful(samples_a, samples_b, threshold) -> float
     lift_ci(samples_a, samples_b, ci_level=0.80) -> tuple[float, float, float]
     lift_dollar_ci(samples_a, samples_b, ci_level=0.80) -> tuple[float, float, float]
     compare_variants(...) -> ComparisonResult
@@ -63,23 +64,42 @@ def probability_positive(
     return float(np.mean(samples_a > samples_b))
 
 
-def probability_meaningful(
+def probability_better(
     samples_a: np.ndarray,
     samples_b: np.ndarray,
     threshold: float,
 ) -> float:
-    """Compute P(|a - b| / b > threshold) across posterior samples.
+    """P((a - b) / |b| > threshold) — probability A is meaningfully better than B.
 
     Args:
-        samples_a: Posterior samples for variant A.
-        samples_b: Posterior samples for variant B.
+        samples_a: Posterior samples for variant A (treatment).
+        samples_b: Posterior samples for variant B (control).
         threshold: Minimum relative lift to consider meaningful.
 
     Returns:
-        Proportion of samples where the relative effect exceeds *threshold*.
+        Proportion of samples where the relative lift exceeds *threshold*.
     """
-    relative_effect = np.abs(samples_a - samples_b) / np.abs(samples_b)
+    relative_effect = (samples_a - samples_b) / np.abs(samples_b)
     return float(np.mean(relative_effect > threshold))
+
+
+def probability_harmful(
+    samples_a: np.ndarray,
+    samples_b: np.ndarray,
+    threshold: float,
+) -> float:
+    """P((a - b) / |b| < -threshold) — probability A is meaningfully worse than B.
+
+    Args:
+        samples_a: Posterior samples for variant A (treatment).
+        samples_b: Posterior samples for variant B (control).
+        threshold: Minimum relative effect magnitude to count as harmful.
+
+    Returns:
+        Proportion of samples where the relative lift is below *-threshold*.
+    """
+    relative_effect = (samples_a - samples_b) / np.abs(samples_b)
+    return float(np.mean(relative_effect < -threshold))
 
 
 def lift_ci(
@@ -153,7 +173,8 @@ def compare_variants(
     """
     loss_a, loss_b, loss_samples_a, loss_samples_b = expected_loss(samples_a, samples_b)
     p_positive = probability_positive(samples_a, samples_b)
-    p_meaningful = probability_meaningful(samples_a, samples_b, threshold=min_practical_effect)
+    p_better = probability_better(samples_a, samples_b, threshold=min_practical_effect)
+    p_harmful = probability_harmful(samples_a, samples_b, threshold=min_practical_effect)
     lift_mean, lift_low, lift_high = lift_ci(samples_a, samples_b, ci_level=ci_level)
 
     # Relative lift samples
@@ -166,7 +187,8 @@ def compare_variants(
         variant_b=name_b,
         method=method,
         probability_positive=p_positive,
-        probability_meaningful=p_meaningful,
+        probability_better=p_better,
+        probability_harmful=p_harmful,
         expected_loss_a=loss_a,
         expected_loss_b=loss_b,
         expected_loss_samples_a=loss_samples_a,

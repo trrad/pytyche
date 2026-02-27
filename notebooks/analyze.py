@@ -21,7 +21,6 @@ def _():
     from pytyche.db import get_engine, get_simulation_engine
     from pytyche.messaging import (
         describe_confidence,
-        describe_expected_loss,
         describe_lift,
         describe_recommendation,
         format_ci,
@@ -35,7 +34,6 @@ def _():
         analyze_from_data,
         az,
         describe_confidence,
-        describe_expected_loss,
         describe_lift,
         describe_recommendation,
         format_ci,
@@ -214,7 +212,7 @@ def _(analyze_from_data, draws_slider, experiment_data, sa, tune_slider):
 
 
 @app.cell
-def _(describe_recommendation, mo, result):
+def _(describe_recommendation, mo, np, result):
     rec = result.monitoring
     comp = result.comparisons[0] if result.comparisons else None
 
@@ -223,12 +221,18 @@ def _(describe_recommendation, mo, result):
     summary_parts.append(describe_recommendation(rec))
 
     if comp:
+        _median_lift_pct = float(np.median(comp.lift_pct_samples))
+        _median_lift_dollar = float(np.median(comp.lift_dollar_samples))
+        _ci_low_pct = float(np.percentile(comp.lift_pct_samples, (1 - comp.lift_ci_level) / 2 * 100))
+        _ci_high_pct = float(np.percentile(comp.lift_pct_samples, (1 + comp.lift_ci_level) / 2 * 100))
+
         summary_parts.append(f"\n\n**Comparison:** {comp.variant_a} vs {comp.variant_b}")
+        summary_parts.append(f"- Median lift: {_median_lift_pct:+.2f}% ({_median_lift_dollar:+.4f} $/visitor)")
+        summary_parts.append(f"- Lift CI ({comp.lift_ci_level:.0%}): [{comp.lift_ci_low:+.4f} $/visitor, {comp.lift_ci_high:+.4f} $/visitor]")
+        summary_parts.append(f"- Lift CI ({comp.lift_ci_level:.0%}): [{_ci_low_pct:+.2f}%, {_ci_high_pct:+.2f}%]")
         summary_parts.append(f"- P(treatment better): {comp.probability_positive:.1%}")
-        summary_parts.append(f"- P(meaningful effect): {comp.probability_meaningful:.1%}")
-        summary_parts.append(f"- Expected loss (treatment): {comp.expected_loss_a:.4f}")
-        summary_parts.append(f"- Expected loss (control): {comp.expected_loss_b:.4f}")
-        summary_parts.append(f"- Lift CI ({comp.lift_ci_level:.0%}): [{comp.lift_ci_low:.4f}, {comp.lift_ci_high:.4f}]")
+        summary_parts.append(f"- P(meaningfully better): {comp.probability_better:.1%}")
+        summary_parts.append(f"- P(treatment harmful): {comp.probability_harmful:.1%}")
 
     mo.md("\n".join(summary_parts))
     return (comp,)
@@ -238,11 +242,11 @@ def _(describe_recommendation, mo, result):
 def _(
     comp,
     describe_confidence,
-    describe_expected_loss,
     describe_lift,
     format_ci,
     mo,
     np,
+    result,
 ):
     if comp is not None:
         _confidence = describe_confidence(comp.probability_positive)
@@ -265,8 +269,14 @@ def _(
             _lift_ci_high_dollar,
             fmt_pct=False,
         )
-        _loss_str = describe_expected_loss(comp.expected_loss_b)
         _ci_str = format_ci(comp.lift_ci_low, comp.lift_ci_high, fmt=".4f")
+
+        _el_delta = comp.expected_loss_b - comp.expected_loss_a
+        _el_samples_delta = comp.expected_loss_samples_b - comp.expected_loss_samples_a
+        _el_delta_ci_low = float(np.percentile(_el_samples_delta, 10))
+        _el_delta_ci_high = float(np.percentile(_el_samples_delta, 90))
+
+        _t = result.monitoring.thresholds
 
         _narrative = f"""
     ## Decision Narrative
@@ -274,10 +284,36 @@ def _(
     We are **{_confidence}** ({comp.probability_positive:.1%}) that the treatment outperforms control.
 
     - **Lift (% terms):** {_lift_pct_str}
-    - **Lift (dollar terms):** {_lift_dollar_str}
-    - **Expected loss if we keep control:** {_loss_str}
-    - **P(meaningful effect):** {comp.probability_meaningful:.1%}
-    - **Lift credible interval ({comp.lift_ci_level:.0%}):** {_ci_str}
+    - **Lift ($ terms):** {_lift_dollar_str}
+    - **P(meaningfully better):** {comp.probability_better:.1%}
+    - **Lift credible interval ({comp.lift_ci_level:.0%}):** {_ci_str} $/visitor
+
+    ### Stopping Rule Internals
+
+    Expected regret = E[max(other_arm − this_arm, 0)] — the per-visitor cost of
+    committing to an arm, averaged over posterior uncertainty. Both values are always
+    non-negative. The stopping rule ships when expected regret is below tolerance.
+
+    **Thresholds used:**
+
+    | Parameter | Value |
+    |-----------|-------|
+    | Expected regret tolerance | {_t['expected_loss_tolerance']:.4f} $/visitor |
+    | P(positive) threshold | {_t['p_positive_threshold']:.0%} |
+    | P(meaningfully better) threshold | {_t['p_better_threshold']:.0%} |
+    | P(harmful) threshold | {_t['harm_threshold']:.0%} |
+    | Practical effect cutoff | 2% relative lift |
+    | Futility threshold | {_t['futility_threshold']:.0%} |
+
+    **Expected regret by arm:**
+
+    | Arm | Expected regret | 80% CI |
+    |-----|----------------|--------|
+    | Ship {comp.variant_a} | {comp.expected_loss_a:.4f} $/visitor | [{float(np.percentile(comp.expected_loss_samples_a, 10)):.4f}, {float(np.percentile(comp.expected_loss_samples_a, 90)):.4f}] $/visitor |
+    | Keep {comp.variant_b} | {comp.expected_loss_b:.4f} $/visitor | [{float(np.percentile(comp.expected_loss_samples_b, 10)):.4f}, {float(np.percentile(comp.expected_loss_samples_b, 90)):.4f}] $/visitor |
+
+    **Regret advantage** = regret(keep {comp.variant_b}) − regret(ship {comp.variant_a}): **{_el_delta:+.4f} $/visitor** [{_el_delta_ci_low:+.4f}, {_el_delta_ci_high:+.4f}]
+    _(positive favors {comp.variant_a})_
     """
     else:
         _narrative = "## Decision Narrative\n\nNo comparison available (single variant)."
@@ -573,7 +609,7 @@ def _(
         _custom_rec = monitoring_recommendation(comp, thresholds={
             "expected_loss_tolerance": loss_tol.value,
             "p_positive_threshold": p_pos_thresh.value,
-            "p_meaningful_threshold": p_mean_thresh.value,
+            "p_better_threshold": p_mean_thresh.value,
             "futility_threshold": fut_thresh.value,
         })
         _content = f"**With these thresholds:** {_custom_rec.recommendation.upper()}"
@@ -587,7 +623,7 @@ def _(
 def _(comp, experiment_data, mo, p_mean_thresh, p_pos_thresh):
     if comp is not None:
         _p_pos = comp.probability_positive
-        _p_mean = comp.probability_meaningful
+        _p_mean = comp.probability_better
         _pos_thresh = p_pos_thresh.value
         _mean_thresh = p_mean_thresh.value
 
@@ -691,11 +727,11 @@ def _(mo, report):
     for _s in _sorted_segments:
         _comp = _s.comparison
         _rows = [
-            f"| Lift mean | {float(__import__('numpy').mean(_comp.lift_pct_samples)):+.2f}% |",
+            f"| Median lift | {float(__import__('numpy').median(_comp.lift_pct_samples)):+.2f}% |",
             f"| 80% CI | [{_comp.lift_ci_low:+.4f}, {_comp.lift_ci_high:+.4f}] |",
             f"| P(positive) | {_comp.probability_positive:.1%} |",
-            f"| Expected loss (treat) | {_comp.expected_loss_a:.4f} |",
-            f"| Expected loss (control) | {_comp.expected_loss_b:.4f} |",
+            f"| P(meaningfully better) | {_comp.probability_better:.1%} |",
+            f"| P(harmful) | {_comp.probability_harmful:.1%} |",
         ]
         _table = "| Metric | Value |\n|--------|-------|\n" + "\n".join(_rows)
         _density_fig = _density_plot(

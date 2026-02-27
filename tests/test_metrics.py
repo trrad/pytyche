@@ -80,3 +80,33 @@ class TestAOVPrefix:
     def test_aov_prefix_is_rpv(self) -> None:
         spec = get_metric_spec("average_order_value")
         assert spec.canonical_posterior_prefix == "rpv"
+
+
+_VALID_METRIC_FAMILIES = {"binary", "hurdle_real", "real"}
+
+
+class TestMetricFamilyTaxonomy:
+    """MetricSpec exposes metric_family in the canonical three-value taxonomy."""
+
+    def test_conversion_rate_family_is_binary(self) -> None:
+        spec = get_metric_spec("conversion_rate")
+        assert spec.metric_family == "binary"
+
+    def test_revenue_per_visitor_family_is_hurdle_real(self) -> None:
+        spec = get_metric_spec("revenue_per_visitor")
+        assert spec.metric_family == "hurdle_real"
+
+    def test_average_order_value_family_is_real(self) -> None:
+        spec = get_metric_spec("average_order_value")
+        assert spec.metric_family == "real"
+
+    @pytest.mark.parametrize(
+        "metric",
+        ["conversion_rate", "revenue_per_visitor", "average_order_value"],
+    )
+    def test_all_registry_metrics_have_valid_family(self, metric: str) -> None:
+        spec = get_metric_spec(metric)
+        assert spec.metric_family in _VALID_METRIC_FAMILIES, (
+            f"{metric} has metric_family {spec.metric_family!r},"
+            f" expected one of {_VALID_METRIC_FAMILIES}"
+        )

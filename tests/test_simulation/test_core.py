@@ -23,6 +23,7 @@ import pytest
 
 from tests.conftest import RECOVERY, STATISTICAL
 from pytyche.contracts import ExperimentData, VariantData
+from pytyche.models.metrics import get_metric_spec
 from pytyche.simulation.core import (
     generate_custom_hte_experiment,
     generate_segment_experiment,
@@ -1184,6 +1185,87 @@ class TestCausalMLExperiment:
 
 
 # ---------------------------------------------------------------------------
+# Task 7.3: CausalML generator truth contract
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.slow
+class TestCausalMLTruthContract:
+    """Task 7.3 — ground_truth from generate_causalml_experiment() includes
+    the calibration-contract fields: effect, metric_id, metric_family,
+    effect_components.
+
+    CausalML generator produces binary conversion data, so:
+    - metric_id = "conversion_rate"
+    - metric_family = "binary"
+    - effect = mean(true_effect) (scalar aggregate of per-observation effects)
+    - effect_components = {"conv_effect": effect}
+    """
+
+    causalml = pytest.importorskip("causalml")
+
+    @pytest.fixture(scope="class")
+    def experiment(self) -> ExperimentData:
+        from pytyche.simulation.core import generate_causalml_experiment
+
+        return generate_causalml_experiment(n_visitors=5000, seed=42)
+
+    def test_ground_truth_has_effect(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert gt is not None
+        assert "effect" in gt
+
+    def test_effect_is_float(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert isinstance(gt["effect"], float)
+
+    def test_effect_equals_mean_true_effect(self, experiment: ExperimentData) -> None:
+        """effect must be the scalar mean of the per-observation true_effect array."""
+        gt = experiment.ground_truth
+        expected = float(np.mean(gt["true_effect"]))
+        assert abs(gt["effect"] - expected) < 1e-10
+
+    def test_ground_truth_has_metric_id(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert "metric_id" in gt
+
+    def test_metric_id_is_conversion_rate(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert gt["metric_id"] == "conversion_rate"
+
+    def test_ground_truth_has_metric_family(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert "metric_family" in gt
+
+    def test_metric_family_matches_registry(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        expected = get_metric_spec("conversion_rate").metric_family
+        assert gt["metric_family"] == expected
+
+    def test_ground_truth_has_effect_components(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        assert "effect_components" in gt
+
+    def test_effect_components_exact_keys(self, experiment: ExperimentData) -> None:
+        gt = experiment.ground_truth
+        components = gt["effect_components"]
+        assert isinstance(components, dict)
+        assert set(components.keys()) == {"conv_effect"}
+
+    def test_effect_components_conv_effect_equals_effect(self, experiment: ExperimentData) -> None:
+        """For conversion_rate, conv_effect should equal effect."""
+        gt = experiment.ground_truth
+        assert gt["effect_components"]["conv_effect"] == gt["effect"]
+
+    def test_mean_true_effect_equals_scalar_effect(self, experiment: ExperimentData) -> None:
+        """Task 1.5: mean(true_effect) must equal scalar effect in CausalML ground_truth."""
+        gt = experiment.ground_truth
+        scalar_effect = gt["effect"]
+        mean_te = float(np.mean(gt["true_effect"]))
+        assert abs(scalar_effect - mean_te) < 1e-10
+
+
+# ---------------------------------------------------------------------------
 # Task 3.2: CausalML import error handling
 # ---------------------------------------------------------------------------
 
@@ -1888,4 +1970,293 @@ class TestSemanticMetadataEdgeCases:
         assert isinstance(metadata["country"]["CA"]["conv_effect"], float)
         assert isinstance(metadata["country"]["US"]["conv_effect"], float)
         assert metadata["country"]["US"]["conv_effect"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Task 7.1: Custom HTE generator emits contract-compatible truth payload
+# ---------------------------------------------------------------------------
+
+
+class TestCustomHTETruthContract:
+    """Task 7.1 — ground_truth from generate_custom_hte_experiment() includes
+    the calibration-contract fields: effect, metric_id, metric_family,
+    effect_components.
+
+    Tests cover both supported metrics: conversion_rate and revenue_per_visitor.
+    """
+
+    FEATURE_CONFIG: dict = {
+        "engagement_score": {
+            "values": [0.2, 0.5, 0.8],
+            "weights": [0.5, 0.3, 0.2],
+        }
+    }
+    CONV_EFFECT = 0.04
+    BASE_CONV = 0.10
+
+    # Revenue-specific constants
+    AOV_EFFECT = 0.2
+    BASE_AOV_MU = math.log(50.0)
+    BASE_AOV_SIGMA = 0.5
+
+    @pytest.fixture(scope="class")
+    def conv_rate_experiment(self) -> ExperimentData:
+        return generate_custom_hte_experiment(
+            n_visitors=1_000,
+            base_conv=self.BASE_CONV,
+            conv_effect_fn=lambda _f: self.CONV_EFFECT,
+            feature_config=self.FEATURE_CONFIG,
+            metric="conversion_rate",
+            seed=42,
+        )
+
+    @pytest.fixture(scope="class")
+    def revenue_experiment(self) -> ExperimentData:
+        return generate_custom_hte_experiment(
+            n_visitors=1_000,
+            base_conv=self.BASE_CONV,
+            conv_effect_fn=lambda _f: self.CONV_EFFECT,
+            aov_effect_fn=lambda _f: self.AOV_EFFECT,
+            base_aov_mu=self.BASE_AOV_MU,
+            base_aov_sigma=self.BASE_AOV_SIGMA,
+            feature_config=self.FEATURE_CONFIG,
+            metric="revenue_per_visitor",
+            seed=42,
+        )
+
+    # --- conversion_rate ---
+
+    def test_conversion_rate_ground_truth_has_effect(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['effect'] must be present for conversion_rate."""
+        gt = conv_rate_experiment.ground_truth
+        assert gt is not None
+        assert "effect" in gt
+
+    def test_conversion_rate_effect_equals_truth_lift(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['effect'] must equal ground_truth['truth_lift'] for conversion_rate."""
+        gt = conv_rate_experiment.ground_truth
+        assert gt["effect"] == gt["truth_lift"]
+
+    def test_conversion_rate_ground_truth_has_metric_id(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['metric_id'] must be present for conversion_rate."""
+        gt = conv_rate_experiment.ground_truth
+        assert "metric_id" in gt
+
+    def test_conversion_rate_metric_id_equals_metric_param(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['metric_id'] must equal 'conversion_rate'."""
+        gt = conv_rate_experiment.ground_truth
+        assert gt["metric_id"] == "conversion_rate"
+
+    def test_conversion_rate_ground_truth_has_metric_family(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['metric_family'] must be present for conversion_rate."""
+        gt = conv_rate_experiment.ground_truth
+        assert "metric_family" in gt
+
+    def test_conversion_rate_metric_family_matches_registry(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['metric_family'] must match get_metric_spec('conversion_rate').metric_family."""
+        gt = conv_rate_experiment.ground_truth
+        expected = get_metric_spec("conversion_rate").metric_family
+        assert gt["metric_family"] == expected
+
+    def test_conversion_rate_ground_truth_has_effect_components(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['effect_components'] must be present for conversion_rate."""
+        gt = conv_rate_experiment.ground_truth
+        assert "effect_components" in gt
+
+    def test_conversion_rate_effect_components_exact_keys(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """effect_components for conversion_rate must have exactly {'conv_effect'}."""
+        gt = conv_rate_experiment.ground_truth
+        components = gt["effect_components"]
+        assert isinstance(components, dict)
+        assert set(components.keys()) == {"conv_effect"}
+
+    def test_conversion_rate_effect_components_conv_effect_value(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """effect_components['conv_effect'] must equal truth_conv_effect."""
+        gt = conv_rate_experiment.ground_truth
+        assert gt["effect_components"]["conv_effect"] == gt["truth_conv_effect"]
+
+    # --- revenue_per_visitor ---
+
+    def test_revenue_per_visitor_ground_truth_has_effect(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['effect'] must be present for revenue_per_visitor."""
+        gt = revenue_experiment.ground_truth
+        assert gt is not None
+        assert "effect" in gt
+
+    def test_revenue_per_visitor_effect_equals_truth_lift(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['effect'] must equal ground_truth['truth_lift'] for revenue_per_visitor."""
+        gt = revenue_experiment.ground_truth
+        assert gt["effect"] == gt["truth_lift"]
+
+    def test_revenue_per_visitor_metric_id_equals_metric_param(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['metric_id'] must equal 'revenue_per_visitor'."""
+        gt = revenue_experiment.ground_truth
+        assert gt["metric_id"] == "revenue_per_visitor"
+
+    def test_revenue_per_visitor_metric_family_matches_registry(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['metric_family'] must match get_metric_spec('revenue_per_visitor').metric_family."""
+        gt = revenue_experiment.ground_truth
+        expected = get_metric_spec("revenue_per_visitor").metric_family
+        assert gt["metric_family"] == expected
+
+    def test_revenue_per_visitor_effect_components_exact_keys(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """effect_components for revenue_per_visitor must have exactly {'conv_effect', 'aov_effect'}."""
+        gt = revenue_experiment.ground_truth
+        components = gt["effect_components"]
+        assert isinstance(components, dict)
+        assert set(components.keys()) == {"conv_effect", "aov_effect"}
+
+    def test_revenue_per_visitor_effect_components_conv_effect_value(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """effect_components['conv_effect'] must equal truth_conv_effect for revenue_per_visitor."""
+        gt = revenue_experiment.ground_truth
+        assert gt["effect_components"]["conv_effect"] == gt["truth_conv_effect"]
+
+    def test_revenue_per_visitor_effect_components_aov_effect_value(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """effect_components['aov_effect'] must equal truth_aov_effect for revenue_per_visitor."""
+        gt = revenue_experiment.ground_truth
+        assert gt["effect_components"]["aov_effect"] == gt["truth_aov_effect"]
+
+
+# ---------------------------------------------------------------------------
+# Task 7.2: Segment generator emits contract-compatible truth payload
+# ---------------------------------------------------------------------------
+
+
+class TestSegmentTruthContract:
+    """Task 7.2 — ground_truth from generate_segment_experiment() includes
+    the calibration-contract fields: effect, metric_id, metric_family,
+    effect_components.
+
+    Implementation (Task 8.2) comes in a later batch. These tests are expected
+    to fail RED until that implementation is in place.
+    """
+
+    @pytest.fixture(scope="class")
+    def conv_rate_experiment(self) -> ExperimentData:
+        return generate_segment_experiment(
+            n_visitors=2_000,
+            segments=BINARY_SEGMENTS,
+            metric="conversion_rate",
+            seed=42,
+            experiment_id="test-seg-truth-conv",
+        )
+
+    @pytest.fixture(scope="class")
+    def revenue_experiment(self) -> ExperimentData:
+        return generate_segment_experiment(
+            n_visitors=2_000,
+            segments=REVENUE_SEGMENTS,
+            metric="revenue_per_visitor",
+            seed=42,
+            experiment_id="test-seg-truth-rpv",
+        )
+
+    # --- conversion_rate ---
+
+    def test_conversion_rate_ground_truth_has_effect(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['effect'] must be present for conversion_rate segment experiment."""
+        gt = conv_rate_experiment.ground_truth
+        assert gt is not None
+        assert "effect" in gt
+
+    def test_conversion_rate_effect_equals_truth_lift(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['effect'] must equal ground_truth['truth_lift'] for conversion_rate segment experiment."""
+        gt = conv_rate_experiment.ground_truth
+        assert gt["effect"] == gt["truth_lift"]
+
+    def test_conversion_rate_metric_id_equals_metric_param(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['metric_id'] must equal 'conversion_rate' for segment experiment."""
+        gt = conv_rate_experiment.ground_truth
+        assert gt["metric_id"] == "conversion_rate"
+
+    def test_conversion_rate_metric_family_matches_registry(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['metric_family'] must match get_metric_spec('conversion_rate').metric_family."""
+        gt = conv_rate_experiment.ground_truth
+        expected = get_metric_spec("conversion_rate").metric_family
+        assert gt["metric_family"] == expected
+
+    def test_conversion_rate_effect_components_exact_keys(
+        self, conv_rate_experiment: ExperimentData
+    ) -> None:
+        """effect_components for conversion_rate segment experiment must have exactly {'conv_effect'}."""
+        gt = conv_rate_experiment.ground_truth
+        assert "effect_components" in gt
+        components = gt["effect_components"]
+        assert isinstance(components, dict)
+        assert set(components.keys()) == {"conv_effect"}
+
+    # --- revenue_per_visitor ---
+
+    def test_revenue_per_visitor_ground_truth_has_effect(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['effect'] must be present for revenue_per_visitor segment experiment."""
+        gt = revenue_experiment.ground_truth
+        assert gt is not None
+        assert "effect" in gt
+
+    def test_revenue_per_visitor_metric_id_equals_metric_param(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['metric_id'] must equal 'revenue_per_visitor' for segment experiment."""
+        gt = revenue_experiment.ground_truth
+        assert gt["metric_id"] == "revenue_per_visitor"
+
+    def test_revenue_per_visitor_metric_family_matches_registry(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """ground_truth['metric_family'] must match get_metric_spec('revenue_per_visitor').metric_family."""
+        gt = revenue_experiment.ground_truth
+        expected = get_metric_spec("revenue_per_visitor").metric_family
+        assert gt["metric_family"] == expected
+
+    def test_revenue_per_visitor_effect_components_exact_keys(
+        self, revenue_experiment: ExperimentData
+    ) -> None:
+        """effect_components for revenue_per_visitor segment experiment must have exactly {'conv_effect', 'aov_effect'}."""
+        gt = revenue_experiment.ground_truth
+        assert "effect_components" in gt
+        components = gt["effect_components"]
+        assert isinstance(components, dict)
+        assert set(components.keys()) == {"conv_effect", "aov_effect"}
 

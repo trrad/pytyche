@@ -28,7 +28,7 @@ def _make_record(
     analysis_mode: str = "honest_estimate",
     decision: str = "continue",
     decision_correct: bool = True,
-    truth_lift: float = 0.001,
+    effect: float = 0.001,
     regret: float = 0.0,
     regret_cpm: float = 0.0,
     selection_gap: float | None = None,
@@ -41,10 +41,12 @@ def _make_record(
         analysis_mode=analysis_mode,
         split_seed=42,
         split_ratio=0.5,
-        truth_lift=truth_lift,
-        truth_metric="conversion_rate",
-        truth_conv_effect=0.001,
-        truth_aov_effect=0.0,
+        effect=effect,
+        metric_id="conversion_rate",
+        metric_family="binary",
+        effect_components={"conv_effect": effect},
+        estimator_id="causal_forest_dml",
+        estimator_config_hash=None,
         est_lift_mean=0.001,
         ci_low=-0.002,
         ci_high=0.004,
@@ -232,13 +234,13 @@ class TestWriteScorecard:
             _make_record(
                 seed=1, analysis_mode="honest_estimate",
                 decision="continue", decision_correct=True,
-                truth_lift=0.001,  # oracle: continue (below ship_threshold=0.005)
+                effect=0.001,  # oracle: continue (below ship_threshold=0.005)
                 regret=0.002, regret_cpm=2.0,
             ),
             _make_record(
                 seed=2, analysis_mode="honest_estimate",
                 decision="continue", decision_correct=True,
-                truth_lift=0.001,
+                effect=0.001,
                 regret=0.004, regret_cpm=4.0,
             ),
         ]

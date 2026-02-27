@@ -28,6 +28,7 @@ from pytyche.calibration.helpers import (
 )
 from pytyche.calibration.metrics import evaluate_decision
 from pytyche.calibration.record import CalibrationRecord
+from pytyche.calibration.truth import extract_calibration_truth
 from pytyche.contracts import AnalysisResult, ExperimentData, SegmentResult, VariantData
 
 
@@ -122,9 +123,12 @@ def _build_record(
     split_seed: int,
     split_ratio: float,
     analysis_mode: str,
-    truth_lift: float,
-    truth_conv_effect: float,
-    truth_aov_effect: float,
+    effect: float,
+    metric_id: str,
+    metric_family: str,
+    effect_components: dict[str, float],
+    estimator_id: str,
+    estimator_config_hash: str | None,
     result: AnalysisResult,
     selection_gap: float | None,
     harmful_segment_detected: bool | None,
@@ -150,10 +154,12 @@ def _build_record(
         analysis_mode=analysis_mode,
         split_seed=split_seed,
         split_ratio=split_ratio,
-        truth_lift=truth_lift,
-        truth_metric=scenario_config["metric"],
-        truth_conv_effect=truth_conv_effect,
-        truth_aov_effect=truth_aov_effect,
+        effect=effect,
+        metric_id=metric_id,
+        metric_family=metric_family,
+        effect_components=effect_components,
+        estimator_id=estimator_id,
+        estimator_config_hash=estimator_config_hash,
         est_lift_mean=est_lift_mean,
         ci_low=ci_low,
         ci_high=ci_high,
@@ -241,16 +247,13 @@ def run_calibration(
             data, split_ratio=split_ratio, split_seed=split_seed
         )
 
-        # 3. Extract ground truth from full data.
-        gt = data.ground_truth or {}
-        truth_lift = float(gt.get("truth_lift", 0.0))
-        truth_conv_effect = float(gt.get("truth_conv_effect", 0.0))
-        truth_aov_effect = float(gt.get("truth_aov_effect", 0.0))
+        # 3. Extract ground truth from full data (fail-closed).
+        truth = extract_calibration_truth(data)
 
         # 4. HTE discovery — ONCE on discovery sample only.
         discovered_segments: list[SegmentResult] = []
         if run_hte:
-            discovered_segments = discover_segments(discovery_data)
+            discovered_segments, _cate_all = discover_segments(discovery_data)
 
         # 5. Determine harmful_segment_detected.
         if not run_hte:
@@ -316,9 +319,12 @@ def run_calibration(
             split_seed=split_seed,
             split_ratio=split_ratio,
             analysis_mode="explore",
-            truth_lift=truth_lift,
-            truth_conv_effect=truth_conv_effect,
-            truth_aov_effect=truth_aov_effect,
+            effect=truth.effect,
+            metric_id=truth.metric_id,
+            metric_family=truth.metric_family,
+            effect_components=dict(truth.effect_components),
+            estimator_id="causal_forest_dml",
+            estimator_config_hash=None,
             result=explore_result,
             selection_gap=selection_gap,
             harmful_segment_detected=harmful_segment_detected,
@@ -332,9 +338,12 @@ def run_calibration(
             split_seed=split_seed,
             split_ratio=split_ratio,
             analysis_mode="honest_estimate",
-            truth_lift=truth_lift,
-            truth_conv_effect=truth_conv_effect,
-            truth_aov_effect=truth_aov_effect,
+            effect=truth.effect,
+            metric_id=truth.metric_id,
+            metric_family=truth.metric_family,
+            effect_components=dict(truth.effect_components),
+            estimator_id="causal_forest_dml",
+            estimator_config_hash=None,
             result=honest_result,
             selection_gap=selection_gap,
             harmful_segment_detected=harmful_segment_detected,

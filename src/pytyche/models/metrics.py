@@ -21,6 +21,7 @@ class MetricSpec:
     Fields:
         metric_id: Canonical metric name (e.g. "conversion_rate").
         model_id: PyMC model identifier ("binary", "hurdle_lognormal", "lognormal_only").
+        metric_family: Abstract family taxonomy — one of "binary", "hurdle_real", or "real".
         hte_outcome_column: Column in visitor DataFrame used as Y in CATE estimation.
         canonical_posterior_prefix: Prefix for per-variant posterior deterministics
             (e.g. "p" -> "p_control", "rpv" -> "rpv_treatment").
@@ -32,6 +33,7 @@ class MetricSpec:
 
     metric_id: str
     model_id: str
+    metric_family: str
     hte_outcome_column: str
     canonical_posterior_prefix: str
     component_prefixes: tuple[str, ...]
@@ -42,6 +44,7 @@ _REGISTRY: dict[str, MetricSpec] = {
     "conversion_rate": MetricSpec(
         metric_id="conversion_rate",
         model_id="binary",
+        metric_family="binary",
         hte_outcome_column="converted",
         canonical_posterior_prefix="p",
         component_prefixes=(),
@@ -50,6 +53,7 @@ _REGISTRY: dict[str, MetricSpec] = {
     "revenue_per_visitor": MetricSpec(
         metric_id="revenue_per_visitor",
         model_id="hurdle_lognormal",
+        metric_family="hurdle_real",
         hte_outcome_column="revenue",
         canonical_posterior_prefix="rpv",
         component_prefixes=("psi",),
@@ -58,6 +62,7 @@ _REGISTRY: dict[str, MetricSpec] = {
     "average_order_value": MetricSpec(
         metric_id="average_order_value",
         model_id="lognormal_only",
+        metric_family="real",
         hte_outcome_column="revenue",
         canonical_posterior_prefix="rpv",
         component_prefixes=(),

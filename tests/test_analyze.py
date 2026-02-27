@@ -331,9 +331,9 @@ class TestDefaultMonitoring:
         m = _default_monitoring()
         assert m.probability_positive == 0.5
 
-    def test_probability_meaningful_is_zero(self) -> None:
+    def test_probability_better_is_zero(self) -> None:
         m = _default_monitoring()
-        assert m.probability_meaningful == 0.0
+        assert m.probability_better == 0.0
 
     def test_thresholds_is_empty_dict(self) -> None:
         m = _default_monitoring()
@@ -767,6 +767,32 @@ class TestHTECatePreservation:
         data = make_binary_experiment(n_control=100, n_treat=100, p_control=0.1, p_treat=0.12, seed=1)
         result = analyze_from_data(engine=engine, data=data, **_FAST_SAMPLE)
         assert result.hte_cate_predictions is None
+
+    def test_hte_cate_all_is_ndarray(
+        self, hte_analysis_result: AnalysisResult
+    ) -> None:
+        assert isinstance(hte_analysis_result.hte_cate_all, np.ndarray)
+
+    def test_hte_cate_all_length_matches_total_visitors(
+        self, hte_analysis_result: AnalysisResult
+    ) -> None:
+        """Full CATE array must be aligned with concat(variants.visitors)."""
+        # Reconstruct total visitors from the fixture's data
+        data = make_hte_experiment(
+            n=400,
+            base_effect=0.05,
+            hte_feature="segment_type",
+            hte_map={"new": 0.10, "returning": 0.02},
+            seed=42,
+        )
+        total_visitors = sum(v.n_visitors for v in data.variants)
+        assert len(hte_analysis_result.hte_cate_all) == total_visitors
+
+    def test_hte_cate_all_none_when_run_hte_false(self) -> None:
+        engine = _make_sqlite_engine()
+        data = make_binary_experiment(n_control=100, n_treat=100, p_control=0.1, p_treat=0.12, seed=2)
+        result = analyze_from_data(engine=engine, data=data, **_FAST_SAMPLE)
+        assert result.hte_cate_all is None
 
 
 # ---------------------------------------------------------------------------

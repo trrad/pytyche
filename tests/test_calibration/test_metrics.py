@@ -36,10 +36,12 @@ def make_record(**kwargs) -> CalibrationRecord:
         analysis_mode="honest_estimate",
         split_seed=7,
         split_ratio=0.5,
-        truth_lift=0.05,
-        truth_metric="conversion_rate",
-        truth_conv_effect=0.02,
-        truth_aov_effect=0.03,
+        effect=0.05,
+        metric_id="conversion_rate",
+        metric_family="binary",
+        effect_components={"conv_effect": 0.05},
+        estimator_id="causal_forest_dml",
+        estimator_config_hash=None,
         est_lift_mean=0.048,
         ci_low=0.01,
         ci_high=0.09,
@@ -64,26 +66,26 @@ def make_record(**kwargs) -> CalibrationRecord:
 
 class TestOracleDecision:
     def test_returns_ship_when_truth_above_threshold(self) -> None:
-        result = oracle_decision(truth_lift=0.015, ship_threshold=0.005, null_epsilon=0.002)
+        result = oracle_decision(effect=0.015, ship_threshold=0.005, null_epsilon=0.002)
         assert result == "ship"
 
     def test_returns_stop_when_truth_below_negative_epsilon(self) -> None:
-        result = oracle_decision(truth_lift=-0.005, ship_threshold=0.005, null_epsilon=0.002)
+        result = oracle_decision(effect=-0.005, ship_threshold=0.005, null_epsilon=0.002)
         assert result == "stop"
 
     def test_returns_continue_in_null_zone(self) -> None:
-        # truth_lift is above -null_epsilon but below ship_threshold
-        result = oracle_decision(truth_lift=0.001, ship_threshold=0.005, null_epsilon=0.002)
+        # effect is above -null_epsilon but below ship_threshold
+        result = oracle_decision(effect=0.001, ship_threshold=0.005, null_epsilon=0.002)
         assert result == "continue"
 
     def test_boundary_ship_threshold_exact_is_continue(self) -> None:
         # truth == ship_threshold: strict >, so "continue" not "ship"
-        result = oracle_decision(truth_lift=0.005, ship_threshold=0.005, null_epsilon=0.002)
+        result = oracle_decision(effect=0.005, ship_threshold=0.005, null_epsilon=0.002)
         assert result == "continue"
 
     def test_boundary_negative_epsilon_exact_is_continue(self) -> None:
         # truth == -null_epsilon: strict <, so "continue" not "stop"
-        result = oracle_decision(truth_lift=-0.002, ship_threshold=0.005, null_epsilon=0.002)
+        result = oracle_decision(effect=-0.002, ship_threshold=0.005, null_epsilon=0.002)
         assert result == "continue"
 
 
@@ -97,7 +99,7 @@ class TestEvaluateDecisionCorrectness:
         # Oracle says "ship", decision is "ship" → correct
         oracle_cfg = SMALL_POSITIVE["oracle"]
         rec = make_record(
-            truth_lift=0.015,
+            effect=0.015,
             decision="ship",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -108,7 +110,7 @@ class TestEvaluateDecisionCorrectness:
         # truth is positive but below ship_threshold → oracle says "continue" → shipping is wrong
         oracle_cfg = NEAR_NULL["oracle"]
         rec = make_record(
-            truth_lift=0.001,
+            effect=0.001,
             decision="ship",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -118,7 +120,7 @@ class TestEvaluateDecisionCorrectness:
         # Oracle says "continue", decision is "continue" → correct
         oracle_cfg = NEAR_NULL["oracle"]
         rec = make_record(
-            truth_lift=0.001,
+            effect=0.001,
             decision="continue",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -128,7 +130,7 @@ class TestEvaluateDecisionCorrectness:
         # Oracle says "continue", decision is "stop" → conservative → correct
         oracle_cfg = NEAR_NULL["oracle"]
         rec = make_record(
-            truth_lift=0.001,
+            effect=0.001,
             decision="stop",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -138,7 +140,7 @@ class TestEvaluateDecisionCorrectness:
         # Oracle says "stop", decision is "stop" → correct
         oracle_cfg = REVERSAL["oracle"]
         rec = make_record(
-            truth_lift=-0.005,
+            effect=-0.005,
             decision="stop",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -148,7 +150,7 @@ class TestEvaluateDecisionCorrectness:
         # Oracle says "stop", decision is "ship" → incorrect
         oracle_cfg = REVERSAL["oracle"]
         rec = make_record(
-            truth_lift=-0.005,
+            effect=-0.005,
             decision="ship",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -158,7 +160,7 @@ class TestEvaluateDecisionCorrectness:
         # Oracle says "ship" (truth > ship_threshold), decision is "continue" → incorrect
         oracle_cfg = SMALL_POSITIVE["oracle"]
         rec = make_record(
-            truth_lift=0.015,
+            effect=0.015,
             decision="continue",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -169,7 +171,7 @@ class TestEvaluateDecisionCorrectness:
         # Oracle says "continue". decision "continue" → correct
         oracle_cfg = NEAR_NULL["oracle"]  # ship_threshold=0.005, null_epsilon=0.002
         rec = make_record(
-            truth_lift=0.003,  # above null_epsilon (0.002) but below ship_threshold (0.005)
+            effect=0.003,  # above null_epsilon (0.002) but below ship_threshold (0.005)
             decision="continue",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -179,7 +181,7 @@ class TestEvaluateDecisionCorrectness:
         # truth_lift in gap zone → oracle "continue" → shipping incorrect
         oracle_cfg = NEAR_NULL["oracle"]
         rec = make_record(
-            truth_lift=0.003,
+            effect=0.003,
             decision="ship",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -189,7 +191,7 @@ class TestEvaluateDecisionCorrectness:
         # truth == ship_threshold: oracle says "continue" (strict >), so "ship" is wrong
         oracle_cfg = NEAR_NULL["oracle"]  # ship_threshold=0.005
         rec = make_record(
-            truth_lift=0.005,
+            effect=0.005,
             decision="ship",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -199,7 +201,7 @@ class TestEvaluateDecisionCorrectness:
         # truth == -null_epsilon: oracle says "continue" (strict <) → "stop" is conservative → correct
         oracle_cfg = REVERSAL["oracle"]  # null_epsilon=0.002
         rec = make_record(
-            truth_lift=-0.002,
+            effect=-0.002,
             decision="stop",
         )
         result = evaluate_decision(rec, oracle_cfg)
@@ -216,7 +218,7 @@ class TestEvaluateDecisionRegret:
         # Correct decision → regret = 0.0
         oracle_cfg = SMALL_POSITIVE["oracle"]
         rec = make_record(
-            truth_lift=0.015,
+            effect=0.015,
             expected_loss=0.003,
             decision="ship",
         )
@@ -224,23 +226,38 @@ class TestEvaluateDecisionRegret:
         assert result.decision_correct is True
         assert abs(result.regret - 0.0) < EXACT
 
-    def test_regret_equals_expected_loss_on_false_ship(self) -> None:
-        # False ship (shipped when shouldn't) → regret = max(expected_loss, 0.0)
+    def test_regret_zero_on_false_ship_with_positive_truth(self) -> None:
+        # False ship with positive truth_lift: oracle says "continue" (below
+        # ship_threshold) but shipping a beneficial treatment causes no harm.
+        # regret = max(-truth_lift, 0.0) = max(-0.001, 0.0) = 0.0
         oracle_cfg = NEAR_NULL["oracle"]
         rec = make_record(
-            truth_lift=0.001,
+            effect=0.001,
             expected_loss=0.004,
             decision="ship",
         )
         result = evaluate_decision(rec, oracle_cfg)
         assert result.decision_correct is False
-        assert abs(result.regret - 0.004) < EXACT
+        assert abs(result.regret - 0.0) < EXACT
 
-    def test_regret_equals_truth_lift_on_missed_win(self) -> None:
-        # Missed win (truth > ship_threshold, didn't ship) → regret = max(truth_lift, 0.0)
+    def test_regret_equals_negated_truth_on_false_ship_with_negative_truth(self) -> None:
+        # False ship with negative truth_lift: shipped a harmful treatment.
+        # regret = max(-(-0.005), 0.0) = 0.005
+        oracle_cfg = NEAR_NULL["oracle"]
+        rec = make_record(
+            effect=-0.005,
+            expected_loss=0.004,
+            decision="ship",
+        )
+        result = evaluate_decision(rec, oracle_cfg)
+        assert result.decision_correct is False
+        assert abs(result.regret - 0.005) < EXACT
+
+    def test_regret_equals_effect_on_missed_win(self) -> None:
+        # Missed win (truth > ship_threshold, didn't ship) → regret = max(effect, 0.0)
         oracle_cfg = SMALL_POSITIVE["oracle"]
         rec = make_record(
-            truth_lift=0.015,
+            effect=0.015,
             expected_loss=0.001,
             decision="continue",
         )
@@ -249,20 +266,21 @@ class TestEvaluateDecisionRegret:
         assert abs(result.regret - 0.015) < EXACT
 
     def test_regret_cpm_is_regret_times_1000(self) -> None:
-        # False ship, regret = expected_loss, regret_cpm = regret * 1000
+        # False ship with negative truth → regret = 0.005, regret_cpm = 5.0
         oracle_cfg = NEAR_NULL["oracle"]
         rec = make_record(
-            truth_lift=0.001,
+            effect=-0.005,
             expected_loss=0.004,
             decision="ship",
         )
         result = evaluate_decision(rec, oracle_cfg)
         assert abs(result.regret_cpm - result.regret * 1000.0) < EXACT
+        assert abs(result.regret - 0.005) < EXACT
 
     def test_regret_cpm_is_zero_on_correct_decision(self) -> None:
         oracle_cfg = SMALL_POSITIVE["oracle"]
         rec = make_record(
-            truth_lift=0.015,
+            effect=0.015,
             expected_loss=0.002,
             decision="ship",
         )
@@ -320,7 +338,7 @@ class TestEvaluateDecisionContract:
 
 class TestEvaluateDecisionWithPresets:
     @pytest.mark.parametrize(
-        "scenario, truth_lift, decision, expected_correct",
+        "scenario, effect, decision, expected_correct",
         [
             # NEAR_NULL: truth=0.001, ship_threshold=0.005, null_epsilon=0.002
             # Oracle: continue. Ship → wrong. Continue → right.
@@ -342,7 +360,7 @@ class TestEvaluateDecisionWithPresets:
     def test_preset_scenarios(
         self,
         scenario: str,
-        truth_lift: float,
+        effect: float,
         decision: str,
         expected_correct: bool,
     ) -> None:
@@ -353,7 +371,7 @@ class TestEvaluateDecisionWithPresets:
             "reversal": REVERSAL,
         }
         oracle_cfg = scenario_map[scenario]["oracle"]
-        rec = make_record(truth_lift=truth_lift, decision=decision)  # type: ignore[arg-type]
+        rec = make_record(effect=effect, decision=decision)  # type: ignore[arg-type]
         result = evaluate_decision(rec, oracle_cfg)
         if expected_correct:
             assert result.decision_correct is True
@@ -376,7 +394,7 @@ class TestComputeScorecardMetrics:
         records = [
             make_record(
                 scenario_id="s1",
-                truth_lift=0.05,
+                effect=0.05,
                 ci_low=0.01,
                 ci_high=0.09,
                 est_lift_mean=0.05,
@@ -394,7 +412,7 @@ class TestComputeScorecardMetrics:
         records = [
             make_record(
                 scenario_id="s1",
-                truth_lift=0.20,
+                effect=0.20,
                 ci_low=0.01,
                 ci_high=0.09,
                 est_lift_mean=0.05,
@@ -412,7 +430,7 @@ class TestComputeScorecardMetrics:
         records = [
             make_record(
                 scenario_id="s1",
-                truth_lift=0.05,
+                effect=0.05,
                 ci_low=0.01,
                 ci_high=0.09,
                 est_lift_mean=0.05,
@@ -422,7 +440,7 @@ class TestComputeScorecardMetrics:
             ),
             make_record(
                 scenario_id="s1",
-                truth_lift=0.20,
+                effect=0.20,
                 ci_low=0.01,
                 ci_high=0.09,
                 est_lift_mean=0.05,
@@ -438,7 +456,7 @@ class TestComputeScorecardMetrics:
         records = [
             make_record(
                 scenario_id="s1",
-                truth_lift=0.05,
+                effect=0.05,
                 est_lift_mean=0.05,
                 ci_low=0.01,
                 ci_high=0.09,
@@ -454,7 +472,7 @@ class TestComputeScorecardMetrics:
         records = [
             make_record(
                 scenario_id="s1",
-                truth_lift=0.05,
+                effect=0.05,
                 est_lift_mean=0.08,
                 ci_low=0.01,
                 ci_high=0.09,
@@ -470,7 +488,7 @@ class TestComputeScorecardMetrics:
         records = [
             make_record(
                 scenario_id="s1",
-                truth_lift=0.05,
+                effect=0.05,
                 est_lift_mean=0.02,
                 ci_low=0.01,
                 ci_high=0.09,
@@ -486,7 +504,7 @@ class TestComputeScorecardMetrics:
         records = [
             make_record(
                 scenario_id="s1",
-                truth_lift=0.05,
+                effect=0.05,
                 est_lift_mean=0.05,
                 ci_low=0.01,
                 ci_high=0.09,
@@ -502,7 +520,7 @@ class TestComputeScorecardMetrics:
         records = [
             make_record(
                 scenario_id="s1",
-                truth_lift=0.05,
+                effect=0.05,
                 est_lift_mean=0.08,
                 ci_low=0.01,
                 ci_high=0.09,
@@ -594,7 +612,7 @@ class TestComputeScorecardMetrics:
             make_record(
                 scenario_id="s1",
                 analysis_mode="honest_estimate",
-                truth_lift=0.05,
+                effect=0.05,
                 est_lift_mean=0.05,
                 ci_low=0.01,
                 ci_high=0.09,
@@ -605,7 +623,7 @@ class TestComputeScorecardMetrics:
             make_record(
                 scenario_id="s1",
                 analysis_mode="explore",
-                truth_lift=0.05,
+                effect=0.05,
                 est_lift_mean=0.10,  # would inflate bias if included
                 ci_low=0.01,
                 ci_high=0.09,
@@ -690,7 +708,7 @@ class TestComputeScorecardMetricsGrouping:
         records = [
             make_record(
                 scenario_id="s1",
-                truth_lift=0.05,
+                effect=0.05,
                 est_lift_mean=0.05,
                 ci_low=0.01,
                 ci_high=0.09,
@@ -700,7 +718,7 @@ class TestComputeScorecardMetricsGrouping:
             ),
             make_record(
                 scenario_id="s2",
-                truth_lift=0.10,
+                effect=0.10,
                 est_lift_mean=0.10,
                 ci_low=0.05,
                 ci_high=0.15,
@@ -717,7 +735,7 @@ class TestComputeScorecardMetricsGrouping:
         records = [
             make_record(
                 scenario_id="s1",
-                truth_lift=0.05,
+                effect=0.05,
                 est_lift_mean=0.08,  # bias = 0.03
                 ci_low=0.01,
                 ci_high=0.09,
@@ -727,7 +745,7 @@ class TestComputeScorecardMetricsGrouping:
             ),
             make_record(
                 scenario_id="s2",
-                truth_lift=0.05,
+                effect=0.05,
                 est_lift_mean=0.05,  # bias = 0.0
                 ci_low=0.01,
                 ci_high=0.09,

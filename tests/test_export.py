@@ -41,7 +41,8 @@ def _make_comparison(seed: int = 42, n_samples: int = 100) -> ComparisonResult:
         variant_b="control",
         method="compare_to_control",
         probability_positive=0.85,
-        probability_meaningful=0.70,
+        probability_better=0.70,
+        probability_harmful=0.05,
         expected_loss_a=0.01,
         expected_loss_b=0.02,
         expected_loss_samples_a=rng.exponential(0.01, size=n_samples),
@@ -76,7 +77,8 @@ def _make_monitoring() -> MonitoringRecommendation:
         expected_loss_control=0.02,
         expected_loss_treatment=0.01,
         probability_positive=0.85,
-        probability_meaningful=0.70,
+        probability_better=0.70,
+        probability_harmful=0.05,
         thresholds={"meaningful_lift": 0.02, "max_loss": 0.05},
     )
 

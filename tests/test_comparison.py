@@ -20,7 +20,8 @@ from pytyche.comparison import (
     expected_loss,
     lift_ci,
     lift_dollar_ci,
-    probability_meaningful,
+    probability_better,
+    probability_harmful,
     probability_positive,
 )
 
@@ -146,39 +147,82 @@ class TestProbabilityPositive:
 
 
 # ---------------------------------------------------------------------------
-# probability_meaningful
+# probability_better
 # ---------------------------------------------------------------------------
 
 
-class TestProbabilityMeaningful:
+class TestProbabilityBetter:
     def test_a_always_much_greater_gives_one(self) -> None:
         """When A is far above B, all samples exceed any reasonable threshold."""
         a = np.full(1000, 0.20)
         b = np.full(1000, 0.10)
-        # |a - b| / b = 1.0 >> 0.02
-        p = probability_meaningful(a, b, threshold=0.02)
+        # (a - b) / |b| = 1.0 >> 0.02
+        p = probability_better(a, b, threshold=0.02)
         assert p == pytest.approx(1.0, abs=1e-10)
 
     def test_identical_arrays_give_zero(self) -> None:
         a = np.full(1000, 0.10)
         b = np.full(1000, 0.10)
-        p = probability_meaningful(a, b, threshold=0.02)
+        p = probability_better(a, b, threshold=0.02)
         assert p == pytest.approx(0.0, abs=1e-10)
 
     def test_result_in_zero_one_range(self) -> None:
         rng = np.random.default_rng(2)
         a = rng.normal(0.10, 0.03, size=2000)
         b = rng.normal(0.08, 0.03, size=2000)
-        p = probability_meaningful(a, b, threshold=0.02)
+        p = probability_better(a, b, threshold=0.02)
         assert 0.0 <= p <= 1.0
 
     def test_larger_threshold_reduces_probability(self) -> None:
         rng = np.random.default_rng(3)
         a = rng.normal(0.11, 0.02, size=5000)
         b = rng.normal(0.10, 0.02, size=5000)
-        p_small = probability_meaningful(a, b, threshold=0.01)
-        p_large = probability_meaningful(a, b, threshold=0.20)
+        p_small = probability_better(a, b, threshold=0.01)
+        p_large = probability_better(a, b, threshold=0.20)
         assert p_small >= p_large
+
+    def test_harmful_treatment_gives_near_zero(self) -> None:
+        """When A is worse than B, probability_better should be ~0."""
+        a = np.full(1000, 0.05)
+        b = np.full(1000, 0.10)
+        # (a - b) / |b| = -0.5 < 0.02
+        p = probability_better(a, b, threshold=0.02)
+        assert p == pytest.approx(0.0, abs=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# probability_harmful
+# ---------------------------------------------------------------------------
+
+
+class TestProbabilityHarmful:
+    def test_harmful_treatment_gives_one(self) -> None:
+        """When A is far below B, all samples show harm."""
+        a = np.full(1000, 0.05)
+        b = np.full(1000, 0.10)
+        # (a - b) / |b| = -0.5 < -0.02
+        p = probability_harmful(a, b, threshold=0.02)
+        assert p == pytest.approx(1.0, abs=1e-10)
+
+    def test_beneficial_treatment_gives_zero(self) -> None:
+        """When A is better than B, probability_harmful should be 0."""
+        a = np.full(1000, 0.20)
+        b = np.full(1000, 0.10)
+        p = probability_harmful(a, b, threshold=0.02)
+        assert p == pytest.approx(0.0, abs=1e-10)
+
+    def test_identical_arrays_give_zero(self) -> None:
+        a = np.full(1000, 0.10)
+        b = np.full(1000, 0.10)
+        p = probability_harmful(a, b, threshold=0.02)
+        assert p == pytest.approx(0.0, abs=1e-10)
+
+    def test_result_in_zero_one_range(self) -> None:
+        rng = np.random.default_rng(2)
+        a = rng.normal(0.08, 0.03, size=2000)
+        b = rng.normal(0.10, 0.03, size=2000)
+        p = probability_harmful(a, b, threshold=0.02)
+        assert 0.0 <= p <= 1.0
 
 
 # ---------------------------------------------------------------------------

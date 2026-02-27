@@ -25,6 +25,7 @@ def extract_segments(
     max_depth: int = 2,
     min_segment_pct: float = 0.05,
     sample_treatment_costs: float = 0.0,
+    ci_alpha: float = 0.05,
 ) -> list[SegmentResult]:
     """Extract interpretable segments from a fitted causal forest.
 
@@ -40,6 +41,8 @@ def extract_segments(
             smaller than this are filtered out.
         sample_treatment_costs: Per-sample treatment cost passed to the
             policy tree interpreter.
+        ci_alpha: Significance level for GATE confidence intervals (default 0.05
+            for 95% CI).
 
     Returns:
         List of SegmentResult objects, one per qualifying leaf segment.
@@ -68,12 +71,8 @@ def extract_segments(
         for leaf_id, rules in encoded_leaf_rules.items()
     }
 
-    # 4. Compute per-leaf GATE statistics
+    # 4. Compute per-leaf GATE statistics with proper group-level inference
     cate_predictions = result.cate_predictions
-    inference = result.estimator.effect_inference(X_values)
-    ci = inference.conf_int(alpha=0.05)
-    ci_lower = np.asarray(ci[0]).flatten()
-    ci_upper = np.asarray(ci[1]).flatten()
 
     segments: list[SegmentResult] = []
     for leaf_id in unique_leaves:
@@ -85,8 +84,15 @@ def extract_segments(
             continue
 
         gate_estimate = float(cate_predictions[mask].mean())
-        gate_ci_low = float(ci_lower[mask].mean())
-        gate_ci_high = float(ci_upper[mask].mean())
+
+        # Group-level CI via econml's population_summary — uses the estimator's
+        # own variance model (honest splitting for CausalForestDML) rather than
+        # averaging per-observation CI bounds (which is not statistically valid).
+        leaf_inference = result.estimator.effect_inference(X_values[mask])
+        summary = leaf_inference.population_summary()
+        ci_bounds = summary.conf_int_mean(alpha=ci_alpha)
+        gate_ci_low = float(np.asarray(ci_bounds[0]).item())
+        gate_ci_high = float(np.asarray(ci_bounds[1]).item())
 
         rules = leaf_rules.get(leaf_id, {})
         description = _rules_to_description(rules)

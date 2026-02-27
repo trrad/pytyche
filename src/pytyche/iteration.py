@@ -95,38 +95,43 @@ def select_target_segment(
 
 def build_iteration_config(
     base_config: dict[str, Any],
-    target_segment: SegmentResult,
+    suppress_keys: list[str],
     experiment_id: str,
 ) -> dict[str, Any]:
-    """Build an iteration-2 config from a base config and a target segment.
+    """Build an iteration-2 config by suppressing treatment for specified segments.
 
-    Copies the base config, sets the new experiment_id, preserves the
-    treatment_effect for the target segment's config key, and zeroes out
-    treatment_effect for all other segment config keys.
+    Copies the base config, sets the new experiment_id, and zeroes out
+    treatment_effect for segments listed in ``suppress_keys``. All other
+    segments are preserved unchanged.
+
+    The caller decides which segments to suppress — typically those where
+    the posterior analysis discovered a negative treatment effect.
 
     Args:
         base_config: The base experiment config dict with a ``"segments"`` key.
-        target_segment: The :class:`SegmentResult` selected for targeting.
+        suppress_keys: Segment config keys to suppress (zero their treatment_effect).
         experiment_id: The new experiment ID to assign in the output config.
 
     Returns:
         A new config dict ready for iteration 2.
 
     Raises:
-        ValueError: If the segment's feature_rules cannot be matched to any
-            key in ``base_config["segments"]``.
+        ValueError: If any key in ``suppress_keys`` is not found in
+            ``base_config["segments"]``.
     """
     config = copy.deepcopy(base_config)
     config["experiment_id"] = experiment_id
 
-    config_segments: dict[str, Any] = config["segments"]
-    target_key = match_segment_to_config_key(
-        target_segment.feature_rules, config_segments
-    )
+    config_segments = config["segments"]
+    unknown = set(suppress_keys) - set(config_segments)
+    if unknown:
+        raise ValueError(
+            f"suppress_keys {unknown} not found in config segments "
+            f"{list(config_segments)}"
+        )
 
-    for key, seg_cfg in config_segments.items():
-        if key != target_key:
-            seg_cfg["treatment_effect"] = 0.0
+    for key in suppress_keys:
+        config_segments[key]["treatment_effect"] = 0.0
 
     return config
 

@@ -19,14 +19,15 @@ import dataclasses
 from typing import Any, Callable
 
 import numpy as np
+import pandas as pd
 
 from pytyche.calibration.helpers import (
-    compute_raw_gate,
     discover_segments,
     split_experiment_data,
 )
 from pytyche.calibration.metrics import evaluate_decision
 from pytyche.calibration.record import CalibrationRecord
+from pytyche.calibration.truth import extract_calibration_truth
 from pytyche.contracts import AnalysisResult, ExperimentData, SegmentResult
 
 
@@ -47,10 +48,10 @@ class LoopCalibrationRecord:
     beneficial_segment_name: str | None
     target_segment_description: str | None
     target_segment_key: str | None
-    target_segment_gate: float | None
+    target_cate_mean: float | None
     correct_targeting: bool | None
-    discovery_gate: float | None
-    estimation_gate: float | None
+    discovery_cate_mean: float | None
+    estimation_cate_mean: float | None
     selection_gap: float | None
     # Iteration 2: targeted experiment
     iter2_truth_lift: float | None
@@ -118,9 +119,9 @@ def run_loop_calibration(
             data, split_ratio=split_ratio, split_seed=split_seed
         )
 
-        # 3. Extract ground truth from full data.
-        gt = data.ground_truth or {}
-        iter1_truth_lift = float(gt.get("truth_lift", 0.0))
+        # 3. Extract ground truth from full data (fail-closed).
+        iter1_truth = extract_calibration_truth(data)
+        iter1_truth_lift = iter1_truth.effect
 
         # 4. Analyze iter1 (full experiment, discovery sample).
         iter1_result = analyze_fn(estimation_data)
@@ -133,15 +134,42 @@ def run_loop_calibration(
         comp1 = iter1_result.comparisons[0]
         iter1_est_lift_mean = float(np.mean(comp1.lift_dollar_samples))
 
-        # 5. HTE discovery on discovery sample.
-        discovered_segments = discover_segments(discovery_data)
+        # 5. HTE discovery on discovery sample — get per-observation CATE array.
+        discovered_segments, cate_all = discover_segments(discovery_data)
 
-        # 6. Select target segment.
-        target_seg = _select_target_segment(
-            discovered_segments, beneficial_segment_name
+        # 6. Compute per-config-segment mean CATE directly from the CATE array.
+        combined = pd.concat(
+            [v.visitors for v in discovery_data.variants], ignore_index=True
         )
+        if len(cate_all) != len(combined):
+            raise ValueError(
+                f"CATE array / visitor DataFrame alignment mismatch: "
+                f"{len(cate_all)} vs {len(combined)}"
+            )
+        if "segment" not in combined.columns:
+            raise ValueError("discovery data must have 'segment' column")
 
-        if target_seg is None:
+        config_segments = scenario_config["segments"]
+        segment_cate_means: dict[str, float] = {}
+        for seg_name in config_segments:
+            mask = (combined["segment"] == seg_name).values
+            if mask.any():
+                segment_cate_means[seg_name] = float(np.mean(cate_all[mask]))
+
+        # 7. Select target segment — prefer oracle-specified, else highest positive CATE mean.
+        target_segment_key: str | None = None
+        target_cate_mean: float | None = None
+
+        if beneficial_segment_name and beneficial_segment_name in segment_cate_means:
+            target_segment_key = beneficial_segment_name
+            target_cate_mean = segment_cate_means[beneficial_segment_name]
+        else:
+            positive = {k: v for k, v in segment_cate_means.items() if v > 0}
+            if positive:
+                target_segment_key = max(positive, key=positive.get)
+                target_cate_mean = positive[target_segment_key]
+
+        if target_segment_key is None:
             # No usable segment found — emit record with None iter2 fields.
             records.append(LoopCalibrationRecord(
                 scenario_id=scenario_config["id"],
@@ -152,10 +180,10 @@ def run_loop_calibration(
                 beneficial_segment_name=beneficial_segment_name,
                 target_segment_description=None,
                 target_segment_key=None,
-                target_segment_gate=None,
+                target_cate_mean=None,
                 correct_targeting=None,
-                discovery_gate=None,
-                estimation_gate=None,
+                discovery_cate_mean=None,
+                estimation_cate_mean=None,
                 selection_gap=None,
                 iter2_truth_lift=None,
                 iter2_est_lift_mean=None,
@@ -166,21 +194,29 @@ def run_loop_calibration(
             ))
             continue
 
-        # 7. Compute selection gap.
-        disc_gate = compute_raw_gate(discovery_data, target_seg)
-        est_gate = compute_raw_gate(estimation_data, target_seg)
-        selection_gap: float | None = None
-        if disc_gate is not None and est_gate is not None:
-            selection_gap = disc_gate - est_gate
+        # 8. Compute selection gap using estimation sample CATE for the target segment.
+        est_combined = pd.concat(
+            [v.visitors for v in estimation_data.variants], ignore_index=True
+        )
+        # Re-run HTE on estimation sample to get an independent CATE estimate.
+        _est_segments, est_cate_all = discover_segments(estimation_data)
+        est_mask = (est_combined["segment"] == target_segment_key).values
+        estimation_cate_mean: float | None = None
+        if est_mask.any():
+            estimation_cate_mean = float(np.mean(est_cate_all[est_mask]))
 
-        target_segment_key = _segment_key_from_description(target_seg.description)
+        discovery_cate_mean = target_cate_mean
+        selection_gap: float | None = None
+        if discovery_cate_mean is not None and estimation_cate_mean is not None:
+            selection_gap = discovery_cate_mean - estimation_cate_mean
+
         correct_targeting = (
             target_segment_key == beneficial_segment_name
             if beneficial_segment_name is not None
             else None
         )
 
-        # 8. Build iteration-2 experiment using the target segment's parameters.
+        # 9. Build iteration-2 experiment using the target segment's parameters.
         iter2_data = _build_iter2_experiment(
             scenario_config=scenario_config,
             target_segment_name=target_segment_key,
@@ -188,7 +224,7 @@ def run_loop_calibration(
             seed=seed + 10000,  # Different seed for iter2 data
         )
 
-        # 9. Analyze iteration-2 data (estimation split for apples-to-apples comparison).
+        # 10. Analyze iteration-2 data (estimation split for apples-to-apples comparison).
         _iter2_discovery_data, iter2_estimation_data = split_experiment_data(
             iter2_data,
             split_ratio=split_ratio,
@@ -204,10 +240,10 @@ def run_loop_calibration(
         comp2 = iter2_result.comparisons[0]
         iter2_est_lift_mean = float(np.mean(comp2.lift_dollar_samples))
 
-        iter2_gt = iter2_data.ground_truth or {}
-        iter2_truth_lift = float(iter2_gt.get("truth_lift", 0.0))
+        iter2_truth = extract_calibration_truth(iter2_data)
+        iter2_truth_lift = iter2_truth.effect
 
-        # 10. Evaluate iter2 decision correctness.
+        # 11. Evaluate iter2 decision correctness.
         iter2_decision = iter2_result.monitoring.recommendation
 
         # Build a temporary CalibrationRecord for oracle evaluation.
@@ -217,10 +253,12 @@ def run_loop_calibration(
             analysis_mode="honest_estimate",
             split_seed=split_seed,
             split_ratio=split_ratio,
-            truth_lift=iter2_truth_lift,
-            truth_metric=scenario_config["metric"],
-            truth_conv_effect=0.0,
-            truth_aov_effect=0.0,
+            effect=iter2_truth_lift,
+            metric_id=iter2_truth.metric_id,
+            metric_family=iter2_truth.metric_family,
+            effect_components=dict(iter2_truth.effect_components),
+            estimator_id="causal_forest_dml",
+            estimator_config_hash=None,
             est_lift_mean=iter2_est_lift_mean,
             ci_low=float(np.quantile(comp2.lift_dollar_samples, 0.1)),
             ci_high=float(np.quantile(comp2.lift_dollar_samples, 0.9)),
@@ -243,12 +281,12 @@ def run_loop_calibration(
             iter1_est_lift_mean=iter1_est_lift_mean,
             iter1_decision=iter1_result.monitoring.recommendation,
             beneficial_segment_name=beneficial_segment_name,
-            target_segment_description=target_seg.description,
+            target_segment_description=target_segment_key,
             target_segment_key=target_segment_key,
-            target_segment_gate=target_seg.gate_estimate,
+            target_cate_mean=target_cate_mean,
             correct_targeting=correct_targeting,
-            discovery_gate=disc_gate,
-            estimation_gate=est_gate,
+            discovery_cate_mean=discovery_cate_mean,
+            estimation_cate_mean=estimation_cate_mean,
             selection_gap=selection_gap,
             iter2_truth_lift=iter2_truth_lift,
             iter2_est_lift_mean=iter2_est_lift_mean,

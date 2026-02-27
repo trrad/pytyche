@@ -142,7 +142,8 @@ def make_rec(
     expected_loss_control: float = 0.01,
     expected_loss_treatment: float = 0.005,
     probability_positive: float = 0.92,
-    probability_meaningful: float = 0.75,
+    probability_better: float = 0.75,
+    probability_harmful: float = 0.05,
     thresholds: dict | None = None,
 ) -> MonitoringRecommendation:
     return MonitoringRecommendation(
@@ -150,11 +151,12 @@ def make_rec(
         expected_loss_control=expected_loss_control,
         expected_loss_treatment=expected_loss_treatment,
         probability_positive=probability_positive,
-        probability_meaningful=probability_meaningful,
+        probability_better=probability_better,
+        probability_harmful=probability_harmful,
         thresholds=thresholds or {
             "expected_loss_tolerance": 0.01,
             "p_positive_threshold": 0.95,
-            "p_meaningful_threshold": 0.80,
+            "p_better_threshold": 0.80,
             "futility_threshold": 0.05,
         },
     )
@@ -190,7 +192,7 @@ class TestDescribeRecommendation:
         assert any(word in result.lower() for word in ("confident", "strong", "high", "97"))
 
     def test_stop_mentions_no_effect(self) -> None:
-        rec = make_rec("stop", probability_meaningful=0.02)
+        rec = make_rec("stop", probability_better=0.02)
         result = describe_recommendation(rec)
         # Should convey lack of effect
         assert any(word in result.lower() for word in ("no", "effect", "futility", "meaningful", "unlikely", "stop"))

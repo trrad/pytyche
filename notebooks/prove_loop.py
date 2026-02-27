@@ -327,32 +327,33 @@ def _(VARIANT_LABELS, experiment_data, mo, np, sa, seed_slider):
     _lift_dollar = float(np.mean(_comp.lift_dollar_samples)) if _comp is not None else 0.0
 
     # Overall decomposition: frequency (conversion) vs severity (AOV)
+    # Show signed contributions — don't use abs(), which hides cancellation
     _decomp = _extract_decomposition(result.inference_data, "control", "treatment")
     _freq_mean = float(np.mean(_decomp.frequency_lift_samples))
     _sev_mean = float(np.mean(_decomp.severity_lift_samples))
-    _total_decomp = abs(_freq_mean) + abs(_sev_mean)
-    _freq_pct = abs(_freq_mean) / _total_decomp * 100 if _total_decomp > 0 else 50.0
-    _sev_pct = abs(_sev_mean) / _total_decomp * 100 if _total_decomp > 0 else 50.0
+    _freq_label = "lift" if _freq_mean >= 0 else "drag"
+    _sev_label = "lift" if _sev_mean >= 0 else "drag"
 
     print(f"\nIter 1 analysis complete")
     print(f"P(positive): {_p_pos:.1%}")
     print(f"RPV lift: {_lift_pct:+.2f}% (${_lift_dollar:+.4f}/visitor)")
-    print(f"Decomposition: ~{_freq_pct:.0f}% conversion, ~{_sev_pct:.0f}% AOV")
+    print(f"Decomposition: conversion {_freq_mean:+.4f} ({_freq_label}), "
+          f"AOV {_sev_mean:+.4f} ({_sev_label})")
     print(f"Recommendation: {_rec}")
 
-    # Decomposition narrative
-    if _lift_dollar >= 0:
-        _decomp_narrative = (
-            f"Of the **+${_lift_dollar:.2f}/visitor** lift: "
-            f"~{_freq_pct:.0f}% from more buyers (conversion), "
-            f"~{_sev_pct:.0f}% from higher order values (AOV)."
-        )
+    # Decomposition narrative — signed contributions reveal cancellation
+    _decomp_parts = []
+    if _freq_mean >= 0:
+        _decomp_parts.append(f"conversion {_freq_label}: **+${_freq_mean:.4f}/visitor**")
     else:
-        _decomp_narrative = (
-            f"The **${_lift_dollar:.2f}/visitor** effect decomposes: "
-            f"~{_freq_pct:.0f}% from conversion changes, "
-            f"~{_sev_pct:.0f}% from order value changes."
-        )
+        _decomp_parts.append(f"conversion {_freq_label}: **${_freq_mean:.4f}/visitor**")
+    if _sev_mean >= 0:
+        _decomp_parts.append(f"AOV {_sev_label}: **+${_sev_mean:.4f}/visitor**")
+    else:
+        _decomp_parts.append(f"AOV {_sev_label}: **${_sev_mean:.4f}/visitor**")
+    _decomp_narrative = (
+        f"RPV decomposes into {_decomp_parts[0]} and {_decomp_parts[1]}."
+    )
 
     # Recommendation narrative
     if _rec == "SHIP":
@@ -563,16 +564,24 @@ def _(experiment_data, mo, np, report, result):
 def _(mo, np, report, result):
     mo.stop(not report.segments, mo.md("_No segments to summarize._"))
 
-    # Best segment: highest P(positive)
-    best_segment = max(report.segments, key=lambda s: s.comparison.probability_positive)
+    # Best segment: highest expected dollar lift (not P(positive) — E[lift] is what
+    # matters for long-run decision-making; P(positive)=99% with E[lift]=$0.01 is worse
+    # than P(positive)=85% with E[lift]=$5.00)
+    best_segment = max(
+        report.segments,
+        key=lambda s: float(np.mean(s.comparison.lift_dollar_samples)),
+    )
     _best_dollar = float(np.mean(best_segment.comparison.lift_dollar_samples))
     _best_n = best_segment.segment.segment_size
     _best_pp = best_segment.comparison.probability_positive
     _best_traf = f"{best_segment.segment.segment_pct:.0%}" if best_segment.segment.segment_pct else "—"
     _best_sql = best_segment.segment.sql_condition or f"segment_type = '{best_segment.segment.description}'"
 
-    # Worst segment: lowest P(positive)
-    _worst = min(report.segments, key=lambda s: s.comparison.probability_positive)
+    # Worst segment: lowest expected dollar lift
+    _worst = min(
+        report.segments,
+        key=lambda s: float(np.mean(s.comparison.lift_dollar_samples)),
+    )
     _worst_dollar = float(np.mean(_worst.comparison.lift_dollar_samples))
     _worst_pp = _worst.comparison.probability_positive
     _worst_name = _worst.segment.description
@@ -581,9 +590,9 @@ def _(mo, np, report, result):
     _rec_iter1 = result.monitoring.recommendation.upper()
 
     print(f"\nIter 1 Conclusions:")
-    print(f"  Best segment: {best_segment.segment.description} (n={_best_n:,}, "
-          f"lift=${_best_dollar:+.4f}/visitor, P(+)={_best_pp:.1%})")
-    print(f"  Worst segment: {_worst_name} (lift=${_worst_dollar:+.4f}/visitor, "
+    print(f"  Highest expected lift: {best_segment.segment.description} (n={_best_n:,}, "
+          f"E[lift]=${_best_dollar:+.4f}/visitor, P(+)={_best_pp:.1%})")
+    print(f"  Lowest expected lift: {_worst_name} (E[lift]=${_worst_dollar:+.4f}/visitor, "
           f"P(+)={_worst_pp:.1%})")
     print(f"  SQL: {_best_sql}")
 
@@ -597,10 +606,10 @@ def _(mo, np, report, result):
     else:
         _headline = "**Mixed or negative effects across segments.**"
 
-    # Best segment narrative
+    # Best segment narrative (selected by highest expected dollar lift)
     _best_narrative = (
-        f"**Best segment:** `{best_segment.segment.description}` ({_best_traf} of traffic) — "
-        f"**${_best_dollar:+.2f}/visitor**, P(positive) = {_best_pp:.1%}."
+        f"**Highest expected lift:** `{best_segment.segment.description}` ({_best_traf} of traffic) — "
+        f"E[lift] = **${_best_dollar:+.2f}/visitor**, P(positive) = {_best_pp:.1%}."
     )
 
     # Worst segment narrative — conditional on sign
@@ -619,16 +628,16 @@ def _(mo, np, report, result):
         f"P(positive) = {_worst_pp:.1%}. {_worst_detail}"
     )
 
-    # Recommendation: conditional on whether there's a real negative segment to avoid
+    # Recommendation: conditional on whether there's a real negative segment to suppress
     if _worst_dollar < 0:
         _rec_narrative = (
-            f"**Recommendation:** Run a focused follow-up targeting `{best_segment.segment.description}` only. "
-            f"Show Smart upsell to that segment, keep Standard recs for `{_worst_name}`."
+            f"**Recommendation:** Run a focused follow-up — suppress Smart upsell for `{_worst_name}` "
+            f"(where it hurts), keep it for all other segments."
         )
     else:
         _rec_narrative = (
-            f"**Recommendation:** Run a focused follow-up targeting `{best_segment.segment.description}` "
-            f"where the effect is strongest."
+            f"**Recommendation:** All segments benefit. Consider shipping to all, "
+            f"or run a replication to confirm."
         )
 
     mo.callout(
@@ -702,22 +711,36 @@ directory in git. The dbt publish pipeline picks it up automatically on the next
 
 
 @app.cell
-def _(best_segment, iter1_cfg, mo):
+def _(iter1_cfg, mo, np, report):
     from pytyche.iteration import (
         build_iteration_config as _build_iter_cfg,
         match_segment_to_config_key as _match_key,
     )
 
-    iter2_config = _build_iter_cfg(iter1_cfg, best_segment.segment, "sim-prove-loop-iter2")
+    # Decide suppression from DISCOVERED effects (posterior), not ground truth
+    _suppress_keys = []
+    for _sc in report.segments:
+        _seg_dollar = float(np.mean(_sc.comparison.lift_dollar_samples))
+        if _seg_dollar < 0:
+            try:
+                _key = _match_key(_sc.segment.feature_rules, iter1_cfg["segments"])
+                _suppress_keys.append(_key)
+            except ValueError:
+                pass
 
-    _seg_name = _match_key(best_segment.segment.feature_rules, iter1_cfg["segments"])
-    _sql = best_segment.segment.sql_condition or f"segment_type = '{_seg_name}'"
+    iter2_config = _build_iter_cfg(iter1_cfg, _suppress_keys, "sim-prove-loop-iter2")
 
     _total_n = iter2_config["n_visitors"]
+    _suppressed = _suppress_keys
 
-    print(f"\nPivot: same {_total_n:,} visitors arrive. "
-          f"Treatment arm shows Smart upsell only to '{_seg_name}'; "
-          f"all others see Standard recs.")
+    if _suppressed:
+        _suppressed_str = ", ".join(f"`{s}`" for s in _suppressed)
+        print(f"\nPivot: same {_total_n:,}-visitor population. "
+              f"Treatment suppressed for {_suppressed_str}; "
+              f"they see Standard recs in both arms.")
+    else:
+        print(f"\nAll segments estimated positive — no suppression needed. "
+              f"Iteration 2 replicates iteration 1 as confirmation.")
 
     # Build segment mix table for narrative
     _mix_rows = []
@@ -729,23 +752,15 @@ def _(best_segment, iter1_cfg, mo):
         )
     _mix_table = "\n".join(_mix_rows)
 
-    # Characterize non-target segments from iter1 config
-    _non_target_effects = {
-        _name: _seg["treatment_effect"]
-        for _name, _seg in iter1_cfg["segments"].items()
-        if _name != _seg_name
-    }
-    _has_negative_non_target = any(_te < 0 for _te in _non_target_effects.values())
-
-    if _has_negative_non_target:
+    if _suppressed:
         _iter2_headline = (
-            f"Iteration 1 revealed a **reversal**: Smart upsell helps `{_seg_name}` but "
-            f"hurts other segments. The smart move isn't to ship or kill — it's to **target**."
+            f"The posterior analysis estimated **negative lift** for {_suppressed_str}. "
+            f"The smart move isn't to ship or kill — it's to **suppress the drag**."
         )
         _iter2_mechanism = (
             "**Why this works:** The loop doesn't create signal — it removes drag. By suppressing "
-            "the harmful treatment for non-responsive segments, the overall lift improves because "
-            "positive and negative effects no longer cancel out."
+            "the treatment for segments where the posterior estimates harm, the overall lift should "
+            "improve because positive and negative effects no longer cancel out."
         )
         _iter2_prediction = (
             "**Prediction:** Overall RPV lift will increase. The negative drag that pulled iter 1's "
@@ -753,17 +768,17 @@ def _(best_segment, iter1_cfg, mo):
         )
     else:
         _iter2_headline = (
-            f"Iteration 1 found `{_seg_name}` responds most strongly. "
-            f"**Targeting concentrates the sample** on the responsive segment for a tighter posterior."
+            "The posterior estimated **positive** effects for all segments. There's no detected drag "
+            "to suppress, so iteration 2 delivers the same treatment to all segments — a **replication** run."
         )
         _iter2_mechanism = (
-            "**Why this works:** By concentrating the treatment on the segment with the strongest "
-            "effect, more of the sample contributes useful signal. Weaker-effect segments no longer "
-            "dilute the overall estimate."
+            "**Why this is still useful:** When the analysis finds no harm, the right business "
+            "decision is to ship to everyone. Iteration 2 serves as independent confirmation "
+            "with the same traffic budget."
         )
         _iter2_prediction = (
-            "**Prediction:** The posterior will tighten. With signal concentrated instead of spread "
-            "across segments, the credible interval should narrow."
+            "**Prediction:** Iteration 2 results should closely match iteration 1. "
+            "The posterior will be similar — this is expected, not a failure."
         )
 
     mo.callout(
@@ -773,14 +788,14 @@ def _(best_segment, iter1_cfg, mo):
     {_iter2_headline}
 
     **Same visitors arrive. Same assignment. Different treatment strategy.**
-    Non-target visitors in the treatment arm see Standard recs instead of Smart upsell.
+    {"Negatively-affected segments see Standard recs in both arms." if _suppressed else "All segments still receive the treatment."}
 
     | Parameter | Iteration 1 | Iteration 2 |
     |-----------|-------------|-------------|
     | n_visitors | {_total_n:,} | {_total_n:,} |
     | Segment mix | Same | Same |
     | Treatment in control arm | Standard recs | Standard recs |
-    | Treatment in treatment arm | Smart upsell (all) | Smart upsell (`{_seg_name}` only) |
+    | Treatment in treatment arm | Smart upsell (all) | {"Smart upsell (excl. " + ", ".join(f"`{s}`" for s in _suppressed) + ")" if _suppressed else "Smart upsell (all)"} |
     | experiment_id | `sim-prove-loop` | `sim-prove-loop-iter2` |
 
     **Per-segment treatment effect:**
@@ -1058,13 +1073,13 @@ def _(
     elif _improved:
         _dynamics = (
             f"Iteration 1's overall lift was **${iteration_comparison.lift_1:+.2f}/visitor**. "
-            f"Concentrating on the responsive segment, iteration 2 achieves "
+            f"After suppressing negative effects, iteration 2 achieves "
             f"**${iteration_comparison.lift_2:+.2f}/visitor** — a "
             f"**${iteration_comparison.lift_delta:+.2f}/visitor improvement** from the same traffic."
         )
         _mechanism = (
-            f"**The mechanism:** By concentrating the sample on the strongest segment, "
-            f"the posterior tightens and the signal-to-noise ratio improves."
+            f"**The mechanism:** By suppressing treatment for segments where it hurts, "
+            f"the negative drag is eliminated and the overall lift improves."
         )
     else:
         _dynamics = (
@@ -1345,7 +1360,7 @@ def _(mo, n_above_realistic, np, realistic_result):
     actionable decisions with the same total sample size.
 
     **The loop doesn't create signal that isn't there.
-    It concentrates your measurement power where the signal is.**
+    It removes drag by suppressing treatment where it hurts.**
     """),
         kind="info",
     )

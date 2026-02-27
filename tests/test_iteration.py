@@ -79,7 +79,8 @@ def _make_comparison(
         variant_b="treatment",
         method="compare_to_control",
         probability_positive=probability_positive,
-        probability_meaningful=0.8,
+        probability_better=0.8,
+        probability_harmful=0.05,
         expected_loss_a=0.5,
         expected_loss_b=0.1,
         expected_loss_samples_a=_LOSS_SAMPLES,
@@ -97,7 +98,8 @@ def _make_monitoring(expected_loss_control: float = 0.5) -> MonitoringRecommenda
         expected_loss_control=expected_loss_control,
         expected_loss_treatment=0.1,
         probability_positive=0.9,
-        probability_meaningful=0.8,
+        probability_better=0.8,
+        probability_harmful=0.05,
         thresholds={"stop": 0.05, "ship": 0.95},
     )
 
@@ -285,54 +287,39 @@ class TestSelectTargetSegment:
 
 
 class TestBuildIterationConfig:
-    def _make_new_visitor_segment(self) -> SegmentResult:
-        return _make_segment_result(
-            description="new visitors",
-            feature_rules={"lifecycle_stage": "new_visitor"},
-            gate_estimate=0.7,
-            segment_pct=0.4,
-            stability_score=0.9,
-        )
-
-    def test_target_segment_treatment_effect_preserved_others_zeroed(
-        self,
-    ) -> None:
+    def test_suppressed_segments_zeroed_others_preserved(self) -> None:
         _require_iteration_functions()
-        target = self._make_new_visitor_segment()
-        config = build_iteration_config(_BASE_CONFIG, target, "sim-iter2")
+        config = build_iteration_config(_BASE_CONFIG, ["returning"], "sim-iter2")
         segments = config["segments"]
         assert segments["new_visitor"]["treatment_effect"] == 0.05
         assert segments["returning"]["treatment_effect"] == 0.0
 
+    def test_empty_suppress_list_preserves_all(self) -> None:
+        _require_iteration_functions()
+        config = build_iteration_config(_BASE_CONFIG, [], "sim-iter2")
+        segments = config["segments"]
+        assert segments["new_visitor"]["treatment_effect"] == 0.05
+        assert segments["returning"]["treatment_effect"] == -0.02
+
+    def test_unknown_suppress_key_raises_value_error(self) -> None:
+        _require_iteration_functions()
+        with pytest.raises(ValueError):
+            build_iteration_config(_BASE_CONFIG, ["ghost_segment"], "sim-iter2")
+
     def test_experiment_id_set_on_output_config(self) -> None:
         _require_iteration_functions()
-        target = self._make_new_visitor_segment()
-        config = build_iteration_config(_BASE_CONFIG, target, "sim-iter2")
+        config = build_iteration_config(_BASE_CONFIG, ["returning"], "sim-iter2")
         assert config["experiment_id"] == "sim-iter2"
 
     def test_n_visitors_carried_from_base_config(self) -> None:
         _require_iteration_functions()
-        target = self._make_new_visitor_segment()
-        config = build_iteration_config(_BASE_CONFIG, target, "sim-iter2")
+        config = build_iteration_config(_BASE_CONFIG, [], "sim-iter2")
         assert config["n_visitors"] == _BASE_CONFIG["n_visitors"]
 
     def test_duration_days_carried_from_base_config(self) -> None:
         _require_iteration_functions()
-        target = self._make_new_visitor_segment()
-        config = build_iteration_config(_BASE_CONFIG, target, "sim-iter2")
+        config = build_iteration_config(_BASE_CONFIG, [], "sim-iter2")
         assert config["duration_days"] == _BASE_CONFIG["duration_days"]
-
-    def test_unmatchable_feature_rules_raises_value_error(self) -> None:
-        _require_iteration_functions()
-        target = _make_segment_result(
-            description="unknown segment",
-            feature_rules={"lifecycle_stage": "ghost_visitor"},
-            gate_estimate=0.5,
-            segment_pct=0.3,
-            stability_score=0.8,
-        )
-        with pytest.raises(ValueError):
-            build_iteration_config(_BASE_CONFIG, target, "sim-iter2")
 
 
 # ---------------------------------------------------------------------------

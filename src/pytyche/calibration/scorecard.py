@@ -71,7 +71,7 @@ def _build_confusion_table(
         ship_threshold = cfg["ship_threshold"]
         null_epsilon = cfg["null_epsilon"]
 
-        oracle = oracle_decision(rec.truth_lift, ship_threshold, null_epsilon)
+        oracle = oracle_decision(rec.effect, ship_threshold, null_epsilon)
         pipeline = rec.decision
 
         counts[pipeline][oracle] += 1

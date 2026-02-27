@@ -13,7 +13,7 @@ import hashlib
 import json
 from typing import Any, Literal
 
-SCHEMA_VERSION: int = 1
+SCHEMA_VERSION: int = 2
 
 
 def compute_oracle_policy_hash(config: dict[str, Any]) -> str:
@@ -38,10 +38,12 @@ class CalibrationRecord:
     analysis_mode: Literal["explore", "honest_estimate"]
     split_seed: int
     split_ratio: float
-    truth_lift: float
-    truth_metric: str
-    truth_conv_effect: float
-    truth_aov_effect: float
+    effect: float
+    metric_id: str
+    metric_family: str
+    effect_components: dict[str, float]
+    estimator_id: str
+    estimator_config_hash: str | None
     est_lift_mean: float
     ci_low: float
     ci_high: float

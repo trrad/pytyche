@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from pytyche.contracts import ExperimentData, VariantData
+from pytyche.models.metrics import get_metric_spec
 
 
 def _make_visitors_df(
@@ -195,6 +196,36 @@ def generate_segment_experiment(
 
     ground_truth["truth_lift"] = truth_lift
 
+    metric_spec = get_metric_spec(metric)
+
+    if metric == "conversion_rate":
+        # For conversion_rate, truth_lift is the weighted conv effect
+        effect_components = {"conv_effect": truth_lift}
+    elif metric == "revenue_per_visitor":
+        # Weighted conv effect across segments
+        weighted_conv_effect = sum(
+            float(pcts[i]) * (
+                float(np.clip(
+                    segments[seg_names[i]]["base_conv"] + segments[seg_names[i]]["treatment_effect"],
+                    0.0, 1.0
+                )) - segments[seg_names[i]]["base_conv"]
+            )
+            for i in range(len(seg_names))
+        )
+        # Weighted AOV mu shift across segments
+        weighted_aov_effect = sum(
+            float(pcts[i]) * segments[seg_names[i]].get("treatment_aov_mu_shift", 0.0)
+            for i in range(len(seg_names))
+        )
+        effect_components = {"conv_effect": weighted_conv_effect, "aov_effect": weighted_aov_effect}
+    else:
+        raise ValueError(f"Cannot build effect_components for unknown metric {metric!r}")
+
+    ground_truth["effect"] = truth_lift
+    ground_truth["metric_id"] = metric
+    ground_truth["metric_family"] = metric_spec.metric_family
+    ground_truth["effect_components"] = effect_components
+
     return ExperimentData(
         experiment_id=experiment_id,
         metric=metric,
@@ -296,9 +327,17 @@ def generate_causalml_experiment(
     )
 
     true_effect = treat_df["treatment_effect"].to_numpy()
+    metric_spec = get_metric_spec("conversion_rate")
+    effect = float(np.mean(true_effect))
+
     ground_truth: dict = {
         "true_effect": true_effect,
         "source": "causalml",
+        # Calibration-contract fields
+        "effect": effect,
+        "metric_id": "conversion_rate",
+        "metric_family": metric_spec.metric_family,
+        "effect_components": {"conv_effect": effect},
     }
 
     return ExperimentData(
@@ -581,6 +620,15 @@ def generate_custom_hte_experiment(
         feature_value_labels = None
         expected_effects_by_feature_value = None
 
+    metric_spec = get_metric_spec(metric)
+
+    if metric == "conversion_rate":
+        effect_components = {"conv_effect": truth_conv_effect}
+    elif metric == "revenue_per_visitor":
+        effect_components = {"conv_effect": truth_conv_effect, "aov_effect": truth_aov_effect}
+    else:
+        raise ValueError(f"Cannot build effect_components for unknown metric {metric!r}")
+
     ground_truth: dict = {
         # Oracle-ready numeric scalars
         "truth_conv_effect": truth_conv_effect,
@@ -596,6 +644,11 @@ def generate_custom_hte_experiment(
         # Semantic label metadata (None when no labels configured)
         "feature_value_labels": feature_value_labels,
         "expected_effects_by_feature_value": expected_effects_by_feature_value,
+        # Calibration-contract fields
+        "effect": truth_lift,
+        "metric_id": metric,
+        "metric_family": metric_spec.metric_family,
+        "effect_components": effect_components,
     }
 
     return ExperimentData(
