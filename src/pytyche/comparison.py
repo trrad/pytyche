@@ -5,9 +5,10 @@ All functions are pure — they operate on numpy ndarrays of posterior samples
 and return scalar statistics or ComparisonResult dataclasses.
 
 Functions:
-    expected_loss(samples_a, samples_b) -> tuple[float, float]
+    expected_loss(samples_a, samples_b) -> tuple[float, float, np.ndarray, np.ndarray]
     probability_positive(samples_a, samples_b) -> float
-    probability_meaningful(samples_a, samples_b, threshold) -> float
+    probability_better(samples_a, samples_b, threshold) -> float
+    probability_harmful(samples_a, samples_b, threshold) -> float
     lift_ci(samples_a, samples_b, ci_level=0.80) -> tuple[float, float, float]
     lift_dollar_ci(samples_a, samples_b, ci_level=0.80) -> tuple[float, float, float]
     compare_variants(...) -> ComparisonResult
@@ -23,7 +24,7 @@ from pytyche.contracts import ComparisonResult
 def expected_loss(
     samples_a: np.ndarray,
     samples_b: np.ndarray,
-) -> tuple[float, float]:
+) -> tuple[float, float, np.ndarray, np.ndarray]:
     """Compute expected loss for each variant.
 
     Args:
@@ -31,14 +32,20 @@ def expected_loss(
         samples_b: Posterior samples for variant B (control).
 
     Returns:
-        ``(loss_a, loss_b)`` where:
+        ``(loss_a, loss_b, loss_samples_a, loss_samples_b)`` where:
         - ``loss_a`` = E[max(b - a, 0)] — loss of choosing A when B is better
         - ``loss_b`` = E[max(a - b, 0)] — loss of choosing B when A is better
+        - ``loss_samples_a`` = per-sample loss values for variant A (length == len(samples_a))
+        - ``loss_samples_b`` = per-sample loss values for variant B (length == len(samples_b))
+
+        ``mean(loss_samples_a) == loss_a`` and ``mean(loss_samples_b) == loss_b`` exactly.
     """
     diff = samples_a - samples_b
-    loss_a = float(np.mean(np.maximum(-diff, 0.0)))
-    loss_b = float(np.mean(np.maximum(diff, 0.0)))
-    return loss_a, loss_b
+    loss_samples_a = np.maximum(-diff, 0.0)
+    loss_samples_b = np.maximum(diff, 0.0)
+    loss_a = float(np.mean(loss_samples_a))
+    loss_b = float(np.mean(loss_samples_b))
+    return loss_a, loss_b, loss_samples_a, loss_samples_b
 
 
 def probability_positive(
@@ -57,23 +64,42 @@ def probability_positive(
     return float(np.mean(samples_a > samples_b))
 
 
-def probability_meaningful(
+def probability_better(
     samples_a: np.ndarray,
     samples_b: np.ndarray,
     threshold: float,
 ) -> float:
-    """Compute P(|a - b| / b > threshold) across posterior samples.
+    """P((a - b) / |b| > threshold) — probability A is meaningfully better than B.
 
     Args:
-        samples_a: Posterior samples for variant A.
-        samples_b: Posterior samples for variant B.
+        samples_a: Posterior samples for variant A (treatment).
+        samples_b: Posterior samples for variant B (control).
         threshold: Minimum relative lift to consider meaningful.
 
     Returns:
-        Proportion of samples where the relative effect exceeds *threshold*.
+        Proportion of samples where the relative lift exceeds *threshold*.
     """
-    relative_effect = np.abs(samples_a - samples_b) / np.abs(samples_b)
+    relative_effect = (samples_a - samples_b) / np.abs(samples_b)
     return float(np.mean(relative_effect > threshold))
+
+
+def probability_harmful(
+    samples_a: np.ndarray,
+    samples_b: np.ndarray,
+    threshold: float,
+) -> float:
+    """P((a - b) / |b| < -threshold) — probability A is meaningfully worse than B.
+
+    Args:
+        samples_a: Posterior samples for variant A (treatment).
+        samples_b: Posterior samples for variant B (control).
+        threshold: Minimum relative effect magnitude to count as harmful.
+
+    Returns:
+        Proportion of samples where the relative lift is below *-threshold*.
+    """
+    relative_effect = (samples_a - samples_b) / np.abs(samples_b)
+    return float(np.mean(relative_effect < -threshold))
 
 
 def lift_ci(
@@ -145,27 +171,28 @@ def compare_variants(
     Returns:
         A populated :class:`~pytyche.contracts.ComparisonResult`.
     """
-    loss_a, loss_b = expected_loss(samples_a, samples_b)
+    loss_a, loss_b, loss_samples_a, loss_samples_b = expected_loss(samples_a, samples_b)
     p_positive = probability_positive(samples_a, samples_b)
-    p_meaningful = probability_meaningful(samples_a, samples_b, threshold=min_practical_effect)
+    p_better = probability_better(samples_a, samples_b, threshold=min_practical_effect)
+    p_harmful = probability_harmful(samples_a, samples_b, threshold=min_practical_effect)
     lift_mean, lift_low, lift_high = lift_ci(samples_a, samples_b, ci_level=ci_level)
 
     # Relative lift samples
     lift_pct_samples = (samples_a - samples_b) / np.abs(samples_b) * 100.0
     # Absolute lift samples
     lift_dollar_samples = samples_a - samples_b
-    # Raw lift (same as absolute here — kept for contract compatibility)
-    lift_samples = lift_dollar_samples
 
     return ComparisonResult(
         variant_a=name_a,
         variant_b=name_b,
         method=method,
         probability_positive=p_positive,
-        probability_meaningful=p_meaningful,
+        probability_better=p_better,
+        probability_harmful=p_harmful,
         expected_loss_a=loss_a,
         expected_loss_b=loss_b,
-        lift_samples=lift_samples,
+        expected_loss_samples_a=loss_samples_a,
+        expected_loss_samples_b=loss_samples_b,
         lift_ci_low=lift_low,
         lift_ci_high=lift_high,
         lift_pct_samples=lift_pct_samples,

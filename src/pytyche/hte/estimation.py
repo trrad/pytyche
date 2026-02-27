@@ -18,6 +18,7 @@ from econml.dml import CausalForestDML
 from sklearn.linear_model import LassoCV, LogisticRegressionCV
 
 from pytyche.contracts import ExperimentData
+from pytyche.models.metrics import get_metric_spec
 
 # Columns that are structural (not features for HTE estimation)
 EXCLUDED_COLUMNS = frozenset({
@@ -28,6 +29,8 @@ EXCLUDED_COLUMNS = frozenset({
     "revenue",
     "orders_count",
     "sessions_count",
+    "assigned_at",
+    "surface",
 })
 
 
@@ -70,6 +73,12 @@ def estimate_cates(
     if len(data.variants) < 2:
         raise ValueError("Need at least two variants for CATE estimation.")
 
+    spec = get_metric_spec(data.metric)
+    if not spec.supports_hte:
+        raise ValueError(
+            f"Metric {data.metric!r} does not support HTE (supports_hte=False)."
+        )
+
     # 1. Combine all variant DataFrames
     combined = pd.concat(
         [v.visitors for v in data.variants], ignore_index=True
@@ -79,8 +88,8 @@ def estimate_cates(
     control_name = data.variants[0].name
     treatment = (combined["variant"] != control_name).astype(int).values
 
-    # 3. Outcome vector: binary conversion
-    outcome = combined["converted"].values.astype(float)
+    # 3. Outcome vector: metric-aware column
+    outcome = combined[spec.hte_outcome_column].values.astype(float)
 
     # 4. Feature matrix
     if feature_columns is None:
@@ -107,6 +116,14 @@ def estimate_cates(
             # get_dummies(drop_first=True) drops the first alphabetical value
             for cat in cats[1:]:
                 encoding_map[f"{col}_{cat}"] = (col, str(cat))
+
+    # Drop any datetime columns that slipped through (cannot be encoded as floats).
+    datetime_cols = [
+        col for col in features_df.columns
+        if hasattr(features_df[col], "dtype") and pd.api.types.is_datetime64_any_dtype(features_df[col])
+    ]
+    if datetime_cols:
+        features_df = features_df.drop(columns=datetime_cols)
 
     features_encoded = pd.get_dummies(features_df, drop_first=True)
     feature_names = list(features_encoded.columns)

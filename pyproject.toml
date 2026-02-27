@@ -16,6 +16,11 @@ dependencies = [
     "psycopg2-binary",
     "marimo",
     "numpy",
+    "dbt-postgres",
+    "pyyaml",
+    "plotly",
+    "kaleido<1",
+    "scipy",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +28,11 @@ dev = [
     "pytest",
     "pytest-cov",
 ]
+gpu = [
+    "jax[cuda12]",
+    "numpyro",
+]
+causalml = ["causalml"]
 
 [project.scripts]
 pytyche-db-init = "pytyche.db:init_cli"
@@ -35,7 +45,10 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
-addopts = "-v"
+addopts = "-v -m 'not slow and not calibration' --import-mode=importlib"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "statistical: marks tests that perform MCMC sampling or ML model fitting",
+    "integration: marks end-to-end pipeline tests (subset of statistical)",
+    "calibration: marks calibration scorecard tests (run with pytest -m calibration)",
 ]

@@ -22,6 +22,8 @@ from pytyche.models.revenue import fit_revenue
 from tests.generators import make_binary_experiment, make_revenue_experiment
 from tests.recovery import run_calibration
 
+pytestmark = [pytest.mark.slow, pytest.mark.statistical]
+
 
 # ---------------------------------------------------------------------------
 # MCMC sampling parameters — small for speed, sufficient for calibration
@@ -123,7 +125,6 @@ def _revenue_generator_fn(n: int, seed: int) -> ExperimentData:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.slow
 class TestBinaryCalibration:
     """Multi-seed calibration of fit_binary via the run_calibration harness."""
 
@@ -143,7 +144,6 @@ class TestBinaryCalibration:
             assert result[n]["mean_error"] < 0.1
 
 
-@pytest.mark.slow
 class TestRevenueCalibration:
     """Multi-seed calibration of fit_revenue via the run_calibration harness."""
 

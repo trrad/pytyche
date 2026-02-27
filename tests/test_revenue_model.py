@@ -15,6 +15,9 @@ from tests.conftest import BUSINESS, NUMERICAL, RECOVERY
 from tests.generators import make_revenue_experiment
 
 
+pytestmark = pytest.mark.statistical
+
+
 # ---------------------------------------------------------------------------
 # Sampling defaults for fast test runs
 # ---------------------------------------------------------------------------
@@ -22,10 +25,27 @@ from tests.generators import make_revenue_experiment
 _TEST_SAMPLE_KWARGS = {
     "draws": 500,
     "tune": 300,
-    "cores": 1,
+    "cores": 2,
     "chains": 2,
     "random_seed": 42,
 }
+
+
+# ---------------------------------------------------------------------------
+# Shared module-scoped fixtures (used by Tests 1–4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def shared_data():
+    return make_revenue_experiment(
+        n=2000, conv_rate=0.30, aov_median=50.0, aov_sigma=0.5, seed=42, noise="clean"
+    )
+
+
+@pytest.fixture(scope="module")
+def shared_idata(shared_data) -> az.InferenceData:
+    return fit_revenue(shared_data, **_TEST_SAMPLE_KWARGS)
 
 
 # ---------------------------------------------------------------------------
@@ -36,18 +56,8 @@ _TEST_SAMPLE_KWARGS = {
 class TestConversionRateRecovery:
     """Posterior mean of psi_control recovers the planted conversion rate."""
 
-    @pytest.fixture(scope="class")
-    def recovery_data(self):
-        return make_revenue_experiment(
-            n=2000, conv_rate=0.30, aov_median=50.0, aov_sigma=0.5, seed=42, noise="clean"
-        )
-
-    @pytest.fixture(scope="class")
-    def recovery_idata(self, recovery_data) -> az.InferenceData:
-        return fit_revenue(recovery_data, **_TEST_SAMPLE_KWARGS)
-
-    def test_psi_control_recovered(self, recovery_idata: az.InferenceData) -> None:
-        post_mean = float(recovery_idata.posterior["psi_control"].mean())
+    def test_psi_control_recovered(self, shared_idata: az.InferenceData) -> None:
+        post_mean = float(shared_idata.posterior["psi_control"].mean())
         assert abs(post_mean - 0.30) < RECOVERY, (
             f"psi_control posterior mean {post_mean:.4f} not within {RECOVERY} of 0.30"
         )
@@ -61,19 +71,9 @@ class TestConversionRateRecovery:
 class TestLogAOVRecovery:
     """Posterior mean of mu_control recovers the planted log-AOV."""
 
-    @pytest.fixture(scope="class")
-    def recovery_data(self):
-        return make_revenue_experiment(
-            n=2000, conv_rate=0.30, aov_median=50.0, aov_sigma=0.5, seed=42, noise="clean"
-        )
-
-    @pytest.fixture(scope="class")
-    def recovery_idata(self, recovery_data) -> az.InferenceData:
-        return fit_revenue(recovery_data, **_TEST_SAMPLE_KWARGS)
-
-    def test_mu_control_recovered(self, recovery_idata: az.InferenceData) -> None:
+    def test_mu_control_recovered(self, shared_idata: az.InferenceData) -> None:
         true_mu = np.log(50.0)  # ln(50) ~ 3.912
-        post_mean = float(recovery_idata.posterior["mu_control"].mean())
+        post_mean = float(shared_idata.posterior["mu_control"].mean())
         assert abs(post_mean - true_mu) < RECOVERY, (
             f"mu_control posterior mean {post_mean:.4f} not within {RECOVERY} of {true_mu:.4f}"
         )
@@ -87,20 +87,10 @@ class TestLogAOVRecovery:
 class TestDecompositionConsistency:
     """RPV = psi * severity holds exactly in posterior samples."""
 
-    @pytest.fixture(scope="class")
-    def decomp_data(self):
-        return make_revenue_experiment(
-            n=2000, conv_rate=0.30, aov_median=50.0, aov_sigma=0.5, seed=42, noise="clean"
-        )
-
-    @pytest.fixture(scope="class")
-    def decomp_idata(self, decomp_data) -> az.InferenceData:
-        return fit_revenue(decomp_data, **_TEST_SAMPLE_KWARGS)
-
-    def test_rpv_equals_psi_times_severity(self, decomp_idata: az.InferenceData) -> None:
-        rpv_samples = decomp_idata.posterior["rpv_control"].values.flatten()
-        psi_samples = decomp_idata.posterior["psi_control"].values.flatten()
-        severity_samples = decomp_idata.posterior["severity_control"].values.flatten()
+    def test_rpv_equals_psi_times_severity(self, shared_idata: az.InferenceData) -> None:
+        rpv_samples = shared_idata.posterior["rpv_control"].values.flatten()
+        psi_samples = shared_idata.posterior["psi_control"].values.flatten()
+        severity_samples = shared_idata.posterior["severity_control"].values.flatten()
         np.testing.assert_allclose(
             rpv_samples, psi_samples * severity_samples, atol=NUMERICAL
         )
@@ -114,27 +104,17 @@ class TestDecompositionConsistency:
 class TestFrequencySeverityDecomposition:
     """With identical variants, frequency and severity effects are near zero."""
 
-    @pytest.fixture(scope="class")
-    def decomp_data(self):
-        return make_revenue_experiment(
-            n=2000, conv_rate=0.30, aov_median=50.0, aov_sigma=0.5, seed=42, noise="clean"
-        )
-
-    @pytest.fixture(scope="class")
-    def decomp_idata(self, decomp_data) -> az.InferenceData:
-        return fit_revenue(decomp_data, **_TEST_SAMPLE_KWARGS)
-
-    def test_frequency_effect_near_zero(self, decomp_idata: az.InferenceData) -> None:
+    def test_frequency_effect_near_zero(self, shared_idata: az.InferenceData) -> None:
         freq_effect = float(
-            decomp_idata.posterior["frequency_effect_treatment_vs_control"].mean()
+            shared_idata.posterior["frequency_effect_treatment_vs_control"].mean()
         )
         assert abs(freq_effect) < BUSINESS, (
             f"frequency_effect posterior mean {freq_effect:.4f} not within {BUSINESS} of 0.0"
         )
 
-    def test_severity_effect_near_zero(self, decomp_idata: az.InferenceData) -> None:
+    def test_severity_effect_near_zero(self, shared_idata: az.InferenceData) -> None:
         sev_effect = float(
-            decomp_idata.posterior["severity_effect_treatment_vs_control"].mean()
+            shared_idata.posterior["severity_effect_treatment_vs_control"].mean()
         )
         assert abs(sev_effect) < BUSINESS, (
             f"severity_effect posterior mean {sev_effect:.4f} not within {BUSINESS} of 0.0"

@@ -16,9 +16,12 @@ from pytyche.contracts import (
     AnalysisResult,
     BetaPrior,
     ComparisonResult,
+    DecompositionSamples,
     ExperimentData,
+    ExperimentReport,
     MonitoringRecommendation,
     RevenuePrior,
+    SegmentComparison,
     SegmentResult,
     VariantData,
 )
@@ -60,18 +63,21 @@ def make_comparison_result(
     variant_a: str = "control",
     variant_b: str = "treatment",
 ) -> ComparisonResult:
-    lift_samples = make_lift_samples()
-    pct_samples = lift_samples * 100
-    dollar_samples = lift_samples * 500
+    dollar_samples = make_lift_samples()
+    pct_samples = dollar_samples * 100
+    rng = np.random.default_rng(1)
+    loss_samples = rng.uniform(0.0, 0.005, size=len(dollar_samples))
     return ComparisonResult(
         variant_a=variant_a,
         variant_b=variant_b,
         method="compare_to_control",
         probability_positive=0.95,
-        probability_meaningful=0.72,
+        probability_better=0.72,
+        probability_harmful=0.05,
         expected_loss_a=0.001,
         expected_loss_b=0.003,
-        lift_samples=lift_samples,
+        expected_loss_samples_a=loss_samples,
+        expected_loss_samples_b=loss_samples,
         lift_ci_low=-0.01,
         lift_ci_high=0.11,
         lift_pct_samples=pct_samples,
@@ -85,7 +91,8 @@ def make_monitoring_recommendation() -> MonitoringRecommendation:
         expected_loss_control=0.002,
         expected_loss_treatment=0.004,
         probability_positive=0.85,
-        probability_meaningful=0.60,
+        probability_better=0.60,
+        probability_harmful=0.05,
         thresholds={"meaningful_lift": 0.02, "max_loss": 0.01},
     )
 
@@ -211,25 +218,24 @@ class TestComparisonResult:
         assert cr.method == "compare_to_control"
 
     def test_best_of_rest_method_accepted(self) -> None:
+        loss_samples = make_lift_samples()
         cr = ComparisonResult(
             variant_a="a",
             variant_b="b",
             method="best_of_rest",
             probability_positive=0.5,
-            probability_meaningful=0.3,
+            probability_better=0.3,
+            probability_harmful=0.1,
             expected_loss_a=0.01,
             expected_loss_b=0.01,
-            lift_samples=make_lift_samples(),
+            expected_loss_samples_a=loss_samples,
+            expected_loss_samples_b=loss_samples,
             lift_ci_low=-0.05,
             lift_ci_high=0.10,
             lift_pct_samples=make_lift_samples() * 100,
             lift_dollar_samples=make_lift_samples() * 200,
         )
         assert cr.method == "best_of_rest"
-
-    def test_lift_samples_is_ndarray(self) -> None:
-        cr = make_comparison_result()
-        assert isinstance(cr.lift_samples, np.ndarray)
 
     def test_lift_pct_samples_is_ndarray(self) -> None:
         cr = make_comparison_result()
@@ -244,15 +250,18 @@ class TestComparisonResult:
         assert cr.lift_ci_level == 0.80
 
     def test_lift_ci_level_can_be_set(self) -> None:
+        loss_samples = make_lift_samples()
         cr = ComparisonResult(
             variant_a="a",
             variant_b="b",
             method="compare_to_control",
             probability_positive=0.9,
-            probability_meaningful=0.7,
+            probability_better=0.7,
+            probability_harmful=0.05,
             expected_loss_a=0.001,
             expected_loss_b=0.002,
-            lift_samples=make_lift_samples(),
+            expected_loss_samples_a=loss_samples,
+            expected_loss_samples_b=loss_samples,
             lift_ci_low=0.0,
             lift_ci_high=0.1,
             lift_ci_level=0.95,
@@ -264,7 +273,7 @@ class TestComparisonResult:
     def test_stores_probability_fields(self) -> None:
         cr = make_comparison_result()
         assert cr.probability_positive == 0.95
-        assert cr.probability_meaningful == 0.72
+        assert cr.probability_better == 0.72
 
     def test_stores_expected_loss_fields(self) -> None:
         cr = make_comparison_result()
@@ -343,7 +352,8 @@ class TestMonitoringRecommendation:
             expected_loss_control=0.001,
             expected_loss_treatment=0.002,
             probability_positive=0.97,
-            probability_meaningful=0.90,
+            probability_better=0.90,
+            probability_harmful=0.01,
             thresholds={},
         )
         assert mr.recommendation == "ship"
@@ -354,7 +364,8 @@ class TestMonitoringRecommendation:
             expected_loss_control=0.05,
             expected_loss_treatment=0.001,
             probability_positive=0.10,
-            probability_meaningful=0.05,
+            probability_better=0.05,
+            probability_harmful=0.80,
             thresholds={"max_loss": 0.01},
         )
         assert mr.recommendation == "stop"
@@ -371,7 +382,7 @@ class TestMonitoringRecommendation:
     def test_stores_probability_fields(self) -> None:
         mr = make_monitoring_recommendation()
         assert mr.probability_positive == 0.85
-        assert mr.probability_meaningful == 0.60
+        assert mr.probability_better == 0.60
 
     def test_stores_thresholds_dict(self) -> None:
         thresholds = {"meaningful_lift": 0.02, "max_loss": 0.01}
@@ -608,3 +619,180 @@ class TestSerializationRoundTrip:
         assert reconstructed.stability_score == original.stability_score
         assert reconstructed.sql_condition == original.sql_condition
         assert reconstructed.experiment_id == original.experiment_id
+
+
+# ---------------------------------------------------------------------------
+# DecompositionSamples
+# ---------------------------------------------------------------------------
+
+
+def make_decomposition_samples() -> DecompositionSamples:
+    rng = np.random.default_rng(7)
+    return DecompositionSamples(
+        frequency_lift_samples=rng.normal(0.02, 0.01, size=4000),
+        severity_lift_samples=rng.normal(0.03, 0.015, size=4000),
+    )
+
+
+class TestDecompositionSamples:
+    def test_stores_frequency_lift_samples(self) -> None:
+        ds = make_decomposition_samples()
+        assert isinstance(ds.frequency_lift_samples, np.ndarray)
+        assert ds.frequency_lift_samples.shape == (4000,)
+
+    def test_stores_severity_lift_samples(self) -> None:
+        ds = make_decomposition_samples()
+        assert isinstance(ds.severity_lift_samples, np.ndarray)
+        assert ds.severity_lift_samples.shape == (4000,)
+
+    def test_is_dataclass(self) -> None:
+        assert dataclasses.is_dataclass(DecompositionSamples)
+
+    def test_frequency_and_severity_are_independent(self) -> None:
+        ds = make_decomposition_samples()
+        # Both arrays exist and are not the same object
+        assert ds.frequency_lift_samples is not ds.severity_lift_samples
+
+
+# ---------------------------------------------------------------------------
+# SegmentComparison
+# ---------------------------------------------------------------------------
+
+
+def make_segment_result() -> SegmentResult:
+    return SegmentResult(
+        description="mobile users",
+        feature_rules={"device_type": "mobile"},
+        gate_estimate=0.08,
+        gate_ci_low=0.04,
+        gate_ci_high=0.12,
+        segment_size=300,
+        segment_pct=0.30,
+    )
+
+
+class TestSegmentComparison:
+    def test_stores_segment(self) -> None:
+        seg = make_segment_result()
+        sc = SegmentComparison(
+            segment=seg,
+            comparison=make_comparison_result(),
+        )
+        assert sc.segment is seg
+
+    def test_stores_comparison(self) -> None:
+        cr = make_comparison_result()
+        sc = SegmentComparison(
+            segment=make_segment_result(),
+            comparison=cr,
+        )
+        assert sc.comparison is cr
+
+    def test_decomposition_defaults_to_none(self) -> None:
+        sc = SegmentComparison(
+            segment=make_segment_result(),
+            comparison=make_comparison_result(),
+        )
+        assert sc.decomposition is None
+
+    def test_cate_distribution_defaults_to_none(self) -> None:
+        sc = SegmentComparison(
+            segment=make_segment_result(),
+            comparison=make_comparison_result(),
+        )
+        assert sc.cate_distribution is None
+
+    def test_decomposition_can_be_set(self) -> None:
+        ds = make_decomposition_samples()
+        sc = SegmentComparison(
+            segment=make_segment_result(),
+            comparison=make_comparison_result(),
+            decomposition=ds,
+        )
+        assert sc.decomposition is ds
+        assert isinstance(sc.decomposition.frequency_lift_samples, np.ndarray)
+
+    def test_cate_distribution_can_be_set(self) -> None:
+        rng = np.random.default_rng(13)
+        cate = rng.normal(0.05, 0.02, size=300)
+        sc = SegmentComparison(
+            segment=make_segment_result(),
+            comparison=make_comparison_result(),
+            cate_distribution=cate,
+        )
+        assert sc.cate_distribution is not None
+        assert isinstance(sc.cate_distribution, np.ndarray)
+        assert sc.cate_distribution.shape == (300,)
+
+    def test_is_dataclass(self) -> None:
+        assert dataclasses.is_dataclass(SegmentComparison)
+
+
+# ---------------------------------------------------------------------------
+# ExperimentReport
+# ---------------------------------------------------------------------------
+
+
+def make_segment_comparison() -> SegmentComparison:
+    return SegmentComparison(
+        segment=make_segment_result(),
+        comparison=make_comparison_result(),
+    )
+
+
+class TestExperimentReport:
+    def make_report(self, **kwargs: Any) -> ExperimentReport:
+        defaults: dict[str, Any] = dict(
+            experiment_id="exp-report-001",
+            metric="conversion_rate",
+            analyzed_at=datetime(2024, 3, 10, 14, 0, 0, tzinfo=timezone.utc),
+            overall=[make_comparison_result()],
+            segments=[make_segment_comparison()],
+            monitoring=make_monitoring_recommendation(),
+        )
+        defaults.update(kwargs)
+        return ExperimentReport(**defaults)
+
+    def test_stores_experiment_id(self) -> None:
+        report = self.make_report(experiment_id="exp-xyz")
+        assert report.experiment_id == "exp-xyz"
+
+    def test_stores_metric(self) -> None:
+        report = self.make_report(metric="revenue_per_visitor")
+        assert report.metric == "revenue_per_visitor"
+
+    def test_stores_analyzed_at(self) -> None:
+        ts = datetime(2024, 6, 1, 9, 30, 0, tzinfo=timezone.utc)
+        report = self.make_report(analyzed_at=ts)
+        assert report.analyzed_at == ts
+
+    def test_stores_overall_list(self) -> None:
+        comps = [
+            make_comparison_result("control", "t1"),
+            make_comparison_result("control", "t2"),
+        ]
+        report = self.make_report(overall=comps)
+        assert len(report.overall) == 2
+        assert all(isinstance(c, ComparisonResult) for c in report.overall)
+
+    def test_stores_segments_list(self) -> None:
+        segs = [make_segment_comparison(), make_segment_comparison()]
+        report = self.make_report(segments=segs)
+        assert len(report.segments) == 2
+        assert all(isinstance(s, SegmentComparison) for s in report.segments)
+
+    def test_stores_monitoring(self) -> None:
+        mr = make_monitoring_recommendation()
+        report = self.make_report(monitoring=mr)
+        assert report.monitoring is mr
+
+    def test_segments_can_be_empty(self) -> None:
+        report = self.make_report(segments=[])
+        assert report.segments == []
+
+    def test_overall_can_be_empty(self) -> None:
+        report = self.make_report(overall=[])
+        assert report.overall == []
+
+    def test_is_dataclass(self) -> None:
+        assert dataclasses.is_dataclass(ExperimentReport)

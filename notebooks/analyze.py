@@ -18,10 +18,9 @@ def _():
     from pytyche.comparison import compare_variants
     from pytyche.contracts import AnalysisResult, ExperimentData
     from pytyche.data import load_experiment
-    from pytyche.db import get_engine
+    from pytyche.db import get_engine, get_simulation_engine
     from pytyche.messaging import (
         describe_confidence,
-        describe_expected_loss,
         describe_lift,
         describe_recommendation,
         format_ci,
@@ -29,22 +28,24 @@ def _():
     from pytyche.models.router import select_model
     from pytyche.sequential import monitoring_recommendation
     from pytyche.generators import make_binary_experiment, make_revenue_experiment
+    from pytyche.simulation.scenarios import run_simulation_pipeline
 
     return (
         analyze_from_data,
         az,
         describe_confidence,
-        describe_expected_loss,
         describe_lift,
         describe_recommendation,
         format_ci,
         get_engine,
+        get_simulation_engine,
         load_experiment,
         make_binary_experiment,
         make_revenue_experiment,
         mo,
         monitoring_recommendation,
         np,
+        run_simulation_pipeline,
         sa,
         select_model,
     )
@@ -53,7 +54,7 @@ def _():
 @app.cell
 def _(mo):
     data_source = mo.ui.dropdown(
-        options=["synthetic_binary", "synthetic_revenue", "live"],
+        options=["synthetic_binary", "synthetic_revenue", "simulated_pipeline", "live"],
         value="synthetic_binary",
         label="Data source",
     )
@@ -100,10 +101,12 @@ def _(
     data_source,
     experiment_id_input,
     get_engine,
+    get_simulation_engine,
     load_experiment,
     make_binary_experiment,
     make_revenue_experiment,
     mo,
+    run_simulation_pipeline,
 ):
     mo.stop(data_source.value is None, "Select a data source above.")
 
@@ -115,10 +118,40 @@ def _(
         experiment_data = make_revenue_experiment(
             n=2000, conv_rate=0.25, aov_median=55.0, aov_sigma=0.7, seed=42
         )
+    elif data_source.value == "simulated_pipeline":
+        experiment_data = run_simulation_pipeline(
+            engine=get_engine(),
+            write_engine=get_simulation_engine(),
+            n_visitors=500,
+            duration_days=7,
+            segments={
+                "new_visitor": {
+                    "pct": 0.60,
+                    "base_conv": 0.10,
+                    "treatment_effect": 0.40,
+                    "aov_mu": 4.0,
+                    "aov_sigma": 0.5,
+                    "session_propensity": 1.0,
+                    "browse_depth": 3.0,
+                },
+                "returning": {
+                    "pct": 0.40,
+                    "base_conv": 0.18,
+                    "treatment_effect": 0.25,
+                    "aov_mu": 4.3,
+                    "aov_sigma": 0.4,
+                    "session_propensity": 1.5,
+                    "browse_depth": 4.0,
+                },
+            },
+            seed=42,
+            dbt_command="dbt run --project-dir /workspace/dbt",
+        )
     else:
         engine = get_engine()
         experiment_data = load_experiment(
-            engine, experiment_id_input.value, metric="revenue_per_visitor"
+            engine, experiment_id_input.value, metric="revenue_per_visitor",
+            segment_scope="pre_experiment",
         )
 
     variant_names = [v.name for v in experiment_data.variants]
@@ -179,7 +212,7 @@ def _(analyze_from_data, draws_slider, experiment_data, sa, tune_slider):
 
 
 @app.cell
-def _(describe_recommendation, mo, result):
+def _(describe_recommendation, mo, np, result):
     rec = result.monitoring
     comp = result.comparisons[0] if result.comparisons else None
 
@@ -188,12 +221,18 @@ def _(describe_recommendation, mo, result):
     summary_parts.append(describe_recommendation(rec))
 
     if comp:
+        _median_lift_pct = float(np.median(comp.lift_pct_samples))
+        _median_lift_dollar = float(np.median(comp.lift_dollar_samples))
+        _ci_low_pct = float(np.percentile(comp.lift_pct_samples, (1 - comp.lift_ci_level) / 2 * 100))
+        _ci_high_pct = float(np.percentile(comp.lift_pct_samples, (1 + comp.lift_ci_level) / 2 * 100))
+
         summary_parts.append(f"\n\n**Comparison:** {comp.variant_a} vs {comp.variant_b}")
+        summary_parts.append(f"- Median lift: {_median_lift_pct:+.2f}% ({_median_lift_dollar:+.4f} $/visitor)")
+        summary_parts.append(f"- Lift CI ({comp.lift_ci_level:.0%}): [{comp.lift_ci_low:+.4f} $/visitor, {comp.lift_ci_high:+.4f} $/visitor]")
+        summary_parts.append(f"- Lift CI ({comp.lift_ci_level:.0%}): [{_ci_low_pct:+.2f}%, {_ci_high_pct:+.2f}%]")
         summary_parts.append(f"- P(treatment better): {comp.probability_positive:.1%}")
-        summary_parts.append(f"- P(meaningful effect): {comp.probability_meaningful:.1%}")
-        summary_parts.append(f"- Expected loss (treatment): {comp.expected_loss_a:.4f}")
-        summary_parts.append(f"- Expected loss (control): {comp.expected_loss_b:.4f}")
-        summary_parts.append(f"- Lift CI ({comp.lift_ci_level:.0%}): [{comp.lift_ci_low:.4f}, {comp.lift_ci_high:.4f}]")
+        summary_parts.append(f"- P(meaningfully better): {comp.probability_better:.1%}")
+        summary_parts.append(f"- P(treatment harmful): {comp.probability_harmful:.1%}")
 
     mo.md("\n".join(summary_parts))
     return (comp,)
@@ -203,11 +242,11 @@ def _(describe_recommendation, mo, result):
 def _(
     comp,
     describe_confidence,
-    describe_expected_loss,
     describe_lift,
     format_ci,
     mo,
     np,
+    result,
 ):
     if comp is not None:
         _confidence = describe_confidence(comp.probability_positive)
@@ -230,8 +269,14 @@ def _(
             _lift_ci_high_dollar,
             fmt_pct=False,
         )
-        _loss_str = describe_expected_loss(comp.expected_loss_b)
         _ci_str = format_ci(comp.lift_ci_low, comp.lift_ci_high, fmt=".4f")
+
+        _el_delta = comp.expected_loss_b - comp.expected_loss_a
+        _el_samples_delta = comp.expected_loss_samples_b - comp.expected_loss_samples_a
+        _el_delta_ci_low = float(np.percentile(_el_samples_delta, 10))
+        _el_delta_ci_high = float(np.percentile(_el_samples_delta, 90))
+
+        _t = result.monitoring.thresholds
 
         _narrative = f"""
     ## Decision Narrative
@@ -239,10 +284,36 @@ def _(
     We are **{_confidence}** ({comp.probability_positive:.1%}) that the treatment outperforms control.
 
     - **Lift (% terms):** {_lift_pct_str}
-    - **Lift (dollar terms):** {_lift_dollar_str}
-    - **Expected loss if we keep control:** {_loss_str}
-    - **P(meaningful effect):** {comp.probability_meaningful:.1%}
-    - **Lift credible interval ({comp.lift_ci_level:.0%}):** {_ci_str}
+    - **Lift ($ terms):** {_lift_dollar_str}
+    - **P(meaningfully better):** {comp.probability_better:.1%}
+    - **Lift credible interval ({comp.lift_ci_level:.0%}):** {_ci_str} $/visitor
+
+    ### Stopping Rule Internals
+
+    Expected regret = E[max(other_arm − this_arm, 0)] — the per-visitor cost of
+    committing to an arm, averaged over posterior uncertainty. Both values are always
+    non-negative. The stopping rule ships when expected regret is below tolerance.
+
+    **Thresholds used:**
+
+    | Parameter | Value |
+    |-----------|-------|
+    | Expected regret tolerance | {_t['expected_loss_tolerance']:.4f} $/visitor |
+    | P(positive) threshold | {_t['p_positive_threshold']:.0%} |
+    | P(meaningfully better) threshold | {_t['p_better_threshold']:.0%} |
+    | P(harmful) threshold | {_t['harm_threshold']:.0%} |
+    | Practical effect cutoff | 2% relative lift |
+    | Futility threshold | {_t['futility_threshold']:.0%} |
+
+    **Expected regret by arm:**
+
+    | Arm | Expected regret | 80% CI |
+    |-----|----------------|--------|
+    | Ship {comp.variant_a} | {comp.expected_loss_a:.4f} $/visitor | [{float(np.percentile(comp.expected_loss_samples_a, 10)):.4f}, {float(np.percentile(comp.expected_loss_samples_a, 90)):.4f}] $/visitor |
+    | Keep {comp.variant_b} | {comp.expected_loss_b:.4f} $/visitor | [{float(np.percentile(comp.expected_loss_samples_b, 10)):.4f}, {float(np.percentile(comp.expected_loss_samples_b, 90)):.4f}] $/visitor |
+
+    **Regret advantage** = regret(keep {comp.variant_b}) − regret(ship {comp.variant_a}): **{_el_delta:+.4f} $/visitor** [{_el_delta_ci_low:+.4f}, {_el_delta_ci_high:+.4f}]
+    _(positive favors {comp.variant_a})_
     """
     else:
         _narrative = "## Decision Narrative\n\nNo comparison available (single variant)."
@@ -538,7 +609,7 @@ def _(
         _custom_rec = monitoring_recommendation(comp, thresholds={
             "expected_loss_tolerance": loss_tol.value,
             "p_positive_threshold": p_pos_thresh.value,
-            "p_meaningful_threshold": p_mean_thresh.value,
+            "p_better_threshold": p_mean_thresh.value,
             "futility_threshold": fut_thresh.value,
         })
         _content = f"**With these thresholds:** {_custom_rec.recommendation.upper()}"
@@ -552,7 +623,7 @@ def _(
 def _(comp, experiment_data, mo, p_mean_thresh, p_pos_thresh):
     if comp is not None:
         _p_pos = comp.probability_positive
-        _p_mean = comp.probability_meaningful
+        _p_mean = comp.probability_better
         _pos_thresh = p_pos_thresh.value
         _mean_thresh = p_mean_thresh.value
 
@@ -581,6 +652,145 @@ def _(comp, experiment_data, mo, p_mean_thresh, p_pos_thresh):
     else:
         _sample_content = "_No comparison available._"
     mo.md(f"## Expected Remaining Sample\n\n{_sample_content}")
+    return
+
+
+@app.cell
+def _(mo):
+    hte_toggle = mo.ui.switch(label="Run HTE discovery")
+    mo.md(f"""
+    ## HTE Discovery
+
+    {hte_toggle}
+
+    Enable to run heterogeneous treatment effect analysis and build a full ExperimentReport.
+    """)
+    return (hte_toggle,)
+
+
+@app.cell
+def _(analyze_from_data, draws_slider, experiment_data, hte_toggle, mo, sa, tune_slider):
+    from pytyche.analyze import build_report as _build_report
+    from pytyche.db import Base as _HteBase
+
+    mo.stop(
+        not hte_toggle.value,
+        mo.md("_HTE discovery is disabled. Enable the toggle above to run._"),
+    )
+
+    _hte_engine = sa.create_engine("sqlite:///:memory:")
+    with _hte_engine.connect() as _hte_conn:
+        _hte_conn.execute(sa.text("ATTACH DATABASE ':memory:' AS pytyche"))
+        _hte_conn.commit()
+    _HteBase.metadata.create_all(_hte_engine)
+
+    hte_result = analyze_from_data(
+        engine=_hte_engine,
+        data=experiment_data,
+        draws=draws_slider.value,
+        tune=tune_slider.value,
+        cores=1,
+        random_seed=42,
+        run_hte=True,
+    )
+    report = _build_report(hte_result, experiment_data)
+    return hte_result, report
+
+
+@app.cell
+def _(mo, report):
+    from pytyche.viz import ridge_plot as _ridge_plot
+
+    _samples = [c.lift_pct_samples for c in report.overall]
+    _labels = [f"{c.variant_a} vs {c.variant_b}" for c in report.overall]
+
+    if report.segments:
+        _samples += [s.comparison.lift_pct_samples for s in report.segments]
+        _labels += [s.segment.description for s in report.segments]
+
+    _fig = _ridge_plot(samples=_samples, labels=_labels)
+    mo.ui.plotly(_fig)
+    return
+
+
+@app.cell
+def _(mo, report):
+    from pytyche.viz import density_plot as _density_plot, decomposition_chart as _decomposition_chart
+
+    _sorted_segments = sorted(
+        report.segments,
+        key=lambda s: abs(s.segment.gate_estimate),
+        reverse=True,
+    )
+
+    _sections = {}
+    for _s in _sorted_segments:
+        _comp = _s.comparison
+        _rows = [
+            f"| Median lift | {float(__import__('numpy').median(_comp.lift_pct_samples)):+.2f}% |",
+            f"| 80% CI | [{_comp.lift_ci_low:+.4f}, {_comp.lift_ci_high:+.4f}] |",
+            f"| P(positive) | {_comp.probability_positive:.1%} |",
+            f"| P(meaningfully better) | {_comp.probability_better:.1%} |",
+            f"| P(harmful) | {_comp.probability_harmful:.1%} |",
+        ]
+        _table = "| Metric | Value |\n|--------|-------|\n" + "\n".join(_rows)
+        _density_fig = _density_plot(
+            _comp.lift_pct_samples,
+            label=_s.segment.description,
+            ci_level=0.80,
+        )
+        _content = [mo.md(_table), mo.ui.plotly(_density_fig)]
+        if _s.decomposition is not None:
+            _decomp_fig = _decomposition_chart(_s.decomposition)
+            _content.append(mo.ui.plotly(_decomp_fig))
+        _sections[_s.segment.description] = mo.vstack(_content)
+
+    if _sections:
+        mo.accordion(_sections)
+    else:
+        mo.md("_No segments discovered._")
+    return
+
+
+@app.cell
+def _(comp, mo):
+    mo.stop(
+        comp is None,
+        mo.md("_No comparison available for threshold exploration._"),
+    )
+
+    threshold_slider = mo.ui.slider(
+        start=-10, stop=30, step=0.5, value=0.0, label="Lift threshold (%)"
+    )
+    threshold_slider
+    return (threshold_slider,)
+
+
+@app.cell
+def _(comp, mo, threshold_slider):
+    from pytyche.viz import threshold_explorer as _threshold_explorer
+
+    mo.stop(
+        comp is None,
+        mo.md("_No comparison available for threshold exploration._"),
+    )
+
+    _fig = _threshold_explorer(comp.lift_pct_samples, initial_threshold=threshold_slider.value)
+    mo.ui.plotly(_fig)
+    return
+
+
+@app.cell
+def _(mo, report):
+    import json as _json
+    from pytyche.export import export_report as _export_report
+
+    _exported = _export_report(report)
+    mo.download(
+        _json.dumps(_exported, indent=2).encode(),
+        filename="experiment_report.json",
+        label="Download Report",
+    )
     return
 
 

@@ -20,6 +20,7 @@ from sqlalchemy.orm import DeclarativeBase, mapped_column, Mapped
 
 
 _DEFAULT_URL = "postgresql://analytics:analytics@localhost:5432/analytics"
+_DEFAULT_UMAMI_URL = "postgresql://simulation:simulation@localhost:5432/umami"
 
 SCHEMA = "pytyche"
 
@@ -27,6 +28,20 @@ SCHEMA = "pytyche"
 def get_engine() -> sa.engine.Engine:
     """Return a SQLAlchemy engine from ANALYTICS_DATABASE_URL env var."""
     url = os.environ.get("ANALYTICS_DATABASE_URL", _DEFAULT_URL)
+    return sa.create_engine(url)
+
+
+def get_simulation_engine() -> sa.engine.Engine:
+    """Return a SQLAlchemy engine for writing simulation data to the umami DB.
+
+    Reads the ``UMAMI_DATABASE_URL`` environment variable, defaulting to
+    ``postgresql://simulation:simulation@localhost:5432/umami``.
+
+    The simulation user has INSERT/DELETE on the three Umami event tables
+    (session, website_event, event_data) — just enough for the simulation
+    framework to write and clean up simulated events.
+    """
+    url = os.environ.get("UMAMI_DATABASE_URL", _DEFAULT_UMAMI_URL)
     return sa.create_engine(url)
 
 
@@ -112,7 +127,8 @@ class VariantComparison(Base):
     variant_b: Mapped[str] = mapped_column(sa.Text, nullable=False)
     method: Mapped[str] = mapped_column(sa.Text, nullable=False)
     probability_positive: Mapped[float] = mapped_column(sa.Float, nullable=False)
-    probability_meaningful: Mapped[float] = mapped_column(sa.Float, nullable=False)
+    probability_better: Mapped[float] = mapped_column("probability_meaningful", sa.Float, nullable=False)
+    probability_harmful: Mapped[float] = mapped_column(sa.Float, nullable=False, default=0.0)
     expected_loss_a: Mapped[float] = mapped_column(sa.Float, nullable=False)
     expected_loss_b: Mapped[float] = mapped_column(sa.Float, nullable=False)
     lift_mean: Mapped[float] = mapped_column(sa.Float, nullable=False)

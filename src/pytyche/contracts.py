@@ -18,6 +18,10 @@ if TYPE_CHECKING:
     from arviz import InferenceData
 
 
+class CausalGateError(Exception):
+    """Raised when causally valid pre-experiment data is unavailable."""
+
+
 @dataclasses.dataclass
 class BetaPrior:
     """Prior distribution parameters for a Beta-distributed conversion rate."""
@@ -66,10 +70,12 @@ class ComparisonResult:
     variant_b: str
     method: str  # "compare_to_control" or "best_of_rest"
     probability_positive: float
-    probability_meaningful: float
+    probability_better: float
+    probability_harmful: float
     expected_loss_a: float
     expected_loss_b: float
-    lift_samples: np.ndarray
+    expected_loss_samples_a: np.ndarray
+    expected_loss_samples_b: np.ndarray
     lift_ci_low: float
     lift_ci_high: float
     lift_pct_samples: np.ndarray
@@ -101,8 +107,39 @@ class MonitoringRecommendation:
     expected_loss_control: float
     expected_loss_treatment: float
     probability_positive: float
-    probability_meaningful: float
+    probability_better: float
+    probability_harmful: float
     thresholds: dict[str, float]
+
+
+@dataclasses.dataclass
+class DecompositionSamples:
+    """Posterior samples for frequency and severity lift components (revenue metrics)."""
+
+    frequency_lift_samples: np.ndarray
+    severity_lift_samples: np.ndarray
+
+
+@dataclasses.dataclass
+class SegmentComparison:
+    """Segment metadata paired with its full Bayesian posterior comparison."""
+
+    segment: SegmentResult
+    comparison: ComparisonResult
+    decomposition: DecompositionSamples | None = None
+    cate_distribution: np.ndarray | None = None
+
+
+@dataclasses.dataclass
+class ExperimentReport:
+    """Complete experiment analysis results, ready for reporting."""
+
+    experiment_id: str
+    metric: str
+    analyzed_at: datetime
+    overall: list[ComparisonResult]
+    segments: list[SegmentComparison]
+    monitoring: MonitoringRecommendation
 
 
 @dataclasses.dataclass
@@ -116,3 +153,20 @@ class AnalysisResult:
     monitoring: MonitoringRecommendation
     analyzed_at: datetime
     hte_segments: list[SegmentResult] | None = None
+    hte_cate_predictions: dict[str, np.ndarray] | None = None
+    hte_cate_all: np.ndarray | None = None  # shape (n_samples,), aligned with concat(variants.visitors)
+
+
+@dataclasses.dataclass
+class IterationComparison:
+    """Structured comparison between two experiment iterations."""
+
+    lift_1: float  # iter1 mean dollar lift
+    lift_2: float  # iter2 mean dollar lift
+    lift_delta: float  # lift_2 - lift_1
+    improved: bool  # lift_delta > 0
+    ci_width_1: float  # iter1 80% CI width
+    ci_width_2: float  # iter2 80% CI width
+    ci_width_change_pct: float  # (width_2 - width_1) / width_1 * 100
+    expected_loss_1: float  # iter1 expected loss (control)
+    expected_loss_2: float  # iter2 expected loss (control)

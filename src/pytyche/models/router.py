@@ -3,6 +3,9 @@ Model router — deterministic mapping from metric name to model identifier.
 
 select_model(metric) -> str
 
+Delegates to the MetricSpec registry. See ``models.metrics`` for the
+full metric specification.
+
 Supported metrics:
     conversion_rate       -> 'binary'
     revenue_per_visitor   -> 'hurdle_lognormal'
@@ -13,11 +16,7 @@ Raises ValueError for any unrecognised metric.
 
 from __future__ import annotations
 
-_METRIC_TO_MODEL: dict[str, str] = {
-    "conversion_rate": "binary",
-    "revenue_per_visitor": "hurdle_lognormal",
-    "average_order_value": "lognormal_only",
-}
+from pytyche.models.metrics import get_metric_spec
 
 
 def select_model(metric: str) -> str:
@@ -32,8 +31,4 @@ def select_model(metric: str) -> str:
     Raises:
         ValueError: If *metric* is not a recognised metric name.
     """
-    try:
-        return _METRIC_TO_MODEL[metric]
-    except KeyError:
-        known = ", ".join(sorted(_METRIC_TO_MODEL))
-        raise ValueError(f"Unknown metric {metric!r}. Known metrics: {known}") from None
+    return get_metric_spec(metric).model_id

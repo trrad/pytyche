@@ -105,10 +105,12 @@ def _make_comparison() -> ComparisonResult:
         variant_b="control",
         method="compare_to_control",
         probability_positive=0.92,
-        probability_meaningful=0.85,
+        probability_better=0.85,
+        probability_harmful=0.03,
         expected_loss_a=0.005,
         expected_loss_b=0.015,
-        lift_samples=np.array([0.05, 0.06, 0.04]),
+        expected_loss_samples_a=np.array([0.005, 0.005, 0.005]),
+        expected_loss_samples_b=np.array([0.015, 0.015, 0.015]),
         lift_ci_low=0.02,
         lift_ci_high=0.08,
         lift_pct_samples=np.array([5.0, 6.0, 4.0]),
@@ -123,7 +125,8 @@ def _make_monitoring() -> MonitoringRecommendation:
         expected_loss_control=0.015,
         expected_loss_treatment=0.005,
         probability_positive=0.92,
-        probability_meaningful=0.85,
+        probability_better=0.85,
+        probability_harmful=0.03,
         thresholds={"expected_loss_tolerance": 0.01, "p_positive_threshold": 0.95},
     )
 
@@ -421,7 +424,7 @@ class TestComparisons:
             )
             assert comp.probability_positive == pytest.approx(0.92)
 
-    def test_comparison_probability_meaningful(self, sqlite_engine: sa.engine.Engine) -> None:
+    def test_comparison_probability_better(self, sqlite_engine: sa.engine.Engine) -> None:
         result = _make_result()
         experiment_data = _make_experiment_data()
         analysis_id = persist_analysis(sqlite_engine, result, experiment_data=experiment_data)
@@ -432,7 +435,20 @@ class TestComparisons:
                 .filter(VariantComparison.analysis_id == analysis_id)
                 .one()
             )
-            assert comp.probability_meaningful == pytest.approx(0.85)
+            assert comp.probability_better == pytest.approx(0.85)
+
+    def test_comparison_probability_harmful(self, sqlite_engine: sa.engine.Engine) -> None:
+        result = _make_result()
+        experiment_data = _make_experiment_data()
+        analysis_id = persist_analysis(sqlite_engine, result, experiment_data=experiment_data)
+
+        with Session(sqlite_engine) as session:
+            comp = (
+                session.query(VariantComparison)
+                .filter(VariantComparison.analysis_id == analysis_id)
+                .one()
+            )
+            assert comp.probability_harmful == pytest.approx(0.03)
 
     def test_comparison_expected_loss(self, sqlite_engine: sa.engine.Engine) -> None:
         result = _make_result()
@@ -459,10 +475,12 @@ class TestComparisons:
                 .filter(VariantComparison.analysis_id == analysis_id)
                 .one()
             )
-            # lift_samples = [0.05, 0.06, 0.04] → mean = 0.05
+            # lift_dollar_samples = [0.05, 0.06, 0.04] → mean = 0.05
             assert comp.lift_mean == pytest.approx(0.05)
 
-    def test_comparison_lift_ci(self, sqlite_engine: sa.engine.Engine) -> None:
+    def test_comparison_lift_ci_dollar_denominated(self, sqlite_engine: sa.engine.Engine) -> None:
+        """lift_ci_low/high should be dollar-denominated quantiles from lift_dollar_samples,
+        not relative fraction CI bounds from the ComparisonResult."""
         result = _make_result()
         experiment_data = _make_experiment_data()
         analysis_id = persist_analysis(sqlite_engine, result, experiment_data=experiment_data)
@@ -473,8 +491,10 @@ class TestComparisons:
                 .filter(VariantComparison.analysis_id == analysis_id)
                 .one()
             )
-            assert comp.lift_ci_low == pytest.approx(0.02)
-            assert comp.lift_ci_high == pytest.approx(0.08)
+            # lift_dollar_samples = [0.05, 0.06, 0.04], ci_level=0.80
+            # → quantile(0.10) = 0.042, quantile(0.90) = 0.058
+            assert comp.lift_ci_low == pytest.approx(0.042)
+            assert comp.lift_ci_high == pytest.approx(0.058)
 
     def test_comparison_method(self, sqlite_engine: sa.engine.Engine) -> None:
         result = _make_result()
