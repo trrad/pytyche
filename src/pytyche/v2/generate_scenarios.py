@@ -1,0 +1,652 @@
+"""V2 stress scenario catalog for BCF development.
+
+Public API
+----------
+Single-scenario functions (return ``(V2GeneratorConfig, dict)``):
+    reversal_scenario(*, n_visitors, seed)
+    sparse_benefit_scenario(*, n_visitors, benefit_prevalence, seed)
+    nonlinear_scenario(*, n_visitors, seed)
+    nuisance_inflation_scenario(*, n_visitors, n_nuisance, seed)
+    heavy_tail_scenario(*, n_visitors, seed)
+
+Sweep functions (return ``list[tuple[V2GeneratorConfig, dict]]``):
+    sample_sweep_scenarios(*, n_visitors_grid, base_seed)
+    allocation_sweep_scenarios(*, allocation_grid, n_visitors, base_seed)
+    difficulty_sweep_scenarios(*, snr_levels, prevalence_levels,
+                               nuisance_dims, allocation_levels,
+                               n_visitors, base_seed)
+
+Design
+------
+- Each function takes a ``seed`` (or ``base_seed`` for sweeps) so that
+  ``(function, seed)`` pairs are fully reproducible.
+- Metadata dicts carry at minimum ``"scenario_class"`` plus all control-knob
+  keys so downstream benchmarking loops can group, filter, and compare runs.
+- Configs are ready to pass directly to ``generate_v2_core()``.
+- No imports from v1 generator internals.
+"""
+
+from __future__ import annotations
+
+import itertools
+
+import numpy as np
+
+from pytyche.v2.generate_core import (
+    AssignmentConfig,
+    CopulaConfig,
+    FeatureSpec,
+    MetricMode,
+    SurfaceConfig,
+    V2GeneratorConfig,
+    sigmoid_surface,
+    threshold_surface,
+)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _identity_corr(n: int) -> np.ndarray:
+    """Return an n×n identity correlation matrix (no inter-feature correlation)."""
+    return np.eye(n)
+
+
+def _base_binary_features() -> tuple[FeatureSpec, ...]:
+    """Two continuous features used as the causal signal in most scenarios."""
+    return (
+        FeatureSpec(name="x1", kind="continuous"),
+        FeatureSpec(name="x2", kind="continuous"),
+    )
+
+
+def _const_surface(value: float) -> SurfaceConfig:
+    """Surface that returns the same scalar for every visitor."""
+    return SurfaceConfig(fn=lambda X, v=value: np.full(len(X), v))
+
+
+# ---------------------------------------------------------------------------
+# Scenario 1: Reversal
+# ---------------------------------------------------------------------------
+
+
+def reversal_scenario(
+    *,
+    n_visitors: int = 2000,
+    seed: int = 42,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Binary scenario where CATE flips sign based on x1.
+
+    Uses sigmoid surfaces so that p1 < p0 when x1 is small (negative CATE)
+    and p1 > p0 when x1 is large (positive CATE).  At least 10% of visitors
+    will have negative CATE.
+
+    Parameters
+    ----------
+    n_visitors:
+        Total visitors.
+    seed:
+        Random seed for reproducibility.
+
+    Returns
+    -------
+    tuple[V2GeneratorConfig, dict]
+        Config ready for ``generate_v2_core()`` and machine-readable metadata.
+    """
+    features = _base_binary_features()
+    corr = _identity_corr(len(features))
+    sampler = CopulaConfig(features=features, correlation=corr)
+
+    # p0: moderate constant baseline ~ 0.50 (sigmoid(0))
+    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.zeros(len(X))))
+    # p1: shifted by x1 — positive x1 → higher treatment rate, negative x1 → lower
+    # The shift creates reversal: p1 < p0 when x1 < 0
+    p1_surface = sigmoid_surface(
+        SurfaceConfig(fn=lambda X: X["x1"].values.astype(float))
+    )
+
+    metric_mode = MetricMode(
+        metric_id="conversion_rate",
+        p0_surface=p0_surface,
+        p1_surface=p1_surface,
+    )
+
+    config = V2GeneratorConfig(
+        n_visitors=n_visitors,
+        feature_sampler=sampler,
+        metric_mode=metric_mode,
+        assignment=AssignmentConfig(treatment_allocation=0.5),
+        seed=seed,
+        experiment_id=f"reversal-seed{seed}",
+    )
+    metadata = {
+        "scenario_class": "reversal",
+        "seed": seed,
+        "n_visitors": n_visitors,
+    }
+    return config, metadata
+
+
+# ---------------------------------------------------------------------------
+# Scenario 2: Sparse benefit
+# ---------------------------------------------------------------------------
+
+
+def sparse_benefit_scenario(
+    *,
+    n_visitors: int = 2000,
+    benefit_prevalence: float = 0.15,
+    seed: int = 42,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Binary scenario where only a small fraction of visitors has positive CATE.
+
+    Uses a threshold surface: visitors above the ``(1 - benefit_prevalence)``
+    quantile of x1 get a large positive treatment effect; everyone else gets
+    near-zero CATE.  Since x1 is standard-normal, the quantile threshold is
+    ``scipy.stats.norm.ppf(1 - benefit_prevalence)``.
+
+    Parameters
+    ----------
+    n_visitors:
+        Total visitors.
+    benefit_prevalence:
+        Configured fraction of visitors expected to have positive CATE.
+    seed:
+        Random seed for reproducibility.
+
+    Returns
+    -------
+    tuple[V2GeneratorConfig, dict]
+        Config ready for ``generate_v2_core()`` and machine-readable metadata.
+    """
+    from scipy import stats
+
+    cutoff = float(stats.norm.ppf(1.0 - benefit_prevalence))
+
+    features = _base_binary_features()
+    corr = _identity_corr(len(features))
+    sampler = CopulaConfig(features=features, correlation=corr)
+
+    # p0: constant baseline ~0.40
+    p0_surface = _const_surface(0.40)
+    # p1: only visitors with x1 > cutoff (top benefit_prevalence fraction) get lift
+    # Threshold: above cutoff → 0.80, below → 0.40 (same as p0 → zero CATE)
+    p1_surface = threshold_surface(
+        SurfaceConfig(fn=lambda X: X["x1"].values.astype(float)),
+        cutoff=cutoff,
+        above=0.80,
+        below=0.40,
+    )
+
+    metric_mode = MetricMode(
+        metric_id="conversion_rate",
+        p0_surface=p0_surface,
+        p1_surface=p1_surface,
+    )
+
+    config = V2GeneratorConfig(
+        n_visitors=n_visitors,
+        feature_sampler=sampler,
+        metric_mode=metric_mode,
+        assignment=AssignmentConfig(treatment_allocation=0.5),
+        seed=seed,
+        experiment_id=f"sparse-benefit-seed{seed}",
+    )
+    metadata = {
+        "scenario_class": "sparse_benefit",
+        "benefit_prevalence": benefit_prevalence,
+        "seed": seed,
+        "n_visitors": n_visitors,
+    }
+    return config, metadata
+
+
+# ---------------------------------------------------------------------------
+# Scenario 3: Nonlinear
+# ---------------------------------------------------------------------------
+
+
+def nonlinear_scenario(
+    *,
+    n_visitors: int = 2000,
+    seed: int = 42,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Binary scenario with a quadratic + interaction treatment surface.
+
+    CATE = p1(x) - p0(x) depends nonlinearly on x1 and x2:
+    - p0: constant baseline ~0.30
+    - p1: sigmoid(0.5*x1^2 + 0.5*x1*x2 - 0.5) — varies with features nonlinearly
+
+    Parameters
+    ----------
+    n_visitors:
+        Total visitors.
+    seed:
+        Random seed.
+
+    Returns
+    -------
+    tuple[V2GeneratorConfig, dict]
+        Config and metadata with ``surface_type`` key.
+    """
+    features = _base_binary_features()
+    corr = _identity_corr(len(features))
+    sampler = CopulaConfig(features=features, correlation=corr)
+
+    p0_surface = _const_surface(0.30)
+    # Nonlinear: quadratic + interaction + intercept through sigmoid
+    p1_surface = sigmoid_surface(
+        SurfaceConfig(
+            fn=lambda X: (
+                0.5 * X["x1"].values.astype(float) ** 2
+                + 0.5 * X["x1"].values.astype(float) * X["x2"].values.astype(float)
+                - 0.5
+            )
+        )
+    )
+
+    metric_mode = MetricMode(
+        metric_id="conversion_rate",
+        p0_surface=p0_surface,
+        p1_surface=p1_surface,
+    )
+
+    config = V2GeneratorConfig(
+        n_visitors=n_visitors,
+        feature_sampler=sampler,
+        metric_mode=metric_mode,
+        assignment=AssignmentConfig(treatment_allocation=0.5),
+        seed=seed,
+        experiment_id=f"nonlinear-seed{seed}",
+    )
+    metadata = {
+        "scenario_class": "nonlinear",
+        "surface_type": "quadratic_interaction",
+        "seed": seed,
+        "n_visitors": n_visitors,
+    }
+    return config, metadata
+
+
+# ---------------------------------------------------------------------------
+# Scenario 4: Nuisance inflation
+# ---------------------------------------------------------------------------
+
+
+def nuisance_inflation_scenario(
+    *,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    seed: int = 42,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Binary scenario with extra uncorrelated nuisance features.
+
+    Uses constant conversion surfaces (p0=0.30, p1=0.35) so that CATE is
+    exactly 0.05 per visitor regardless of feature values.  This ensures
+    that the population effect is identical across n_nuisance values — even
+    though different n_nuisance values change the RNG path through the copula
+    sampler, the surfaces don't consume the feature values, so truth is
+    invariant to nuisance count.
+
+    ``n_nuisance`` additional continuous features are added with no treatment
+    effect contribution.  They appear in observed visitor DataFrames but do
+    not appear in the surface computation.
+
+    Parameters
+    ----------
+    n_visitors:
+        Total visitors.
+    n_nuisance:
+        Number of nuisance features to add (beyond the two causal features).
+    seed:
+        Random seed.
+
+    Returns
+    -------
+    tuple[V2GeneratorConfig, dict]
+        Config and metadata with ``n_nuisance`` key.
+    """
+    causal_features: list[FeatureSpec] = [
+        FeatureSpec(name="x1", kind="continuous"),
+        FeatureSpec(name="x2", kind="continuous"),
+    ]
+    nuisance_features: list[FeatureSpec] = [
+        FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)
+    ]
+    all_features = tuple(causal_features + nuisance_features)
+    n_total = len(all_features)
+    corr = _identity_corr(n_total)
+    sampler = CopulaConfig(features=all_features, correlation=corr)
+
+    # Constant surfaces: CATE = 0.05 for every visitor, regardless of features.
+    # This guarantees population effect is identical across n_nuisance values.
+    p0_surface = _const_surface(0.30)
+    p1_surface = _const_surface(0.35)
+
+    metric_mode = MetricMode(
+        metric_id="conversion_rate",
+        p0_surface=p0_surface,
+        p1_surface=p1_surface,
+    )
+
+    config = V2GeneratorConfig(
+        n_visitors=n_visitors,
+        feature_sampler=sampler,
+        metric_mode=metric_mode,
+        assignment=AssignmentConfig(treatment_allocation=0.5),
+        seed=seed,
+        experiment_id=f"nuisance-n{n_nuisance}-seed{seed}",
+    )
+    metadata = {
+        "scenario_class": "nuisance_inflation",
+        "n_nuisance": n_nuisance,
+        "seed": seed,
+        "n_visitors": n_visitors,
+    }
+    return config, metadata
+
+
+# ---------------------------------------------------------------------------
+# Scenario 5: Heavy tail
+# ---------------------------------------------------------------------------
+
+
+def heavy_tail_scenario(
+    *,
+    n_visitors: int = 2000,
+    severity_sigma: float = 2.0,
+    seed: int = 42,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Hurdle scenario with configurable LogNormal observation noise.
+
+    Severity mean surfaces (m0, m1) define moderate expected revenue.
+    The ``severity_sigma`` parameter controls the LogNormal sigma surfaces,
+    determining how heavy-tailed converter revenue draws are around those
+    means.  Higher sigma → more extreme revenue outliers, same expected value.
+
+    Parameters
+    ----------
+    n_visitors:
+        Total visitors.
+    severity_sigma:
+        LogNormal sigma for converter revenue draws.  Controls tail
+        heaviness — larger values produce heavier tails around the same
+        expected revenue.
+    seed:
+        Random seed.
+
+    Returns
+    -------
+    tuple[V2GeneratorConfig, dict]
+        Config and metadata with ``severity_sigma`` key.
+    """
+    features = _base_binary_features()
+    corr = _identity_corr(len(features))
+    sampler = CopulaConfig(features=features, correlation=corr)
+
+    # Conversion surfaces: moderate baseline, small positive lift
+    p0_surface = _const_surface(0.30)
+    p1_surface = _const_surface(0.35)
+
+    # Severity mean surfaces: moderate expected revenue
+    m0_surface = _const_surface(50.0)
+    m1_surface = _const_surface(55.0)
+
+    # Sigma surfaces: control tail-heaviness of LogNormal revenue draws
+    sigma0_surface = _const_surface(severity_sigma)
+    sigma1_surface = _const_surface(severity_sigma)
+
+    metric_mode = MetricMode(
+        metric_id="revenue_per_visitor",
+        p0_surface=p0_surface,
+        p1_surface=p1_surface,
+        m0_surface=m0_surface,
+        m1_surface=m1_surface,
+        sigma0_surface=sigma0_surface,
+        sigma1_surface=sigma1_surface,
+    )
+
+    config = V2GeneratorConfig(
+        n_visitors=n_visitors,
+        feature_sampler=sampler,
+        metric_mode=metric_mode,
+        assignment=AssignmentConfig(treatment_allocation=0.5),
+        seed=seed,
+        experiment_id=f"heavy-tail-seed{seed}",
+    )
+    metadata = {
+        "scenario_class": "heavy_tail",
+        "severity_sigma": severity_sigma,
+        "seed": seed,
+        "n_visitors": n_visitors,
+    }
+    return config, metadata
+
+
+# ---------------------------------------------------------------------------
+# Sweep 1: Sample sweep
+# ---------------------------------------------------------------------------
+
+
+def sample_sweep_scenarios(
+    *,
+    n_visitors_grid: list[int],
+    base_seed: int = 42,
+) -> list[tuple[V2GeneratorConfig, dict]]:
+    """Generate configs across a grid of visitor counts.
+
+    Each run gets a unique seed derived from ``base_seed + i`` so runs are
+    independently reproducible and comparable.
+
+    Parameters
+    ----------
+    n_visitors_grid:
+        List of visitor counts to sweep over.
+    base_seed:
+        Base seed; run i uses ``base_seed + i``.
+
+    Returns
+    -------
+    list of (V2GeneratorConfig, dict)
+    """
+    results: list[tuple[V2GeneratorConfig, dict]] = []
+    for i, n_visitors in enumerate(n_visitors_grid):
+        seed = base_seed + i
+        features = _base_binary_features()
+        corr = _identity_corr(len(features))
+        sampler = CopulaConfig(features=features, correlation=corr)
+
+        p0_surface = _const_surface(0.30)
+        p1_surface = _const_surface(0.35)
+
+        metric_mode = MetricMode(
+            metric_id="conversion_rate",
+            p0_surface=p0_surface,
+            p1_surface=p1_surface,
+        )
+        config = V2GeneratorConfig(
+            n_visitors=n_visitors,
+            feature_sampler=sampler,
+            metric_mode=metric_mode,
+            assignment=AssignmentConfig(treatment_allocation=0.5),
+            seed=seed,
+            experiment_id=f"sample-sweep-n{n_visitors}-seed{seed}",
+        )
+        metadata = {
+            "scenario_class": "sample_sweep",
+            "n_visitors": n_visitors,
+            "seed": seed,
+        }
+        results.append((config, metadata))
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Sweep 2: Allocation sweep
+# ---------------------------------------------------------------------------
+
+
+def allocation_sweep_scenarios(
+    *,
+    allocation_grid: list[float],
+    n_visitors: int = 1000,
+    base_seed: int = 42,
+) -> list[tuple[V2GeneratorConfig, dict]]:
+    """Generate configs across a grid of treatment allocation fractions.
+
+    Parameters
+    ----------
+    allocation_grid:
+        List of treatment allocation fractions in (0, 1).
+    n_visitors:
+        Total visitors (same for all runs in the sweep).
+    base_seed:
+        Base seed; run i uses ``base_seed + i``.
+
+    Returns
+    -------
+    list of (V2GeneratorConfig, dict)
+    """
+    results: list[tuple[V2GeneratorConfig, dict]] = []
+    for i, alloc in enumerate(allocation_grid):
+        seed = base_seed + i
+        features = _base_binary_features()
+        corr = _identity_corr(len(features))
+        sampler = CopulaConfig(features=features, correlation=corr)
+
+        p0_surface = _const_surface(0.30)
+        p1_surface = _const_surface(0.35)
+
+        metric_mode = MetricMode(
+            metric_id="conversion_rate",
+            p0_surface=p0_surface,
+            p1_surface=p1_surface,
+        )
+        config = V2GeneratorConfig(
+            n_visitors=n_visitors,
+            feature_sampler=sampler,
+            metric_mode=metric_mode,
+            assignment=AssignmentConfig(treatment_allocation=alloc),
+            seed=seed,
+            experiment_id=f"alloc-sweep-a{alloc:.2f}-seed{seed}",
+        )
+        metadata = {
+            "scenario_class": "allocation_sweep",
+            "treatment_allocation": alloc,
+            "n_visitors": n_visitors,
+            "seed": seed,
+        }
+        results.append((config, metadata))
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Sweep 3: Difficulty sweep (Task 8.4)
+# ---------------------------------------------------------------------------
+
+
+def difficulty_sweep_scenarios(
+    *,
+    snr_levels: list[float],
+    prevalence_levels: list[float],
+    nuisance_dims: list[int],
+    allocation_levels: list[float],
+    n_visitors: int = 500,
+    base_seed: int = 42,
+) -> list[tuple[V2GeneratorConfig, dict]]:
+    """Parameterized sweep over signal-to-noise, sparsity, nuisance dims, and allocation.
+
+    Generates the full Cartesian product of all four sweep dimensions.
+    Each combination gets a unique seed derived from ``base_seed + run_index``.
+
+    The scenario uses a sparse-benefit setup: only visitors above the SNR-scaled
+    threshold have positive CATE.  Signal-to-noise is controlled by scaling the
+    treatment effect size: higher SNR → larger CATE magnitude (easier recovery).
+    Nuisance dimensions add uncorrelated zero-effect features.
+
+    Parameters
+    ----------
+    snr_levels:
+        Signal-to-noise levels (effect scale multipliers).
+    prevalence_levels:
+        Sparse-benefit prevalence fractions (fraction of visitors with positive CATE).
+    nuisance_dims:
+        List of nuisance dimensionality values (0 = no nuisance).
+    allocation_levels:
+        Treatment allocation fractions.
+    n_visitors:
+        Total visitors per run.
+    base_seed:
+        Base seed; each run index gets ``base_seed + run_index``.
+
+    Returns
+    -------
+    list of (V2GeneratorConfig, dict)
+        One entry per combination in the full product.
+    """
+    from scipy import stats
+
+    results: list[tuple[V2GeneratorConfig, dict]] = []
+
+    for run_idx, (snr, prevalence, n_nuisance, alloc) in enumerate(
+        itertools.product(snr_levels, prevalence_levels, nuisance_dims, allocation_levels)
+    ):
+        seed = base_seed + run_idx
+
+        # Build feature list: causal signal + nuisance
+        causal_features: list[FeatureSpec] = [
+            FeatureSpec(name="x1", kind="continuous"),
+            FeatureSpec(name="x2", kind="continuous"),
+        ]
+        nuisance_features: list[FeatureSpec] = [
+            FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)
+        ]
+        all_features = tuple(causal_features + nuisance_features)
+        n_total = len(all_features)
+        corr = _identity_corr(n_total)
+        sampler = CopulaConfig(features=all_features, correlation=corr)
+
+        # Sparse-benefit threshold for x1 (standard normal)
+        cutoff = float(stats.norm.ppf(1.0 - prevalence))
+
+        # SNR controls the effect magnitude: above threshold, CATE = snr * 0.20
+        # Higher SNR → larger lift → easier to detect
+        above_p1 = min(0.30 + snr * 0.20, 0.99)  # clamp to valid probability
+        p0_surface = _const_surface(0.30)
+        p1_surface = threshold_surface(
+            SurfaceConfig(fn=lambda X: X["x1"].values.astype(float)),
+            cutoff=cutoff,
+            above=above_p1,
+            below=0.30,  # zero CATE for non-benefit visitors
+        )
+
+        metric_mode = MetricMode(
+            metric_id="conversion_rate",
+            p0_surface=p0_surface,
+            p1_surface=p1_surface,
+        )
+        config = V2GeneratorConfig(
+            n_visitors=n_visitors,
+            feature_sampler=sampler,
+            metric_mode=metric_mode,
+            assignment=AssignmentConfig(treatment_allocation=alloc),
+            seed=seed,
+            experiment_id=(
+                f"difficulty-snr{snr}-prev{prevalence}-nuis{n_nuisance}"
+                f"-alloc{alloc:.2f}-seed{seed}"
+            ),
+        )
+        metadata = {
+            "scenario_class": "difficulty_sweep",
+            "snr": snr,
+            "benefit_prevalence": prevalence,
+            "n_nuisance": n_nuisance,
+            "treatment_allocation": alloc,
+            "n_visitors": n_visitors,
+            "seed": seed,
+        }
+        results.append((config, metadata))
+
+    return results
