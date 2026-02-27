@@ -711,48 +711,74 @@ directory in git. The dbt publish pipeline picks it up automatically on the next
 
 
 @app.cell
-def _(iter1_cfg, mo, np, report):
-    from pytyche.iteration import (
-        build_iteration_config as _build_iter_cfg,
-        match_segment_to_config_key as _match_key,
-    )
+def _(experiment_data, iter1_cfg, mo, np, report, result):
+    import pandas as pd
+    from pytyche.iteration import build_iteration_config as _build_iter_cfg
 
-    # Decide suppression from DISCOVERED effects (posterior), not ground truth
+    # Decide suppression from per-config-segment CATE means.
+    # In production, leaf-level suppression is possible via the segment registry
+    # (feature_rules → SQL → assignable_attributes). But this simulation's iteration
+    # mechanism (build_iteration_config + generate_segment_experiment) operates at
+    # the config-segment level, so per-segment mean CATE is the right statistic here.
+    _combined = pd.concat([v.visitors for v in experiment_data.variants], ignore_index=True)
+    _cate_all = result.hte_cate_all
+    assert _cate_all is not None, "HTE was not run — no CATE predictions available"
+    assert len(_cate_all) == len(_combined), "CATE array / visitor DataFrame alignment mismatch"
+    assert "segment" in _combined.columns, "experiment data must have 'segment' column"
+
     _suppress_keys = []
-    for _sc in report.segments:
-        _seg_dollar = float(np.mean(_sc.comparison.lift_dollar_samples))
-        if _seg_dollar < 0:
-            try:
-                _key = _match_key(_sc.segment.feature_rules, iter1_cfg["segments"])
-                _suppress_keys.append(_key)
-            except ValueError:
-                pass
+    _posterior_by_key: dict[str, float] = {}
+    for _name in iter1_cfg["segments"]:
+        _mask = (_combined["segment"] == _name).values
+        if _mask.any():
+            _seg_cate_mean = float(np.mean(_cate_all[_mask]))
+            _posterior_by_key[_name] = _seg_cate_mean
+            if _seg_cate_mean < 0:
+                _suppress_keys.append(_name)
 
     iter2_config = _build_iter_cfg(iter1_cfg, _suppress_keys, "sim-prove-loop-iter2")
 
     _total_n = iter2_config["n_visitors"]
     _suppressed = _suppress_keys
 
+    # Check for planted negatives that the posterior missed
+    _config_negative = [
+        name for name, seg in iter1_cfg["segments"].items()
+        if seg["treatment_effect"] < 0
+    ]
+    _missed_negative = [
+        name for name in _config_negative
+        if name not in _suppress_keys
+    ]
+
     if _suppressed:
         _suppressed_str = ", ".join(f"`{s}`" for s in _suppressed)
-        print(f"\nPivot: same {_total_n:,}-visitor population. "
+        print(f"\nPivot: fresh {_total_n:,}-visitor sample from the same population. "
               f"Treatment suppressed for {_suppressed_str}; "
               f"they see Standard recs in both arms.")
+    elif _missed_negative:
+        _missed_str = ", ".join(f"`{s}`" for s in _missed_negative)
+        print(f"\nPosterior did not detect negative effects for {_missed_str} "
+              f"(true effect is negative). No suppression triggered — "
+              f"iteration 2 replicates iteration 1.")
     else:
         print(f"\nAll segments estimated positive — no suppression needed. "
               f"Iteration 2 replicates iteration 1 as confirmation.")
 
-    # Build segment mix table for narrative
+    # Build segment mix table with posterior estimates for transparency
     _mix_rows = []
     for _name, _seg in iter1_cfg["segments"].items():
-        _te1 = _seg["treatment_effect"]
-        _te2 = iter2_config["segments"][_name]["treatment_effect"]
+        _te_true = _seg["treatment_effect"]
+        _te_iter2 = iter2_config["segments"][_name]["treatment_effect"]
+        _post_est = _posterior_by_key.get(_name)
+        _post_str = f"{_post_est:+.4f}" if _post_est is not None else "—"
         _mix_rows.append(
-            f"| `{_name}` | {_seg['pct']:.0%} | {_te1:+.3f} | {_te2:+.3f} |"
+            f"| `{_name}` | {_seg['pct']:.0%} | {_te_true:+.3f} | {_post_str} | {_te_iter2:+.3f} |"
         )
     _mix_table = "\n".join(_mix_rows)
 
     if _suppressed:
+        _suppressed_str = ", ".join(f"`{s}`" for s in _suppressed)
         _iter2_headline = (
             f"The posterior analysis estimated **negative lift** for {_suppressed_str}. "
             f"The smart move isn't to ship or kill — it's to **suppress the drag**."
@@ -766,10 +792,27 @@ def _(iter1_cfg, mo, np, report):
             "**Prediction:** Overall RPV lift will increase. The negative drag that pulled iter 1's "
             "lift toward zero will be eliminated, and the decision will become confident."
         )
+    elif _missed_negative:
+        _missed_str = ", ".join(f"`{s}`" for s in _missed_negative)
+        _iter2_headline = (
+            f"The posterior **failed to detect** the planted negative effects for {_missed_str}. "
+            f"With this sample size, the signal was too small relative to noise. "
+            f"Iteration 2 is an exact replication — no treatment strategy change."
+        )
+        _iter2_mechanism = (
+            "**Why this happened:** Small negative effects (e.g., −1.2pp on conversion) require "
+            "large samples to detect reliably. The per-segment posterior was too wide to confidently "
+            "estimate the sign. This is the analysis being honest about its uncertainty — not a bug."
+        )
+        _iter2_prediction = (
+            "**Prediction:** Iteration 2 results will closely match iteration 1. "
+            "To demonstrate the full suppression loop, increase `n_visitors` or "
+            "widen the planted negative effect."
+        )
     else:
         _iter2_headline = (
-            "The posterior estimated **positive** effects for all segments. There's no detected drag "
-            "to suppress, so iteration 2 delivers the same treatment to all segments — a **replication** run."
+            "All posterior estimates are positive — no drag to suppress. "
+            "Iteration 2 delivers the same treatment to all segments as confirmation."
         )
         _iter2_mechanism = (
             "**Why this is still useful:** When the analysis finds no harm, the right business "
@@ -781,14 +824,16 @@ def _(iter1_cfg, mo, np, report):
             "The posterior will be similar — this is expected, not a failure."
         )
 
+    _act3_title = "Act 3: Targeted Treatment Delivery" if _suppressed else "Act 3: Replication Run"
+
     mo.callout(
         mo.md(f"""
-    ### Act 3: Targeted Treatment Delivery
+    ### {_act3_title}
 
     {_iter2_headline}
 
-    **Same visitors arrive. Same assignment. Different treatment strategy.**
-    {"Negatively-affected segments see Standard recs in both arms." if _suppressed else "All segments still receive the treatment."}
+    **Same population distribution. Independent sample. {"Different treatment strategy." if _suppressed else "Same treatment strategy."}**
+    {"Negatively-affected segments see Standard recs in both arms." if _suppressed else ""}
 
     | Parameter | Iteration 1 | Iteration 2 |
     |-----------|-------------|-------------|
@@ -798,10 +843,10 @@ def _(iter1_cfg, mo, np, report):
     | Treatment in treatment arm | Smart upsell (all) | {"Smart upsell (excl. " + ", ".join(f"`{s}`" for s in _suppressed) + ")" if _suppressed else "Smart upsell (all)"} |
     | experiment_id | `sim-prove-loop` | `sim-prove-loop-iter2` |
 
-    **Per-segment treatment effect:**
+    **Per-segment effects (true vs. discovered):**
 
-    | Segment | Mix | Iter 1 effect | Iter 2 effect |
-    |---------|-----|---------------|---------------|
+    | Segment | Mix | True effect | Posterior E[lift] | Iter 2 effect |
+    |---------|-----|-------------|-------------------|---------------|
     {_mix_table}
 
     {_iter2_mechanism}
@@ -810,7 +855,7 @@ def _(iter1_cfg, mo, np, report):
     """),
         kind="warn",
     )
-    return (iter2_config,)
+    return (iter2_config, _suppressed)
 
 
 @app.cell
@@ -1038,6 +1083,7 @@ def _(experiment_data, experiment_data_2, mo, np, result, result_2):
 
 @app.cell
 def _(
+    _suppressed,
     el_change_pct,
     experiment_data_2,
     iteration_comparison,
@@ -1052,56 +1098,68 @@ def _(
     _monthly_visitors = 10000
     _monthly_revenue_impact = iteration_comparison.lift_2 * _monthly_visitors
 
-    # Data-conditional mechanism narrative
+    # Narrative must be conditioned on whether suppression actually occurred,
+    # not on whether lift happened to improve (which can be noise).
+    _did_suppress = len(_suppressed) > 0
     _improved = iteration_comparison.lift_delta > 0
-    _had_cancellation = iteration_comparison.lift_1 < iteration_comparison.lift_2 and iteration_comparison.lift_1 >= 0
 
-    if _had_cancellation:
+    if _did_suppress and _improved:
+        _suppressed_str = ", ".join(f"`{s}`" for s in _suppressed)
         _dynamics = (
             f"Iteration 1's overall lift was **${iteration_comparison.lift_1:+.2f}/visitor** — "
             f"positive and negative effects partially cancelling. By suppressing the treatment "
-            f"for non-responsive segments, iteration 2 achieves "
+            f"for {_suppressed_str}, iteration 2 achieves "
             f"**${iteration_comparison.lift_2:+.2f}/visitor** — a "
-            f"**${iteration_comparison.lift_delta:+.2f}/visitor improvement** from the same traffic."
+            f"**${iteration_comparison.lift_delta:+.2f}/visitor improvement** from the same traffic budget."
         )
         _mechanism = (
             f"**The mechanism:** The loop removes drag by targeting treatment where it helps. "
-            f"In iteration 1, weaker or negative segments diluted the overall lift. "
-            f"In iteration 2, those same {_iter2_n:,} visitors arrive, but non-responsive "
+            f"In iteration 1, negative segments diluted the overall lift. "
+            f"In iteration 2, {_iter2_n:,} independently sampled visitors arrive, but suppressed "
             f"segments see Standard recs in both arms — dilution is eliminated."
         )
-    elif _improved:
+    elif _did_suppress and not _improved:
+        _suppressed_str = ", ".join(f"`{s}`" for s in _suppressed)
         _dynamics = (
             f"Iteration 1's overall lift was **${iteration_comparison.lift_1:+.2f}/visitor**. "
-            f"After suppressing negative effects, iteration 2 achieves "
-            f"**${iteration_comparison.lift_2:+.2f}/visitor** — a "
-            f"**${iteration_comparison.lift_delta:+.2f}/visitor improvement** from the same traffic."
-        )
-        _mechanism = (
-            f"**The mechanism:** By suppressing treatment for segments where it hurts, "
-            f"the negative drag is eliminated and the overall lift improves."
-        )
-    else:
-        _dynamics = (
-            f"Iteration 1's overall lift was **${iteration_comparison.lift_1:+.2f}/visitor**. "
-            f"Iteration 2 achieved **${iteration_comparison.lift_2:+.2f}/visitor** "
+            f"After suppressing {_suppressed_str}, iteration 2 achieved "
+            f"**${iteration_comparison.lift_2:+.2f}/visitor** "
             f"(**${iteration_comparison.lift_delta:+.2f}/visitor** change)."
         )
         _mechanism = (
-            f"**Note:** Targeting did not improve the lift estimate in this run. "
-            f"This can happen when the effect is already well-estimated or when "
-            f"the targeted segment's advantage is small relative to noise."
+            f"**Note:** Suppression was applied but did not improve lift in this run. "
+            f"This can happen when the suppressed segment's negative effect was small "
+            f"relative to sampling noise, or when iteration 2's independent sample "
+            f"happened to draw less favorable visitors."
         )
+    else:
+        # No suppression — replication run. Any difference is sampling noise.
+        _dynamics = (
+            f"Iteration 1's overall lift was **${iteration_comparison.lift_1:+.2f}/visitor**. "
+            f"Iteration 2 (same treatment strategy) achieved "
+            f"**${iteration_comparison.lift_2:+.2f}/visitor** "
+            f"(**${iteration_comparison.lift_delta:+.2f}/visitor** change). "
+            f"No segments were suppressed, so this difference is sampling variability."
+        )
+        _mechanism = (
+            f"**Note:** No suppression was triggered — all posterior estimates were positive "
+            f"(or negative effects were too small to detect). Iteration 2 is an independent "
+            f"replication with the same treatment strategy. Any lift difference reflects "
+            f"sampling noise, not a strategy change."
+        )
+
+    _strategy_label = "Different treatment strategy." if _did_suppress else "Same treatment strategy."
+    _iter2_col_header = "Iter 2: targeted treatment" if _did_suppress else "Iter 2: replication"
 
     mo.callout(
         mo.md(f"""
     ### Loop Proof Complete
 
-    **Same visitors. Same traffic budget. Different treatment strategy.**
+    **Same population distribution. Same traffic budget. {_strategy_label}**
 
     {_dynamics}
 
-    | Metric | Iter 1: all visitors | Iter 2: targeted treatment | Improvement |
+    | Metric | Iter 1: all visitors | {_iter2_col_header} | {"Improvement" if _did_suppress else "Change"} |
     |--------|---------------------|--------------------------|-------------|
     | RPV Lift ($) | ${iteration_comparison.lift_1:+.4f} | ${iteration_comparison.lift_2:+.4f} | **${iteration_comparison.lift_delta:+.4f}** |
     | Dollar CI width | ${iteration_comparison.ci_width_1:.4f} | ${iteration_comparison.ci_width_2:.4f} | **{iteration_comparison.ci_width_change_pct:+.1f}%** |
