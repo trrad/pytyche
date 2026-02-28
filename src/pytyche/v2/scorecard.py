@@ -65,41 +65,6 @@ class ScenarioScorecard:
     mean_regret_cpm: float | None
 
 
-def _infer_oracle_decision(record: CalibrationRecord) -> Decision | None:
-    """Infer oracle decision from a CalibrationRecord.
-
-    Uses the decision and decision_correct fields to reconstruct what the
-    oracle decision must have been.  Returns None when decision_correct is
-    None (ambiguous).
-
-    Logic (from _decision_correct in calibrate.py):
-        oracle SHIP → only SHIP is correct
-        oracle not SHIP → any non-SHIP is correct
-
-    Cases:
-        correct=True,  actual=SHIP  → oracle=SHIP
-        correct=True,  actual!=SHIP → oracle=actual (CONTINUE or STOP)
-        correct=False, actual=SHIP  → false_ship → oracle=CONTINUE
-        correct=False, actual!=SHIP → missed_win  → oracle=SHIP
-    """
-    if record.decision_correct is None:
-        return None
-
-    actual = record.decision
-
-    if record.decision_correct:
-        if actual == Decision.SHIP:
-            return Decision.SHIP
-        return actual  # CONTINUE or STOP — oracle is non-SHIP, use actual as proxy
-    else:
-        if actual == Decision.SHIP:
-            # False ship: oracle says don't ship — use CONTINUE as canonical non-SHIP
-            return Decision.CONTINUE
-        else:
-            # Missed win: oracle says ship but didn't
-            return Decision.SHIP
-
-
 def _build_decision_counts(records: list[CalibrationRecord]) -> DecisionCounts:
     """Build DecisionCounts from a list of CalibrationRecords."""
     matrix: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
@@ -108,10 +73,7 @@ def _build_decision_counts(records: list[CalibrationRecord]) -> DecisionCounts:
     n_missed_win = 0
 
     for record in records:
-        oracle = _infer_oracle_decision(record)
-        if oracle is None:
-            continue
-
+        oracle = record.oracle_decision
         actual = record.decision
         oracle_val = oracle.value
         actual_val = actual.value

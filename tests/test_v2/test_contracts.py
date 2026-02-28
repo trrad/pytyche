@@ -604,6 +604,7 @@ class TestCalibrationRecord:
             expected_loss_baseline=0.001,
             expected_loss_comparison=0.05,
             decision=Decision.SHIP,
+            oracle_decision=Decision.SHIP,
             decision_correct=True,
             regret=None,
         )
@@ -630,6 +631,7 @@ class TestCalibrationRecord:
             expected_loss_baseline=0.002,
             expected_loss_comparison=0.008,
             decision=Decision.CONTINUE,
+            oracle_decision=Decision.CONTINUE,
             decision_correct=None,
             regret=None,
         )

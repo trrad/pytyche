@@ -34,6 +34,7 @@ def _make_record(
     ci_low: float = 0.01,
     ci_high: float = 0.09,
     decision: Decision = Decision.SHIP,
+    oracle_decision: Decision = Decision.SHIP,
     decision_correct: bool | None = True,
     regret: float | None = 0.0,
 ) -> CalibrationRecord:
@@ -55,6 +56,7 @@ def _make_record(
         expected_loss_baseline=0.001,
         expected_loss_comparison=0.002,
         decision=decision,
+        oracle_decision=oracle_decision,
         decision_correct=decision_correct,
         regret=regret,
     )
@@ -406,6 +408,7 @@ class TestComputeScorecardSingleScenarioMultipleRecords:
             ci_low=0.06,
             ci_high=0.09,
             decision=Decision.SHIP,
+            oracle_decision=Decision.CONTINUE,
             decision_correct=False,
             regret=0.02,
         )

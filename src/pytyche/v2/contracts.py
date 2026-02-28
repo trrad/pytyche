@@ -648,6 +648,11 @@ class CalibrationRecord:
         expected_loss_baseline: Expected loss of choosing baseline.
         expected_loss_comparison: Expected loss of choosing treatment.
         decision: Monitoring decision made.
+        oracle_decision: The decision the oracle would have made given the
+            true effect.  Always a concrete ``Decision`` value — never
+            ``None``.  Persisted directly from ``_oracle_decision()`` so
+            downstream consumers (scorecard, notebooks) never need to
+            re-infer it from ``decision`` + ``decision_correct``.
         decision_correct: Whether the decision was correct given truth
             (``None`` if correctness is ambiguous, e.g. true effect near
             zero and decision is ``CONTINUE``).
@@ -673,5 +678,6 @@ class CalibrationRecord:
     expected_loss_baseline: float
     expected_loss_comparison: float
     decision: Decision
+    oracle_decision: Decision
     decision_correct: bool | None
     regret: float | None

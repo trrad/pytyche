@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from pytyche.v2.analyze import SamplingConfig, analyze_v2
 from pytyche.v2.calibrate import OracleConfig, calibrate_v2
@@ -96,8 +96,14 @@ def run_scenario(
 
     for seed in seeds:
         config, metadata = scenario_fn(seed=seed, **scenario_kwargs)
+        current_id = make_scenario_id(metadata)
         if scenario_id is None:
-            scenario_id = make_scenario_id(metadata)
+            scenario_id = current_id
+        elif current_id != scenario_id:
+            raise ValueError(
+                f"Scenario metadata is not seed-stable: seed {seed} produced "
+                f"scenario_id {current_id!r}, expected {scenario_id!r}"
+            )
         record = run_single(
             config=config,
             oracle=oracle,
