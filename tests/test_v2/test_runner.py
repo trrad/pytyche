@@ -1,6 +1,6 @@
 """Tests for v2 runner — make_scenario_id and run_single pipeline.
 
-Pure unit tests: no MCMC, mocked dependencies.
+Unit tests (no MCMC) and statistical integration tests (real MCMC, @pytest.mark.statistical).
 """
 
 from __future__ import annotations
@@ -10,6 +10,11 @@ from unittest.mock import MagicMock, call, patch
 import numpy as np
 import pytest
 
+from tests.conftest import RECOVERY, STATISTICAL
+
+from pytyche.v2.analyze import SamplingConfig
+from pytyche.v2.calibrate import OracleConfig
+from pytyche.v2.contracts import CalibrationRecord
 from pytyche.v2.generate_core import (
     AssignmentConfig,
     CopulaConfig,
@@ -18,7 +23,9 @@ from pytyche.v2.generate_core import (
     SurfaceConfig,
     V2GeneratorConfig,
 )
+from pytyche.v2.generate_scenarios import heavy_tail_scenario, nuisance_inflation_scenario
 from pytyche.v2.runner import make_scenario_id, run_scenario, run_single, run_suite
+from pytyche.v2.scorecard import compute_scorecard
 
 
 def _make_config(seed: int = 1, experiment_id: str = "test-id") -> V2GeneratorConfig:
@@ -879,3 +886,283 @@ class TestRunSuiteMultipleScenarios:
         assert len(result) == 2
         assert result[0] is records[0]
         assert result[1] is records[1]
+
+
+# ---------------------------------------------------------------------------
+# Tasks 5.1 / 5.2 / 5.3: Statistical integration tests (real MCMC)
+# ---------------------------------------------------------------------------
+
+PINNED_SAMPLING = SamplingConfig(
+    draws=500,
+    tune=250,
+    chains=4,
+    cores=2,
+    random_seed=42,
+    nuts_sampler="pymc",
+)
+
+_ORACLE = OracleConfig(ship_threshold=0.02, null_epsilon=0.02)
+_CI_LEVEL = 0.80
+
+
+@pytest.fixture(scope="module")
+def multi_seed_records() -> list[CalibrationRecord]:
+    """Run nuisance_inflation with 3 seeds — shared across 5.2 and 5.3.
+
+    n_visitors=2000 ensures adequate data for all downstream metric assertions.
+    """
+    return run_scenario(
+        scenario_fn=nuisance_inflation_scenario,
+        scenario_kwargs={"n_visitors": 2000},
+        seeds=[42, 43, 44],
+        oracle=_ORACLE,
+        sampling=PINNED_SAMPLING,
+        ci_level=_CI_LEVEL,
+    )
+
+
+class TestRunSingleKnownEffectRecovery:
+    """Task 5.1: run_single with nuisance_inflation recovers the known effect."""
+
+    @pytest.mark.statistical
+    def test_estimated_lift_within_recovery_of_true_effect(self) -> None:
+        # nuisance_inflation has constant CATE = 0.05 (p1=0.35 - p0=0.30).
+        # n_visitors=2000 gives sufficient data for RECOVERY=0.1 tolerance.
+        config, _metadata = nuisance_inflation_scenario(n_visitors=2000, seed=42)
+        record = run_single(
+            config=config,
+            oracle=_ORACLE,
+            scenario_id="nuisance_inflation",
+            seed=42,
+            sampling=PINNED_SAMPLING,
+            ci_level=_CI_LEVEL,
+        )
+        true_effect = 0.05
+        assert abs(record.estimated_lift - true_effect) < RECOVERY
+
+    @pytest.mark.statistical
+    def test_calibration_record_fields_populated(self) -> None:
+        config, _metadata = nuisance_inflation_scenario(n_visitors=2000, seed=42)
+        record = run_single(
+            config=config,
+            oracle=_ORACLE,
+            scenario_id="nuisance_inflation",
+            seed=42,
+            sampling=PINNED_SAMPLING,
+            ci_level=_CI_LEVEL,
+        )
+        assert record.scenario_id == "nuisance_inflation"
+        assert record.seed == 42
+        assert record.decision is not None
+        assert record.estimated_lift is not None
+        assert record.ci_low is not None
+        assert record.ci_high is not None
+
+
+class TestRunScenarioMultiSeed:
+    """Task 5.2: run_scenario with 3 seeds produces 3 records with correct metadata."""
+
+    @pytest.mark.statistical
+    def test_returns_three_records(
+        self, multi_seed_records: list[CalibrationRecord]
+    ) -> None:
+        assert len(multi_seed_records) == 3
+
+    @pytest.mark.statistical
+    def test_all_records_have_same_scenario_id(
+        self, multi_seed_records: list[CalibrationRecord]
+    ) -> None:
+        scenario_ids = {r.scenario_id for r in multi_seed_records}
+        assert len(scenario_ids) == 1
+
+    @pytest.mark.statistical
+    def test_records_have_distinct_seeds(
+        self, multi_seed_records: list[CalibrationRecord]
+    ) -> None:
+        seeds = [r.seed for r in multi_seed_records]
+        assert seeds == [42, 43, 44]
+
+
+class TestScorecardFromMultiSeedRun:
+    """Task 5.3: compute_scorecard on 3-seed output produces valid scorecard."""
+
+    @pytest.mark.statistical
+    def test_one_scorecard_returned(
+        self, multi_seed_records: list[CalibrationRecord]
+    ) -> None:
+        scorecards = compute_scorecard(multi_seed_records)
+        assert len(scorecards) == 1
+
+    @pytest.mark.statistical
+    def test_n_records_used_equals_three(
+        self, multi_seed_records: list[CalibrationRecord]
+    ) -> None:
+        scorecards = compute_scorecard(multi_seed_records)
+        assert scorecards[0].n_records_used == 3
+
+    @pytest.mark.statistical
+    def test_all_seven_metrics_are_not_none(
+        self, multi_seed_records: list[CalibrationRecord]
+    ) -> None:
+        scorecards = compute_scorecard(multi_seed_records)
+        sc = scorecards[0]
+        assert sc.coverage_rate is not None
+        assert sc.bias is not None
+        assert sc.rmse is not None
+        assert sc.false_ship_rate is not None
+        assert sc.missed_win_rate is not None
+        assert sc.mean_regret is not None
+        assert sc.mean_regret_cpm is not None
+
+
+# ---------------------------------------------------------------------------
+# Task 5.4: Revenue path integration (heavy_tail / hurdle model)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def heavy_tail_records() -> list[CalibrationRecord]:
+    """Run heavy_tail_scenario with 3 seeds — shared across 5.4 assertions.
+
+    n_visitors=1000: enough for hurdle model convergence without being
+    excessively slow. heavy_tail uses revenue_per_visitor (hurdle model).
+    """
+    return run_scenario(
+        scenario_fn=heavy_tail_scenario,
+        scenario_kwargs={"n_visitors": 1000},
+        seeds=[42, 43, 44],
+        oracle=_ORACLE,
+        sampling=PINNED_SAMPLING,
+        ci_level=_CI_LEVEL,
+    )
+
+
+class TestRevenuePathIntegration:
+    """Task 5.4: heavy_tail_scenario through runner + scorecard, hurdle model completes."""
+
+    @pytest.mark.statistical
+    @pytest.mark.slow
+    def test_pipeline_completes_and_returns_calibration_records(
+        self, heavy_tail_records: list[CalibrationRecord]
+    ) -> None:
+        # The pipeline must complete without error and return a list of records.
+        assert isinstance(heavy_tail_records, list)
+        assert len(heavy_tail_records) == 3
+
+    @pytest.mark.statistical
+    @pytest.mark.slow
+    def test_all_records_are_calibration_record_instances(
+        self, heavy_tail_records: list[CalibrationRecord]
+    ) -> None:
+        for record in heavy_tail_records:
+            assert isinstance(record, CalibrationRecord)
+
+    @pytest.mark.statistical
+    @pytest.mark.slow
+    def test_record_metric_fields_are_not_none(
+        self, heavy_tail_records: list[CalibrationRecord]
+    ) -> None:
+        # estimated_lift, ci_low, ci_high must all be populated (not None).
+        for record in heavy_tail_records:
+            assert record.estimated_lift is not None
+            assert record.ci_low is not None
+            assert record.ci_high is not None
+
+    @pytest.mark.statistical
+    @pytest.mark.slow
+    def test_record_decision_is_not_none(
+        self, heavy_tail_records: list[CalibrationRecord]
+    ) -> None:
+        for record in heavy_tail_records:
+            assert record.decision is not None
+
+    @pytest.mark.statistical
+    @pytest.mark.slow
+    def test_scorecard_metrics_are_not_none(
+        self, heavy_tail_records: list[CalibrationRecord]
+    ) -> None:
+        scorecards = compute_scorecard(heavy_tail_records)
+        assert len(scorecards) == 1
+        sc = scorecards[0]
+        assert sc.coverage_rate is not None
+        assert sc.bias is not None
+        assert sc.rmse is not None
+        assert sc.false_ship_rate is not None
+        assert sc.missed_win_rate is not None
+        assert sc.mean_regret is not None
+        assert sc.mean_regret_cpm is not None
+
+
+# ---------------------------------------------------------------------------
+# Task 5.5: Reproducibility
+# ---------------------------------------------------------------------------
+
+
+class TestReproducibility:
+    """Task 5.5: Same config+seeds+sampling produces identical decisions and
+    metrics within STATISTICAL tolerance."""
+
+    @pytest.mark.statistical
+    def test_decisions_are_identical_across_runs(self) -> None:
+        # Run nuisance_inflation twice with the same seeds and sampling.
+        records_run1 = run_scenario(
+            scenario_fn=nuisance_inflation_scenario,
+            scenario_kwargs={"n_visitors": 2000},
+            seeds=[42, 43],
+            oracle=_ORACLE,
+            sampling=PINNED_SAMPLING,
+            ci_level=_CI_LEVEL,
+        )
+        records_run2 = run_scenario(
+            scenario_fn=nuisance_inflation_scenario,
+            scenario_kwargs={"n_visitors": 2000},
+            seeds=[42, 43],
+            oracle=_ORACLE,
+            sampling=PINNED_SAMPLING,
+            ci_level=_CI_LEVEL,
+        )
+        for r1, r2 in zip(records_run1, records_run2):
+            assert r1.decision == r2.decision
+
+    @pytest.mark.statistical
+    def test_estimated_lift_within_statistical_tolerance_across_runs(self) -> None:
+        records_run1 = run_scenario(
+            scenario_fn=nuisance_inflation_scenario,
+            scenario_kwargs={"n_visitors": 2000},
+            seeds=[42, 43],
+            oracle=_ORACLE,
+            sampling=PINNED_SAMPLING,
+            ci_level=_CI_LEVEL,
+        )
+        records_run2 = run_scenario(
+            scenario_fn=nuisance_inflation_scenario,
+            scenario_kwargs={"n_visitors": 2000},
+            seeds=[42, 43],
+            oracle=_ORACLE,
+            sampling=PINNED_SAMPLING,
+            ci_level=_CI_LEVEL,
+        )
+        for r1, r2 in zip(records_run1, records_run2):
+            assert abs(r1.estimated_lift - r2.estimated_lift) < STATISTICAL
+
+    @pytest.mark.statistical
+    def test_ci_bounds_within_statistical_tolerance_across_runs(self) -> None:
+        records_run1 = run_scenario(
+            scenario_fn=nuisance_inflation_scenario,
+            scenario_kwargs={"n_visitors": 2000},
+            seeds=[42, 43],
+            oracle=_ORACLE,
+            sampling=PINNED_SAMPLING,
+            ci_level=_CI_LEVEL,
+        )
+        records_run2 = run_scenario(
+            scenario_fn=nuisance_inflation_scenario,
+            scenario_kwargs={"n_visitors": 2000},
+            seeds=[42, 43],
+            oracle=_ORACLE,
+            sampling=PINNED_SAMPLING,
+            ci_level=_CI_LEVEL,
+        )
+        for r1, r2 in zip(records_run1, records_run2):
+            assert abs(r1.ci_low - r2.ci_low) < STATISTICAL
+            assert abs(r1.ci_high - r2.ci_high) < STATISTICAL
