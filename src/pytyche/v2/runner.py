@@ -1,11 +1,9 @@
-"""v2 runner — scenario ID construction and single-run pipeline.
-
-Stubs only. Implementation deferred to GREEN phase.
-"""
+"""v2 runner — scenario ID construction and single-run pipeline."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable
+import dataclasses
+from typing import TYPE_CHECKING, Callable
 
 from pytyche.v2.analyze import SamplingConfig, analyze_v2
 from pytyche.v2.calibrate import OracleConfig, calibrate_v2
@@ -19,9 +17,36 @@ if TYPE_CHECKING:
 def make_scenario_id(metadata: dict) -> str:
     """Return a deterministic scenario identifier from scenario metadata.
 
-    Stub — not yet implemented.
+    For single scenarios (no extra knobs beyond scenario_class and seed),
+    returns just the scenario class name. For sweep scenarios, returns a
+    pipe-delimited string encoding the class name and sorted knob values.
+
+    Canonicalization rules:
+    - Exclude ``scenario_class`` and ``seed`` from the knob portion.
+    - Sort remaining keys alphabetically.
+    - Floats serialized via ``g`` format (no trailing zeros).
+    - Ints serialized via ``str()``.
     """
-    raise NotImplementedError("make_scenario_id not yet implemented")
+    scenario_class = metadata["scenario_class"]
+    excluded = {"scenario_class", "seed"}
+    knobs = {k: v for k, v in metadata.items() if k not in excluded}
+
+    if not knobs:
+        return scenario_class
+
+    def _serialize(v: float | int) -> str:
+        if isinstance(v, bool):
+            raise TypeError(f"Unsupported knob type: {type(v).__name__}")
+        if isinstance(v, float):
+            return f"{v:g}"
+        if isinstance(v, int):
+            return str(v)
+        raise TypeError(f"Unsupported knob type: {type(v).__name__}")
+
+    knob_parts = "|".join(
+        f"{k}={_serialize(v)}" for k, v in sorted(knobs.items())
+    )
+    return f"{scenario_class}|{knob_parts}"
 
 
 def run_single(
@@ -36,9 +61,19 @@ def run_single(
 ) -> CalibrationRecord:
     """Chain generate_v2_core → analyze_v2 → calibrate_v2 for one seed.
 
-    Stub — not yet implemented.
+    Overrides the config's seed and experiment_id before generation via
+    ``dataclasses.replace``.  Discards the DiagnosticsBundle from analyze_v2.
     """
-    raise NotImplementedError("run_single not yet implemented")
+    run_config = dataclasses.replace(config, seed=seed, experiment_id=f"{scenario_id}-seed{seed}")
+    bundle = generate_v2_core(run_config)
+    result, _ = analyze_v2(
+        bundle.observed,
+        sampling=sampling,
+        ci_level=ci_level,
+        min_practical_effect=min_practical_effect,
+        monitoring_thresholds=monitoring_thresholds,
+    )
+    return calibrate_v2(result, bundle.truth, oracle, scenario_id, seed)
 
 
 def run_scenario(
@@ -53,13 +88,33 @@ def run_scenario(
 ) -> list[CalibrationRecord]:
     """Call scenario_fn per seed and run_single for each (config, seed) pair.
 
-    Stub — not yet implemented.
+    Computes scenario_id from the first call's metadata and reuses it for
+    all subsequent seeds (scenario_id is stable across seeds by contract).
     """
-    raise NotImplementedError("run_scenario not yet implemented")
+    records: list[CalibrationRecord] = []
+    scenario_id: str | None = None
+
+    for seed in seeds:
+        config, metadata = scenario_fn(seed=seed, **scenario_kwargs)
+        if scenario_id is None:
+            scenario_id = make_scenario_id(metadata)
+        record = run_single(
+            config=config,
+            oracle=oracle,
+            scenario_id=scenario_id,
+            seed=seed,
+            sampling=sampling,
+            ci_level=ci_level,
+            min_practical_effect=min_practical_effect,
+            monitoring_thresholds=monitoring_thresholds,
+        )
+        records.append(record)
+
+    return records
 
 
 def run_suite(
-    scenario_specs: list[dict[str, Any]],
+    scenarios: list[tuple[Callable[..., tuple[V2GeneratorConfig, dict]], dict[str, Any]]],
     seeds: list[int],
     oracle: OracleConfig,
     sampling: SamplingConfig | None,
@@ -69,6 +124,22 @@ def run_suite(
 ) -> list[CalibrationRecord]:
     """Iterate over scenario specs, call run_scenario for each, return flat list.
 
-    Stub — not yet implemented.
+    For each (scenario_fn, scenario_kwargs) in scenarios, calls run_scenario and
+    extends the accumulator with the returned records.  All per-scenario lists are
+    flattened into a single list before returning.
     """
-    raise NotImplementedError("run_suite not yet implemented")
+    records: list[CalibrationRecord] = []
+    for scenario_fn, scenario_kwargs in scenarios:
+        records.extend(
+            run_scenario(
+                scenario_fn=scenario_fn,
+                scenario_kwargs=scenario_kwargs,
+                seeds=seeds,
+                oracle=oracle,
+                sampling=sampling,
+                ci_level=ci_level,
+                min_practical_effect=min_practical_effect,
+                monitoring_thresholds=monitoring_thresholds,
+            )
+        )
+    return records

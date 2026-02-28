@@ -7,9 +7,37 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, call, patch
 
+import numpy as np
 import pytest
 
+from pytyche.v2.generate_core import (
+    AssignmentConfig,
+    CopulaConfig,
+    FeatureSpec,
+    MetricMode,
+    SurfaceConfig,
+    V2GeneratorConfig,
+)
 from pytyche.v2.runner import make_scenario_id, run_scenario, run_single, run_suite
+
+
+def _make_config(seed: int = 1, experiment_id: str = "test-id") -> V2GeneratorConfig:
+    """Build a minimal real V2GeneratorConfig for use in run_single tests."""
+    features = (FeatureSpec(name="x1", kind="continuous"),)
+    sampler = CopulaConfig(features=features, correlation=np.eye(1))
+    metric_mode = MetricMode(
+        metric_id="conversion_rate",
+        p0_surface=SurfaceConfig(fn=lambda X: np.full(len(X), 0.3)),
+        p1_surface=SurfaceConfig(fn=lambda X: np.full(len(X), 0.35)),
+    )
+    return V2GeneratorConfig(
+        n_visitors=100,
+        feature_sampler=sampler,
+        metric_mode=metric_mode,
+        assignment=AssignmentConfig(treatment_allocation=0.5),
+        seed=seed,
+        experiment_id=experiment_id,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -159,7 +187,7 @@ class TestRunSinglePipelineChaining:
 
         # Act
         result = run_single(
-            config=MagicMock(),
+            config=_make_config(),
             oracle=MagicMock(),
             scenario_id="my-scenario",
             seed=42,
@@ -180,32 +208,8 @@ class TestRunSinglePipelineChaining:
         mock_analyze: MagicMock,
         mock_calibrate: MagicMock,
     ) -> None:
-        # Arrange: build a minimal real V2GeneratorConfig so dataclasses.replace works
-        from pytyche.v2.generate_core import (
-            AssignmentConfig,
-            CopulaConfig,
-            FeatureSpec,
-            MetricMode,
-            SurfaceConfig,
-            V2GeneratorConfig,
-        )
-        import numpy as np
-
-        features = (FeatureSpec(name="x1", kind="continuous"),)
-        sampler = CopulaConfig(features=features, correlation=np.eye(1))
-        metric_mode = MetricMode(
-            metric_id="conversion_rate",
-            p0_surface=SurfaceConfig(fn=lambda X: np.full(len(X), 0.3)),
-            p1_surface=SurfaceConfig(fn=lambda X: np.full(len(X), 0.35)),
-        )
-        original_config = V2GeneratorConfig(
-            n_visitors=100,
-            feature_sampler=sampler,
-            metric_mode=metric_mode,
-            assignment=AssignmentConfig(treatment_allocation=0.5),
-            seed=99,  # will be overridden to 7
-            experiment_id="original-id",  # will be overridden
-        )
+        # Arrange: real V2GeneratorConfig so dataclasses.replace works
+        original_config = _make_config(seed=99, experiment_id="original-id")
 
         mock_bundle = MagicMock()
         mock_bundle.observed = MagicMock()
@@ -255,7 +259,7 @@ class TestRunSinglePipelineChaining:
 
         # Act
         run_single(
-            config=MagicMock(),
+            config=_make_config(),
             oracle=MagicMock(),
             scenario_id="s",
             seed=1,
@@ -298,7 +302,7 @@ class TestRunSinglePipelineChaining:
 
         # Act
         run_single(
-            config=MagicMock(),
+            config=_make_config(),
             oracle=mock_oracle,
             scenario_id="calibrate-test",
             seed=99,
@@ -338,7 +342,7 @@ class TestRunSinglePipelineChaining:
 
         # Act
         run_single(
-            config=MagicMock(),
+            config=_make_config(),
             oracle=MagicMock(),
             scenario_id="discard-test",
             seed=5,
@@ -374,32 +378,8 @@ class TestRunSingleSeedOverride:
         mock_analyze: MagicMock,
         mock_calibrate: MagicMock,
     ) -> None:
-        # Arrange: build a real V2GeneratorConfig so mutation is detectable
-        from pytyche.v2.generate_core import (
-            AssignmentConfig,
-            CopulaConfig,
-            FeatureSpec,
-            MetricMode,
-            SurfaceConfig,
-            V2GeneratorConfig,
-        )
-        import numpy as np
-
-        features = (FeatureSpec(name="x1", kind="continuous"),)
-        sampler = CopulaConfig(features=features, correlation=np.eye(1))
-        metric_mode = MetricMode(
-            metric_id="conversion_rate",
-            p0_surface=SurfaceConfig(fn=lambda X: np.full(len(X), 0.3)),
-            p1_surface=SurfaceConfig(fn=lambda X: np.full(len(X), 0.35)),
-        )
-        original_config = V2GeneratorConfig(
-            n_visitors=100,
-            feature_sampler=sampler,
-            metric_mode=metric_mode,
-            assignment=AssignmentConfig(treatment_allocation=0.5),
-            seed=99,
-            experiment_id="original-id",
-        )
+        # Arrange: real V2GeneratorConfig so mutation is detectable
+        original_config = _make_config(seed=99, experiment_id="original-id")
 
         mock_bundle = MagicMock()
         mock_bundle.observed = MagicMock()
@@ -433,31 +413,7 @@ class TestRunSingleSeedOverride:
         mock_calibrate: MagicMock,
     ) -> None:
         # Verify experiment_id = f"{scenario_id}-seed{seed}"
-        from pytyche.v2.generate_core import (
-            AssignmentConfig,
-            CopulaConfig,
-            FeatureSpec,
-            MetricMode,
-            SurfaceConfig,
-            V2GeneratorConfig,
-        )
-        import numpy as np
-
-        features = (FeatureSpec(name="x1", kind="continuous"),)
-        sampler = CopulaConfig(features=features, correlation=np.eye(1))
-        metric_mode = MetricMode(
-            metric_id="conversion_rate",
-            p0_surface=SurfaceConfig(fn=lambda X: np.full(len(X), 0.3)),
-            p1_surface=SurfaceConfig(fn=lambda X: np.full(len(X), 0.35)),
-        )
-        config = V2GeneratorConfig(
-            n_visitors=100,
-            feature_sampler=sampler,
-            metric_mode=metric_mode,
-            assignment=AssignmentConfig(treatment_allocation=0.5),
-            seed=1,
-            experiment_id="old-id",
-        )
+        config = _make_config(seed=1, experiment_id="old-id")
 
         mock_bundle = MagicMock()
         mock_bundle.observed = MagicMock()
@@ -513,7 +469,7 @@ class TestRunSingleAnalysisParameterForwarding:
         mock_calibrate.return_value = MagicMock()
 
         run_single(
-            config=MagicMock(),
+            config=_make_config(),
             oracle=MagicMock(),
             scenario_id="s",
             seed=1,
@@ -544,7 +500,7 @@ class TestRunSingleAnalysisParameterForwarding:
         mock_calibrate.return_value = MagicMock()
 
         run_single(
-            config=MagicMock(),
+            config=_make_config(),
             oracle=MagicMock(),
             scenario_id="s",
             seed=1,
