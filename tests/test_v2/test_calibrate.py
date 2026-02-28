@@ -9,7 +9,7 @@ import dataclasses
 
 import pytest
 
-from pytyche.v2.calibrate import OracleConfig, _decision_correct, _oracle_decision
+from pytyche.v2.calibrate import OracleConfig, _decision_correct, _oracle_decision, _regret
 from pytyche.v2.contracts import Decision
 
 
@@ -141,3 +141,50 @@ class TestDecisionCorrectness:
 
     def test_oracle_continue_actual_ship_is_incorrect(self) -> None:
         assert _decision_correct(Decision.CONTINUE, Decision.SHIP) is False
+
+
+# ---------------------------------------------------------------------------
+# Task 1.4: Regret formula
+# ---------------------------------------------------------------------------
+
+
+class TestRegret:
+    # Correct decision → 0.0
+    def test_correct_decision_ship_returns_zero(self) -> None:
+        # Oracle says SHIP, actual is SHIP → correct → 0.0
+        assert _regret(0.05, Decision.SHIP, Decision.SHIP) == 0.0
+
+    def test_correct_decision_stop_returns_zero(self) -> None:
+        # Oracle says STOP, actual is STOP → correct → 0.0
+        assert _regret(-0.03, Decision.STOP, Decision.STOP) == 0.0
+
+    def test_correct_decision_continue_returns_zero(self) -> None:
+        # Oracle says CONTINUE, actual is CONTINUE → correct → 0.0
+        assert _regret(0.005, Decision.CONTINUE, Decision.CONTINUE) == 0.0
+
+    # False ship (actual=SHIP, oracle!=SHIP) → max(-effect, 0.0)
+    def test_false_ship_negative_effect_returns_harm_magnitude(self) -> None:
+        # Shipped when oracle said stop — harmed users by -effect=0.03
+        assert _regret(-0.03, Decision.STOP, Decision.SHIP) == 0.03
+
+    def test_false_ship_zero_effect_returns_zero(self) -> None:
+        # No harm if effect is exactly 0.0
+        assert _regret(0.0, Decision.STOP, Decision.SHIP) == 0.0
+
+    def test_false_ship_positive_effect_returns_zero(self) -> None:
+        # Formula edge case: max(-0.05, 0.0) = 0.0. Oracle said CONTINUE,
+        # actual shipped — no regret because the positive effect means no harm.
+        assert _regret(0.05, Decision.CONTINUE, Decision.SHIP) == 0.0
+
+    # Missed win (actual!=SHIP, oracle=SHIP) → max(effect, 0.0)
+    def test_missed_win_positive_effect_returns_gain_magnitude(self) -> None:
+        # Didn't ship when oracle said ship — missed gain of 0.05
+        assert _regret(0.05, Decision.SHIP, Decision.CONTINUE) == 0.05
+
+    def test_missed_win_stop_actual_returns_gain_magnitude(self) -> None:
+        # Stopped when oracle said ship — missed gain of 0.05
+        assert _regret(0.05, Decision.SHIP, Decision.STOP) == 0.05
+
+    def test_missed_win_zero_effect_returns_zero(self) -> None:
+        # No gain missed if effect is exactly 0.0
+        assert _regret(0.0, Decision.SHIP, Decision.CONTINUE) == 0.0
