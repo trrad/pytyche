@@ -187,6 +187,7 @@ def calibrate_v2(
         expected_loss_baseline=comparison.expected_loss_baseline,
         expected_loss_comparison=comparison.expected_loss_comparison,
         decision=actual_decision,
+        oracle_decision=oracle_decision,
         decision_correct=_decision_correct(oracle_decision, actual_decision),
         regret=_regret(truth.effect, oracle_decision, actual_decision),
     )
