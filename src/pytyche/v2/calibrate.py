@@ -8,7 +8,14 @@ from __future__ import annotations
 
 import dataclasses
 
-from pytyche.v2.contracts import Decision
+import numpy as np
+
+from pytyche.v2.contracts import (
+    AnalysisResult,
+    CalibrationRecord,
+    CalibrationTruth,
+    Decision,
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -86,3 +93,31 @@ def _regret(effect: float, oracle: Decision, actual: Decision) -> float:
         f"with oracle={oracle!r}, actual={actual!r}"
     )
     return max(effect, 0.0)
+
+
+def calibrate_v2(
+    result: AnalysisResult,
+    truth: CalibrationTruth,
+    oracle: OracleConfig,
+    scenario_id: str,
+    seed: int,
+) -> CalibrationRecord:
+    """Evaluate one analysis result against ground truth, returning a CalibrationRecord.
+
+    Pure function: no side effects, no MCMC, no data generation.
+
+    Args:
+        result: Analysis output from ``analyze_v2``.
+        truth: Ground truth for the simulated experiment.
+        oracle: Decision thresholds for correctness evaluation.
+        scenario_id: Identifier for the simulation scenario.
+        seed: Random seed for this run.
+
+    Returns:
+        A ``CalibrationRecord`` with all evaluation fields populated.
+
+    Raises:
+        ValueError: If any input validation check fails (fail-closed).
+        NotImplementedError: Stub — not yet implemented.
+    """
+    raise NotImplementedError("calibrate_v2 is not yet implemented")
