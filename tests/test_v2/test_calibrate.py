@@ -410,6 +410,20 @@ class TestInputValidation:
         with pytest.raises(ValueError, match="seed"):
             calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", "42")  # type: ignore[arg-type]
 
+    def test_bool_seed_raises(self) -> None:
+        # Check 6 (bool variant): bool is subclass of int but not a valid seed
+        result = _make_binary_result()
+        truth = _make_binary_truth()
+        with pytest.raises(ValueError, match="seed"):
+            calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", True)  # type: ignore[arg-type]
+
+    def test_non_string_scenario_id_raises(self) -> None:
+        # Check 5 (type variant): non-string scenario_id raises ValueError, not AttributeError
+        result = _make_binary_result()
+        truth = _make_binary_truth()
+        with pytest.raises(ValueError, match="scenario_id"):
+            calibrate_v2(result, truth, _DEFAULT_ORACLE, 123, 42)  # type: ignore[arg-type]
+
 
 # ---------------------------------------------------------------------------
 # Task 3.2: Binary metric field mapping

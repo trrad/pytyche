@@ -90,10 +90,11 @@ def _regret(effect: float, oracle: Decision, actual: Decision) -> float:
         # False ship: shipped when shouldn't have
         return max(-effect, 0.0)
     # Missed win: only reachable when oracle == SHIP and actual != SHIP.
-    assert oracle == Decision.SHIP, (
-        f"_regret invariant violated: incorrect non-SHIP decision "
-        f"with oracle={oracle!r}, actual={actual!r}"
-    )
+    if oracle != Decision.SHIP:
+        raise RuntimeError(
+            f"_regret invariant violated: incorrect non-SHIP decision "
+            f"with oracle={oracle!r}, actual={actual!r}"
+        )
     return max(effect, 0.0)
 
 
@@ -152,15 +153,15 @@ def calibrate_v2(
             f"> lift_ci[1]={comparison.lift_ci[1]}; CI low must be <= high"
         )
 
-    # Check 5: non-whitespace scenario_id
-    if not scenario_id.strip():
+    # Check 5: scenario_id must be a non-empty string
+    if not isinstance(scenario_id, str) or not scenario_id.strip():
         raise ValueError(
             f"calibrate_v2: scenario_id must be a non-empty, non-whitespace string, "
             f"got {scenario_id!r}"
         )
 
-    # Check 6: integer seed
-    if not isinstance(seed, int):
+    # Check 6: integer seed (bool excluded — bool is a subclass of int)
+    if not isinstance(seed, int) or isinstance(seed, bool):
         raise ValueError(
             f"calibrate_v2: seed must be an int, got {type(seed).__name__!r} ({seed!r})"
         )
