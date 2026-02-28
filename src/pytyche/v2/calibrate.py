@@ -14,8 +14,10 @@ from pytyche.v2.contracts import (
     AnalysisResult,
     CalibrationRecord,
     CalibrationTruth,
+    ClaimLevel,
     Decision,
 )
+from pytyche.v2.metrics import get_metric_config
 
 
 @dataclasses.dataclass(frozen=True)
@@ -118,6 +120,72 @@ def calibrate_v2(
 
     Raises:
         ValueError: If any input validation check fails (fail-closed).
-        NotImplementedError: Stub — not yet implemented.
     """
-    raise NotImplementedError("calibrate_v2 is not yet implemented")
+    # D7: Fail-closed input validation — all checks before any computation.
+    # Check 1: single comparison (2-arm contract)
+    if len(result.comparisons) != 1:
+        raise ValueError(
+            f"calibrate_v2 requires a single comparison (2-arm contract), "
+            f"got {len(result.comparisons)}"
+        )
+
+    # Check 2: metric match
+    if result.metric != truth.metric_id:
+        raise ValueError(
+            f"calibrate_v2: metric mismatch — result.metric={result.metric!r} "
+            f"does not match truth.metric_id={truth.metric_id!r}"
+        )
+
+    comparison = result.comparisons[0]
+
+    # Check 3: non-empty lift samples
+    if len(comparison.lift_samples) == 0:
+        raise ValueError(
+            "calibrate_v2: comparison.lift_samples is empty — "
+            "cannot compute estimated_lift from zero samples"
+        )
+
+    # Check 4: valid CI ordering
+    if comparison.lift_ci[0] > comparison.lift_ci[1]:
+        raise ValueError(
+            f"calibrate_v2: invalid CI ordering — lift_ci[0]={comparison.lift_ci[0]} "
+            f"> lift_ci[1]={comparison.lift_ci[1]}; CI low must be <= high"
+        )
+
+    # Check 5: non-whitespace scenario_id
+    if not scenario_id.strip():
+        raise ValueError(
+            f"calibrate_v2: scenario_id must be a non-empty, non-whitespace string, "
+            f"got {scenario_id!r}"
+        )
+
+    # Check 6: integer seed
+    if not isinstance(seed, int):
+        raise ValueError(
+            f"calibrate_v2: seed must be an int, got {type(seed).__name__!r} ({seed!r})"
+        )
+
+    # D6: Field mapping
+    oracle_decision = _oracle_decision(truth.effect, oracle)
+    actual_decision = result.monitoring.decision
+
+    return CalibrationRecord(
+        scenario_id=scenario_id,
+        seed=seed,
+        analysis_mode=ClaimLevel.HONEST_ESTIMATE,
+        effect=truth.effect,
+        metric_id=truth.metric_id,
+        metric_family=truth.metric_family,
+        effect_components=truth.effect_components,
+        estimator_id=get_metric_config(result.metric).model_id,
+        estimated_lift=float(np.mean(comparison.lift_samples)),
+        ci_low=comparison.lift_ci[0],
+        ci_high=comparison.lift_ci[1],
+        ci_level=comparison.lift_ci_level,
+        probability_positive=comparison.probability_positive,
+        expected_loss_baseline=comparison.expected_loss_baseline,
+        expected_loss_comparison=comparison.expected_loss_comparison,
+        decision=actual_decision,
+        decision_correct=_decision_correct(oracle_decision, actual_decision),
+        regret=_regret(truth.effect, oracle_decision, actual_decision),
+    )
