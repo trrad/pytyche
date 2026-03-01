@@ -28,12 +28,15 @@ Public API
 
 from __future__ import annotations
 
+import dataclasses
+
 import arviz as az
 import numpy as np
 import pandas as pd
 import pymc as pm
 import pymc_bart as pmb
 from scipy.special import expit
+from scipy.stats import spearmanr
 
 from pytyche.v2.analyze import SamplingConfig
 from pytyche.v2.contracts import ObservedExperimentData
@@ -256,3 +259,96 @@ def extract_continuous_cates(idata: az.InferenceData) -> np.ndarray:
     """
     tau = idata.posterior["tau"].values  # (chains, draws, n_converters)
     return tau.mean(axis=(0, 1))         # (n_converters,)
+
+
+# ---------------------------------------------------------------------------
+# Group-level CATE evaluator
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class GroupRecoveryResult:
+    """Results from group-level CATE evaluation.
+
+    Attributes
+    ----------
+    group_names:
+        Sorted list of group labels (stringified).
+    group_mean_estimated:
+        Mapping from group name to mean estimated CATE for that group.
+    group_mean_true:
+        Mapping from group name to mean true CATE for that group.
+    sign_accuracy:
+        Fraction of groups where the estimated group-mean CATE has the
+        correct sign (matches the true group-mean CATE sign).
+    rank_correlation:
+        Spearman rank correlation between estimated and true group means.
+        For 2 groups, this is ±1.0 based on ordering agreement.
+    """
+
+    group_names: list[str]
+    group_mean_estimated: dict[str, float]
+    group_mean_true: dict[str, float]
+    sign_accuracy: float
+    rank_correlation: float
+
+
+def evaluate_group_recovery(
+    cate_estimates: np.ndarray,
+    true_cates: np.ndarray,
+    groups: np.ndarray,
+) -> GroupRecoveryResult:
+    """Evaluate group-level CATE recovery against generator truth.
+
+    Groups are truth-defined (e.g., by x1 sign or benefit threshold) rather
+    than discovered by the model.  This checks whether BCF recovers the
+    planted heterogeneous effect structure at the group level.
+
+    Parameters
+    ----------
+    cate_estimates:
+        Per-visitor estimated CATEs, shape ``(n_visitors,)``.
+    true_cates:
+        Per-visitor true CATEs from generator, shape ``(n_visitors,)``.
+    groups:
+        Per-visitor group labels (integer or string), shape ``(n_visitors,)``.
+        Labels are stringified internally.
+
+    Returns
+    -------
+    GroupRecoveryResult
+        Per-group mean CATEs, sign accuracy, and Spearman rank correlation.
+    """
+    unique_groups = sorted(set(str(g) for g in groups))
+    est_means: dict[str, float] = {}
+    true_means: dict[str, float] = {}
+    for g in unique_groups:
+        mask = np.array([str(x) == g for x in groups])
+        est_means[g] = float(np.mean(cate_estimates[mask]))
+        true_means[g] = float(np.mean(true_cates[mask]))
+
+    # Sign accuracy: fraction of groups with correct estimated-mean sign
+    n_correct = sum(
+        1 for g in unique_groups
+        if np.sign(est_means[g]) == np.sign(true_means[g])
+    )
+    sign_acc = n_correct / len(unique_groups)
+
+    # Spearman rank correlation of group means
+    est_vals = [est_means[g] for g in unique_groups]
+    true_vals = [true_means[g] for g in unique_groups]
+    if len(unique_groups) >= 3:
+        rho, _ = spearmanr(est_vals, true_vals)
+    else:
+        # With 2 groups, rank correlation is determined by ordering agreement
+        rho = 1.0 if (
+            np.sign(est_vals[0] - est_vals[1]) == np.sign(true_vals[0] - true_vals[1])
+        ) else -1.0
+
+    return GroupRecoveryResult(
+        group_names=unique_groups,
+        group_mean_estimated=est_means,
+        group_mean_true=true_means,
+        sign_accuracy=sign_acc,
+        rank_correlation=float(rho),
+    )

@@ -13,8 +13,8 @@ import pandas as pd
 import arviz as az
 import pytest
 
-from pytyche.v2.bcf import fit_binary_bcf, fit_continuous_bcf, extract_binary_cates, extract_continuous_cates, _prepare_bcf_data
-from tests.conftest import EXACT, BUSINESS
+from pytyche.v2.bcf import fit_binary_bcf, fit_continuous_bcf, extract_binary_cates, extract_continuous_cates, _prepare_bcf_data, evaluate_group_recovery
+from tests.conftest import EXACT, BUSINESS, RECOVERY
 from pytyche.v2.analyze import SamplingConfig
 from pytyche.v2.contracts import ObservedExperimentData
 from pytyche.v2.generate_core import generate_v2_core
@@ -421,4 +421,181 @@ class TestNonlinearRecovery:
             f"{nonlinear_recovery.cates.max():.4f}], "
             f"true [{nonlinear_recovery.true_cates.min():.4f}, "
             f"{nonlinear_recovery.true_cates.max():.4f}]"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 6.1: Reversal group recovery tests
+# ---------------------------------------------------------------------------
+
+
+class TestReversalGroupRecovery:
+    """Group-level CATE recovery tests on the reversal scenario.
+
+    Groups are truth-defined by x1 sign: x1 >= 0 → positive CATE,
+    x1 < 0 → negative CATE.
+    """
+
+    @pytest.mark.statistical
+    def test_group_sign_accuracy(self, reversal_recovery: RecoveryFixture) -> None:
+        """Both groups should have the correct CATE sign."""
+        groups = np.where(
+            reversal_recovery.features[:, 0] >= 0, "x1_positive", "x1_negative"
+        )
+        result = evaluate_group_recovery(
+            reversal_recovery.cates, reversal_recovery.true_cates, groups
+        )
+        assert result.sign_accuracy == 1.0, (
+            f"Sign accuracy {result.sign_accuracy:.2f} < 1.0. "
+            f"Group means estimated: {result.group_mean_estimated}, "
+            f"true: {result.group_mean_true}"
+        )
+
+    @pytest.mark.statistical
+    def test_contrast_sign(self, reversal_recovery: RecoveryFixture) -> None:
+        """Estimated contrast (positive group − negative group) has same sign as truth."""
+        groups = np.where(
+            reversal_recovery.features[:, 0] >= 0, "x1_positive", "x1_negative"
+        )
+        result = evaluate_group_recovery(
+            reversal_recovery.cates, reversal_recovery.true_cates, groups
+        )
+        est_contrast = (
+            result.group_mean_estimated["x1_positive"]
+            - result.group_mean_estimated["x1_negative"]
+        )
+        true_contrast = (
+            result.group_mean_true["x1_positive"]
+            - result.group_mean_true["x1_negative"]
+        )
+        assert np.sign(est_contrast) == np.sign(true_contrast), (
+            f"Contrast sign mismatch: estimated={est_contrast:.4f}, "
+            f"true={true_contrast:.4f}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 6.2: Sparse benefit group recovery tests
+# ---------------------------------------------------------------------------
+
+
+class TestSparseBenefitGroupRecovery:
+    """Group-level CATE recovery tests on the sparse benefit scenario.
+
+    Groups are truth-defined by benefit threshold on x1:
+    visitors above norm.ppf(0.85) receive treatment benefit, others do not.
+    """
+
+    @pytest.mark.statistical
+    def test_no_benefit_near_zero(
+        self, sparse_benefit_recovery: RecoveryFixture
+    ) -> None:
+        """No-benefit group mean CATE should be near zero (< RECOVERY)."""
+        from scipy.stats import norm
+        cutoff = norm.ppf(1.0 - 0.15)
+        groups = np.where(
+            sparse_benefit_recovery.features[:, 0] >= cutoff, "benefit", "no_benefit"
+        )
+        result = evaluate_group_recovery(
+            sparse_benefit_recovery.cates, sparse_benefit_recovery.true_cates, groups
+        )
+        assert abs(result.group_mean_estimated["no_benefit"]) < RECOVERY, (
+            f"No-benefit group mean {result.group_mean_estimated['no_benefit']:.4f} "
+            f"not near zero (threshold={RECOVERY})"
+        )
+
+    @pytest.mark.statistical
+    def test_benefit_group_positive(
+        self, sparse_benefit_recovery: RecoveryFixture
+    ) -> None:
+        """Benefit group mean estimated CATE should be positive."""
+        from scipy.stats import norm
+        cutoff = norm.ppf(1.0 - 0.15)
+        groups = np.where(
+            sparse_benefit_recovery.features[:, 0] >= cutoff, "benefit", "no_benefit"
+        )
+        result = evaluate_group_recovery(
+            sparse_benefit_recovery.cates, sparse_benefit_recovery.true_cates, groups
+        )
+        assert result.group_mean_estimated["benefit"] > 0, (
+            f"Benefit group mean {result.group_mean_estimated['benefit']:.4f} "
+            f"is not positive"
+        )
+
+    @pytest.mark.statistical
+    def test_contrast_within_business(
+        self, sparse_benefit_recovery: RecoveryFixture
+    ) -> None:
+        """Estimated contrast (benefit − no_benefit) within BUSINESS of true contrast."""
+        from scipy.stats import norm
+        cutoff = norm.ppf(1.0 - 0.15)
+        groups = np.where(
+            sparse_benefit_recovery.features[:, 0] >= cutoff, "benefit", "no_benefit"
+        )
+        result = evaluate_group_recovery(
+            sparse_benefit_recovery.cates, sparse_benefit_recovery.true_cates, groups
+        )
+        est_contrast = (
+            result.group_mean_estimated["benefit"]
+            - result.group_mean_estimated["no_benefit"]
+        )
+        true_contrast = (
+            result.group_mean_true["benefit"]
+            - result.group_mean_true["no_benefit"]
+        )
+        assert abs(est_contrast - true_contrast) < BUSINESS, (
+            f"Contrast error {abs(est_contrast - true_contrast):.4f} "
+            f"exceeds BUSINESS={BUSINESS}. "
+            f"Estimated contrast={est_contrast:.4f}, true contrast={true_contrast:.4f}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 6.3: Rank correlation tests
+# ---------------------------------------------------------------------------
+
+
+class TestRankCorrelation:
+    """Spearman rank correlation of group-mean CATEs by true-CATE quartiles.
+
+    Quartiles are defined by true CATE values, so group order is known.
+    A correlation >= 0.80 means BCF correctly orders the groups by effect size.
+    """
+
+    @pytest.mark.statistical
+    def test_reversal_rank_correlation(
+        self, reversal_recovery: RecoveryFixture
+    ) -> None:
+        """Spearman rho of quartile-group means (reversal) >= 0.80."""
+        quartiles = np.digitize(
+            reversal_recovery.true_cates,
+            np.quantile(reversal_recovery.true_cates, [0.25, 0.5, 0.75]),
+        )
+        groups = np.array([f"Q{q + 1}" for q in quartiles])
+        result = evaluate_group_recovery(
+            reversal_recovery.cates, reversal_recovery.true_cates, groups
+        )
+        assert result.rank_correlation >= 0.80, (
+            f"Rank correlation {result.rank_correlation:.3f} < 0.80. "
+            f"Group means estimated: {result.group_mean_estimated}, "
+            f"true: {result.group_mean_true}"
+        )
+
+    @pytest.mark.statistical
+    def test_nonlinear_rank_correlation(
+        self, nonlinear_recovery: RecoveryFixture
+    ) -> None:
+        """Spearman rho of quartile-group means (nonlinear) >= 0.80."""
+        quartiles = np.digitize(
+            nonlinear_recovery.true_cates,
+            np.quantile(nonlinear_recovery.true_cates, [0.25, 0.5, 0.75]),
+        )
+        groups = np.array([f"Q{q + 1}" for q in quartiles])
+        result = evaluate_group_recovery(
+            nonlinear_recovery.cates, nonlinear_recovery.true_cates, groups
+        )
+        assert result.rank_correlation >= 0.80, (
+            f"Rank correlation {result.rank_correlation:.3f} < 0.80. "
+            f"Group means estimated: {result.group_mean_estimated}, "
+            f"true: {result.group_mean_true}"
         )
