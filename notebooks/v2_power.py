@@ -544,7 +544,6 @@ def _(METRIC_FAMILY_LABELS, mo, np, pd, records_df):
             mo.ui.table(_scorecard_df, selection=None),
         ]
     )
-    scorecard_table
     return (scorecard_table,)
 
 
@@ -599,7 +598,6 @@ def _(METRIC_FAMILY_LABELS, mo, pd, px, records_df):
         return fig
 
     recovery_scatter = _make_recovery_scatter(records_df)
-    mo.vstack([mo.md("#### Estimated vs True Lift"), mo.ui.plotly(recovery_scatter)])
     return (recovery_scatter,)
 
 
@@ -649,12 +647,6 @@ def _(METRIC_FAMILY_LABELS, ci_level, mo, pd, px, records_df):
 
     _nominal = float(ci_level.value)
     coverage_chart = _make_coverage_chart(records_df, _nominal)
-    mo.vstack(
-        [
-            mo.md("#### Coverage Rate vs Nominal CI Level"),
-            mo.ui.plotly(coverage_chart),
-        ]
-    )
     return (coverage_chart,)
 
 
@@ -965,11 +957,8 @@ def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
     _error_fig = _make_error_shape_fig(eval_df)
     _narration_md = _make_narration_table(eval_df)
 
-    error_shape_fig = _error_fig
-
-    mo.vstack(
+    error_shape_fig = mo.vstack(
         [
-            mo.md("### Error Shape — Conditional Error Distributions"),
             mo.md(
                 "Estimation error (estimated lift − true lift) in metric-native units, "
                 "conditioned on the decision quadrant. The red dashed line marks zero error. "
@@ -1217,8 +1206,308 @@ def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
             mo.ui.plotly(_confusion_3x3 if _confusion_toggle.value else _confusion_2x2),
         ]
     )
-    decision_quality_content
     return (decision_quality_content,)
+
+
+# ---------------------------------------------------------------------------
+# Cell 15: Scenario ranking table (Task 10.1)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(METRIC_FAMILY_LABELS, eval_df, mo, np, pd):
+    def _compute_scenario_ranking(df: pd.DataFrame) -> pd.DataFrame:
+        """Compute per-(scenario_id, metric_family) summary stats sorted by mean_regret desc."""
+        rows = []
+        for (sid, family_raw), group in df.groupby(["scenario_id", "metric_family"]):
+            label = METRIC_FAMILY_LABELS.get(family_raw, family_raw)
+            regret_vals = group["regret"].dropna()
+            mean_regret = float(regret_vals.mean()) if len(regret_vals) > 0 else float("nan")
+
+            false_ship_mask = (group["decision"] == "ship") & (group["oracle_decision"] != "ship")
+            false_ship_rate = float(false_ship_mask.mean()) if len(group) > 0 else float("nan")
+
+            missed_win_mask = (group["decision"] != "ship") & (group["oracle_decision"] == "ship")
+            missed_win_rate = float(missed_win_mask.mean()) if len(group) > 0 else float("nan")
+
+            coverage = float(group["covered"].mean()) if len(group) > 0 else float("nan")
+
+            rows.append(
+                {
+                    "scenario_id": sid,
+                    "metric_family": label,
+                    "mean_regret": mean_regret,
+                    "false_ship_rate": false_ship_rate,
+                    "missed_win_rate": missed_win_rate,
+                    "coverage": coverage,
+                }
+            )
+
+        ranking_df = pd.DataFrame(rows)
+        ranking_df = ranking_df.sort_values("mean_regret", ascending=False).reset_index(drop=True)
+        return ranking_df
+
+    _ranking_df = _compute_scenario_ranking(eval_df)
+
+    # Format for display
+    _display_df = _ranking_df.copy()
+    _display_df["mean_regret"] = _display_df["mean_regret"].apply(
+        lambda v: f"{v:.4f}" if not np.isnan(v) else "—"
+    )
+    _display_df["false_ship_rate"] = _display_df["false_ship_rate"].apply(
+        lambda v: f"{v:.1%}" if not np.isnan(v) else "—"
+    )
+    _display_df["missed_win_rate"] = _display_df["missed_win_rate"].apply(
+        lambda v: f"{v:.1%}" if not np.isnan(v) else "—"
+    )
+    _display_df["coverage"] = _display_df["coverage"].apply(
+        lambda v: f"{v:.1%}" if not np.isnan(v) else "—"
+    )
+    _display_df = _display_df.rename(
+        columns={
+            "scenario_id": "Scenario",
+            "metric_family": "Metric Family",
+            "mean_regret": "Mean Regret",
+            "false_ship_rate": "False Ship Rate",
+            "missed_win_rate": "Missed Win Rate",
+            "coverage": "Coverage",
+        }
+    )
+
+    scenario_ranking = mo.vstack(
+        [
+            mo.md("#### Scenario Ranking — Worst First by Mean Regret"),
+            mo.ui.table(_display_df, selection=None),
+        ]
+    )
+    return (scenario_ranking,)
+
+
+# ---------------------------------------------------------------------------
+# Cell 16: Per-scenario expandable panels (Task 10.2)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd, px, records_df):
+    def _per_scenario_recovery_scatter(df: pd.DataFrame, scenario_id: str) -> go.Figure:
+        """Single-facet recovery scatter for one scenario."""
+        s_df = df[df["scenario_id"] == scenario_id].copy()
+        if len(s_df) == 0:
+            fig = go.Figure()
+            fig.update_layout(title="No data")
+            return fig
+
+        _all_values = pd.concat([s_df["effect"], s_df["estimated_lift"]])
+        _vmin = float(_all_values.min())
+        _vmax = float(_all_values.max())
+
+        fig = px.scatter(
+            s_df,
+            x="effect",
+            y="estimated_lift",
+            opacity=0.6,
+            labels={"effect": "True Lift", "estimated_lift": "Estimated Lift"},
+            title="Recovery: Estimated vs True Lift",
+        )
+        fig.add_shape(
+            type="line",
+            x0=_vmin,
+            y0=_vmin,
+            x1=_vmax,
+            y1=_vmax,
+            line=dict(color="black", width=1, dash="dash"),
+        )
+        fig.update_layout(height=350)
+        return fig
+
+    def _per_scenario_error_hist(df: pd.DataFrame, scenario_id: str) -> go.Figure:
+        """Error distribution histogram for one scenario."""
+        s_df = df[df["scenario_id"] == scenario_id]
+        errors = s_df["error"].dropna()
+        if len(errors) == 0:
+            fig = go.Figure()
+            fig.update_layout(title="No data")
+            return fig
+
+        fig = go.Figure(
+            go.Histogram(
+                x=list(errors),
+                marker_color="#636EFA",
+                opacity=0.75,
+            )
+        )
+        fig.add_vline(x=0, line_dash="dash", line_color="red", line_width=1)
+        fig.update_layout(
+            title="Error Distribution",
+            xaxis_title="Error (estimated − true)",
+            yaxis_title="Count",
+            height=300,
+        )
+        return fig
+
+    def _per_scenario_confusion(df: pd.DataFrame, scenario_id: str) -> go.Figure:
+        """2×2 confusion matrix for one scenario."""
+        s_df = df[df["scenario_id"] == scenario_id].copy()
+        if len(s_df) == 0:
+            fig = go.Figure()
+            fig.update_layout(title="No data")
+            return fig
+
+        s_df["oracle_2x2"] = s_df["oracle_decision"].apply(lambda d: "ship" if d == "ship" else "hold")
+        s_df["actual_2x2"] = s_df["decision"].apply(lambda d: "ship" if d == "ship" else "hold")
+
+        _decisions = ["ship", "hold"]
+        _labels = ["Ship", "Hold"]
+        count_matrix = np.zeros((2, 2), dtype=int)
+        regret_matrix = np.full((2, 2), float("nan"))
+
+        for r_idx, oracle_d in enumerate(_decisions):
+            for c_idx, actual_d in enumerate(_decisions):
+                mask = (s_df["oracle_2x2"] == oracle_d) & (s_df["actual_2x2"] == actual_d)
+                cell_df = s_df[mask]
+                count_matrix[r_idx, c_idx] = len(cell_df)
+                regret_vals = cell_df["regret"].dropna()
+                if len(regret_vals) > 0:
+                    regret_matrix[r_idx, c_idx] = float(regret_vals.mean())
+
+        annotations = []
+        for r_idx in range(2):
+            for c_idx in range(2):
+                count = count_matrix[r_idx, c_idx]
+                regret = regret_matrix[r_idx, c_idx]
+                ann = f"n={count}<br>regret={'—' if np.isnan(regret) else f'{regret:.4f}'}"
+                annotations.append(
+                    dict(
+                        text=ann,
+                        x=c_idx,
+                        y=r_idx,
+                        xref="x",
+                        yref="y",
+                        showarrow=False,
+                        font=dict(size=11),
+                    )
+                )
+
+        fig = go.Figure(
+            go.Heatmap(
+                z=count_matrix.tolist(),
+                x=_labels,
+                y=_labels,
+                colorscale="Blues",
+                showscale=False,
+                hovertemplate="Oracle: %{y}<br>Actual: %{x}<br>Count: %{z}<extra></extra>",
+            )
+        )
+        fig.update_layout(
+            title="Confusion Matrix (Ship vs Hold)",
+            xaxis_title="Actual Decision",
+            yaxis_title="Oracle Decision",
+            annotations=annotations,
+            height=300,
+        )
+        return fig
+
+    def _per_scenario_hurdle_scatter(df: pd.DataFrame, scenario_id: str) -> go.Figure:
+        """Conversion effect vs AOV effect error breakdown for hurdle scenarios."""
+        s_df = df[(df["scenario_id"] == scenario_id) & (df["metric_family"] == "hurdle_real")].copy()
+        s_df = s_df.dropna(subset=["conv_effect", "aov_effect"])
+        if len(s_df) == 0:
+            fig = go.Figure()
+            fig.update_layout(title="No hurdle data available")
+            return fig
+
+        fig = px.scatter(
+            s_df,
+            x="conv_effect",
+            y="aov_effect",
+            color="decision_quadrant",
+            opacity=0.6,
+            labels={
+                "conv_effect": "True Conversion Effect",
+                "aov_effect": "True AOV Effect",
+                "decision_quadrant": "Decision Quadrant",
+            },
+            title="Hurdle Decomposition: Conv Effect vs AOV Effect",
+        )
+        fig.add_hline(y=0, line_dash="dash", line_color="gray", line_width=1)
+        fig.add_vline(x=0, line_dash="dash", line_color="gray", line_width=1)
+        fig.update_layout(height=350)
+        return fig
+
+    # Build accordion panels — one per (scenario_id, metric_family) combination
+    _panel_dict: dict[str, object] = {}
+
+    _combos = (
+        eval_df[["scenario_id", "metric_family"]]
+        .drop_duplicates()
+        .sort_values(["scenario_id", "metric_family"])
+        .itertuples(index=False)
+    )
+
+    for _combo in _combos:
+        _sid = _combo.scenario_id
+        _family_raw = _combo.metric_family
+        _family_label = METRIC_FAMILY_LABELS.get(_family_raw, _family_raw)
+        _panel_title = f"{_sid} — {_family_label}"
+
+        _charts = [
+            mo.ui.plotly(_per_scenario_recovery_scatter(records_df, _sid)),
+            mo.ui.plotly(_per_scenario_error_hist(eval_df, _sid)),
+            mo.ui.plotly(_per_scenario_confusion(eval_df, _sid)),
+        ]
+
+        if _family_raw == "hurdle_real":
+            _charts.append(mo.ui.plotly(_per_scenario_hurdle_scatter(eval_df, _sid)))
+
+        _panel_dict[_panel_title] = mo.vstack(_charts)
+
+    per_scenario_panels = mo.accordion(_panel_dict, multiple=True)
+    return (per_scenario_panels,)
+
+
+# ---------------------------------------------------------------------------
+# Cell 17: Tab layout (Task 11.1)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(
+    coverage_chart,
+    decision_quality_content,
+    error_shape_fig,
+    mo,
+    per_scenario_panels,
+    recovery_scatter,
+    scenario_ranking,
+    scorecard_table,
+):
+    mo.vstack(
+        [
+            scorecard_table,
+            mo.tabs(
+                {
+                    "Recovery": mo.vstack(
+                        [
+                            mo.ui.plotly(recovery_scatter),
+                            mo.ui.plotly(coverage_chart),
+                        ]
+                    ),
+                    "Error Shape": error_shape_fig,
+                    "Decision Quality": decision_quality_content,
+                    "Per-Scenario Deep Dive": mo.vstack(
+                        [
+                            scenario_ranking,
+                            mo.md("---"),
+                            mo.md("#### Expandable Scenario Detail Panels"),
+                            per_scenario_panels,
+                        ]
+                    ),
+                }
+            ),
+        ]
+    )
+    return
 
 
 if __name__ == "__main__":
