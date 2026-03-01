@@ -645,6 +645,8 @@ class CalibrationRecord:
         ci_high: Upper bound of the credible interval.
         ci_level: CI level (e.g. 0.80).
         probability_positive: P(treatment > baseline).
+        probability_better: P(comparison > baseline + threshold).
+        probability_harmful: P(baseline > comparison + threshold).
         expected_loss_baseline: Expected loss of choosing baseline.
         expected_loss_comparison: Expected loss of choosing treatment.
         decision: Monitoring decision made.
@@ -675,6 +677,8 @@ class CalibrationRecord:
     ci_high: float
     ci_level: float
     probability_positive: float
+    probability_better: float
+    probability_harmful: float
     expected_loss_baseline: float
     expected_loss_comparison: float
     decision: Decision

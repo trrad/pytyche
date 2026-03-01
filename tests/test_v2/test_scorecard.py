@@ -53,6 +53,8 @@ def _make_record(
         ci_high=ci_high,
         ci_level=0.80,
         probability_positive=0.85,
+        probability_better=0.5,
+        probability_harmful=0.5,
         expected_loss_baseline=0.001,
         expected_loss_comparison=0.002,
         decision=decision,
