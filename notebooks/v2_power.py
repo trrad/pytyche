@@ -1183,8 +1183,33 @@ def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
 
     _metrics_md = "  \n".join(_metric_lines)
 
-    _confusion_toggle = mo.ui.switch(label="Show full 3×3 breakdown", value=False)
+    decision_quality_parts = {
+        "power_fpr_fig": _power_fpr_fig,
+        "metrics_md": _metrics_md,
+        "confusion_2x2": _confusion_2x2,
+        "confusion_3x3": _confusion_3x3,
+    }
+    return (decision_quality_parts,)
 
+
+# ---------------------------------------------------------------------------
+# Cell 14b: Confusion toggle (must be separate — Marimo can't read UIElement.value in the cell that creates it)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(mo):
+    confusion_toggle = mo.ui.switch(label="Show full 3×3 breakdown", value=False)
+    return (confusion_toggle,)
+
+
+# ---------------------------------------------------------------------------
+# Cell 14c: Decision quality assembly (reads toggle value from upstream cell)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(confusion_toggle, decision_quality_parts, mo):
     decision_quality_content = mo.vstack(
         [
             mo.md("### Decision Quality — Power and False Positive Rate"),
@@ -1193,8 +1218,8 @@ def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
                 "FPR = P(ship | oracle≠ship): rate at which we ship treatments that should be held.  \n"
                 "_Current n_visitors level — sweep requires re-simulation._"
             ),
-            mo.md(_metrics_md),
-            mo.ui.plotly(_power_fpr_fig),
+            mo.md(decision_quality_parts["metrics_md"]),
+            mo.ui.plotly(decision_quality_parts["power_fpr_fig"]),
             mo.md("### Confusion Matrix"),
             mo.md(
                 "Rows = oracle decision (ground truth). Columns = actual decision (system output).  \n"
@@ -1202,8 +1227,12 @@ def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
                 "(ship-is-irreversible: the key distinction is ship vs not-ship).  \n"
                 "Per-cell mean regret shown in metric-native units."
             ),
-            _confusion_toggle,
-            mo.ui.plotly(_confusion_3x3 if _confusion_toggle.value else _confusion_2x2),
+            confusion_toggle,
+            mo.ui.plotly(
+                decision_quality_parts["confusion_3x3"]
+                if confusion_toggle.value
+                else decision_quality_parts["confusion_2x2"]
+            ),
         ]
     )
     return (decision_quality_content,)
