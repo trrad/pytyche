@@ -6,16 +6,19 @@ run one fit each, shared across all compilation tests in each section.
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
+import pandas as pd
 import arviz as az
 import pytest
 
 from pytyche.v2.bcf import fit_binary_bcf, fit_continuous_bcf, extract_binary_cates, extract_continuous_cates, _prepare_bcf_data
-from tests.conftest import EXACT
+from tests.conftest import EXACT, BUSINESS
 from pytyche.v2.analyze import SamplingConfig
 from pytyche.v2.contracts import ObservedExperimentData
 from pytyche.v2.generate_core import generate_v2_core
-from pytyche.v2.generate_scenarios import reversal_scenario, heavy_tail_scenario
+from pytyche.v2.generate_scenarios import reversal_scenario, heavy_tail_scenario, sparse_benefit_scenario, nonlinear_scenario
 
 
 # ---------------------------------------------------------------------------
@@ -184,3 +187,238 @@ def test_continuous_cates_is_mean_tau(continuous_fit: tuple) -> None:
     cates = extract_continuous_cates(idata)
     # Continuous CATEs are exactly the posterior mean of tau — no transform applied
     np.testing.assert_allclose(cates, raw_tau_mean, atol=EXACT)
+
+
+# ---------------------------------------------------------------------------
+# Recovery test infrastructure
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class RecoveryFixture:
+    """Pre-fitted BCF results for a scenario, with aligned truth.
+
+    Attributes
+    ----------
+    idata:
+        Posterior samples from fit_binary_bcf.
+    cates:
+        Estimated per-visitor CATEs from extract_binary_cates (probability scale).
+    true_cates:
+        Ground-truth CATEs in observed visitor order (control then treatment),
+        recomputed from surfaces applied to the observed feature matrix.
+    features:
+        Feature matrix X in observed visitor order.
+    treatment:
+        Treatment indicator Z (0=control, 1=treatment).
+    """
+
+    idata: az.InferenceData
+    cates: np.ndarray
+    true_cates: np.ndarray
+    features: np.ndarray
+    treatment: np.ndarray
+
+
+# Sampling config for recovery tests — more draws than compilation tests for
+# accurate posterior means, but still bounded to stay within the 10-minute budget.
+_RECOVERY_SAMPLING = SamplingConfig(draws=1000, tune=500, chains=2, cores=2, random_seed=42)
+
+
+def _compute_true_cates_in_observed_order(
+    config,
+    observed: ObservedExperimentData,
+) -> np.ndarray:
+    """Compute truth CATEs aligned with the observed visitor concatenation order.
+
+    The generator's assign_and_observe splits visitors via random indices so the
+    observed DataFrame order (control then treatment) differs from the original
+    feature matrix order that CalibrationTruth.cate_per_visitor uses.
+
+    Solution: recompute truth CATEs by applying the config's surfaces to the
+    observed-order feature matrix.  Surfaces are deterministic functions of
+    features, so this is exact.
+
+    Parameters
+    ----------
+    config:
+        V2GeneratorConfig — provides metric_mode with p0_surface and p1_surface.
+    observed:
+        ObservedExperimentData — variants[0] is control, variants[1] is treatment.
+
+    Returns
+    -------
+    np.ndarray
+        Per-visitor true CATEs in observed order (control then treatment).
+    """
+    all_visitors = pd.concat(
+        [v.visitors for v in observed.variants], ignore_index=True
+    )
+    features_df = all_visitors[["x1", "x2"]]
+    p0 = config.metric_mode.p0_surface.fn(features_df)
+    p1 = config.metric_mode.p1_surface.fn(features_df)
+    return (p1 - p0).astype(float)
+
+
+# ---------------------------------------------------------------------------
+# Recovery fixtures — one module-scoped fit per scenario
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def reversal_recovery() -> RecoveryFixture:
+    """Fit binary BCF on reversal_scenario and compute aligned truth CATEs."""
+    config, _meta = reversal_scenario(n_visitors=2000, seed=42)
+    bundle = generate_v2_core(config)
+    observed = bundle.observed
+
+    idata = fit_binary_bcf(observed, ["x1", "x2"], _RECOVERY_SAMPLING)
+    cates = extract_binary_cates(idata)
+    true_cates = _compute_true_cates_in_observed_order(config, observed)
+
+    X, Z, _Y_conv, _Y_rev, _X_with_prop = _prepare_bcf_data(observed, ["x1", "x2"])
+    return RecoveryFixture(
+        idata=idata,
+        cates=cates,
+        true_cates=true_cates,
+        features=X,
+        treatment=Z,
+    )
+
+
+@pytest.fixture(scope="module")
+def sparse_benefit_recovery() -> RecoveryFixture:
+    """Fit binary BCF on sparse_benefit_scenario and compute aligned truth CATEs."""
+    config, _meta = sparse_benefit_scenario(n_visitors=2000, seed=42)
+    bundle = generate_v2_core(config)
+    observed = bundle.observed
+
+    idata = fit_binary_bcf(observed, ["x1", "x2"], _RECOVERY_SAMPLING)
+    cates = extract_binary_cates(idata)
+    true_cates = _compute_true_cates_in_observed_order(config, observed)
+
+    X, Z, _Y_conv, _Y_rev, _X_with_prop = _prepare_bcf_data(observed, ["x1", "x2"])
+    return RecoveryFixture(
+        idata=idata,
+        cates=cates,
+        true_cates=true_cates,
+        features=X,
+        treatment=Z,
+    )
+
+
+@pytest.fixture(scope="module")
+def nonlinear_recovery() -> RecoveryFixture:
+    """Fit binary BCF on nonlinear_scenario and compute aligned truth CATEs."""
+    config, _meta = nonlinear_scenario(n_visitors=2000, seed=42)
+    bundle = generate_v2_core(config)
+    observed = bundle.observed
+
+    idata = fit_binary_bcf(observed, ["x1", "x2"], _RECOVERY_SAMPLING)
+    cates = extract_binary_cates(idata)
+    true_cates = _compute_true_cates_in_observed_order(config, observed)
+
+    X, Z, _Y_conv, _Y_rev, _X_with_prop = _prepare_bcf_data(observed, ["x1", "x2"])
+    return RecoveryFixture(
+        idata=idata,
+        cates=cates,
+        true_cates=true_cates,
+        features=X,
+        treatment=Z,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.1: Reversal recovery tests
+# ---------------------------------------------------------------------------
+
+
+class TestReversalRecovery:
+    """BCF CATE recovery tests on the reversal scenario (S2 gate)."""
+
+    @pytest.mark.statistical
+    def test_rmse_within_business(self, reversal_recovery: RecoveryFixture) -> None:
+        rmse = float(np.sqrt(np.mean(
+            (reversal_recovery.cates - reversal_recovery.true_cates) ** 2
+        )))
+        assert rmse < BUSINESS, (
+            f"RMSE {rmse:.4f} exceeds BUSINESS={BUSINESS}. "
+            f"CATE range: estimated [{reversal_recovery.cates.min():.4f}, "
+            f"{reversal_recovery.cates.max():.4f}], "
+            f"true [{reversal_recovery.true_cates.min():.4f}, "
+            f"{reversal_recovery.true_cates.max():.4f}]"
+        )
+
+    @pytest.mark.statistical
+    def test_sign_accuracy(self, reversal_recovery: RecoveryFixture) -> None:
+        sign_correct = (
+            np.sign(reversal_recovery.cates) == np.sign(reversal_recovery.true_cates)
+        )
+        accuracy = float(sign_correct.mean())
+        assert accuracy >= 0.70, (
+            f"Sign accuracy {accuracy:.2f} < 0.70. "
+            f"Correct: {sign_correct.sum()}/{len(sign_correct)}"
+        )
+
+    @pytest.mark.statistical
+    def test_identifies_positive_and_negative(
+        self, reversal_recovery: RecoveryFixture
+    ) -> None:
+        has_positive = bool(np.any(reversal_recovery.cates > 0))
+        has_negative = bool(np.any(reversal_recovery.cates < 0))
+        assert has_positive, (
+            f"No positive CATE visitors identified. "
+            f"CATE range: [{reversal_recovery.cates.min():.4f}, "
+            f"{reversal_recovery.cates.max():.4f}]"
+        )
+        assert has_negative, (
+            f"No negative CATE visitors identified. "
+            f"CATE range: [{reversal_recovery.cates.min():.4f}, "
+            f"{reversal_recovery.cates.max():.4f}]"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.2: Sparse benefit recovery tests
+# ---------------------------------------------------------------------------
+
+
+class TestSparseBenefitRecovery:
+    """BCF CATE recovery tests on the sparse benefit scenario (S2 gate)."""
+
+    @pytest.mark.statistical
+    def test_rmse_within_business(
+        self, sparse_benefit_recovery: RecoveryFixture
+    ) -> None:
+        rmse = float(np.sqrt(np.mean(
+            (sparse_benefit_recovery.cates - sparse_benefit_recovery.true_cates) ** 2
+        )))
+        assert rmse < BUSINESS, (
+            f"RMSE {rmse:.4f} exceeds BUSINESS={BUSINESS}. "
+            f"CATE range: estimated [{sparse_benefit_recovery.cates.min():.4f}, "
+            f"{sparse_benefit_recovery.cates.max():.4f}], "
+            f"true [{sparse_benefit_recovery.true_cates.min():.4f}, "
+            f"{sparse_benefit_recovery.true_cates.max():.4f}]"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.3: Nonlinear recovery tests
+# ---------------------------------------------------------------------------
+
+
+class TestNonlinearRecovery:
+    """BCF CATE recovery tests on the nonlinear scenario (S2 gate)."""
+
+    @pytest.mark.statistical
+    def test_rmse_within_business(self, nonlinear_recovery: RecoveryFixture) -> None:
+        rmse = float(np.sqrt(np.mean(
+            (nonlinear_recovery.cates - nonlinear_recovery.true_cates) ** 2
+        )))
+        assert rmse < BUSINESS, (
+            f"RMSE {rmse:.4f} exceeds BUSINESS={BUSINESS}. "
+            f"CATE range: estimated [{nonlinear_recovery.cates.min():.4f}, "
+            f"{nonlinear_recovery.cates.max():.4f}], "
+            f"true [{nonlinear_recovery.true_cates.min():.4f}, "
+            f"{nonlinear_recovery.true_cates.max():.4f}]"
+        )
