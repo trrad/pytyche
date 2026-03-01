@@ -475,14 +475,8 @@ def _(METRIC_FAMILY_LABELS, all_records, np, pd, re):
 
 
 # ---------------------------------------------------------------------------
-# Cells 9+: Visualization sections (Tasks 8–11 — placeholders below)
+# Cells 9+: Visualization sections (Tasks 8–11)
 # ---------------------------------------------------------------------------
-
-# TODO Task 8: Recovery section
-#   - Estimated vs true lift scatter, per metric_family (facet_col)
-#   - Identity line (y = x)
-#   - Coverage rate vs nominal CI level
-#   - Marginal distributions on both axes
 
 # TODO Task 9: Error Shape section
 #   - Conditional error distributions per decision_quadrant (4 panels)
@@ -500,6 +494,168 @@ def _(METRIC_FAMILY_LABELS, all_records, np, pd, re):
 #   - Scenario ranking table sorted by mean regret (worst-first)
 #   - Expandable panels: recovery scatter, error distribution, confusion matrix per scenario
 #   - Hurdle decomposition: conv_effect vs aov_effect breakdown
+
+
+# ---------------------------------------------------------------------------
+# Cell 9: Summary scorecard (Task 8.1)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(METRIC_FAMILY_LABELS, mo, np, pd, records_df):
+    def _compute_scorecard(df: pd.DataFrame) -> pd.DataFrame:
+        """Compute per-metric_family summary statistics from records DataFrame."""
+        rows = []
+        for family_raw, group in df.groupby("metric_family"):
+            label = METRIC_FAMILY_LABELS.get(family_raw, family_raw)
+            coverage = float(group["covered"].mean()) if len(group) else float("nan")
+            bias = float(group["error"].mean()) if len(group) else float("nan")
+            rmse = (
+                float(np.sqrt(np.mean(np.square(group["error"]))))
+                if len(group)
+                else float("nan")
+            )
+            false_ship_mask = (group["decision"] == "ship") & (group["oracle_decision"] != "ship")
+            false_ship_rate = float(false_ship_mask.mean()) if len(group) else float("nan")
+            missed_win_mask = (group["decision"] != "ship") & (group["oracle_decision"] == "ship")
+            missed_win_rate = float(missed_win_mask.mean()) if len(group) else float("nan")
+            regret_values = group["regret"].dropna()
+            mean_regret = float(regret_values.mean()) if len(regret_values) else float("nan")
+            median_regret = float(regret_values.median()) if len(regret_values) else float("nan")
+            rows.append(
+                {
+                    "Metric Family": label,
+                    "Coverage": f"{coverage:.1%}",
+                    "Bias": f"{bias:+.4f}",
+                    "RMSE": f"{rmse:.4f}",
+                    "False Ship Rate": f"{false_ship_rate:.1%}",
+                    "Missed Win Rate": f"{missed_win_rate:.1%}",
+                    "Mean Regret": f"{mean_regret:.4f}" if not np.isnan(mean_regret) else "—",
+                    "Median Regret": f"{median_regret:.4f}" if not np.isnan(median_regret) else "—",
+                }
+            )
+        return pd.DataFrame(rows)
+
+    _scorecard_df = _compute_scorecard(records_df)
+
+    scorecard_table = mo.vstack(
+        [
+            mo.md("### Summary Scorecard"),
+            mo.ui.table(_scorecard_df, selection=None),
+        ]
+    )
+    scorecard_table
+    return (scorecard_table,)
+
+
+# ---------------------------------------------------------------------------
+# Cell 10: Recovery — estimated vs true lift scatter (Task 8.2, part 1)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(METRIC_FAMILY_LABELS, mo, pd, px, records_df):
+    def _make_recovery_scatter(df: pd.DataFrame):
+        """Render estimated vs true lift scatter, faceted by metric family."""
+        # Apply plain-English labels for facet titles
+        _df = df.copy()
+        _df["Metric Family"] = _df["metric_family"].map(
+            lambda v: METRIC_FAMILY_LABELS.get(v, v)
+        )
+
+        # Compute a common range for the identity line across all data
+        _all_values = pd.concat([_df["effect"], _df["estimated_lift"]])
+        _vmin = float(_all_values.min())
+        _vmax = float(_all_values.max())
+
+        fig = px.scatter(
+            _df,
+            x="effect",
+            y="estimated_lift",
+            color="scenario_class",
+            facet_col="Metric Family",
+            opacity=0.5,
+            labels={
+                "effect": "True Lift",
+                "estimated_lift": "Estimated Lift",
+                "scenario_class": "Scenario",
+            },
+            title="Estimated vs True Lift by Metric Family",
+        )
+
+        # Add identity line (y = x) to each facet
+        fig.add_shape(
+            type="line",
+            x0=_vmin,
+            y0=_vmin,
+            x1=_vmax,
+            y1=_vmax,
+            line=dict(color="black", width=1, dash="dash"),
+            row="all",
+            col="all",
+        )
+
+        fig.update_layout(height=450)
+        return fig
+
+    recovery_scatter = _make_recovery_scatter(records_df)
+    mo.vstack([mo.md("#### Estimated vs True Lift"), mo.ui.plotly(recovery_scatter)])
+    return (recovery_scatter,)
+
+
+# ---------------------------------------------------------------------------
+# Cell 11: Recovery — coverage rate vs nominal CI level (Task 8.2, part 2)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(METRIC_FAMILY_LABELS, ci_level, mo, pd, px, records_df):
+    def _make_coverage_chart(df: pd.DataFrame, nominal_level: float):
+        """Show actual coverage vs nominal CI level by scenario × metric family."""
+        _df = df.copy()
+        _df["Metric Family"] = _df["metric_family"].map(
+            lambda v: METRIC_FAMILY_LABELS.get(v, v)
+        )
+
+        _grouped = (
+            _df.groupby(["scenario_class", "Metric Family"])["covered"]
+            .mean()
+            .reset_index()
+            .rename(columns={"covered": "Actual Coverage", "scenario_class": "Scenario"})
+        )
+
+        fig = px.bar(
+            _grouped,
+            x="Scenario",
+            y="Actual Coverage",
+            color="Metric Family",
+            barmode="group",
+            title=f"Coverage Rate vs Nominal {nominal_level:.0%} CI Level",
+            labels={"Actual Coverage": "Actual Coverage Rate"},
+        )
+
+        # Reference line at nominal level
+        fig.add_hline(
+            y=nominal_level,
+            line_dash="dash",
+            line_color="black",
+            annotation_text=f"Nominal {nominal_level:.0%}",
+            annotation_position="top right",
+        )
+
+        fig.update_yaxes(range=[0, 1])
+        fig.update_layout(height=400)
+        return fig
+
+    _nominal = float(ci_level.value)
+    coverage_chart = _make_coverage_chart(records_df, _nominal)
+    mo.vstack(
+        [
+            mo.md("#### Coverage Rate vs Nominal CI Level"),
+            mo.ui.plotly(coverage_chart),
+        ]
+    )
+    return (coverage_chart,)
 
 
 if __name__ == "__main__":
