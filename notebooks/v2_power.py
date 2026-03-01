@@ -658,5 +658,568 @@ def _(METRIC_FAMILY_LABELS, ci_level, mo, pd, px, records_df):
     return (coverage_chart,)
 
 
+# ---------------------------------------------------------------------------
+# Cell 12: Threshold re-evaluation (Task 9.3)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(
+    expected_loss_tolerance,
+    futility_threshold,
+    harm_threshold,
+    null_epsilon,
+    p_better_threshold,
+    p_positive_threshold,
+    pd,
+    records_df,
+    ship_threshold,
+):
+    from pytyche.v2.calibrate import (
+        OracleConfig as _OracleConfig,
+        _decision_correct,
+        _oracle_decision,
+        _regret,
+    )
+    from pytyche.v2.contracts import Decision as _Decision
+
+    def _monitoring_decision(
+        probability_positive: float,
+        probability_better: float,
+        probability_harmful: float,
+        expected_loss_comparison: float,
+        expected_loss_tolerance_val: float,
+        p_positive_threshold_val: float,
+        p_better_threshold_val: float,
+        harm_threshold_val: float,
+        futility_threshold_val: float,
+    ) -> str:
+        """Re-apply monitoring cutoff equations from comparison.py:262-277.
+
+        Priority order:
+        1. SHIP: expected_loss < tolerance AND p_positive > threshold AND p_better > threshold
+        2. STOP (harm): probability_harmful > harm_threshold
+        3. STOP (futility): probability_better < futility_threshold
+        4. CONTINUE: otherwise
+        """
+        if (
+            expected_loss_comparison < expected_loss_tolerance_val
+            and probability_positive > p_positive_threshold_val
+            and probability_better > p_better_threshold_val
+        ):
+            return _Decision.SHIP.value
+        if probability_harmful > harm_threshold_val:
+            return _Decision.STOP.value
+        if probability_better < futility_threshold_val:
+            return _Decision.STOP.value
+        return _Decision.CONTINUE.value
+
+    def _reevaluate_thresholds(
+        df: pd.DataFrame,
+        ship_threshold_val: float,
+        null_epsilon_val: float,
+        expected_loss_tolerance_val: float,
+        p_positive_threshold_val: float,
+        p_better_threshold_val: float,
+        harm_threshold_val: float,
+        futility_threshold_val: float,
+    ) -> pd.DataFrame:
+        """Re-evaluate oracle and monitoring decisions using current threshold slider values.
+
+        Returns a new DataFrame with updated oracle_decision, decision, decision_correct,
+        regret, and decision_quadrant columns. Does not re-run MCMC.
+
+        The Recovery section uses the original records_df — it depends on estimation
+        accuracy, not threshold choices — so only call this for Error Shape, Decision
+        Quality, and Per-Scenario sections.
+        """
+        _oracle_cfg = _OracleConfig(
+            ship_threshold=ship_threshold_val,
+            null_epsilon=null_epsilon_val,
+        )
+        result = df.copy()
+
+        new_oracle = result["effect"].apply(
+            lambda e: _oracle_decision(float(e), _oracle_cfg).value
+        )
+        new_decision = result.apply(
+            lambda row: _monitoring_decision(
+                float(row["probability_positive"]),
+                float(row["probability_better"]),
+                float(row["probability_harmful"]),
+                float(row["expected_loss_comparison"]),
+                expected_loss_tolerance_val,
+                p_positive_threshold_val,
+                p_better_threshold_val,
+                harm_threshold_val,
+                futility_threshold_val,
+            ),
+            axis=1,
+        )
+
+        result["oracle_decision"] = new_oracle
+        result["decision"] = new_decision
+        result["decision_correct"] = result.apply(
+            lambda row: bool(
+                _decision_correct(
+                    _Decision(row["oracle_decision"]),
+                    _Decision(row["decision"]),
+                )
+            ),
+            axis=1,
+        )
+        result["regret"] = result.apply(
+            lambda row: _regret(
+                float(row["effect"]),
+                _Decision(row["oracle_decision"]),
+                _Decision(row["decision"]),
+            ),
+            axis=1,
+        )
+        result["decision_quadrant"] = result.apply(
+            lambda row: f"{row['oracle_decision'].upper()}\u2192{row['decision'].upper()}",
+            axis=1,
+        )
+        return result
+
+    eval_df = _reevaluate_thresholds(
+        records_df,
+        ship_threshold_val=float(ship_threshold.value),
+        null_epsilon_val=float(null_epsilon.value),
+        expected_loss_tolerance_val=float(expected_loss_tolerance.value),
+        p_positive_threshold_val=float(p_positive_threshold.value),
+        p_better_threshold_val=float(p_better_threshold.value),
+        harm_threshold_val=float(harm_threshold.value),
+        futility_threshold_val=float(futility_threshold.value),
+    )
+    return (eval_df,)
+
+
+# ---------------------------------------------------------------------------
+# Cell 13: Error shape section (Task 9.1)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
+    # Quadrant narrations — plain English for each decision quadrant
+    _QUADRANT_NARRATIONS: dict[str, str] = {
+        "SHIP→SHIP": (
+            "True Positive: We shipped a genuinely beneficial treatment. "
+            "Estimation errors here are the gap between what we thought we'd gain and what truth delivered."
+        ),
+        "CONTINUE→SHIP": (
+            "False Ship: We shipped a treatment that the oracle would have held. "
+            "These errors reveal how far off our estimates were when we overcalled a winner."
+        ),
+        "STOP→SHIP": (
+            "False Ship (from STOP): We shipped a treatment the oracle flagged as harmful or futile. "
+            "The rarest and most dangerous quadrant."
+        ),
+        "SHIP→CONTINUE": (
+            "Missed Win (CONTINUE): We kept collecting data on a winner. "
+            "Estimation errors here often cluster near zero — the treatment looked borderline."
+        ),
+        "SHIP→STOP": (
+            "Missed Win (STOP): We incorrectly stopped a genuinely beneficial treatment. "
+            "High regret: we not only failed to ship, we actively abandoned it."
+        ),
+        "CONTINUE→CONTINUE": (
+            "True Negative (CONTINUE): We waited on a treatment the oracle agrees should wait. "
+            "Low-stakes correct decisions; estimation error is noise around the null."
+        ),
+        "STOP→CONTINUE": (
+            "True Negative (CONTINUE on oracle STOP): Oracle says stop, we continued. "
+            "Correct in ship-is-irreversible semantics — neither shipped."
+        ),
+        "CONTINUE→STOP": (
+            "True Negative (STOP on oracle CONTINUE): Oracle says continue, we stopped. "
+            "Correct in ship-is-irreversible semantics — neither shipped."
+        ),
+        "STOP→STOP": (
+            "True Negative: We correctly stopped a harmful or futile treatment. "
+            "Estimation errors cluster on the negative side."
+        ),
+    }
+
+    def _make_error_shape_fig(df: pd.DataFrame) -> go.Figure:
+        """Render conditional error distributions, one subplot per decision quadrant.
+
+        Faceted by metric_family — binary and hurdle_real are never mixed.
+        Each subplot shows a histogram of error (estimated_lift - effect) in
+        metric-native units for records in that decision quadrant.
+        """
+        families = sorted(df["metric_family"].unique())
+        quadrants = sorted(df["decision_quadrant"].unique())
+        n_quadrants = len(quadrants)
+        n_families = len(families)
+
+        if n_quadrants == 0 or n_families == 0:
+            fig = go.Figure()
+            fig.update_layout(title="No data available")
+            return fig
+
+        # One row per metric family, one column per decision quadrant
+        from plotly.subplots import make_subplots
+
+        fig = make_subplots(
+            rows=n_families,
+            cols=n_quadrants,
+            subplot_titles=[
+                f"{METRIC_FAMILY_LABELS.get(f, f)} | {q}"
+                for f in families
+                for q in quadrants
+            ],
+            shared_xaxes=False,
+            shared_yaxes=False,
+            vertical_spacing=0.15,
+            horizontal_spacing=0.08,
+        )
+
+        for row_idx, family in enumerate(families, start=1):
+            family_df = df[df["metric_family"] == family]
+            for col_idx, quadrant in enumerate(quadrants, start=1):
+                q_df = family_df[family_df["decision_quadrant"] == quadrant]
+                errors = q_df["error"].dropna()
+
+                if len(errors) == 0:
+                    # Add invisible trace so subplot axes still render
+                    fig.add_trace(
+                        go.Scatter(x=[], y=[], mode="markers", showlegend=False),
+                        row=row_idx,
+                        col=col_idx,
+                    )
+                    continue
+
+                median_err = float(np.median(errors))
+                count = len(errors)
+
+                fig.add_trace(
+                    go.Histogram(
+                        x=list(errors),
+                        name=quadrant,
+                        showlegend=(row_idx == 1 and col_idx == 1),
+                        marker_color="#636EFA",
+                        opacity=0.75,
+                        hovertemplate=(
+                            f"<b>{quadrant}</b><br>"
+                            f"Error: %{{x:.4f}}<br>"
+                            f"Count: %{{y}}<br>"
+                            f"n={count}, median={median_err:+.4f}"
+                            "<extra></extra>"
+                        ),
+                    ),
+                    row=row_idx,
+                    col=col_idx,
+                )
+
+                # Zero reference line
+                fig.add_vline(
+                    x=0,
+                    line_dash="dash",
+                    line_color="red",
+                    line_width=1,
+                    row=row_idx,
+                    col=col_idx,
+                )
+
+        # Axis labels: x-axis label depends on metric family
+        _family_units = {
+            "binary": "Error (rate)",
+            "hurdle_real": "Error ($/visitor)",
+        }
+        for row_idx, family in enumerate(families, start=1):
+            unit_label = _family_units.get(family, "Error (metric-native units)")
+            for col_idx in range(1, n_quadrants + 1):
+                axis_key = f"xaxis{(row_idx - 1) * n_quadrants + col_idx}"
+                if axis_key == "xaxis1":
+                    axis_key = "xaxis"
+                fig.update_layout(
+                    **{axis_key: {"title_text": unit_label}}
+                )
+
+        fig.update_layout(
+            height=350 * n_families,
+            title_text="Error Distribution by Decision Quadrant",
+            showlegend=False,
+        )
+        return fig
+
+    def _make_narration_table(df: pd.DataFrame) -> str:
+        """Build a markdown narration table for each observed decision quadrant."""
+        quadrants = sorted(df["decision_quadrant"].unique())
+        lines = ["| Quadrant | n | Median Error | Interpretation |", "|---|---|---|---|"]
+        for q in quadrants:
+            q_df = df[df["decision_quadrant"] == q]
+            errors = q_df["error"].dropna()
+            n = len(q_df)
+            if len(errors) > 0:
+                median_err = float(np.median(errors))
+                median_str = f"{median_err:+.4f}"
+            else:
+                median_str = "—"
+            narration = _QUADRANT_NARRATIONS.get(q, f"Decision quadrant {q}.")
+            lines.append(f"| **{q}** | {n} | {median_str} | {narration} |")
+        return "\n".join(lines)
+
+    _error_fig = _make_error_shape_fig(eval_df)
+    _narration_md = _make_narration_table(eval_df)
+
+    error_shape_fig = _error_fig
+
+    mo.vstack(
+        [
+            mo.md("### Error Shape — Conditional Error Distributions"),
+            mo.md(
+                "Estimation error (estimated lift − true lift) in metric-native units, "
+                "conditioned on the decision quadrant. The red dashed line marks zero error. "
+                "Faceted by metric family — binary and revenue are never mixed."
+            ),
+            mo.ui.plotly(_error_fig),
+            mo.md("#### Quadrant Narrations"),
+            mo.md(_narration_md),
+        ]
+    )
+    return (error_shape_fig,)
+
+
+# ---------------------------------------------------------------------------
+# Cell 14: Decision quality section (Task 9.2)
+# ---------------------------------------------------------------------------
+
+
+@app.cell
+def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
+    from plotly.subplots import make_subplots as _make_subplots
+
+    def _compute_power_fpr(df: pd.DataFrame) -> pd.DataFrame:
+        """Compute power and FPR per metric family.
+
+        Power  = P(ship | oracle=ship)
+        FPR    = P(ship | oracle!=ship)
+        """
+        rows = []
+        for family_raw, group in df.groupby("metric_family"):
+            label = METRIC_FAMILY_LABELS.get(family_raw, family_raw)
+
+            oracle_ship = group[group["oracle_decision"] == "ship"]
+            oracle_not_ship = group[group["oracle_decision"] != "ship"]
+
+            power = float((oracle_ship["decision"] == "ship").mean()) if len(oracle_ship) > 0 else float("nan")
+            fpr = float((oracle_not_ship["decision"] == "ship").mean()) if len(oracle_not_ship) > 0 else float("nan")
+
+            rows.append(
+                {
+                    "Metric Family": label,
+                    "metric_family": family_raw,
+                    "Power P(ship|oracle=ship)": power,
+                    "FPR P(ship|oracle≠ship)": fpr,
+                    "n_oracle_ship": len(oracle_ship),
+                    "n_oracle_not_ship": len(oracle_not_ship),
+                }
+            )
+        return pd.DataFrame(rows)
+
+    def _make_power_fpr_fig(stats_df: pd.DataFrame) -> go.Figure:
+        """Render power and FPR as side-by-side bar charts per metric family."""
+        if len(stats_df) == 0:
+            fig = go.Figure()
+            fig.update_layout(title="No data available")
+            return fig
+
+        fig = _make_subplots(
+            rows=1,
+            cols=2,
+            subplot_titles=["Power: P(ship | oracle=ship)", "FPR: P(ship | oracle≠ship)"],
+            shared_yaxes=True,
+        )
+
+        colors = ["#636EFA", "#EF553B", "#00CC96", "#AB63FA"]
+
+        for i, row in stats_df.iterrows():
+            color = colors[int(i) % len(colors)]
+            label = row["Metric Family"]
+            n_power = int(row["n_oracle_ship"])
+            n_fpr = int(row["n_oracle_not_ship"])
+
+            power_val = row["Power P(ship|oracle=ship)"]
+            fpr_val = row["FPR P(ship|oracle≠ship)"]
+
+            # Power bar
+            fig.add_trace(
+                go.Bar(
+                    x=[label],
+                    y=[power_val if not np.isnan(power_val) else 0],
+                    name=label,
+                    marker_color=color,
+                    showlegend=(i == 0),
+                    hovertemplate=(
+                        f"<b>{label}</b><br>"
+                        f"Power: {power_val:.1%}<br>"
+                        f"n (oracle=ship): {n_power}"
+                        "<extra></extra>"
+                    ),
+                ),
+                row=1,
+                col=1,
+            )
+
+            # FPR bar
+            fig.add_trace(
+                go.Bar(
+                    x=[label],
+                    y=[fpr_val if not np.isnan(fpr_val) else 0],
+                    name=label,
+                    marker_color=color,
+                    showlegend=False,
+                    hovertemplate=(
+                        f"<b>{label}</b><br>"
+                        f"FPR: {fpr_val:.1%}<br>"
+                        f"n (oracle≠ship): {n_fpr}"
+                        "<extra></extra>"
+                    ),
+                ),
+                row=1,
+                col=2,
+            )
+
+        fig.update_yaxes(range=[0, 1], title_text="Rate", row=1, col=1)
+        fig.update_yaxes(range=[0, 1], row=1, col=2)
+        fig.update_layout(
+            height=400,
+            title_text="Decision Quality: Power and False Positive Rate",
+            barmode="group",
+        )
+        return fig
+
+    def _make_confusion_matrix(df: pd.DataFrame, expanded: bool = False) -> go.Figure:
+        """Render a confusion matrix (oracle_decision vs actual decision) with counts and mean regret.
+
+        Default (expanded=False): 2x2 — Ship vs Hold (CONTINUE+STOP merged).
+        Expanded (expanded=True): 3x3 — SHIP, CONTINUE, STOP.
+        """
+        if expanded:
+            _decisions = ["ship", "continue", "stop"]
+            _labels = ["SHIP", "CONTINUE", "STOP"]
+        else:
+            # Collapse CONTINUE and STOP → Hold
+            _decisions = ["ship", "hold"]
+            _labels = ["Ship", "Hold"]
+            df = df.copy()
+            df["oracle_decision_2x2"] = df["oracle_decision"].apply(
+                lambda d: "ship" if d == "ship" else "hold"
+            )
+            df["decision_2x2"] = df["decision"].apply(
+                lambda d: "ship" if d == "ship" else "hold"
+            )
+
+        oracle_col = "oracle_decision_2x2" if not expanded else "oracle_decision"
+        actual_col = "decision_2x2" if not expanded else "decision"
+
+        # Build count and regret matrices (rows = oracle, cols = actual)
+        count_matrix = np.zeros((len(_decisions), len(_decisions)), dtype=int)
+        regret_matrix = np.full((len(_decisions), len(_decisions)), float("nan"))
+
+        for r_idx, oracle_d in enumerate(_decisions):
+            for c_idx, actual_d in enumerate(_decisions):
+                mask = (df[oracle_col] == oracle_d) & (df[actual_col] == actual_d)
+                cell_df = df[mask]
+                count_matrix[r_idx, c_idx] = len(cell_df)
+                regret_vals = cell_df["regret"].dropna()
+                if len(regret_vals) > 0:
+                    regret_matrix[r_idx, c_idx] = float(regret_vals.mean())
+
+        # Build annotation text: "count\nregret=X.XXXX"
+        annotations = []
+        for r_idx in range(len(_decisions)):
+            for c_idx in range(len(_decisions)):
+                count = count_matrix[r_idx, c_idx]
+                regret = regret_matrix[r_idx, c_idx]
+                if np.isnan(regret):
+                    ann = f"n={count}<br>regret=—"
+                else:
+                    ann = f"n={count}<br>regret={regret:.4f}"
+                annotations.append(
+                    dict(
+                        text=ann,
+                        x=c_idx,
+                        y=r_idx,
+                        xref="x",
+                        yref="y",
+                        showarrow=False,
+                        font=dict(size=12),
+                    )
+                )
+
+        title = (
+            "Confusion Matrix (3×3: SHIP / CONTINUE / STOP)"
+            if expanded
+            else "Confusion Matrix (2×2: Ship vs Hold)"
+        )
+
+        fig = go.Figure(
+            go.Heatmap(
+                z=count_matrix.tolist(),
+                x=_labels,
+                y=_labels,
+                colorscale="Blues",
+                showscale=True,
+                colorbar=dict(title="Count"),
+                hovertemplate="Oracle: %{y}<br>Actual: %{x}<br>Count: %{z}<extra></extra>",
+            )
+        )
+        fig.update_layout(
+            title=title,
+            xaxis_title="Actual Decision",
+            yaxis_title="Oracle Decision",
+            annotations=annotations,
+            height=420,
+        )
+        return fig
+
+    _power_fpr_stats = _compute_power_fpr(eval_df)
+    _power_fpr_fig = _make_power_fpr_fig(_power_fpr_stats)
+    _confusion_2x2 = _make_confusion_matrix(eval_df, expanded=False)
+    _confusion_3x3 = _make_confusion_matrix(eval_df, expanded=True)
+
+    # Power/FPR summary as text metrics
+    _metric_lines = []
+    for _, _row in _power_fpr_stats.iterrows():
+        _fam = _row["Metric Family"]
+        _pw = _row["Power P(ship|oracle=ship)"]
+        _fp = _row["FPR P(ship|oracle≠ship)"]
+        _pw_str = f"{_pw:.1%}" if not np.isnan(_pw) else "—"
+        _fp_str = f"{_fp:.1%}" if not np.isnan(_fp) else "—"
+        _metric_lines.append(f"**{_fam}**: Power = {_pw_str} | FPR = {_fp_str}")
+
+    _metrics_md = "  \n".join(_metric_lines)
+
+    _confusion_toggle = mo.ui.switch(label="Show full 3×3 breakdown", value=False)
+
+    decision_quality_content = mo.vstack(
+        [
+            mo.md("### Decision Quality — Power and False Positive Rate"),
+            mo.md(
+                "Power = P(ship | oracle=ship): rate at which we ship genuinely beneficial treatments.  \n"
+                "FPR = P(ship | oracle≠ship): rate at which we ship treatments that should be held.  \n"
+                "_Current n_visitors level — sweep requires re-simulation._"
+            ),
+            mo.md(_metrics_md),
+            mo.ui.plotly(_power_fpr_fig),
+            mo.md("### Confusion Matrix"),
+            mo.md(
+                "Rows = oracle decision (ground truth). Columns = actual decision (system output).  \n"
+                "Default: 2×2 with CONTINUE and STOP merged into Hold  \n"
+                "(ship-is-irreversible: the key distinction is ship vs not-ship).  \n"
+                "Per-cell mean regret shown in metric-native units."
+            ),
+            _confusion_toggle,
+            mo.ui.plotly(_confusion_3x3 if _confusion_toggle.value else _confusion_2x2),
+        ]
+    )
+    decision_quality_content
+    return (decision_quality_content,)
+
+
 if __name__ == "__main__":
     app.run()
