@@ -1,4 +1,4 @@
-"""Tests for v2 scorecard — DecisionCounts, ScenarioScorecard, compute_scorecard.
+"""Tests for v2 scorecard — DecisionSummary, CellRegretStats, ScenarioScorecard, compute_scorecard.
 
 Pure unit tests: no MCMC, no statistical markers needed.
 """
@@ -17,7 +17,7 @@ from pytyche.v2.contracts import (
     Decision,
     MetricFamily,
 )
-from pytyche.v2.scorecard import DecisionCounts, ScenarioScorecard, compute_scorecard
+from pytyche.v2.scorecard import CellRegretStats, DecisionSummary, ScenarioScorecard, compute_scorecard
 
 
 # ---------------------------------------------------------------------------
@@ -64,21 +64,27 @@ def _make_record(
     )
 
 
-def _make_decision_counts_all_correct(total: int = 3) -> DecisionCounts:
-    """DecisionCounts where all decisions are correct."""
+def _build_decision_summary_all_correct(total: int = 3) -> DecisionSummary:
+    """DecisionSummary where all decisions are correct."""
+    from pytyche.v2.scorecard import CellRegretStats
     matrix = {
         Decision.SHIP.value: {Decision.SHIP.value: total},
     }
-    return DecisionCounts(
+    cell_regret = {
+        Decision.SHIP.value: {Decision.SHIP.value: CellRegretStats(mean=0.0, median=0.0)},
+    }
+    return DecisionSummary(
         n_correct=total,
         n_false_ship=0,
         n_missed_win=0,
         decision_matrix=matrix,
+        cell_regret=cell_regret,
     )
 
 
-def _make_decision_counts_mixed() -> DecisionCounts:
-    """DecisionCounts with a mix of correct, false_ship, missed_win."""
+def _build_decision_summary_mixed() -> DecisionSummary:
+    """DecisionSummary with a mix of correct, false_ship, missed_win."""
+    from pytyche.v2.scorecard import CellRegretStats
     # 2 correct (SHIP→SHIP), 1 false_ship (CONTINUE→SHIP), 1 missed_win (SHIP→CONTINUE)
     matrix = {
         Decision.SHIP.value: {
@@ -89,71 +95,108 @@ def _make_decision_counts_mixed() -> DecisionCounts:
             Decision.SHIP.value: 1,
         },
     }
-    return DecisionCounts(
+    cell_regret = {
+        Decision.SHIP.value: {
+            Decision.SHIP.value: CellRegretStats(mean=0.0, median=0.0),
+            Decision.CONTINUE.value: CellRegretStats(mean=0.0, median=0.0),
+        },
+        Decision.CONTINUE.value: {
+            Decision.SHIP.value: CellRegretStats(mean=0.0, median=0.0),
+        },
+    }
+    return DecisionSummary(
         n_correct=2,
         n_false_ship=1,
         n_missed_win=1,
         decision_matrix=matrix,
+        cell_regret=cell_regret,
     )
 
 
 # ---------------------------------------------------------------------------
-# Task 1.1: DecisionCounts construction
+# Task 3.1: CellRegretStats construction
 # ---------------------------------------------------------------------------
 
 
-class TestDecisionCountsConstruction:
-    def test_frozen_dataclass(self) -> None:
-        counts = _make_decision_counts_all_correct()
+class TestCellRegretStatsConstruction:
+    def test_stores_mean_and_median(self) -> None:
+        stats = CellRegretStats(mean=0.04, median=0.03)
+        assert stats.mean == 0.04
+        assert stats.median == 0.03
+
+    def test_single_record_cell_mean_equals_median(self) -> None:
+        # Single record: mean and median are both that record's regret value
+        stats = CellRegretStats(mean=0.07, median=0.07)
+        assert stats.mean == stats.median == 0.07
+
+    def test_frozen_immutable(self) -> None:
+        stats = CellRegretStats(mean=0.01, median=0.01)
         with pytest.raises((dataclasses.FrozenInstanceError, AttributeError)):
-            counts.n_correct = 99  # type: ignore[misc]
+            stats.mean = 0.99  # type: ignore[misc]
+
+    def test_mean_can_be_none(self) -> None:
+        stats = CellRegretStats(mean=None, median=None)
+        assert stats.mean is None
+        assert stats.median is None
+
+
+# ---------------------------------------------------------------------------
+# Task 1.1: DecisionSummary construction
+# ---------------------------------------------------------------------------
+
+
+class TestDecisionSummaryConstruction:
+    def test_frozen_dataclass(self) -> None:
+        summary = _build_decision_summary_all_correct()
+        with pytest.raises((dataclasses.FrozenInstanceError, AttributeError)):
+            summary.n_correct = 99  # type: ignore[misc]
 
     def test_counts_only_no_rates(self) -> None:
-        # DecisionCounts must NOT have rate fields — rates belong on ScenarioScorecard
-        counts = _make_decision_counts_all_correct()
-        assert not hasattr(counts, "false_ship_rate")
-        assert not hasattr(counts, "missed_win_rate")
-        assert not hasattr(counts, "coverage_rate")
+        # DecisionSummary must NOT have rate fields — rates belong on ScenarioScorecard
+        summary = _build_decision_summary_all_correct()
+        assert not hasattr(summary, "false_ship_rate")
+        assert not hasattr(summary, "missed_win_rate")
+        assert not hasattr(summary, "coverage_rate")
 
     def test_counts_sum_to_total(self) -> None:
-        counts = _make_decision_counts_mixed()
-        total = counts.n_correct + counts.n_false_ship + counts.n_missed_win
+        summary = _build_decision_summary_mixed()
+        total = summary.n_correct + summary.n_false_ship + summary.n_missed_win
         assert total == 4
 
     def test_counts_sum_to_total_all_correct(self) -> None:
-        counts = _make_decision_counts_all_correct(total=5)
-        total = counts.n_correct + counts.n_false_ship + counts.n_missed_win
+        summary = _build_decision_summary_all_correct(total=5)
+        total = summary.n_correct + summary.n_false_ship + summary.n_missed_win
         assert total == 5
 
     def test_decision_matrix_consistency_with_n_correct(self) -> None:
         # Diagonal entries (oracle == actual) sum to n_correct
-        counts = _make_decision_counts_mixed()
+        summary = _build_decision_summary_mixed()
         diagonal_sum = 0
-        for oracle_dec, actual_map in counts.decision_matrix.items():
+        for oracle_dec, actual_map in summary.decision_matrix.items():
             if oracle_dec in actual_map:
                 diagonal_sum += actual_map[oracle_dec]
-        assert diagonal_sum == counts.n_correct
+        assert diagonal_sum == summary.n_correct
 
     def test_decision_matrix_total_equals_counts_sum(self) -> None:
         # Sum of all matrix values == n_correct + n_false_ship + n_missed_win
-        counts = _make_decision_counts_mixed()
+        summary = _build_decision_summary_mixed()
         matrix_total = sum(
             count
-            for actual_map in counts.decision_matrix.values()
+            for actual_map in summary.decision_matrix.values()
             for count in actual_map.values()
         )
-        assert matrix_total == counts.n_correct + counts.n_false_ship + counts.n_missed_win
+        assert matrix_total == summary.n_correct + summary.n_false_ship + summary.n_missed_win
 
     def test_all_correct_decision_matrix_consistent(self) -> None:
-        counts = _make_decision_counts_all_correct(total=3)
+        summary = _build_decision_summary_all_correct(total=3)
         matrix_total = sum(
             count
-            for actual_map in counts.decision_matrix.values()
+            for actual_map in summary.decision_matrix.values()
             for count in actual_map.values()
         )
-        assert matrix_total == counts.n_correct
-        assert counts.n_false_ship == 0
-        assert counts.n_missed_win == 0
+        assert matrix_total == summary.n_correct
+        assert summary.n_false_ship == 0
+        assert summary.n_missed_win == 0
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +211,7 @@ class TestScenarioScorecardConstruction:
             scenario_id="reversal",
             n_records_total=5,
             n_records_used=5,
-            decisions=_make_decision_counts_all_correct(total=5),
+            decision_summary=_build_decision_summary_all_correct(total=5),
             coverage_rate=0.8,
             bias=-0.001,
             rmse=0.005,
@@ -192,9 +235,9 @@ class TestScenarioScorecardConstruction:
         assert scorecard.n_records_total == 5
         assert scorecard.n_records_used == 5
 
-    def test_decisions_field(self) -> None:
+    def test_decision_summary_field(self) -> None:
         scorecard = self._make_scorecard()
-        assert isinstance(scorecard.decisions, DecisionCounts)
+        assert isinstance(scorecard.decision_summary, DecisionSummary)
 
     def test_coverage_rate_field(self) -> None:
         scorecard = self._make_scorecard()
@@ -230,11 +273,12 @@ class TestScenarioScorecardConstruction:
             scenario_id="empty",
             n_records_total=3,
             n_records_used=0,
-            decisions=DecisionCounts(
+            decision_summary=DecisionSummary(
                 n_correct=0,
                 n_false_ship=0,
                 n_missed_win=0,
                 decision_matrix={},
+                cell_regret={},
             ),
             coverage_rate=None,
             bias=None,
@@ -761,3 +805,247 @@ class TestComputeScorecardMixedAnalysisModes:
         # mean_regret from HONEST_ESTIMATE only: mean(0.0, 0.0) = 0.0
         assert sc.mean_regret is not None
         assert abs(sc.mean_regret - 0.0) < EXACT
+
+
+# ---------------------------------------------------------------------------
+# Task 3.2: DecisionSummary cell_regret field
+# ---------------------------------------------------------------------------
+
+
+class TestDecisionSummaryCellRegret:
+    """cell_regret field on DecisionSummary via compute_scorecard."""
+
+    def test_correct_decision_cell_has_zero_mean_and_median(self) -> None:
+        # SHIP→SHIP is a correct decision; regret for these records is 0.0
+        # => cell_regret["ship"]["ship"] must have mean=0.0 and median=0.0
+        records = [
+            _make_record(
+                scenario_id="cell_regret_correct",
+                seed=1,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.SHIP,
+                decision_correct=True,
+                regret=0.0,
+            ),
+            _make_record(
+                scenario_id="cell_regret_correct",
+                seed=2,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.SHIP,
+                decision_correct=True,
+                regret=0.0,
+            ),
+        ]
+        results = compute_scorecard(records)
+        assert len(results) == 1
+        ds = results[0].decision_summary
+        cell = ds.cell_regret[Decision.SHIP.value][Decision.SHIP.value]
+        assert cell.mean == 0.0
+        assert cell.median == 0.0
+
+    def test_false_ship_cell_mean_and_median_computed_from_regrets(self) -> None:
+        # oracle=CONTINUE, actual=SHIP with regret values [0.01, 0.02, 0.03]
+        # => mean=0.02, median=0.02
+        records = [
+            _make_record(
+                scenario_id="cell_regret_false_ship",
+                seed=1,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.CONTINUE,
+                decision_correct=False,
+                regret=0.01,
+            ),
+            _make_record(
+                scenario_id="cell_regret_false_ship",
+                seed=2,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.CONTINUE,
+                decision_correct=False,
+                regret=0.02,
+            ),
+            _make_record(
+                scenario_id="cell_regret_false_ship",
+                seed=3,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.CONTINUE,
+                decision_correct=False,
+                regret=0.03,
+            ),
+        ]
+        results = compute_scorecard(records)
+        assert len(results) == 1
+        ds = results[0].decision_summary
+        cell = ds.cell_regret[Decision.CONTINUE.value][Decision.SHIP.value]
+        assert abs(cell.mean - 0.02) < EXACT
+        assert abs(cell.median - 0.02) < EXACT
+
+    def test_absent_cell_returns_none_via_get(self) -> None:
+        # No records with oracle=STOP, actual=SHIP
+        # => cell_regret.get("stop", {}).get("ship") must be None (key absent)
+        records = [
+            _make_record(
+                scenario_id="cell_regret_sparse",
+                seed=1,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.SHIP,
+                decision_correct=True,
+                regret=0.0,
+            ),
+        ]
+        results = compute_scorecard(records)
+        assert len(results) == 1
+        ds = results[0].decision_summary
+        result = ds.cell_regret.get(Decision.STOP.value, {}).get(Decision.SHIP.value)
+        assert result is None
+
+    def test_cell_regret_keys_match_decision_matrix_keys(self) -> None:
+        # cell_regret outer/inner keys must exactly match decision_matrix outer/inner keys
+        records = [
+            _make_record(
+                scenario_id="cell_regret_parity",
+                seed=1,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.SHIP,
+                decision_correct=True,
+                regret=0.0,
+            ),
+            _make_record(
+                scenario_id="cell_regret_parity",
+                seed=2,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.CONTINUE,
+                decision_correct=False,
+                regret=0.05,
+            ),
+            _make_record(
+                scenario_id="cell_regret_parity",
+                seed=3,
+                decision=Decision.CONTINUE,
+                oracle_decision=Decision.SHIP,
+                decision_correct=False,
+                regret=0.03,
+            ),
+        ]
+        results = compute_scorecard(records)
+        assert len(results) == 1
+        ds = results[0].decision_summary
+        # Outer keys match
+        assert set(ds.cell_regret.keys()) == set(ds.decision_matrix.keys())
+        # Inner keys match for each outer key
+        for oracle_key in ds.decision_matrix:
+            assert set(ds.cell_regret[oracle_key].keys()) == set(ds.decision_matrix[oracle_key].keys())
+
+    def test_empty_records_produces_empty_cell_regret(self) -> None:
+        # No records → empty decision_matrix and empty cell_regret
+        results = compute_scorecard([])
+        assert results == []
+
+    def test_cell_regret_values_are_cellregretstats_instances(self) -> None:
+        # Values in cell_regret must be CellRegretStats instances
+        records = [
+            _make_record(
+                scenario_id="cell_regret_type_check",
+                seed=1,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.SHIP,
+                decision_correct=True,
+                regret=0.0,
+            ),
+        ]
+        results = compute_scorecard(records)
+        assert len(results) == 1
+        ds = results[0].decision_summary
+        for actual_map in ds.cell_regret.values():
+            for stats in actual_map.values():
+                assert isinstance(stats, CellRegretStats)
+
+
+# ---------------------------------------------------------------------------
+# Task 3.4: compute_scorecard cell_regret propagation
+# ---------------------------------------------------------------------------
+
+
+class TestComputeScorecardCellRegretPropagation:
+    """Scorecards produced by compute_scorecard include cell_regret from DecisionSummary."""
+
+    def test_scorecard_decision_summary_has_cell_regret_field(self) -> None:
+        # Scorecard's decision_summary must have a cell_regret attribute
+        record = _make_record(
+            scenario_id="propagation_basic",
+            seed=1,
+            decision=Decision.SHIP,
+            oracle_decision=Decision.SHIP,
+            decision_correct=True,
+            regret=0.0,
+        )
+        results = compute_scorecard([record])
+        assert len(results) == 1
+        ds = results[0].decision_summary
+        assert hasattr(ds, "cell_regret")
+
+    def test_cell_regret_is_dict_of_dicts(self) -> None:
+        # cell_regret must be a dict of dicts
+        record = _make_record(
+            scenario_id="propagation_type",
+            seed=1,
+            decision=Decision.SHIP,
+            oracle_decision=Decision.SHIP,
+            decision_correct=True,
+            regret=0.0,
+        )
+        results = compute_scorecard([record])
+        assert len(results) == 1
+        ds = results[0].decision_summary
+        assert isinstance(ds.cell_regret, dict)
+        for v in ds.cell_regret.values():
+            assert isinstance(v, dict)
+
+    def test_mixed_scenarios_each_have_independent_cell_regret(self) -> None:
+        # Two scenarios with different decision patterns; each gets its own cell_regret
+        records = [
+            # scenario_alpha: all SHIP→SHIP correct
+            _make_record(
+                scenario_id="scenario_alpha",
+                seed=1,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.SHIP,
+                decision_correct=True,
+                regret=0.0,
+            ),
+            _make_record(
+                scenario_id="scenario_alpha",
+                seed=2,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.SHIP,
+                decision_correct=True,
+                regret=0.0,
+            ),
+            # scenario_beta: false ship (oracle=CONTINUE, actual=SHIP)
+            _make_record(
+                scenario_id="scenario_beta",
+                seed=1,
+                decision=Decision.SHIP,
+                oracle_decision=Decision.CONTINUE,
+                decision_correct=False,
+                regret=0.10,
+            ),
+        ]
+        results = compute_scorecard(records)
+        assert len(results) == 2
+        by_id = {sc.scenario_id: sc for sc in results}
+
+        # scenario_alpha has only SHIP→SHIP cell
+        alpha_cr = by_id["scenario_alpha"].decision_summary.cell_regret
+        assert list(alpha_cr.keys()) == [Decision.SHIP.value]
+        assert list(alpha_cr[Decision.SHIP.value].keys()) == [Decision.SHIP.value]
+        alpha_cell = alpha_cr[Decision.SHIP.value][Decision.SHIP.value]
+        assert alpha_cell.mean == 0.0
+        assert alpha_cell.median == 0.0
+
+        # scenario_beta has only CONTINUE→SHIP cell
+        beta_cr = by_id["scenario_beta"].decision_summary.cell_regret
+        assert list(beta_cr.keys()) == [Decision.CONTINUE.value]
+        assert list(beta_cr[Decision.CONTINUE.value].keys()) == [Decision.SHIP.value]
+        beta_cell = beta_cr[Decision.CONTINUE.value][Decision.SHIP.value]
+        assert abs(beta_cell.mean - 0.10) < EXACT
+        assert abs(beta_cell.median - 0.10) < EXACT
