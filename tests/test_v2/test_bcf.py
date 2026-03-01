@@ -12,12 +12,13 @@ import numpy as np
 import pandas as pd
 import arviz as az
 import pytest
+from scipy.special import expit as _expit
 
-from pytyche.v2.bcf import fit_binary_bcf, fit_continuous_bcf, extract_binary_cates, extract_continuous_cates, _prepare_bcf_data, evaluate_group_recovery
-from tests.conftest import EXACT, BUSINESS, RECOVERY
+from pytyche.v2.bcf import fit_binary_bcf, fit_continuous_bcf, extract_binary_cates, extract_continuous_cates, _prepare_bcf_data, evaluate_group_recovery, fit_hurdle_bcf, HurdleDecomposition
+from tests.conftest import EXACT, TIGHT, BUSINESS, RECOVERY
 from pytyche.v2.analyze import SamplingConfig
 from pytyche.v2.contracts import ObservedExperimentData
-from pytyche.v2.generate_core import generate_v2_core
+from pytyche.v2.generate_core import V2GeneratorConfig, generate_v2_core
 from pytyche.v2.generate_scenarios import reversal_scenario, heavy_tail_scenario, sparse_benefit_scenario, nonlinear_scenario
 
 
@@ -598,4 +599,299 @@ class TestRankCorrelation:
             f"Rank correlation {result.rank_correlation:.3f} < 0.80. "
             f"Group means estimated: {result.group_mean_estimated}, "
             f"true: {result.group_mean_true}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Tasks 8.1 / 8.2: Hurdle decomposition — heavy_tail scenario
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class HeavyTailBundle:
+    """Generated data from heavy_tail_scenario, shared across hurdle fit fixtures.
+
+    Attributes
+    ----------
+    observed:
+        ObservedExperimentData from generate_v2_core.
+    config:
+        V2GeneratorConfig used to produce observed (for truth surface access).
+    X:
+        Feature matrix, shape (n_total, 2).
+    Z:
+        Treatment indicator, shape (n_total,).
+    Y_conv:
+        Binary conversion outcome, shape (n_total,).
+    Y_rev:
+        Revenue outcome, shape (n_total,).
+    mask:
+        Boolean converter mask, shape (n_total,).
+    """
+
+    observed: ObservedExperimentData
+    config: V2GeneratorConfig
+    X: np.ndarray
+    Z: np.ndarray
+    Y_conv: np.ndarray
+    Y_rev: np.ndarray
+    mask: np.ndarray
+
+
+@pytest.fixture(scope="module")
+def heavy_tail_bundle() -> HeavyTailBundle:
+    """Generate heavy_tail_scenario data once; shared by both hurdle fit fixtures."""
+    config, _meta = heavy_tail_scenario(n_visitors=2000, seed=42)
+    bundle = generate_v2_core(config)
+    observed = bundle.observed
+    X, Z, Y_conv, Y_rev, _X_with_prop = _prepare_bcf_data(observed, ["x1", "x2"])
+    mask = Y_conv.astype(bool)
+    return HeavyTailBundle(
+        observed=observed,
+        config=config,
+        X=X,
+        Z=Z,
+        Y_conv=Y_conv,
+        Y_rev=Y_rev,
+        mask=mask,
+    )
+
+
+@pytest.fixture(scope="module")
+def heavy_tail_conversion_fit(
+    heavy_tail_bundle: HeavyTailBundle,
+) -> tuple[az.InferenceData, ObservedExperimentData]:
+    """Fit binary BCF on heavy_tail conversion outcome with recovery-quality sampling."""
+    idata = fit_binary_bcf(
+        heavy_tail_bundle.observed, ["x1", "x2"], _RECOVERY_SAMPLING
+    )
+    return idata, heavy_tail_bundle.observed
+
+
+@pytest.fixture(scope="module")
+def heavy_tail_severity_fit(
+    heavy_tail_bundle: HeavyTailBundle,
+) -> tuple[az.InferenceData, int, np.ndarray]:
+    """Fit continuous BCF on log-revenue from converters in heavy_tail scenario."""
+    mask = heavy_tail_bundle.mask
+    X_conv = heavy_tail_bundle.X[mask]
+    Z_conv = heavy_tail_bundle.Z[mask]
+    Y_log = np.log(np.clip(heavy_tail_bundle.Y_rev[mask], 1e-10, None))
+    idata = fit_continuous_bcf(Y_log, X_conv, Z_conv, _RECOVERY_SAMPLING)
+    return idata, int(mask.sum()), mask
+
+
+# ---------------------------------------------------------------------------
+# Task 8.1: Conversion BCF on hurdle scenario
+# ---------------------------------------------------------------------------
+
+
+class TestHeavyTailConversionBCF:
+    """Binary BCF on heavy_tail conversion outcome.
+
+    True conversion CATE = 0.05 for all visitors (constant surfaces).
+    Tests verify that CATEs are finite and on the probability scale.
+    """
+
+    @pytest.mark.statistical
+    def test_conversion_cates_finite(
+        self, heavy_tail_conversion_fit: tuple
+    ) -> None:
+        """CATEs from extract_binary_cates are all finite."""
+        idata, _ = heavy_tail_conversion_fit
+        cates = extract_binary_cates(idata)
+        assert np.all(np.isfinite(cates)), (
+            f"Non-finite CATEs found: {np.sum(~np.isfinite(cates))} out of {len(cates)}"
+        )
+
+    @pytest.mark.statistical
+    def test_conversion_cates_probability_scale(
+        self, heavy_tail_conversion_fit: tuple
+    ) -> None:
+        """All conversion CATEs lie in the open interval (-1, 1)."""
+        idata, _ = heavy_tail_conversion_fit
+        cates = extract_binary_cates(idata)
+        assert np.all(cates > -1.0), (
+            f"Some CATEs <= -1: min={cates.min():.4f}"
+        )
+        assert np.all(cates < 1.0), (
+            f"Some CATEs >= 1: max={cates.max():.4f}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 8.2: Severity BCF on hurdle scenario
+# ---------------------------------------------------------------------------
+
+
+class TestHeavyTailSeverityBCF:
+    """Continuous BCF on log-revenue from converters in heavy_tail scenario.
+
+    True severity CATE on log scale = log(55/50) ≈ 0.095 for all converters.
+    Tests verify that CATEs are finite and exponentiable without overflow.
+    """
+
+    @pytest.mark.statistical
+    def test_severity_cates_finite(
+        self, heavy_tail_severity_fit: tuple
+    ) -> None:
+        """CATEs from extract_continuous_cates are all finite."""
+        idata, _n, _mask = heavy_tail_severity_fit
+        cates = extract_continuous_cates(idata)
+        assert np.all(np.isfinite(cates)), (
+            f"Non-finite severity CATEs found: {np.sum(~np.isfinite(cates))} "
+            f"out of {len(cates)}"
+        )
+
+    @pytest.mark.statistical
+    def test_severity_cates_exponentiable(
+        self, heavy_tail_severity_fit: tuple
+    ) -> None:
+        """np.exp(cates) produces all finite values — no overflow on revenue scale."""
+        idata, _n, _mask = heavy_tail_severity_fit
+        cates = extract_continuous_cates(idata)
+        exp_cates = np.exp(cates)
+        assert np.all(np.isfinite(exp_cates)), (
+            f"Overflow when exponentiating severity CATEs: "
+            f"{np.sum(~np.isfinite(exp_cates))} non-finite out of {len(exp_cates)}. "
+            f"CATE range: [{cates.min():.4f}, {cates.max():.4f}]"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 8.3 / 9.1 / 9.2: RPV composition via fit_hurdle_bcf
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def heavy_tail_hurdle() -> HurdleDecomposition:
+    """Fit hurdle BCF on heavy_tail_scenario using the public API.
+
+    Calls fit_hurdle_bcf directly — tests the public API end-to-end without
+    duplicating the intermediate fits from heavy_tail_bundle fixtures.
+    """
+    config, _meta = heavy_tail_scenario(n_visitors=2000, seed=42)
+    bundle = generate_v2_core(config)
+    return fit_hurdle_bcf(bundle.observed, ["x1", "x2"], _RECOVERY_SAMPLING)
+
+
+def _compute_true_rpv_cates_in_observed_order(
+    config: V2GeneratorConfig,
+    observed: ObservedExperimentData,
+) -> np.ndarray:
+    """Compute truth RPV CATEs aligned with observed visitor concatenation order.
+
+    RPV CATE per visitor = p1 * m1 - p0 * m0.
+    For heavy_tail_scenario: p0=0.30, p1=0.35, m0=50, m1=55 for all visitors.
+    So truth RPV CATE = 0.35 * 55 - 0.30 * 50 = 4.25 for all visitors.
+    """
+    all_visitors = pd.concat(
+        [v.visitors for v in observed.variants], ignore_index=True
+    )
+    features_df = all_visitors[["x1", "x2"]]
+    p0 = config.metric_mode.p0_surface.fn(features_df)
+    p1 = config.metric_mode.p1_surface.fn(features_df)
+    m0 = config.metric_mode.m0_surface.fn(features_df)
+    m1 = config.metric_mode.m1_surface.fn(features_df)
+    return (p1 * m1 - p0 * m0).astype(float)
+
+
+class TestRPVComposition:
+    """RPV CATE composition tests via fit_hurdle_bcf.
+
+    Verifies that conversion and severity BCF posteriors compose correctly
+    into per-visitor RPV CATEs that recover the heavy_tail generator truth.
+
+    Truth: RPV CATE = p1*m1 - p0*m0 = 0.35*55 - 0.30*50 = 4.25 for all
+    visitors (constant surfaces).
+    """
+
+    @pytest.mark.statistical
+    def test_rpv_cates_finite(self, heavy_tail_hurdle: HurdleDecomposition) -> None:
+        """All composed RPV CATEs are finite."""
+        assert np.all(np.isfinite(heavy_tail_hurdle.rpv_cates)), (
+            f"Non-finite RPV CATEs: "
+            f"{np.sum(~np.isfinite(heavy_tail_hurdle.rpv_cates))} out of "
+            f"{len(heavy_tail_hurdle.rpv_cates)}"
+        )
+
+    @pytest.mark.statistical
+    def test_rpv_cates_aligned(self, heavy_tail_hurdle: HurdleDecomposition) -> None:
+        """RPV CATE array length matches total visitor count."""
+        config, _meta = heavy_tail_scenario(n_visitors=2000, seed=42)
+        bundle = generate_v2_core(config)
+        n_total = sum(v.n_visitors for v in bundle.observed.variants)
+        assert heavy_tail_hurdle.rpv_cates.shape == (n_total,), (
+            f"RPV CATE shape {heavy_tail_hurdle.rpv_cates.shape} != ({n_total},)"
+        )
+
+    @pytest.mark.statistical
+    @pytest.mark.xfail(
+        reason="S4 finding: severity_sigma=2.0 produces heavy-tailed revenue, "
+        "leaving too few effective observations for per-visitor RPV recovery "
+        "within BUSINESS tolerance at n=2000.",
+        strict=False,
+    )
+    def test_rpv_rmse_within_business(
+        self, heavy_tail_hurdle: HurdleDecomposition
+    ) -> None:
+        """RMSE of composed RPV CATEs vs generator truth is less than BUSINESS (0.2).
+
+        Truth RPV CATE = 0.35*55 - 0.30*50 = 4.25 for all visitors.
+        BUSINESS=0.2 is an absolute tolerance on values around 4.25.
+
+        Expected to fail with severity_sigma=2.0 — the lognormal amplification
+        factor exp(sigma^2/2) ~ 7.4 makes per-visitor recovery infeasible.
+        """
+        config, _meta = heavy_tail_scenario(n_visitors=2000, seed=42)
+        bundle = generate_v2_core(config)
+        truth = _compute_true_rpv_cates_in_observed_order(config, bundle.observed)
+        rmse = float(np.sqrt(np.mean((heavy_tail_hurdle.rpv_cates - truth) ** 2)))
+        assert rmse < BUSINESS, (
+            f"RPV CATE RMSE {rmse:.4f} exceeds BUSINESS={BUSINESS}. "
+            f"Truth mean: {truth.mean():.4f}. "
+            f"Estimated RPV CATE range: [{heavy_tail_hurdle.rpv_cates.min():.4f}, "
+            f"{heavy_tail_hurdle.rpv_cates.max():.4f}]"
+        )
+
+    @pytest.mark.statistical
+    def test_decomposition_additivity(
+        self, heavy_tail_hurdle: HurdleDecomposition
+    ) -> None:
+        """Per-sample RPV composition identity holds within TIGHT.
+
+        Recomputes RPV CATEs from stored posteriors at converter positions
+        and verifies the result matches rpv_cates[mask].  This checks that
+        fit_hurdle_bcf correctly assembled rpv_cates from the posterior
+        samples of the two sub-models.
+
+        Identity: rpv_cate[i] = mean_s[ p1(s,i)*sev1(s,i) - p0(s,i)*sev0(s,i) ]
+        where p = expit(mu_conv + tau_conv*Z), sev = exp(mu_sev + sigma^2/2).
+        """
+        result = heavy_tail_hurdle
+        mask = result.converter_mask
+
+        # Conversion BCF posteriors (all visitors)
+        mu_conv = result.conversion_idata.posterior["mu"].values
+        tau_conv = result.conversion_idata.posterior["tau"].values
+
+        # Severity BCF posteriors (converters only)
+        mu_sev = result.severity_idata.posterior["mu"].values
+        tau_sev = result.severity_idata.posterior["tau"].values
+        sigma_sev = result.severity_idata.posterior["sigma"].values[:, :, np.newaxis]
+
+        # Per-sample conversion probabilities at converter positions
+        p0_conv = _expit(mu_conv[:, :, mask])
+        p1_conv = _expit(mu_conv[:, :, mask] + tau_conv[:, :, mask])
+
+        # Per-sample expected severity on revenue scale (lognormal identity)
+        sev0 = np.exp(mu_sev + 0.5 * sigma_sev**2)
+        sev1 = np.exp(mu_sev + tau_sev + 0.5 * sigma_sev**2)
+
+        # Recompute RPV CATEs at converter positions from posteriors
+        rpv_recomputed = (p1_conv * sev1 - p0_conv * sev0).mean(axis=(0, 1))
+
+        np.testing.assert_allclose(
+            result.rpv_cates[mask], rpv_recomputed, atol=TIGHT,
+            err_msg="RPV composition identity violated at converter positions",
         )

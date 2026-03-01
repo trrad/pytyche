@@ -352,3 +352,146 @@ def evaluate_group_recovery(
         sign_accuracy=sign_acc,
         rank_correlation=float(rho),
     )
+
+
+# ---------------------------------------------------------------------------
+# Hurdle BCF decomposition
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class HurdleDecomposition:
+    """Result of fit_hurdle_bcf — per-visitor decomposed RPV CATEs.
+
+    All arrays are aligned to the FULL visitor set (n_total visitors,
+    control then treatment). Non-converters have severity_cates = 0
+    and their RPV contribution comes only from the conversion effect.
+
+    Attributes
+    ----------
+    conversion_cates:
+        Per-visitor conversion CATEs on the probability scale, shape (n_total,).
+    severity_cates:
+        Per-visitor severity CATEs on the log scale, shape (n_total,).
+        Zero for non-converters; meaningful only for converters.
+    rpv_cates:
+        Composed RPV CATEs on the revenue scale, shape (n_total,).
+        Computed from posterior samples: ``p1*sev1 - p0*sev0``.
+    converter_mask:
+        Boolean mask indicating observed converters, shape (n_total,).
+    conversion_idata:
+        Posterior samples from the conversion BCF.
+    severity_idata:
+        Posterior samples from the severity BCF (converters only).
+    """
+
+    conversion_cates: np.ndarray
+    severity_cates: np.ndarray
+    rpv_cates: np.ndarray
+    converter_mask: np.ndarray
+    conversion_idata: az.InferenceData
+    severity_idata: az.InferenceData
+
+
+def fit_hurdle_bcf(
+    observed: ObservedExperimentData,
+    feature_cols: list[str],
+    sampling_config: SamplingConfig,
+) -> HurdleDecomposition:
+    """Fit independent conversion and severity BCFs and compose RPV CATEs.
+
+    Runs two BCF models on the hurdle metric components:
+
+    1. **Conversion BCF** (Bernoulli likelihood) — on all visitors.
+    2. **Severity BCF** (Normal likelihood on log-revenue) — on converters only.
+
+    RPV CATEs are composed from posterior samples:
+    ``CATE_rpv[i] = p1[i] * sev1[i] - p0[i] * sev0[i]``
+
+    For converters, sev0/sev1 come from the severity model posteriors.
+    For non-converters, an approximation uses the population mean severity
+    from the severity posterior.
+
+    Parameters
+    ----------
+    observed:
+        Validated experiment data with exactly 2 variants.
+        ``variants[0]`` is control, ``variants[1]`` is treatment.
+    feature_cols:
+        Covariate column names from visitor DataFrames.
+    sampling_config:
+        MCMC sampling parameters shared by both BCF fits.
+
+    Returns
+    -------
+    HurdleDecomposition
+        Per-visitor decomposed RPV CATEs with posterior references.
+    """
+    # Step 1: Prepare data
+    X, Z, Y_conv, Y_rev, _X_with_prop = _prepare_bcf_data(observed, feature_cols)
+    n_total = len(X)
+    mask = Y_conv.astype(bool)
+
+    # Step 2: Fit conversion BCF on all visitors
+    conv_idata = fit_binary_bcf(observed, feature_cols, sampling_config)
+
+    # Step 3: Subset to converters and fit severity BCF
+    X_conv = X[mask]
+    Z_conv = Z[mask]
+    Y_log = np.log(np.clip(Y_rev[mask], 1e-10, None))
+    sev_idata = fit_continuous_bcf(Y_log, X_conv, Z_conv, sampling_config)
+
+    # Step 4: Extract point-estimate CATEs
+    conversion_cates = extract_binary_cates(conv_idata)  # (n_total,)
+
+    severity_cates_conv = extract_continuous_cates(sev_idata)  # (n_converters,)
+    severity_cates = np.zeros(n_total)
+    severity_cates[mask] = severity_cates_conv
+
+    # Step 5: Compose RPV CATEs from posterior samples
+    mu_conv = conv_idata.posterior["mu"].values    # (chains, draws, n_total)
+    tau_conv = conv_idata.posterior["tau"].values  # (chains, draws, n_total)
+    mu_sev = sev_idata.posterior["mu"].values      # (chains, draws, n_conv)
+    tau_sev = sev_idata.posterior["tau"].values    # (chains, draws, n_conv)
+    # sigma is per-draw — shape (chains, draws). Expand for broadcasting.
+    sigma_sev = sev_idata.posterior["sigma"].values[:, :, np.newaxis]  # (chains, draws, 1)
+
+    # Per-sample conversion probabilities for ALL visitors
+    p0 = expit(mu_conv)            # (chains, draws, n_total)
+    p1 = expit(mu_conv + tau_conv)  # (chains, draws, n_total)
+
+    # Per-sample expected severity on the REVENUE scale for CONVERTERS.
+    # The severity BCF is Normal on log-revenue, so mu_sev estimates E[log(Y)|ctrl, x].
+    # The generator uses mu_lognormal = log(m) - sigma^2/2 so that E[Y] = m.
+    # To recover E[Y] from the posterior, apply the lognormal identity:
+    #   E[Y|ctrl, x] = exp(mu_sev + sigma^2/2)
+    # This corrects for the Jensen's inequality gap between exp(E[log(Y)]) and E[Y].
+    sev0 = np.exp(mu_sev + 0.5 * sigma_sev**2)           # (chains, draws, n_conv)
+    sev1 = np.exp(mu_sev + tau_sev + 0.5 * sigma_sev**2)  # (chains, draws, n_conv)
+
+    # Compose RPV CATEs at converter positions
+    p0_conv = p0[:, :, mask]   # (chains, draws, n_conv)
+    p1_conv = p1[:, :, mask]   # (chains, draws, n_conv)
+    rpv_samples_conv = p1_conv * sev1 - p0_conv * sev0  # (chains, draws, n_conv)
+
+    # For non-converters: use population mean expected severity from the severity model
+    mean_sev0 = float(sev0.mean())
+    mean_sev1 = float(sev1.mean())
+    non_mask = ~mask
+    p0_non = p0[:, :, non_mask]  # (chains, draws, n_non_conv)
+    p1_non = p1[:, :, non_mask]  # (chains, draws, n_non_conv)
+    rpv_samples_non = p1_non * mean_sev1 - p0_non * mean_sev0
+
+    # Assemble full RPV CATE array from posterior means
+    rpv_cates = np.zeros(n_total)
+    rpv_cates[mask] = rpv_samples_conv.mean(axis=(0, 1))
+    rpv_cates[non_mask] = rpv_samples_non.mean(axis=(0, 1))
+
+    return HurdleDecomposition(
+        conversion_cates=conversion_cates,
+        severity_cates=severity_cates,
+        rpv_cates=rpv_cates,
+        converter_mask=mask,
+        conversion_idata=conv_idata,
+        severity_idata=sev_idata,
+    )
