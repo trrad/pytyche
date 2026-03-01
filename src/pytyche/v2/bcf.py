@@ -24,6 +24,7 @@ Public API
     fit_continuous_bcf(Y_log, X, Z, sampling_config) -> InferenceData
     extract_binary_cates(idata) -> np.ndarray
     extract_continuous_cates(idata) -> np.ndarray
+    extract_cate_ci(idata, level, outcome) -> tuple[np.ndarray, np.ndarray]
 """
 
 from __future__ import annotations
@@ -236,6 +237,51 @@ def extract_binary_cates(idata: az.InferenceData) -> np.ndarray:
     tau = idata.posterior["tau"].values  # (chains, draws, n_visitors)
     cate_samples = expit(mu + tau) - expit(mu)  # (chains, draws, n_visitors)
     return cate_samples.mean(axis=(0, 1))        # (n_visitors,)
+
+
+def extract_cate_ci(
+    idata: az.InferenceData,
+    level: float = 0.90,
+    outcome: str = "binary",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-visitor credible intervals for CATEs from the BCF posterior.
+
+    For binary outcomes, CATEs are computed per sample on the probability
+    scale (``invlogit(mu + tau) - invlogit(mu)``), then quantiles are taken
+    across all samples.  This correctly propagates uncertainty through the
+    nonlinear logit transform.
+
+    For continuous outcomes, quantiles of raw ``tau`` are used directly
+    (tau is already on the CATE scale).
+
+    Parameters
+    ----------
+    idata:
+        InferenceData from ``fit_binary_bcf`` or ``fit_continuous_bcf``.
+    level:
+        Credible interval level, e.g. 0.90 for 90% CI.
+    outcome:
+        ``"binary"`` (default) or ``"continuous"``.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        ``(lower, upper)`` — per-visitor CI bounds, each shape ``(n_visitors,)``.
+        The interval ``[lower[i], upper[i]]`` covers the CATE for visitor ``i``
+        at the requested credible level.
+    """
+    alpha = (1 - level) / 2
+    if outcome == "binary":
+        mu = idata.posterior["mu"].values      # (chains, draws, n_visitors)
+        tau = idata.posterior["tau"].values
+        cate_samples = expit(mu + tau) - expit(mu)  # (chains, draws, n_visitors)
+        cate_flat = cate_samples.reshape(-1, cate_samples.shape[-1])  # (total_samples, n)
+    else:  # continuous
+        tau = idata.posterior["tau"].values
+        cate_flat = tau.reshape(-1, tau.shape[-1])
+    lower = np.quantile(cate_flat, alpha, axis=0)
+    upper = np.quantile(cate_flat, 1 - alpha, axis=0)
+    return lower, upper
 
 
 def extract_continuous_cates(idata: az.InferenceData) -> np.ndarray:
