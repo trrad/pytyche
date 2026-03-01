@@ -411,31 +411,20 @@ class TestAnalyzeV2ParameterRecovery:
     ) -> None:
         result, _ = binary_result
         comp = result.comparisons[0]
-        # Lift is relative (pct), truth.effect is absolute.
-        # Convert: the blended base rate for these segments is ~0.08
-        # relative_lift ≈ absolute_effect / base_rate
-        # But we can just check posterior mean lift is in right direction
-        # and within RECOVERY of the relative truth
+        # lift_samples is absolute (not relative/pct).
+        # truth.effect is also absolute (~0.022 for these segments).
         posterior_mean = float(np.mean(comp.lift_samples))
-        # truth.effect is absolute, blended base ~0.08
-        # Weighted: 0.6*0.10 + 0.4*0.05 = 0.08 base
-        # Weighted: 0.6*0.03 + 0.4*0.01 = 0.022 effect
-        # relative ≈ 0.022/0.08 ≈ 0.275
-        # Just check it's positive and reasonably close
         assert posterior_mean > 0.0
-        # Within BUSINESS tolerance of rough expected relative lift
-        assert abs(posterior_mean - 0.275) < BUSINESS
+        assert abs(posterior_mean - binary_truth_effect) < BUSINESS
 
     def test_binary_ci_covers_truth(
         self, binary_result: tuple, binary_truth_effect: float
     ) -> None:
         result, _ = binary_result
         comp = result.comparisons[0]
-        # truth.effect is absolute — convert to relative
-        blended_base = 0.6 * 0.10 + 0.4 * 0.05
-        relative_truth = binary_truth_effect / blended_base
+        # lift_ci is absolute — compare directly against absolute truth
         low, high = comp.lift_ci
-        assert low <= relative_truth <= high
+        assert low <= binary_truth_effect <= high
 
     def test_revenue_positive_truth_positive_posterior(
         self, revenue_result: tuple, revenue_truth_effect: float
