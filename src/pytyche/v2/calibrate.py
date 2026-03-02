@@ -184,6 +184,8 @@ def calibrate_v2(
         ci_high=comparison.lift_ci[1],
         ci_level=comparison.lift_ci_level,
         probability_positive=comparison.probability_positive,
+        probability_better=comparison.probability_better,
+        probability_harmful=comparison.probability_harmful,
         expected_loss_baseline=comparison.expected_loss_baseline,
         expected_loss_comparison=comparison.expected_loss_comparison,
         decision=actual_decision,

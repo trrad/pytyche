@@ -423,7 +423,7 @@ class TestComparisonResult:
         assert not hasattr(cr, "expected_loss_b")
 
     def test_lift_unit_disambiguation(self):
-        """Single lift_samples field + lift_unit, not both pct and dollar."""
+        """Single lift_samples field (always absolute) + lift_unit display hint."""
         cr = ComparisonResult(
             baseline="control",
             comparison="treatment",
@@ -601,6 +601,8 @@ class TestCalibrationRecord:
             ci_high=0.09,
             ci_level=0.80,
             probability_positive=0.95,
+            probability_better=0.90,
+            probability_harmful=0.02,
             expected_loss_baseline=0.001,
             expected_loss_comparison=0.05,
             decision=Decision.SHIP,
@@ -628,6 +630,8 @@ class TestCalibrationRecord:
             ci_high=0.03,
             ci_level=0.80,
             probability_positive=0.8,
+            probability_better=0.6,
+            probability_harmful=0.1,
             expected_loss_baseline=0.002,
             expected_loss_comparison=0.008,
             decision=Decision.CONTINUE,

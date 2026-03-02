@@ -439,9 +439,11 @@ class ComparisonResult:
     within THIS comparison, not properties of the variants themselves.
     The same variant can play different roles in different comparisons.
 
-    Lift semantics: ``lift_samples`` contains the metric-appropriate lift
-    values.  ``lift_unit`` disambiguates the unit (``"pct"`` for relative
-    percentage lift, ``"dollar"`` for absolute dollar lift, etc.).
+    Lift semantics: ``lift_samples`` always contains **absolute** lift
+    (``comparison - baseline``) in metric-native units.  ``lift_unit``
+    indicates the metric's natural presentation unit (``"pct"`` for
+    binary metrics, ``"dollar"`` for revenue metrics) so display layers
+    can derive percentage lift when rendering.
 
     Fields:
         baseline: Variant name serving as the baseline in this comparison.
@@ -456,9 +458,11 @@ class ComparisonResult:
             choosing comparison when baseline is better.
         expected_loss_samples_baseline: Per-sample loss array for baseline.
         expected_loss_samples_comparison: Per-sample loss array for comparison.
-        lift_samples: Metric-appropriate lift samples (relative or absolute
-            depending on metric).
-        lift_unit: Unit of ``lift_samples`` (e.g. ``"pct"``, ``"dollar"``).
+        lift_samples: Absolute lift samples (``comparison - baseline``) in
+            metric-native units.  Always absolute regardless of metric family.
+        lift_unit: Metric's natural presentation unit (``"pct"`` for binary,
+            ``"dollar"`` for revenue).  Display hint only — ``lift_samples``
+            is always absolute.
         lift_ci: (low, high) credible interval for lift.
         lift_ci_level: CI level (default 0.80).
         decomposition: Frequency/severity decomposition (hurdle metrics only).
@@ -640,11 +644,14 @@ class CalibrationRecord:
         metric_family: Abstract family taxonomy.
         effect_components: True effect decomposition (from truth).
         estimator_id: Model/estimator used (e.g. ``"hurdle_lognormal"``).
-        estimated_lift: Posterior mean of the lift estimate.
+        estimated_lift: Posterior mean of the absolute lift estimate
+            (metric-native units, matching ``effect``).
         ci_low: Lower bound of the credible interval.
         ci_high: Upper bound of the credible interval.
         ci_level: CI level (e.g. 0.80).
         probability_positive: P(treatment > baseline).
+        probability_better: P(comparison > baseline + threshold).
+        probability_harmful: P(baseline > comparison + threshold).
         expected_loss_baseline: Expected loss of choosing baseline.
         expected_loss_comparison: Expected loss of choosing treatment.
         decision: Monitoring decision made.
@@ -675,6 +682,8 @@ class CalibrationRecord:
     ci_high: float
     ci_level: float
     probability_positive: float
+    probability_better: float
+    probability_harmful: float
     expected_loss_baseline: float
     expected_loss_comparison: float
     decision: Decision

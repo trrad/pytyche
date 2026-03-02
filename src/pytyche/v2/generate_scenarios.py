@@ -75,6 +75,7 @@ def _const_surface(value: float) -> SurfaceConfig:
 def reversal_scenario(
     *,
     n_visitors: int = 2000,
+    treatment_allocation: float = 0.5,
     seed: int = 42,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Binary scenario where CATE flips sign based on x1.
@@ -87,6 +88,8 @@ def reversal_scenario(
     ----------
     n_visitors:
         Total visitors.
+    treatment_allocation:
+        Fraction of visitors assigned to treatment.  Default 0.5 (balanced).
     seed:
         Random seed for reproducibility.
 
@@ -117,12 +120,13 @@ def reversal_scenario(
         n_visitors=n_visitors,
         feature_sampler=sampler,
         metric_mode=metric_mode,
-        assignment=AssignmentConfig(treatment_allocation=0.5),
+        assignment=AssignmentConfig(treatment_allocation=treatment_allocation),
         seed=seed,
         experiment_id=f"reversal-seed{seed}",
     )
     metadata = {
         "scenario_class": "reversal",
+        "treatment_allocation": treatment_allocation,
         "seed": seed,
         "n_visitors": n_visitors,
     }
@@ -138,6 +142,7 @@ def sparse_benefit_scenario(
     *,
     n_visitors: int = 2000,
     benefit_prevalence: float = 0.15,
+    treatment_allocation: float = 0.5,
     seed: int = 42,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Binary scenario where only a small fraction of visitors has positive CATE.
@@ -153,6 +158,8 @@ def sparse_benefit_scenario(
         Total visitors.
     benefit_prevalence:
         Configured fraction of visitors expected to have positive CATE.
+    treatment_allocation:
+        Fraction of visitors assigned to treatment.  Default 0.5 (balanced).
     seed:
         Random seed for reproducibility.
 
@@ -190,13 +197,14 @@ def sparse_benefit_scenario(
         n_visitors=n_visitors,
         feature_sampler=sampler,
         metric_mode=metric_mode,
-        assignment=AssignmentConfig(treatment_allocation=0.5),
+        assignment=AssignmentConfig(treatment_allocation=treatment_allocation),
         seed=seed,
         experiment_id=f"sparse-benefit-seed{seed}",
     )
     metadata = {
         "scenario_class": "sparse_benefit",
         "benefit_prevalence": benefit_prevalence,
+        "treatment_allocation": treatment_allocation,
         "seed": seed,
         "n_visitors": n_visitors,
     }
@@ -211,6 +219,7 @@ def sparse_benefit_scenario(
 def nonlinear_scenario(
     *,
     n_visitors: int = 2000,
+    treatment_allocation: float = 0.5,
     seed: int = 42,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Binary scenario with a quadratic + interaction treatment surface.
@@ -223,6 +232,8 @@ def nonlinear_scenario(
     ----------
     n_visitors:
         Total visitors.
+    treatment_allocation:
+        Fraction of visitors assigned to treatment.  Default 0.5 (balanced).
     seed:
         Random seed.
 
@@ -257,13 +268,14 @@ def nonlinear_scenario(
         n_visitors=n_visitors,
         feature_sampler=sampler,
         metric_mode=metric_mode,
-        assignment=AssignmentConfig(treatment_allocation=0.5),
+        assignment=AssignmentConfig(treatment_allocation=treatment_allocation),
         seed=seed,
         experiment_id=f"nonlinear-seed{seed}",
     )
     metadata = {
         "scenario_class": "nonlinear",
         "surface_type": "quadratic_interaction",
+        "treatment_allocation": treatment_allocation,
         "seed": seed,
         "n_visitors": n_visitors,
     }
@@ -279,6 +291,7 @@ def nuisance_inflation_scenario(
     *,
     n_visitors: int = 1000,
     n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
     seed: int = 42,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Binary scenario with extra uncorrelated nuisance features.
@@ -300,6 +313,8 @@ def nuisance_inflation_scenario(
         Total visitors.
     n_nuisance:
         Number of nuisance features to add (beyond the two causal features).
+    treatment_allocation:
+        Fraction of visitors assigned to treatment.  Default 0.5 (balanced).
     seed:
         Random seed.
 
@@ -335,13 +350,14 @@ def nuisance_inflation_scenario(
         n_visitors=n_visitors,
         feature_sampler=sampler,
         metric_mode=metric_mode,
-        assignment=AssignmentConfig(treatment_allocation=0.5),
+        assignment=AssignmentConfig(treatment_allocation=treatment_allocation),
         seed=seed,
         experiment_id=f"nuisance-n{n_nuisance}-seed{seed}",
     )
     metadata = {
         "scenario_class": "nuisance_inflation",
         "n_nuisance": n_nuisance,
+        "treatment_allocation": treatment_allocation,
         "seed": seed,
         "n_visitors": n_visitors,
     }
@@ -357,6 +373,7 @@ def heavy_tail_scenario(
     *,
     n_visitors: int = 2000,
     severity_sigma: float = 2.0,
+    treatment_allocation: float = 0.5,
     seed: int = 42,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Hurdle scenario with configurable LogNormal observation noise.
@@ -374,6 +391,8 @@ def heavy_tail_scenario(
         LogNormal sigma for converter revenue draws.  Controls tail
         heaviness — larger values produce heavier tails around the same
         expected revenue.
+    treatment_allocation:
+        Fraction of visitors assigned to treatment.  Default 0.5 (balanced).
     seed:
         Random seed.
 
@@ -412,13 +431,14 @@ def heavy_tail_scenario(
         n_visitors=n_visitors,
         feature_sampler=sampler,
         metric_mode=metric_mode,
-        assignment=AssignmentConfig(treatment_allocation=0.5),
+        assignment=AssignmentConfig(treatment_allocation=treatment_allocation),
         seed=seed,
         experiment_id=f"heavy-tail-seed{seed}",
     )
     metadata = {
         "scenario_class": "heavy_tail",
         "severity_sigma": severity_sigma,
+        "treatment_allocation": treatment_allocation,
         "seed": seed,
         "n_visitors": n_visitors,
     }

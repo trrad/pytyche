@@ -190,11 +190,10 @@ def compare_variants_v2(
             f"got {len(samples_baseline)} and {len(samples_comparison)}"
         )
 
-    # Lift samples depend on lift_unit
-    if lift_unit == "pct":
-        lift_samples = _relative_effect(samples_comparison, samples_baseline)
-    else:
-        lift_samples = samples_comparison - samples_baseline
+    # Lift samples are always absolute (T - C) in metric-native units.
+    # lift_unit is retained so display layers know how to present the metric
+    # (e.g. derive percentage lift for binary metrics when rendering).
+    lift_samples = samples_comparison - samples_baseline
 
     p_positive = _probability_positive(samples_comparison, samples_baseline)
     p_better = _probability_better(

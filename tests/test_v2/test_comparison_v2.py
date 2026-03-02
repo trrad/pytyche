@@ -148,6 +148,33 @@ class TestCompareVariantsV2:
         # Dollar lift = comparison - baseline, should be around +0.03
         assert np.mean(result.lift_samples) > 0.0
 
+    def test_pct_lift_is_absolute(self) -> None:
+        """lift_samples is always absolute (T - C), even when lift_unit='pct'.
+
+        Before the fix, lift_unit='pct' stored (T-C)/|C| which inflated
+        values relative to truth.effect (absolute).  Now both lift_units
+        produce identical lift_samples.
+        """
+        result_pct = compare_variants_v2(
+            _BASELINE, _COMPARISON, "control", "treatment", "pct"
+        )
+        result_dollar = compare_variants_v2(
+            _BASELINE, _COMPARISON, "control", "treatment", "dollar"
+        )
+        # Both must produce identical lift_samples (T - C)
+        np.testing.assert_array_equal(result_pct.lift_samples, result_dollar.lift_samples)
+
+    def test_pct_lift_scale_matches_absolute_difference(self) -> None:
+        """lift_samples for binary metrics should be ~0.03, not ~0.30."""
+        result = compare_variants_v2(
+            _BASELINE, _COMPARISON, "control", "treatment", "pct"
+        )
+        mean_lift = float(np.mean(result.lift_samples))
+        # Absolute difference is ~0.03 (0.13 - 0.10)
+        # Old percentage lift would be ~0.30 ((0.13-0.10)/0.10)
+        assert 0.01 < mean_lift < 0.06  # absolute scale
+        assert mean_lift < 0.10  # definitely not percentage scale
+
 
 class TestMonitoringRecommendationV2:
     def test_returns_monitoring_recommendation(self) -> None:

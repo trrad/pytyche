@@ -226,7 +226,11 @@ def _make_binary_comparison(
     lift_samples: np.ndarray | None = None,
     lift_ci: tuple[float, float] = (0.01, 0.03),
 ) -> ComparisonResult:
-    """Hand-crafted ComparisonResult for conversion_rate (binary metric)."""
+    """Hand-crafted ComparisonResult for conversion_rate (binary metric).
+
+    lift_samples are absolute (T - C) in metric-native units, matching
+    CalibrationTruth.effect.
+    """
     if lift_samples is None:
         lift_samples = np.array([0.015, 0.020, 0.025, 0.018, 0.022])
     return ComparisonResult(
@@ -500,3 +504,114 @@ class TestHurdleFieldMapping:
         # Metric identity from truth
         assert record.metric_id == "revenue_per_visitor"
         assert record.metric_family == MetricFamily.HURDLE_REAL
+
+
+# ---------------------------------------------------------------------------
+# Task 1.1: Posterior summary fields forwarded to CalibrationRecord
+# ---------------------------------------------------------------------------
+
+
+class TestPosteriorSummaryFields:
+    """probability_better and probability_harmful are forwarded from ComparisonResult."""
+
+    def test_probability_better_forwarded_from_comparison(self) -> None:
+        # ComparisonResult with a known probability_better value
+        comparison = ComparisonResult(
+            baseline="control",
+            comparison="treatment",
+            method="compare_to_control",
+            probability_positive=0.90,
+            probability_better=0.85,
+            probability_harmful=0.03,
+            expected_loss_baseline=0.001,
+            expected_loss_comparison=0.002,
+            expected_loss_samples_baseline=np.array([0.001, 0.001, 0.001]),
+            expected_loss_samples_comparison=np.array([0.002, 0.002, 0.002]),
+            lift_samples=np.array([0.015, 0.020, 0.025]),
+            lift_unit="pct",
+            lift_ci=(0.01, 0.03),
+            lift_ci_level=0.80,
+            decomposition=None,
+        )
+        result = _make_binary_result(comparisons=[comparison])
+        truth = _make_binary_truth()
+
+        record = calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+
+        assert record.probability_better == 0.85
+
+    def test_probability_harmful_forwarded_from_comparison(self) -> None:
+        # ComparisonResult with a known probability_harmful value
+        comparison = ComparisonResult(
+            baseline="control",
+            comparison="treatment",
+            method="compare_to_control",
+            probability_positive=0.90,
+            probability_better=0.85,
+            probability_harmful=0.03,
+            expected_loss_baseline=0.001,
+            expected_loss_comparison=0.002,
+            expected_loss_samples_baseline=np.array([0.001, 0.001, 0.001]),
+            expected_loss_samples_comparison=np.array([0.002, 0.002, 0.002]),
+            lift_samples=np.array([0.015, 0.020, 0.025]),
+            lift_unit="pct",
+            lift_ci=(0.01, 0.03),
+            lift_ci_level=0.80,
+            decomposition=None,
+        )
+        result = _make_binary_result(comparisons=[comparison])
+        truth = _make_binary_truth()
+
+        record = calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+
+        assert record.probability_harmful == 0.03
+
+    def test_probability_better_is_float(self) -> None:
+        comparison = ComparisonResult(
+            baseline="control",
+            comparison="treatment",
+            method="compare_to_control",
+            probability_positive=0.90,
+            probability_better=0.85,
+            probability_harmful=0.03,
+            expected_loss_baseline=0.001,
+            expected_loss_comparison=0.002,
+            expected_loss_samples_baseline=np.array([0.001, 0.001, 0.001]),
+            expected_loss_samples_comparison=np.array([0.002, 0.002, 0.002]),
+            lift_samples=np.array([0.015, 0.020, 0.025]),
+            lift_unit="pct",
+            lift_ci=(0.01, 0.03),
+            lift_ci_level=0.80,
+            decomposition=None,
+        )
+        result = _make_binary_result(comparisons=[comparison])
+        truth = _make_binary_truth()
+
+        record = calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+
+        assert isinstance(record.probability_better, float)
+
+    def test_probability_harmful_is_float(self) -> None:
+        comparison = ComparisonResult(
+            baseline="control",
+            comparison="treatment",
+            method="compare_to_control",
+            probability_positive=0.90,
+            probability_better=0.85,
+            probability_harmful=0.03,
+            expected_loss_baseline=0.001,
+            expected_loss_comparison=0.002,
+            expected_loss_samples_baseline=np.array([0.001, 0.001, 0.001]),
+            expected_loss_samples_comparison=np.array([0.002, 0.002, 0.002]),
+            lift_samples=np.array([0.015, 0.020, 0.025]),
+            lift_unit="pct",
+            lift_ci=(0.01, 0.03),
+            lift_ci_level=0.80,
+            decomposition=None,
+        )
+        result = _make_binary_result(comparisons=[comparison])
+        truth = _make_binary_truth()
+
+        record = calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+
+        assert isinstance(record.probability_harmful, float)
