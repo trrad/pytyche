@@ -226,7 +226,11 @@ def _make_binary_comparison(
     lift_samples: np.ndarray | None = None,
     lift_ci: tuple[float, float] = (0.01, 0.03),
 ) -> ComparisonResult:
-    """Hand-crafted ComparisonResult for conversion_rate (binary metric)."""
+    """Hand-crafted ComparisonResult for conversion_rate (binary metric).
+
+    lift_samples are absolute (T - C) in metric-native units, matching
+    CalibrationTruth.effect.
+    """
     if lift_samples is None:
         lift_samples = np.array([0.015, 0.020, 0.025, 0.018, 0.022])
     return ComparisonResult(

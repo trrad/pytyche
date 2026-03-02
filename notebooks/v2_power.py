@@ -18,11 +18,6 @@ __generated_with = "0.20.2"
 app = marimo.App(width="full")
 
 
-# ---------------------------------------------------------------------------
-# Cell 1: Imports and banner
-# ---------------------------------------------------------------------------
-
-
 @app.cell
 def _():
     import os
@@ -47,14 +42,14 @@ def _():
     mo.callout(
         mo.md(
             """
-## Calibration Quality Dashboard
+    ## Calibration Quality Dashboard
 
-Primary questions:
-1. Are estimated effects calibrated against truth? (**Recovery**)
-2. How does estimation error distribute across decision quadrants? (**Error Shape**)
-3. Are power and false-positive rates acceptable? (**Decision Quality**)
-4. Which scenarios are worst — and why? (**Per-Scenario Deep Dive**)
-"""
+    Primary questions:
+    1. Are estimated effects calibrated against truth? (**Recovery**)
+    2. How does estimation error distribute across decision quadrants? (**Error Shape**)
+    3. Are power and false-positive rates acceptable? (**Decision Quality**)
+    4. Which scenarios are worst — and why? (**Per-Scenario Deep Dive**)
+    """
         ),
         kind="info",
     )
@@ -76,22 +71,12 @@ Primary questions:
     )
 
 
-# ---------------------------------------------------------------------------
-# Cell 2: Validate mode detection
-# ---------------------------------------------------------------------------
-
-
 @app.cell
 def _(os):
     validate_mode = bool(os.environ.get("PYTYCHE_VALIDATE"))
     if validate_mode:
         print("[validate] mode=on — running minimal scenario set")
     return (validate_mode,)
-
-
-# ---------------------------------------------------------------------------
-# Cell 3: Label mappings
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -117,17 +102,11 @@ def _():
         "binary": "Conversion Rate",
         "hurdle_real": "Revenue per Visitor",
     }
-
     return CONTROL_LABELS, METRIC_FAMILY_LABELS
 
 
-# ---------------------------------------------------------------------------
-# Cell 4: Simulation controls (changing these triggers re-simulation)
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(CONTROL_LABELS, mo):
+def _(CONTROL_LABELS: dict[str, str], mo):
     n_visitors = mo.ui.slider(
         start=500,
         stop=50000,
@@ -180,13 +159,8 @@ def _(CONTROL_LABELS, mo):
     )
 
 
-# ---------------------------------------------------------------------------
-# Cell 5: Threshold controls (instant re-evaluation, no re-simulation)
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(CONTROL_LABELS, mo):
+def _(CONTROL_LABELS: dict[str, str], mo):
     ship_threshold = mo.ui.slider(
         start=0.0,
         stop=0.10,
@@ -267,9 +241,7 @@ def _(CONTROL_LABELS, mo):
         expected_loss_tolerance,
         futility_threshold,
         harm_threshold,
-        monitoring_controls,
         null_epsilon,
-        oracle_controls,
         p_better_threshold,
         p_positive_threshold,
         ship_threshold,
@@ -277,20 +249,10 @@ def _(CONTROL_LABELS, mo):
     )
 
 
-# ---------------------------------------------------------------------------
-# Cell 6: Control panel layout
-# ---------------------------------------------------------------------------
-
-
 @app.cell
 def _(mo, simulation_controls, threshold_controls):
     mo.hstack([simulation_controls, threshold_controls], gap=4, align="start")
     return
-
-
-# ---------------------------------------------------------------------------
-# Cell 7: Simulation — run_suite_parallel
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -374,13 +336,8 @@ def _(
     return (all_records,)
 
 
-# ---------------------------------------------------------------------------
-# Cell 8: Records DataFrame construction
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(METRIC_FAMILY_LABELS, all_records, np, pd, re):
+def _(METRIC_FAMILY_LABELS: dict[str, str], all_records, np, pd, re):
     METRIC_FAMILY_LABELS_LOCAL = METRIC_FAMILY_LABELS
 
     def _parse_value(raw: str):
@@ -470,39 +427,11 @@ def _(METRIC_FAMILY_LABELS, all_records, np, pd, re):
         f"coverage={_overall_coverage:.3f}, "
         f"rmse={_overall_rmse:.4f}"
     )
-
-    return records_df, _decision_quadrant, _parse_scenario_id
-
-
-# ---------------------------------------------------------------------------
-# Cells 9+: Visualization sections (Tasks 8–11)
-# ---------------------------------------------------------------------------
-
-# TODO Task 9: Error Shape section
-#   - Conditional error distributions per decision_quadrant (4 panels)
-#   - Metric-native units
-#   - Plain-English narration per quadrant
-
-# TODO Task 10: Decision Quality section
-#   - Power curve: P(ship | oracle=ship) vs n_visitors
-#   - FPR curve: P(ship | oracle≠ship) vs n_visitors
-#   - Confusion matrix 2×2 (Ship vs Hold) with per-cell counts and mean regret
-#   - Expand toggle for full 3×3 breakdown
-#   - Threshold sensitivity from sliders (re-evaluates stored posterior summaries)
-
-# TODO Task 11: Per-Scenario Deep Dive section
-#   - Scenario ranking table sorted by mean regret (worst-first)
-#   - Expandable panels: recovery scatter, error distribution, confusion matrix per scenario
-#   - Hurdle decomposition: conv_effect vs aov_effect breakdown
-
-
-# ---------------------------------------------------------------------------
-# Cell 9: Summary scorecard (Task 8.1)
-# ---------------------------------------------------------------------------
+    return (records_df,)
 
 
 @app.cell
-def _(METRIC_FAMILY_LABELS, mo, np, pd, records_df):
+def _(METRIC_FAMILY_LABELS: dict[str, str], mo, np, pd, records_df):
     def _compute_scorecard(df: pd.DataFrame) -> pd.DataFrame:
         """Compute per-metric_family summary statistics from records DataFrame."""
         rows = []
@@ -547,13 +476,8 @@ def _(METRIC_FAMILY_LABELS, mo, np, pd, records_df):
     return (scorecard_table,)
 
 
-# ---------------------------------------------------------------------------
-# Cell 10: Recovery — estimated vs true lift scatter (Task 8.2, part 1)
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(METRIC_FAMILY_LABELS, mo, pd, px, records_df):
+def _(METRIC_FAMILY_LABELS: dict[str, str], pd, px, records_df):
     def _make_recovery_scatter(df: pd.DataFrame):
         """Render estimated vs true lift scatter, faceted by metric family."""
         # Apply plain-English labels for facet titles
@@ -601,13 +525,8 @@ def _(METRIC_FAMILY_LABELS, mo, pd, px, records_df):
     return (recovery_scatter,)
 
 
-# ---------------------------------------------------------------------------
-# Cell 11: Recovery — coverage rate vs nominal CI level (Task 8.2, part 2)
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(METRIC_FAMILY_LABELS, ci_level, mo, pd, px, records_df):
+def _(METRIC_FAMILY_LABELS: dict[str, str], ci_level, pd, px, records_df):
     def _make_coverage_chart(df: pd.DataFrame, nominal_level: float):
         """Show actual coverage vs nominal CI level by scenario × metric family."""
         _df = df.copy()
@@ -648,11 +567,6 @@ def _(METRIC_FAMILY_LABELS, ci_level, mo, pd, px, records_df):
     _nominal = float(ci_level.value)
     coverage_chart = _make_coverage_chart(records_df, _nominal)
     return (coverage_chart,)
-
-
-# ---------------------------------------------------------------------------
-# Cell 12: Threshold re-evaluation (Task 9.3)
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -787,13 +701,8 @@ def _(
     return (eval_df,)
 
 
-# ---------------------------------------------------------------------------
-# Cell 13: Error shape section (Task 9.1)
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
+def _(METRIC_FAMILY_LABELS: dict[str, str], eval_df, go, mo, np, pd):
     # Quadrant narrations — plain English for each decision quadrant
     _QUADRANT_NARRATIONS: dict[str, str] = {
         "SHIP→SHIP": (
@@ -972,13 +881,8 @@ def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
     return (error_shape_fig,)
 
 
-# ---------------------------------------------------------------------------
-# Cell 14: Decision quality section (Task 9.2)
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
+def _(METRIC_FAMILY_LABELS: dict[str, str], eval_df, go, np, pd):
     from plotly.subplots import make_subplots as _make_subplots
 
     def _compute_power_fpr(df: pd.DataFrame) -> pd.DataFrame:
@@ -1192,20 +1096,10 @@ def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd):
     return (decision_quality_parts,)
 
 
-# ---------------------------------------------------------------------------
-# Cell 14b: Confusion toggle (must be separate — Marimo can't read UIElement.value in the cell that creates it)
-# ---------------------------------------------------------------------------
-
-
 @app.cell
 def _(mo):
     confusion_toggle = mo.ui.switch(label="Show full 3×3 breakdown", value=False)
     return (confusion_toggle,)
-
-
-# ---------------------------------------------------------------------------
-# Cell 14c: Decision quality assembly (reads toggle value from upstream cell)
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -1238,13 +1132,8 @@ def _(confusion_toggle, decision_quality_parts, mo):
     return (decision_quality_content,)
 
 
-# ---------------------------------------------------------------------------
-# Cell 15: Scenario ranking table (Task 10.1)
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(METRIC_FAMILY_LABELS, eval_df, mo, np, pd):
+def _(METRIC_FAMILY_LABELS: dict[str, str], eval_df, mo, np, pd):
     def _compute_scenario_ranking(df: pd.DataFrame) -> pd.DataFrame:
         """Compute per-(scenario_id, metric_family) summary stats sorted by mean_regret desc."""
         rows = []
@@ -1312,13 +1201,17 @@ def _(METRIC_FAMILY_LABELS, eval_df, mo, np, pd):
     return (scenario_ranking,)
 
 
-# ---------------------------------------------------------------------------
-# Cell 16: Per-scenario expandable panels (Task 10.2)
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd, px, records_df):
+def _(
+    METRIC_FAMILY_LABELS: dict[str, str],
+    eval_df,
+    go,
+    mo,
+    np,
+    pd,
+    px,
+    records_df,
+):
     def _per_scenario_recovery_scatter(df: pd.DataFrame, scenario_id: str) -> go.Figure:
         """Single-facet recovery scatter for one scenario."""
         s_df = df[df["scenario_id"] == scenario_id].copy()
@@ -1493,11 +1386,6 @@ def _(METRIC_FAMILY_LABELS, eval_df, go, mo, np, pd, px, records_df):
 
     per_scenario_panels = mo.accordion(_panel_dict, multiple=True)
     return (per_scenario_panels,)
-
-
-# ---------------------------------------------------------------------------
-# Cell 17: Tab layout (Task 11.1)
-# ---------------------------------------------------------------------------
 
 
 @app.cell

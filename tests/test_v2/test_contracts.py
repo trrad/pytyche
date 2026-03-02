@@ -423,7 +423,7 @@ class TestComparisonResult:
         assert not hasattr(cr, "expected_loss_b")
 
     def test_lift_unit_disambiguation(self):
-        """Single lift_samples field + lift_unit, not both pct and dollar."""
+        """Single lift_samples field (always absolute) + lift_unit display hint."""
         cr = ComparisonResult(
             baseline="control",
             comparison="treatment",
