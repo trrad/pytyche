@@ -15,6 +15,8 @@ import arviz as az
 import pytest
 from scipy.special import expit as _expit
 
+pytest.importorskip("pymc_bart", reason="pymc_bart not installed")
+
 from pytyche.v2.bcf import fit_binary_bcf, fit_continuous_bcf, extract_binary_cates, extract_continuous_cates, extract_cate_ci, _prepare_bcf_data, evaluate_group_recovery, fit_hurdle_bcf, HurdleDecomposition
 from tests.conftest import EXACT, TIGHT, BUSINESS, RECOVERY
 from pytyche.v2.analyze import SamplingConfig
