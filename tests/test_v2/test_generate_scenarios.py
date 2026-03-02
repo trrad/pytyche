@@ -27,7 +27,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tests.conftest import EXACT, NUMERICAL
+from tests.conftest import BUSINESS, EXACT, NUMERICAL
 
 from pytyche.v2.generate_core import V2GeneratorConfig, generate_v2_core, sample_features
 from pytyche.v2.generate_scenarios import (
@@ -767,4 +767,397 @@ class TestMetadataCompleteness:
         )
         assert len(scenario_id) > 0, (
             f"Template '{template_name}': make_scenario_id must return a non-empty string"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.1 — Monotone gradient CATE shape tests
+# ---------------------------------------------------------------------------
+
+
+class TestMonotoneGradientShape:
+    """monotone_gradient template produces smoothly increasing CATE with x1.
+
+    Spec requirement: "Monotone gradient produces smoothly increasing CATE"
+    - Visitors with x1 in top quartile have higher mean CATE than bottom quartile
+    - Relationship is monotonically increasing across 4 quartiles
+    - Population CATE is non-zero
+
+    Implementation note: CATE is evaluated by applying p0/p1 surfaces to a
+    shared feature matrix (via sample_features), which gives correctly-aligned
+    (x1, CATE) pairs. This avoids alignment issues between cate_per_visitor
+    (ordered by original feature draw) and observed visitor DataFrames (which
+    interleave control/treatment indices differently).
+    """
+
+    def test_top_quartile_x1_has_higher_mean_cate_than_bottom_quartile(self) -> None:
+        """Top x1 quartile visitors must have higher mean CATE than bottom x1 quartile."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+
+        # Evaluate p0/p1 surfaces on a fresh feature matrix for aligned (x1, CATE) pairs
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        x1_values = X["x1"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        # Split by x1 quartile
+        q25 = float(np.percentile(x1_values, 25))
+        q75 = float(np.percentile(x1_values, 75))
+
+        bottom_mask = x1_values <= q25
+        top_mask = x1_values >= q75
+
+        mean_cate_bottom = float(np.mean(cate_values[bottom_mask]))
+        mean_cate_top = float(np.mean(cate_values[top_mask]))
+
+        assert mean_cate_top > mean_cate_bottom, (
+            f"monotone_gradient: mean CATE in top x1 quartile ({mean_cate_top:.6f}) "
+            f"must be higher than bottom quartile ({mean_cate_bottom:.6f})"
+        )
+
+    def test_cate_is_monotonically_increasing_across_four_x1_quartiles(self) -> None:
+        """Mean CATE must increase with each successive x1 quartile."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+
+        # Evaluate surfaces on a fresh feature matrix for aligned (x1, CATE) pairs
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        x1_values = X["x1"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        # Split into 4 quartiles
+        q25 = float(np.percentile(x1_values, 25))
+        q50 = float(np.percentile(x1_values, 50))
+        q75 = float(np.percentile(x1_values, 75))
+
+        q1_mask = x1_values <= q25
+        q2_mask = (x1_values > q25) & (x1_values <= q50)
+        q3_mask = (x1_values > q50) & (x1_values <= q75)
+        q4_mask = x1_values > q75
+
+        mean_q1 = float(np.mean(cate_values[q1_mask]))
+        mean_q2 = float(np.mean(cate_values[q2_mask]))
+        mean_q3 = float(np.mean(cate_values[q3_mask]))
+        mean_q4 = float(np.mean(cate_values[q4_mask]))
+
+        assert mean_q1 < mean_q2, (
+            f"monotone_gradient: Q1 mean CATE ({mean_q1:.6f}) must be less than Q2 ({mean_q2:.6f})"
+        )
+        assert mean_q2 < mean_q3, (
+            f"monotone_gradient: Q2 mean CATE ({mean_q2:.6f}) must be less than Q3 ({mean_q3:.6f})"
+        )
+        assert mean_q3 < mean_q4, (
+            f"monotone_gradient: Q3 mean CATE ({mean_q3:.6f}) must be less than Q4 ({mean_q4:.6f})"
+        )
+
+    def test_population_cate_is_nonzero(self) -> None:
+        """Population mean CATE must be non-zero (effect_scale=1.0 produces a real effect)."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+
+        mean_cate = float(np.mean(bundle.truth.cate_per_visitor.values))
+        assert abs(mean_cate) > NUMERICAL, (
+            f"monotone_gradient: population mean CATE ({mean_cate:.6f}) must be non-zero "
+            f"(> {NUMERICAL:.2e}) for effect_scale=1.0"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.3 — Hurdle surface mirroring tests
+# ---------------------------------------------------------------------------
+
+
+class TestHurdleSurfaceMirroring:
+    """reversal template with revenue_per_visitor: severity surfaces mirror conversion surfaces.
+
+    Spec requirement: "Hurdle surfaces follow channel mode"
+    - reversal template with revenue_per_visitor has severity surfaces that exhibit
+      the same spatial reversal as conversion surfaces
+    - CATE sign flips across the same feature boundary
+    - Conversion CATE sign and severity effect direction agree below x1 median and flip above
+    """
+
+    def test_reversal_hurdle_conversion_and_severity_agree_below_median(self) -> None:
+        """Below x1 median: conversion CATE sign and severity surface direction must agree."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        from pytyche.v2.generate_core import sample_features
+        import pandas as pd
+
+        bundle = generate_v2_core(config)
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        x1_values = all_visitors["x1"].values.astype(float)
+        median_x1 = float(np.median(x1_values))
+
+        # Evaluate p0, p1 surfaces on the visitor features to get conversion CATE
+        X = all_visitors
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        conv_cate = p1_vals - p0_vals  # conversion CATE per visitor
+
+        # Evaluate m0, m1 surfaces on visitor features to get severity CATE direction
+        m0_vals = config.metric_mode.m0_surface.fn(X)
+        m1_vals = config.metric_mode.m1_surface.fn(X)
+        sev_effect = m1_vals - m0_vals  # severity delta per visitor
+
+        below_mask = x1_values < median_x1
+
+        mean_conv_cate_below = float(np.mean(conv_cate[below_mask]))
+        mean_sev_effect_below = float(np.mean(sev_effect[below_mask]))
+
+        # Below median: reversal causes negative conversion CATE
+        # Severity surfaces must mirror — same sign direction (both negative or both related)
+        assert mean_conv_cate_below < 0, (
+            f"reversal template, below median: conversion CATE ({mean_conv_cate_below:.6f}) "
+            f"must be negative below x1 median"
+        )
+        assert mean_sev_effect_below < 0, (
+            f"reversal template, below median: severity effect ({mean_sev_effect_below:.6f}) "
+            f"must be negative (mirror pattern), matching conversion CATE direction"
+        )
+
+    def test_reversal_hurdle_conversion_and_severity_agree_above_median(self) -> None:
+        """Above x1 median: conversion CATE and severity effect must both be positive."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        import pandas as pd
+
+        bundle = generate_v2_core(config)
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        x1_values = all_visitors["x1"].values.astype(float)
+        median_x1 = float(np.median(x1_values))
+
+        X = all_visitors
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        conv_cate = p1_vals - p0_vals
+
+        m0_vals = config.metric_mode.m0_surface.fn(X)
+        m1_vals = config.metric_mode.m1_surface.fn(X)
+        sev_effect = m1_vals - m0_vals
+
+        above_mask = x1_values >= median_x1
+
+        mean_conv_cate_above = float(np.mean(conv_cate[above_mask]))
+        mean_sev_effect_above = float(np.mean(sev_effect[above_mask]))
+
+        assert mean_conv_cate_above > 0, (
+            f"reversal template, above median: conversion CATE ({mean_conv_cate_above:.6f}) "
+            f"must be positive above x1 median"
+        )
+        assert mean_sev_effect_above > 0, (
+            f"reversal template, above median: severity effect ({mean_sev_effect_above:.6f}) "
+            f"must be positive (mirror pattern), matching conversion CATE direction"
+        )
+
+    def test_reversal_hurdle_cate_sign_flips_at_median(self) -> None:
+        """CATE sign must flip at the x1 median boundary: negative below, positive above."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        import pandas as pd
+
+        bundle = generate_v2_core(config)
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        x1_values = all_visitors["x1"].values.astype(float)
+        median_x1 = float(np.median(x1_values))
+
+        X = all_visitors
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        conv_cate = p1_vals - p0_vals
+
+        below_mask = x1_values < median_x1
+        above_mask = x1_values >= median_x1
+
+        mean_conv_below = float(np.mean(conv_cate[below_mask]))
+        mean_conv_above = float(np.mean(conv_cate[above_mask]))
+
+        assert mean_conv_below < 0, (
+            f"reversal: mean conversion CATE below median ({mean_conv_below:.6f}) must be negative"
+        )
+        assert mean_conv_above > 0, (
+            f"reversal: mean conversion CATE above median ({mean_conv_above:.6f}) must be positive"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.2 — Interaction-only shape: marginal effects are weak, CATE has variance
+# ---------------------------------------------------------------------------
+
+
+class TestInteractionOnlyShape:
+    """Interaction-only template has interaction-dominated effects.
+
+    Spec requirement: "Interaction-only template has interaction-dominated effects"
+    - marginal effect of x1 (averaging over x2) is less than BUSINESS (0.2)
+      fraction of joint interaction effect variance
+    - marginal effect of x2 (averaging over x1) is less than BUSINESS (0.2)
+      fraction of joint interaction effect variance
+    - per-visitor CATE variance exceeds NUMERICAL (1e-4) — heterogeneity IS present
+    - logit-additive: delta(x) = coeff * x1 * x2
+    - NOTE: marginals are weak but not exactly zero (Jensen's inequality on sigmoid)
+    """
+
+    def test_interaction_only_template_is_registered(self) -> None:
+        """The 'interaction_only' key must exist in TEMPLATES."""
+        assert "interaction_only" in TEMPLATES, (
+            "TEMPLATES must contain 'interaction_only' key"
+        )
+
+    def test_cate_has_heterogeneity(self) -> None:
+        """Per-visitor CATE variance must exceed NUMERICAL (1e-4) — heterogeneity is present."""
+        config, _ = invoke_template(
+            "interaction_only",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+        cate_values = bundle.truth.cate_per_visitor.values
+        cate_var = float(np.var(cate_values))
+        assert cate_var > NUMERICAL, (
+            f"interaction_only: per-visitor CATE variance = {cate_var:.2e}, "
+            f"expected > {NUMERICAL:.2e} (heterogeneity must be present)"
+        )
+
+    def test_marginal_effect_x1_is_weak_relative_to_joint_variance(self) -> None:
+        """Marginal effect of x1 (averaging over x2) must be less than BUSINESS (0.2)
+        fraction of joint interaction effect variance.
+
+        Method:
+        1. Generate bundle and get CATE per visitor.
+        2. Get feature matrix via sample_features(config, rng, n).
+        3. Split visitors into 2 bins by x1 (above/below median).
+        4. Compute mean CATE in each bin — this is the marginal effect of x1.
+        5. Compute marginal variance: weighted variance of the 2 bin means.
+        6. Assert marginal variance < BUSINESS * joint variance.
+        """
+        config, _ = invoke_template(
+            "interaction_only",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+        cate_values = bundle.truth.cate_per_visitor.values
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        x1 = X["x1"].values.astype(float)
+
+        joint_variance = float(np.var(cate_values))
+
+        x1_median = float(np.median(x1))
+        below_mask = x1 <= x1_median
+        above_mask = x1 > x1_median
+
+        mean_cate_below = float(np.mean(cate_values[below_mask]))
+        mean_cate_above = float(np.mean(cate_values[above_mask]))
+
+        n_below = int(np.sum(below_mask))
+        n_above = int(np.sum(above_mask))
+        n_total = n_below + n_above
+        grand_mean = (n_below * mean_cate_below + n_above * mean_cate_above) / n_total
+        marginal_var_x1 = float(
+            (n_below * (mean_cate_below - grand_mean) ** 2
+             + n_above * (mean_cate_above - grand_mean) ** 2)
+            / n_total
+        )
+
+        assert marginal_var_x1 < BUSINESS * joint_variance, (
+            f"interaction_only: marginal variance of x1 ({marginal_var_x1:.6f}) "
+            f"must be < BUSINESS ({BUSINESS}) * joint variance ({joint_variance:.6f}) "
+            f"= {BUSINESS * joint_variance:.6f}. "
+            f"Marginals should be weak relative to the interaction."
+        )
+
+    def test_marginal_effect_x2_is_weak_relative_to_joint_variance(self) -> None:
+        """Marginal effect of x2 (averaging over x1) must be less than BUSINESS (0.2)
+        fraction of joint interaction effect variance.
+
+        Same method as x1 test but split by x2.
+        """
+        config, _ = invoke_template(
+            "interaction_only",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+        cate_values = bundle.truth.cate_per_visitor.values
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        x2 = X["x2"].values.astype(float)
+
+        joint_variance = float(np.var(cate_values))
+
+        x2_median = float(np.median(x2))
+        below_mask = x2 <= x2_median
+        above_mask = x2 > x2_median
+
+        mean_cate_below = float(np.mean(cate_values[below_mask]))
+        mean_cate_above = float(np.mean(cate_values[above_mask]))
+
+        n_below = int(np.sum(below_mask))
+        n_above = int(np.sum(above_mask))
+        n_total = n_below + n_above
+        grand_mean = (n_below * mean_cate_below + n_above * mean_cate_above) / n_total
+        marginal_var_x2 = float(
+            (n_below * (mean_cate_below - grand_mean) ** 2
+             + n_above * (mean_cate_above - grand_mean) ** 2)
+            / n_total
+        )
+
+        assert marginal_var_x2 < BUSINESS * joint_variance, (
+            f"interaction_only: marginal variance of x2 ({marginal_var_x2:.6f}) "
+            f"must be < BUSINESS ({BUSINESS}) * joint variance ({joint_variance:.6f}) "
+            f"= {BUSINESS * joint_variance:.6f}. "
+            f"Marginals should be weak relative to the interaction."
         )

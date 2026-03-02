@@ -96,6 +96,7 @@ def _build_scenario(
     baseline_rate: float = 0.05,
     sampler: CopulaConfig | MixtureConfig | None = None,
     revenue_model: str = "lognormal",
+    m1_surface_fn: Callable[[float], SurfaceConfig] | None = None,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Shared wiring for all template-based scenario construction.
 
@@ -135,6 +136,12 @@ def _build_scenario(
         generate_core pipeline automatically.
     revenue_model:
         Revenue model type. ``"lognormal"`` (default) or a CartRevenueConfig.
+    m1_surface_fn:
+        Optional callable of ``effect_scale`` returning the treatment severity
+        mean surface for hurdle metrics. When provided, overrides the default
+        constant m1 surface (``m0_base + effect_scale * 5``). When ``None``,
+        falls back to the constant severity offset. Used by templates that want
+        severity surfaces to mirror the conversion spatial pattern.
 
     Returns
     -------
@@ -171,11 +178,14 @@ def _build_scenario(
             p1_surface=p1_surface,
         )
     elif metric_id == "revenue_per_visitor":
-        # Severity surfaces: mirror the spatial pattern of p0 and p1.
-        # m0 and m1 are constant means (50 and 50 + effect_scale * 5).
+        # Severity surfaces: constant m0 at 50.0.
+        # m1 is either supplied via m1_surface_fn (spatial mirroring) or a constant offset.
         # sigma surfaces are constant at severity_sigma.
         m0_surface = _const_surface(50.0)
-        m1_surface = _const_surface(50.0 + effect_scale * 5.0)
+        if m1_surface_fn is not None:
+            m1_surface = m1_surface_fn(effect_scale)
+        else:
+            m1_surface = _const_surface(50.0 + effect_scale * 5.0)
         sigma0_surface = _const_surface(severity_sigma)
         sigma1_surface = _const_surface(severity_sigma)
         metric_mode = MetricMode(
@@ -302,6 +312,17 @@ def _template_reversal(
             )
         )
 
+    # Severity mirroring for hurdle: m1 = m0_base + effect_scale * severity_slope * x1
+    # This mirrors the reversal pattern — negative below x1=0, positive above.
+    _severity_slope = 5.0
+
+    def _reversal_m1_surface_fn(es: float) -> SurfaceConfig:
+        return SurfaceConfig(
+            fn=lambda X, _es=es, _sl=_severity_slope: (
+                50.0 + _es * _sl * X["x1"].values.astype(float)
+            )
+        )
+
     return _build_scenario(
         template_name="reversal",
         p0_surface=p0_surface,
@@ -315,6 +336,7 @@ def _template_reversal(
         seed=seed,
         baseline_rate=baseline_rate,
         sampler=sampler,
+        m1_surface_fn=_reversal_m1_surface_fn,
     )
 
 
@@ -371,6 +393,66 @@ def _template_sparse_benefit(
     )
     metadata["benefit_prevalence"] = benefit_prevalence
     return config, metadata
+
+
+def _template_interaction_only(
+    metric_id: str,
+    effect_scale: float,
+    *,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
+    seed: int = 42,
+    baseline_rate: float = 0.05,
+    severity_sigma: float = 0.5,
+    sampler: CopulaConfig | MixtureConfig | None = None,
+    **_kwargs,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Interaction-only: CATE dominated by x1×x2 product term.
+
+    Uses the logit-additive model with a pure interaction delta:
+        p0 = sigmoid(logit(baseline_rate))  — constant baseline
+        p1 = sigmoid(logit(baseline_rate) + effect_scale × coeff × x1 × x2)
+
+    The coefficient (3.0) is large enough to produce clear interaction effects.
+    Due to Jensen's inequality on the sigmoid, the marginal effects of x1 and x2
+    are weak but not exactly zero.  The test is whether the estimator can find
+    interactions when marginal signals are minimal.
+
+    For hurdle variants:
+        m1 = m0_base + effect_scale × severity_coeff × x1 × x2
+
+    At effect_scale=0, p1 = p0 (A/A condition).
+    """
+    coeff = 3.0
+    intercept = float(logit(baseline_rate))
+
+    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.full(len(X), intercept)))
+
+    def p1_surface_fn(es: float) -> SurfaceConfig:
+        return sigmoid_surface(
+            SurfaceConfig(
+                fn=lambda X, _es=es, _ic=intercept, _c=coeff: (
+                    _ic
+                    + _es * _c * X["x1"].values.astype(float) * X["x2"].values.astype(float)
+                )
+            )
+        )
+
+    return _build_scenario(
+        template_name="interaction_only",
+        p0_surface=p0_surface,
+        p1_surface_fn=p1_surface_fn,
+        metric_id=metric_id,
+        effect_scale=effect_scale,
+        severity_sigma=severity_sigma,
+        n_visitors=n_visitors,
+        n_nuisance=n_nuisance,
+        treatment_allocation=treatment_allocation,
+        seed=seed,
+        baseline_rate=baseline_rate,
+        sampler=sampler,
+    )
 
 
 def _template_nonlinear(
@@ -435,6 +517,73 @@ def _template_nonlinear(
     return config, metadata
 
 
+def _template_monotone_gradient(
+    metric_id: str,
+    effect_scale: float,
+    *,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
+    seed: int = 42,
+    baseline_rate: float = 0.05,
+    severity_sigma: float = 0.5,
+    sampler: CopulaConfig | MixtureConfig | None = None,
+    **_kwargs,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Monotone gradient: CATE increases smoothly and monotonically with x1.
+
+    Uses the logit-additive model:
+        p0 = sigmoid(logit(baseline_rate))  — constant baseline
+        p1 = sigmoid(logit(baseline_rate) + effect_scale × slope × x1)
+    where slope = 2.0.
+
+    CATE increases smoothly with x1 (dose-response curve).
+    At effect_scale=0, p1 = p0 (A/A condition).
+
+    For hurdle variants, severity also follows the same monotone pattern:
+        m1 = m0_base + effect_scale × severity_slope × x1
+    This mirrors the conversion spatial pattern — severity effect is positive
+    for high-x1 visitors and negative for low-x1 visitors.
+    """
+    slope = 2.0
+    severity_slope = 5.0
+    intercept = float(logit(baseline_rate))
+
+    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.full(len(X), intercept)))
+
+    def p1_surface_fn(es: float) -> SurfaceConfig:
+        return sigmoid_surface(
+            SurfaceConfig(
+                fn=lambda X, _es=es, _ic=intercept, _sl=slope: (
+                    _ic + _es * _sl * X["x1"].values.astype(float)
+                )
+            )
+        )
+
+    def m1_surface_fn(es: float) -> SurfaceConfig:
+        return SurfaceConfig(
+            fn=lambda X, _es=es, _sl=severity_slope: (
+                50.0 + _es * _sl * X["x1"].values.astype(float)
+            )
+        )
+
+    return _build_scenario(
+        template_name="monotone_gradient",
+        p0_surface=p0_surface,
+        p1_surface_fn=p1_surface_fn,
+        metric_id=metric_id,
+        effect_scale=effect_scale,
+        severity_sigma=severity_sigma,
+        n_visitors=n_visitors,
+        n_nuisance=n_nuisance,
+        treatment_allocation=treatment_allocation,
+        seed=seed,
+        baseline_rate=baseline_rate,
+        sampler=sampler,
+        m1_surface_fn=m1_surface_fn,
+    )
+
+
 # ---------------------------------------------------------------------------
 # TEMPLATES dict (Task 3.2)
 # ---------------------------------------------------------------------------
@@ -448,6 +597,8 @@ TEMPLATES: dict[str, Callable[..., tuple[V2GeneratorConfig, dict]]] = {
     "reversal": _template_reversal,
     "sparse_benefit": _template_sparse_benefit,
     "nonlinear": _template_nonlinear,
+    "monotone_gradient": _template_monotone_gradient,
+    "interaction_only": _template_interaction_only,
 }
 
 
