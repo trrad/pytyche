@@ -1,43 +1,35 @@
-"""Tests for generate_scenarios: treatment allocation parameter and TEMPLATES dict.
+"""Tests for generate_scenarios: template registry, binary/hurdle config validity,
+effect scale controls, baseline rate controls, A/A condition, metadata completeness,
+and the preserved TestTreatmentAllocationParameter class.
 
-Tasks:
-  1.1  Test infrastructure — TEMPLATE_NAMES list, parametrize fixture, helper
-       to invoke templates via the TEMPLATES dict.
-  5.1  treatment_allocation parameter tests — verifies all five scenario builder
-       functions accept the parameter, default to 0.5, propagate to AssignmentConfig,
-       appear in metadata, and produce different scenario_ids for different values.
-  3.1/3.2  TEMPLATES dict — verifies that the 4 refactored templates are registered
-           and callable with the correct signature.
-
-Design
-------
-All five single-scenario builders return ``tuple[V2GeneratorConfig, dict]``:
-    reversal_scenario
-    sparse_benefit_scenario
-    nonlinear_scenario
-    nuisance_inflation_scenario
-    heavy_tail_scenario
-
-Each must:
-- Accept ``treatment_allocation: float = 0.5``
-- Wire it to ``AssignmentConfig(treatment_allocation=treatment_allocation)``
-- Include ``"treatment_allocation": treatment_allocation`` in the returned metadata dict
-- Produce a different ``scenario_id`` (via ``make_scenario_id``) when the value differs
-
-TEMPLATES dict (tasks 3.1/3.2):
-- Must contain exactly the 4 initially refactored templates: constant, reversal,
-  sparse_benefit, nonlinear
-- Each template callable must accept (metric_id, effect_scale, **kwargs) and return
-  (V2GeneratorConfig, dict)
+Test classes
+------------
+TestTemplateRegistry
+    TEMPLATES dict completeness and callable contract for all 7 named templates.
+TestBinaryConfigValidity
+    Templates produce valid binary configs and CalibrationBundles for conversion_rate.
+TestHurdleConfigValidity
+    Templates produce valid hurdle configs and CalibrationBundles for revenue_per_visitor.
+TestEffectScaleControlsCateMagnitude
+    Effect scale monotonically controls CATE magnitude; p0 is unchanged across scales.
+TestBaselineRateControlsP0
+    baseline_rate parameter controls the p0 surface for templates that respect it.
+TestZeroEffectScaleProducesAA
+    effect_scale=0 produces zero CATE everywhere for all templates and both metric IDs.
+TestMetadataCompleteness
+    Metadata dict contains required keys with correct values for all existing templates.
+TestTreatmentAllocationParameter
+    All five single-scenario builders accept a treatment_allocation parameter.
 """
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
-from tests.conftest import NUMERICAL
+from tests.conftest import EXACT, NUMERICAL
 
-from pytyche.v2.generate_core import V2GeneratorConfig
+from pytyche.v2.generate_core import V2GeneratorConfig, generate_v2_core, sample_features
 from pytyche.v2.generate_scenarios import (
     TEMPLATES,
     heavy_tail_scenario,
@@ -108,101 +100,6 @@ ALL_BUILDERS = [
     ("heavy_tail", heavy_tail_scenario, {}),
 ]
 """List of (name, builder_fn, extra_kwargs) for all five scenario builders."""
-
-
-# ---------------------------------------------------------------------------
-# Task 3.1/3.2 — TEMPLATES dict registration and callable signature
-# ---------------------------------------------------------------------------
-
-
-class TestTemplatesDict:
-    """TEMPLATES dict exists and contains the 4 initially refactored templates."""
-
-    def test_templates_dict_exists(self) -> None:
-        """TEMPLATES must be importable from generate_scenarios."""
-        assert isinstance(TEMPLATES, dict), (
-            "TEMPLATES must be a dict"
-        )
-
-    def test_templates_contains_required_initial_keys(self) -> None:
-        """TEMPLATES must contain the 4 initially refactored template keys."""
-        for name in TEMPLATE_NAMES_INITIAL:
-            assert name in TEMPLATES, (
-                f"TEMPLATES must contain '{name}' key after tasks 3.1/3.2"
-            )
-
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
-    def test_template_is_callable(self, template_name: str) -> None:
-        """Each template in TEMPLATES must be callable."""
-        assert callable(TEMPLATES[template_name]), (
-            f"TEMPLATES['{template_name}'] must be callable"
-        )
-
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
-    def test_template_accepts_metric_id_and_effect_scale(
-        self, template_name: str
-    ) -> None:
-        """Each template must accept (metric_id, effect_scale) and return (V2GeneratorConfig, dict)."""
-        config, metadata = invoke_template(
-            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
-        )
-        assert isinstance(config, V2GeneratorConfig), (
-            f"Template '{template_name}' must return V2GeneratorConfig as first element"
-        )
-        assert isinstance(metadata, dict), (
-            f"Template '{template_name}' must return dict as second element"
-        )
-
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
-    def test_template_metadata_has_scenario_class(self, template_name: str) -> None:
-        """Each template's metadata must include 'scenario_class' key (required by make_scenario_id)."""
-        _, metadata = invoke_template(
-            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
-        )
-        assert "scenario_class" in metadata, (
-            f"Template '{template_name}' metadata must include 'scenario_class'"
-        )
-
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
-    def test_template_supports_revenue_per_visitor(self, template_name: str) -> None:
-        """Each template must produce valid config for revenue_per_visitor metric."""
-        config, metadata = invoke_template(
-            template_name,
-            metric_id="revenue_per_visitor",
-            effect_scale=1.0,
-            seed=42,
-        )
-        assert config.metric_mode.metric_id == "revenue_per_visitor", (
-            f"Template '{template_name}' must produce revenue_per_visitor config"
-        )
-        assert config.metric_mode.m0_surface is not None, (
-            f"Template '{template_name}' hurdle config must have m0_surface"
-        )
-        assert config.metric_mode.m1_surface is not None, (
-            f"Template '{template_name}' hurdle config must have m1_surface"
-        )
-        assert config.metric_mode.sigma0_surface is not None, (
-            f"Template '{template_name}' hurdle config must have sigma0_surface"
-        )
-        assert config.metric_mode.sigma1_surface is not None, (
-            f"Template '{template_name}' hurdle config must have sigma1_surface"
-        )
-
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
-    def test_template_zero_effect_scale_produces_aa_condition(
-        self, template_name: str
-    ) -> None:
-        """effect_scale=0 must produce p1 = p0 (A/A condition)."""
-        from pytyche.v2.generate_core import generate_v2_core
-        config, metadata = invoke_template(
-            template_name, metric_id="conversion_rate", effect_scale=0.0, seed=42
-        )
-        bundle = generate_v2_core(config)
-        effect = bundle.truth.effect
-        assert abs(effect) < NUMERICAL, (
-            f"Template '{template_name}' with effect_scale=0 must have ~zero population effect, "
-            f"got {effect}"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -286,4 +183,588 @@ class TestTreatmentAllocationParameter:
         assert scenario_id_05 != scenario_id_03, (
             f"{name}: scenario_id must differ when treatment_allocation differs. "
             f"Both produced: '{scenario_id_05}'"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 2.1 — Template registry: completeness (xfail) and callable signature
+# ---------------------------------------------------------------------------
+
+
+class TestTemplateRegistry:
+    """TEMPLATES dict completeness and callable contract for all 7 named templates."""
+
+    @pytest.mark.xfail(
+        reason=(
+            "monotone_gradient, interaction_only, and clustered templates are not yet "
+            "implemented (added in later tasks)"
+        ),
+        strict=True,
+    )
+    def test_templates_contains_all_seven_names(self) -> None:
+        """TEMPLATES must contain exactly all 7 names from the full spec."""
+        assert set(TEMPLATES.keys()) == TEMPLATE_NAMES_ALL, (
+            f"TEMPLATES keys {set(TEMPLATES.keys())} != expected {TEMPLATE_NAMES_ALL}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_existing_template_callable_signature(self, template_name: str) -> None:
+        """Each existing template must accept (metric_id, effect_scale, **kwargs) and
+        return (V2GeneratorConfig, dict)."""
+        config, metadata = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        assert isinstance(config, V2GeneratorConfig), (
+            f"Template '{template_name}': first return value must be V2GeneratorConfig, "
+            f"got {type(config).__name__}"
+        )
+        assert isinstance(metadata, dict), (
+            f"Template '{template_name}': second return value must be dict, "
+            f"got {type(metadata).__name__}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 2.2 — Binary config validity for each existing template
+# ---------------------------------------------------------------------------
+
+
+class TestBinaryConfigValidity:
+    """Templates produce valid binary configs and CalibrationBundles for conversion_rate."""
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_binary_config_has_correct_metric_id(self, template_name: str) -> None:
+        """Template with metric_id='conversion_rate' must return config with
+        MetricMode.metric_id='conversion_rate'."""
+        config, _ = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        assert config.metric_mode.metric_id == "conversion_rate", (
+            f"Template '{template_name}': expected metric_id='conversion_rate', "
+            f"got {config.metric_mode.metric_id!r}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_binary_config_has_no_severity_surfaces(self, template_name: str) -> None:
+        """Template with metric_id='conversion_rate' must have all severity surfaces as None."""
+        config, _ = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        assert config.metric_mode.m0_surface is None, (
+            f"Template '{template_name}': m0_surface must be None for conversion_rate"
+        )
+        assert config.metric_mode.m1_surface is None, (
+            f"Template '{template_name}': m1_surface must be None for conversion_rate"
+        )
+        assert config.metric_mode.sigma0_surface is None, (
+            f"Template '{template_name}': sigma0_surface must be None for conversion_rate"
+        )
+        assert config.metric_mode.sigma1_surface is None, (
+            f"Template '{template_name}': sigma1_surface must be None for conversion_rate"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_binary_config_produces_valid_calibration_bundle(
+        self, template_name: str
+    ) -> None:
+        """Template with metric_id='conversion_rate' must produce a valid CalibrationBundle."""
+        from pytyche.v2.contracts import CalibrationBundle, CalibrationTruth, ObservedExperimentData
+        from pytyche.v2.generate_core import generate_v2_core
+
+        config, _ = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+
+        assert isinstance(bundle, CalibrationBundle), (
+            f"Template '{template_name}': generate_v2_core must return CalibrationBundle"
+        )
+        assert isinstance(bundle.observed, ObservedExperimentData), (
+            f"Template '{template_name}': bundle.observed must be ObservedExperimentData"
+        )
+        assert isinstance(bundle.truth, CalibrationTruth), (
+            f"Template '{template_name}': bundle.truth must be CalibrationTruth"
+        )
+        assert bundle.observed.metric == "conversion_rate", (
+            f"Template '{template_name}': bundle.observed.metric must be 'conversion_rate'"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 2.3 — Hurdle config validity for each existing template
+# ---------------------------------------------------------------------------
+
+
+class TestHurdleConfigValidity:
+    """Templates produce valid hurdle configs and CalibrationBundles for revenue_per_visitor."""
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_hurdle_config_has_all_six_surfaces_non_none(
+        self, template_name: str
+    ) -> None:
+        """Template with metric_id='revenue_per_visitor' must have all six surfaces non-None
+        and must produce metric_id='revenue_per_visitor' on the config."""
+        config, _ = invoke_template(
+            template_name, metric_id="revenue_per_visitor", effect_scale=1.0, seed=42
+        )
+        assert config.metric_mode.metric_id == "revenue_per_visitor", (
+            f"Template '{template_name}': expected metric_id='revenue_per_visitor', "
+            f"got {config.metric_mode.metric_id!r}"
+        )
+        assert config.metric_mode.p0_surface is not None, (
+            f"Template '{template_name}': p0_surface must be non-None for revenue_per_visitor"
+        )
+        assert config.metric_mode.p1_surface is not None, (
+            f"Template '{template_name}': p1_surface must be non-None for revenue_per_visitor"
+        )
+        assert config.metric_mode.m0_surface is not None, (
+            f"Template '{template_name}': m0_surface must be non-None for revenue_per_visitor"
+        )
+        assert config.metric_mode.m1_surface is not None, (
+            f"Template '{template_name}': m1_surface must be non-None for revenue_per_visitor"
+        )
+        assert config.metric_mode.sigma0_surface is not None, (
+            f"Template '{template_name}': sigma0_surface must be non-None for revenue_per_visitor"
+        )
+        assert config.metric_mode.sigma1_surface is not None, (
+            f"Template '{template_name}': sigma1_surface must be non-None for revenue_per_visitor"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_hurdle_config_produces_valid_calibration_bundle(
+        self, template_name: str
+    ) -> None:
+        """Template with metric_id='revenue_per_visitor' must produce a valid CalibrationBundle."""
+        from pytyche.v2.contracts import CalibrationBundle, CalibrationTruth, ObservedExperimentData
+        from pytyche.v2.generate_core import generate_v2_core
+
+        config, _ = invoke_template(
+            template_name, metric_id="revenue_per_visitor", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+
+        assert isinstance(bundle, CalibrationBundle), (
+            f"Template '{template_name}': generate_v2_core must return CalibrationBundle"
+        )
+        assert isinstance(bundle.observed, ObservedExperimentData), (
+            f"Template '{template_name}': bundle.observed must be ObservedExperimentData"
+        )
+        assert isinstance(bundle.truth, CalibrationTruth), (
+            f"Template '{template_name}': bundle.truth must be CalibrationTruth"
+        )
+        assert bundle.observed.metric == "revenue_per_visitor", (
+            f"Template '{template_name}': bundle.observed.metric must be 'revenue_per_visitor'"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_hurdle_bundle_truth_has_cate_per_visitor(
+        self, template_name: str
+    ) -> None:
+        """Hurdle CalibrationBundle must have cate_per_visitor array in truth."""
+        from pytyche.v2.contracts import AlignedVisitorArray
+        from pytyche.v2.generate_core import generate_v2_core
+
+        config, _ = invoke_template(
+            template_name, metric_id="revenue_per_visitor", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+
+        assert bundle.truth.cate_per_visitor is not None, (
+            f"Template '{template_name}': bundle.truth.cate_per_visitor must be non-None"
+        )
+        assert isinstance(bundle.truth.cate_per_visitor, AlignedVisitorArray), (
+            f"Template '{template_name}': bundle.truth.cate_per_visitor must be AlignedVisitorArray"
+        )
+        assert len(bundle.truth.cate_per_visitor.values) == config.n_visitors, (
+            f"Template '{template_name}': cate_per_visitor length {len(bundle.truth.cate_per_visitor.values)} "
+            f"must equal n_visitors={config.n_visitors}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 2.4 — Effect scale controls CATE magnitude
+# ---------------------------------------------------------------------------
+
+
+#: Templates where baseline_rate controls p0 (excludes reversal, which always
+#: uses sigmoid(0) = 0.5 as its baseline by design).
+BASELINE_RATE_TEMPLATES = {"constant", "sparse_benefit", "nonlinear"}
+
+
+class TestEffectScaleControlsCateMagnitude:
+    """Effect scale monotonically controls CATE magnitude; baseline rates are stable.
+
+    Spec requirement: "Effect scale controls CATE magnitude"
+    - effect_scale=0 produces zero CATE for all visitors (A/A condition)
+    - Scaling is monotone: mean absolute CATE at effect_scale=0.5 < effect_scale=1.0
+    - Baseline rates (p0) are unchanged when effect_scale changes
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_zero_effect_scale_produces_zero_cate_everywhere(
+        self, template_name: str
+    ) -> None:
+        """effect_scale=0 must produce zero per-visitor CATE for all visitors."""
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=0.0,
+            n_visitors=300,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+        cate_values = bundle.truth.cate_per_visitor.values
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"Template '{template_name}' with effect_scale=0: max |CATE| = {max_abs_cate:.2e}, "
+            f"expected < {EXACT:.2e} (A/A condition requires exactly zero CATE everywhere)"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_effect_scale_monotone_half_produces_smaller_mean_abs_cate(
+        self, template_name: str
+    ) -> None:
+        """Mean absolute per-visitor CATE at effect_scale=0.5 must be strictly smaller
+        than at effect_scale=1.0."""
+        config_half, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=0.5,
+            n_visitors=300,
+            seed=42,
+        )
+        config_full, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=300,
+            seed=42,
+        )
+        bundle_half = generate_v2_core(config_half)
+        bundle_full = generate_v2_core(config_full)
+
+        mean_abs_half = float(np.mean(np.abs(bundle_half.truth.cate_per_visitor.values)))
+        mean_abs_full = float(np.mean(np.abs(bundle_full.truth.cate_per_visitor.values)))
+
+        assert mean_abs_half < mean_abs_full, (
+            f"Template '{template_name}': mean |CATE| at effect_scale=0.5 ({mean_abs_half:.6f}) "
+            f"must be strictly smaller than at effect_scale=1.0 ({mean_abs_full:.6f})"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(BASELINE_RATE_TEMPLATES))
+    def test_baseline_rate_p0_unchanged_across_effect_scales(
+        self, template_name: str
+    ) -> None:
+        """p0 surface values must be identical when only effect_scale differs.
+
+        Uses a fixed feature matrix sampled once and applies the p0 surface from
+        both configs to the same features. p0 must not depend on effect_scale.
+        """
+        rng = np.random.default_rng(99)
+
+        config_half, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=0.5,
+            n_visitors=300,
+            seed=42,
+        )
+        config_full, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=300,
+            seed=42,
+        )
+
+        # Sample a shared feature matrix and evaluate both p0 surfaces.
+        X = sample_features(config_half.feature_sampler, rng, n=300)
+        p0_half = config_half.metric_mode.p0_surface.fn(X)
+        p0_full = config_full.metric_mode.p0_surface.fn(X)
+
+        max_diff = float(np.max(np.abs(p0_half - p0_full)))
+        assert max_diff < EXACT, (
+            f"Template '{template_name}': p0 surface must be identical for effect_scale=0.5 "
+            f"and effect_scale=1.0, but max |p0_half - p0_full| = {max_diff:.2e}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 2.4b — Baseline rate controls p0
+# ---------------------------------------------------------------------------
+
+
+class TestBaselineRateControlsP0:
+    """baseline_rate parameter controls the p0 surface for templates that support it.
+
+    Only tests templates that respect baseline_rate (constant, sparse_benefit, nonlinear).
+    The reversal template is excluded — it always uses sigmoid(0)=0.5 as baseline by design
+    (documented in _template_reversal docstring).
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(BASELINE_RATE_TEMPLATES))
+    def test_baseline_rate_002_produces_p0_near_002(
+        self, template_name: str
+    ) -> None:
+        """Template called with baseline_rate=0.02 must produce p0 centered near 0.02."""
+        rng = np.random.default_rng(7)
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=300,
+            seed=42,
+            baseline_rate=0.02,
+        )
+        X = sample_features(config.feature_sampler, rng, n=300)
+        p0_values = config.metric_mode.p0_surface.fn(X)
+        mean_p0 = float(np.mean(p0_values))
+        assert abs(mean_p0 - 0.02) < NUMERICAL, (
+            f"Template '{template_name}' with baseline_rate=0.02: "
+            f"mean p0 = {mean_p0:.6f}, expected near 0.02 (tolerance {NUMERICAL})"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(BASELINE_RATE_TEMPLATES))
+    def test_baseline_rate_030_produces_p0_near_030(
+        self, template_name: str
+    ) -> None:
+        """Template called with baseline_rate=0.30 must produce p0 centered near 0.30."""
+        rng = np.random.default_rng(7)
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=300,
+            seed=42,
+            baseline_rate=0.30,
+        )
+        X = sample_features(config.feature_sampler, rng, n=300)
+        p0_values = config.metric_mode.p0_surface.fn(X)
+        mean_p0 = float(np.mean(p0_values))
+        assert abs(mean_p0 - 0.30) < NUMERICAL, (
+            f"Template '{template_name}' with baseline_rate=0.30: "
+            f"mean p0 = {mean_p0:.6f}, expected near 0.30 (tolerance {NUMERICAL})"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(BASELINE_RATE_TEMPLATES))
+    def test_baseline_rate_002_lower_than_030(
+        self, template_name: str
+    ) -> None:
+        """Mean p0 at baseline_rate=0.02 must be strictly lower than at baseline_rate=0.30."""
+        rng = np.random.default_rng(7)
+        config_low, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=300,
+            seed=42,
+            baseline_rate=0.02,
+        )
+        config_high, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=300,
+            seed=42,
+            baseline_rate=0.30,
+        )
+        X = sample_features(config_low.feature_sampler, rng, n=300)
+        p0_low = float(np.mean(config_low.metric_mode.p0_surface.fn(X)))
+        p0_high = float(np.mean(config_high.metric_mode.p0_surface.fn(X)))
+        assert p0_low < p0_high, (
+            f"Template '{template_name}': mean p0 at baseline_rate=0.02 ({p0_low:.6f}) "
+            f"must be strictly less than at baseline_rate=0.30 ({p0_high:.6f})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 2.5 — Zero effect scale produces A/A test (both metric IDs)
+# ---------------------------------------------------------------------------
+
+
+class TestZeroEffectScaleProducesAA:
+    """effect_scale=0 produces zero CATE everywhere for all templates and both metric IDs.
+
+    Spec requirement: "Zero effect scale produces A/A test"
+    - p1 = p0 exactly for conversion_rate (zero CATE everywhere)
+    - truth.cate_per_visitor all near zero (< EXACT = 1e-10) for both metric IDs
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_zero_effect_scale_conversion_rate_zero_cate(
+        self, template_name: str
+    ) -> None:
+        """effect_scale=0 with conversion_rate must yield all-zero per-visitor CATE."""
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=0.0,
+            n_visitors=200,
+            seed=7,
+        )
+        bundle = generate_v2_core(config)
+        cate_values = bundle.truth.cate_per_visitor.values
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"Template '{template_name}', metric='conversion_rate', effect_scale=0: "
+            f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A requires zero CATE)"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_zero_effect_scale_revenue_per_visitor_zero_cate(
+        self, template_name: str
+    ) -> None:
+        """effect_scale=0 with revenue_per_visitor must yield all-zero per-visitor CATE."""
+        config, _ = invoke_template(
+            template_name,
+            metric_id="revenue_per_visitor",
+            effect_scale=0.0,
+            n_visitors=200,
+            seed=7,
+        )
+        bundle = generate_v2_core(config)
+        cate_values = bundle.truth.cate_per_visitor.values
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"Template '{template_name}', metric='revenue_per_visitor', effect_scale=0: "
+            f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A requires zero CATE)"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 2.6 — Metadata completeness for all existing templates
+# ---------------------------------------------------------------------------
+
+
+REQUIRED_METADATA_KEYS = {"scenario_class", "template", "metric_id", "effect_scale", "n_visitors", "seed"}
+"""Minimum set of keys every template metadata dict must contain (spec: Scenario templates support dual metric IDs)."""
+
+
+class TestMetadataCompleteness:
+    """Metadata dict returned by every existing template contains required keys with correct values.
+
+    Spec requirement: "Scenario templates support dual metric IDs" — metadata requirements.
+    - scenario_class, template, metric_id, effect_scale, n_visitors, seed are always present
+    - scenario_class matches the template name (required by make_scenario_id() in runner.py)
+    - template matches the template name
+    - metric_id matches what was passed in
+    - effect_scale matches what was passed in
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_metadata_contains_all_required_keys(self, template_name: str) -> None:
+        """Metadata dict must contain the minimum required keys for both metric IDs."""
+        for metric_id in ("conversion_rate", "revenue_per_visitor"):
+            _, metadata = invoke_template(
+                template_name,
+                metric_id=metric_id,
+                effect_scale=1.0,
+                seed=42,
+            )
+            missing = REQUIRED_METADATA_KEYS - set(metadata.keys())
+            assert not missing, (
+                f"Template '{template_name}' with metric_id='{metric_id}': "
+                f"metadata missing required keys: {missing}"
+            )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_scenario_class_matches_template_name(self, template_name: str) -> None:
+        """metadata['scenario_class'] must equal the template name (required by make_scenario_id)."""
+        _, metadata = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        assert metadata["scenario_class"] == template_name, (
+            f"Template '{template_name}': expected metadata['scenario_class'] == '{template_name}', "
+            f"got {metadata['scenario_class']!r}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_template_key_matches_template_name(self, template_name: str) -> None:
+        """metadata['template'] must equal the template name."""
+        _, metadata = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        assert metadata["template"] == template_name, (
+            f"Template '{template_name}': expected metadata['template'] == '{template_name}', "
+            f"got {metadata['template']!r}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("metric_id", ["conversion_rate", "revenue_per_visitor"])
+    def test_metric_id_matches_passed_value(self, template_name: str, metric_id: str) -> None:
+        """metadata['metric_id'] must match the metric_id argument passed to the template."""
+        _, metadata = invoke_template(
+            template_name, metric_id=metric_id, effect_scale=1.0, seed=42
+        )
+        assert metadata["metric_id"] == metric_id, (
+            f"Template '{template_name}': expected metadata['metric_id'] == '{metric_id}', "
+            f"got {metadata['metric_id']!r}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("effect_scale", [0.0, 0.5, 1.0, 2.0])
+    def test_effect_scale_matches_passed_value(
+        self, template_name: str, effect_scale: float
+    ) -> None:
+        """metadata['effect_scale'] must match the effect_scale argument passed to the template."""
+        _, metadata = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=effect_scale,
+            seed=42,
+        )
+        assert metadata["effect_scale"] == effect_scale, (
+            f"Template '{template_name}': expected metadata['effect_scale'] == {effect_scale}, "
+            f"got {metadata['effect_scale']!r}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("n_visitors", [100, 500, 2000])
+    def test_n_visitors_matches_passed_value(
+        self, template_name: str, n_visitors: int
+    ) -> None:
+        """metadata['n_visitors'] must match the n_visitors argument passed to the template."""
+        _, metadata = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=n_visitors,
+            seed=42,
+        )
+        assert metadata["n_visitors"] == n_visitors, (
+            f"Template '{template_name}': expected metadata['n_visitors'] == {n_visitors}, "
+            f"got {metadata['n_visitors']!r}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("seed", [0, 7, 99])
+    def test_seed_matches_passed_value(
+        self, template_name: str, seed: int
+    ) -> None:
+        """metadata['seed'] must match the seed argument passed to the template."""
+        _, metadata = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=seed,
+        )
+        assert metadata["seed"] == seed, (
+            f"Template '{template_name}': expected metadata['seed'] == {seed}, "
+            f"got {metadata['seed']!r}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_scenario_class_is_usable_by_make_scenario_id(self, template_name: str) -> None:
+        """make_scenario_id must not raise when given the template's metadata dict."""
+        _, metadata = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        # make_scenario_id accesses metadata["scenario_class"] — must not raise
+        scenario_id = make_scenario_id(metadata)
+        assert isinstance(scenario_id, str), (
+            f"Template '{template_name}': make_scenario_id must return a str, "
+            f"got {type(scenario_id).__name__}"
+        )
+        assert len(scenario_id) > 0, (
+            f"Template '{template_name}': make_scenario_id must return a non-empty string"
         )
