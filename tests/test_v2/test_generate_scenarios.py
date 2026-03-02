@@ -27,7 +27,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tests.conftest import BUSINESS, EXACT, NUMERICAL
+from tests.conftest import BUSINESS, EXACT, NUMERICAL, RECOVERY
 
 from pytyche.v2.generate_core import V2GeneratorConfig, generate_v2_core, sample_features
 from pytyche.v2.generate_scenarios import (
@@ -194,13 +194,6 @@ class TestTreatmentAllocationParameter:
 class TestTemplateRegistry:
     """TEMPLATES dict completeness and callable contract for all 7 named templates."""
 
-    @pytest.mark.xfail(
-        reason=(
-            "monotone_gradient, interaction_only, and clustered templates are not yet "
-            "implemented (added in later tasks)"
-        ),
-        strict=True,
-    )
     def test_templates_contains_all_seven_names(self) -> None:
         """TEMPLATES must contain exactly all 7 names from the full spec."""
         assert set(TEMPLATES.keys()) == TEMPLATE_NAMES_ALL, (
@@ -232,7 +225,7 @@ class TestTemplateRegistry:
 class TestBinaryConfigValidity:
     """Templates produce valid binary configs and CalibrationBundles for conversion_rate."""
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_binary_config_has_correct_metric_id(self, template_name: str) -> None:
         """Template with metric_id='conversion_rate' must return config with
         MetricMode.metric_id='conversion_rate'."""
@@ -244,7 +237,7 @@ class TestBinaryConfigValidity:
             f"got {config.metric_mode.metric_id!r}"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_binary_config_has_no_severity_surfaces(self, template_name: str) -> None:
         """Template with metric_id='conversion_rate' must have all severity surfaces as None."""
         config, _ = invoke_template(
@@ -263,7 +256,7 @@ class TestBinaryConfigValidity:
             f"Template '{template_name}': sigma1_surface must be None for conversion_rate"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_binary_config_produces_valid_calibration_bundle(
         self, template_name: str
     ) -> None:
@@ -298,7 +291,7 @@ class TestBinaryConfigValidity:
 class TestHurdleConfigValidity:
     """Templates produce valid hurdle configs and CalibrationBundles for revenue_per_visitor."""
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_hurdle_config_has_all_six_surfaces_non_none(
         self, template_name: str
     ) -> None:
@@ -330,7 +323,7 @@ class TestHurdleConfigValidity:
             f"Template '{template_name}': sigma1_surface must be non-None for revenue_per_visitor"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_hurdle_config_produces_valid_calibration_bundle(
         self, template_name: str
     ) -> None:
@@ -356,7 +349,7 @@ class TestHurdleConfigValidity:
             f"Template '{template_name}': bundle.observed.metric must be 'revenue_per_visitor'"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_hurdle_bundle_truth_has_cate_per_visitor(
         self, template_name: str
     ) -> None:
@@ -387,8 +380,9 @@ class TestHurdleConfigValidity:
 
 
 #: Templates where baseline_rate controls p0 (excludes reversal, which always
-#: uses sigmoid(0) = 0.5 as its baseline by design).
-BASELINE_RATE_TEMPLATES = {"constant", "sparse_benefit", "nonlinear"}
+#: uses sigmoid(0) = 0.5 as its baseline by design, and excludes clustered,
+#: which uses hardcoded per-cluster logit-additive parameters independent of baseline_rate).
+BASELINE_RATE_TEMPLATES = {"constant", "sparse_benefit", "nonlinear", "monotone_gradient", "interaction_only"}
 
 
 class TestEffectScaleControlsCateMagnitude:
@@ -400,7 +394,7 @@ class TestEffectScaleControlsCateMagnitude:
     - Baseline rates (p0) are unchanged when effect_scale changes
     """
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_zero_effect_scale_produces_zero_cate_everywhere(
         self, template_name: str
     ) -> None:
@@ -420,7 +414,7 @@ class TestEffectScaleControlsCateMagnitude:
             f"expected < {EXACT:.2e} (A/A condition requires exactly zero CATE everywhere)"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_effect_scale_monotone_half_produces_smaller_mean_abs_cate(
         self, template_name: str
     ) -> None:
@@ -590,7 +584,7 @@ class TestZeroEffectScaleProducesAA:
     - truth.cate_per_visitor all near zero (< EXACT = 1e-10) for both metric IDs
     """
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_zero_effect_scale_conversion_rate_zero_cate(
         self, template_name: str
     ) -> None:
@@ -610,7 +604,7 @@ class TestZeroEffectScaleProducesAA:
             f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A requires zero CATE)"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_zero_effect_scale_revenue_per_visitor_zero_cate(
         self, template_name: str
     ) -> None:
@@ -651,7 +645,7 @@ class TestMetadataCompleteness:
     - effect_scale matches what was passed in
     """
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_metadata_contains_all_required_keys(self, template_name: str) -> None:
         """Metadata dict must contain the minimum required keys for both metric IDs."""
         for metric_id in ("conversion_rate", "revenue_per_visitor"):
@@ -667,7 +661,7 @@ class TestMetadataCompleteness:
                 f"metadata missing required keys: {missing}"
             )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_scenario_class_matches_template_name(self, template_name: str) -> None:
         """metadata['scenario_class'] must equal the template name (required by make_scenario_id)."""
         _, metadata = invoke_template(
@@ -678,7 +672,7 @@ class TestMetadataCompleteness:
             f"got {metadata['scenario_class']!r}"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_template_key_matches_template_name(self, template_name: str) -> None:
         """metadata['template'] must equal the template name."""
         _, metadata = invoke_template(
@@ -689,7 +683,7 @@ class TestMetadataCompleteness:
             f"got {metadata['template']!r}"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     @pytest.mark.parametrize("metric_id", ["conversion_rate", "revenue_per_visitor"])
     def test_metric_id_matches_passed_value(self, template_name: str, metric_id: str) -> None:
         """metadata['metric_id'] must match the metric_id argument passed to the template."""
@@ -701,7 +695,7 @@ class TestMetadataCompleteness:
             f"got {metadata['metric_id']!r}"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     @pytest.mark.parametrize("effect_scale", [0.0, 0.5, 1.0, 2.0])
     def test_effect_scale_matches_passed_value(
         self, template_name: str, effect_scale: float
@@ -718,7 +712,7 @@ class TestMetadataCompleteness:
             f"got {metadata['effect_scale']!r}"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     @pytest.mark.parametrize("n_visitors", [100, 500, 2000])
     def test_n_visitors_matches_passed_value(
         self, template_name: str, n_visitors: int
@@ -736,7 +730,7 @@ class TestMetadataCompleteness:
             f"got {metadata['n_visitors']!r}"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     @pytest.mark.parametrize("seed", [0, 7, 99])
     def test_seed_matches_passed_value(
         self, template_name: str, seed: int
@@ -753,7 +747,7 @@ class TestMetadataCompleteness:
             f"got {metadata['seed']!r}"
         )
 
-    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
     def test_scenario_class_is_usable_by_make_scenario_id(self, template_name: str) -> None:
         """make_scenario_id must not raise when given the template's metadata dict."""
         _, metadata = invoke_template(
@@ -1161,3 +1155,341 @@ class TestInteractionOnlyShape:
             f"= {BUSINESS * joint_variance:.6f}. "
             f"Marginals should be weak relative to the interaction."
         )
+
+
+# ---------------------------------------------------------------------------
+# Task 6.1 — Clustered template structure tests
+# ---------------------------------------------------------------------------
+
+
+class TestClusteredTemplateStructure:
+    """clustered template uses MixtureConfig with per-cluster CATE heterogeneity.
+
+    Spec requirement: "Clustered template uses MixtureConfig"
+    - feature_sampler is MixtureConfig with at least 2 clusters
+    - Per-cluster mean CATEs are not all equal (different clusters have different treatment effects)
+    - Metadata includes n_clusters key
+    - Template uses monotone_gradient surface shape with per-cluster parameters
+    """
+
+    def test_clustered_template_is_registered(self) -> None:
+        """The 'clustered' key must exist in TEMPLATES."""
+        assert "clustered" in TEMPLATES, (
+            "TEMPLATES must contain 'clustered' key"
+        )
+
+    def test_feature_sampler_is_mixture_config(self) -> None:
+        """clustered template must return a V2GeneratorConfig with MixtureConfig as feature_sampler."""
+        from pytyche.v2.generate_core import MixtureConfig
+
+        config, _ = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig), (
+            f"clustered: feature_sampler must be MixtureConfig, "
+            f"got {type(config.feature_sampler).__name__}"
+        )
+
+    def test_mixture_has_at_least_two_clusters(self) -> None:
+        """MixtureConfig must have at least 2 clusters."""
+        from pytyche.v2.generate_core import MixtureConfig
+
+        config, _ = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig)
+        n_clusters = len(config.feature_sampler.weights)
+        assert n_clusters >= 2, (
+            f"clustered: MixtureConfig must have at least 2 clusters, got {n_clusters}"
+        )
+
+    def test_per_cluster_mean_cates_are_different(self) -> None:
+        """Per-cluster mean CATEs must differ — different clusters have different treatment effects.
+
+        Method:
+        1. Generate bundle with clustered template.
+        2. Get all visitors and their cluster_id column.
+        3. Evaluate p0/p1 surfaces to get per-visitor CATE.
+        4. Split by cluster_id, compute mean CATE per cluster.
+        5. Assert that not all cluster-level mean CATEs are equal (differ by > RECOVERY).
+        """
+        from pytyche.v2.generate_core import MixtureConfig, generate_v2_core, sample_features
+
+        config, _ = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig)
+
+        # Sample features and compute CATE directly from surfaces (aligned)
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        cluster_ids = X["cluster_id"].values
+        unique_clusters = np.unique(cluster_ids)
+        cluster_mean_cates = [
+            float(np.mean(cate_values[cluster_ids == c])) for c in unique_clusters
+        ]
+
+        # Assert clusters differ by more than RECOVERY in at least one pair
+        max_diff = max(
+            abs(cluster_mean_cates[i] - cluster_mean_cates[j])
+            for i in range(len(cluster_mean_cates))
+            for j in range(i + 1, len(cluster_mean_cates))
+        )
+        assert max_diff > RECOVERY, (
+            f"clustered: per-cluster mean CATEs must differ by > RECOVERY ({RECOVERY}), "
+            f"got max diff = {max_diff:.6f}, cluster means = {cluster_mean_cates}"
+        )
+
+    def test_metadata_includes_n_clusters(self) -> None:
+        """Metadata must include 'n_clusters' key."""
+        _, metadata = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        assert "n_clusters" in metadata, (
+            f"clustered: metadata must include 'n_clusters' key, got keys: {list(metadata.keys())}"
+        )
+
+    def test_metadata_n_clusters_value_is_correct(self) -> None:
+        """metadata['n_clusters'] must equal the number of MixtureConfig clusters."""
+        from pytyche.v2.generate_core import MixtureConfig
+
+        config, metadata = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig)
+        expected = len(config.feature_sampler.weights)
+        assert metadata["n_clusters"] == expected, (
+            f"clustered: metadata['n_clusters'] = {metadata['n_clusters']}, "
+            f"expected {expected}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 6.2 — Clustered template observability tests
+# ---------------------------------------------------------------------------
+
+
+class TestClusteredTemplateObservability:
+    """cluster_id is observed and cluster-conditional feature means differ.
+
+    Spec requirement: "Clustered template produces recoverable subpopulations"
+    - cluster_id is an observed feature visible to the estimator
+    - cluster-conditional feature means differ by more than RECOVERY (0.1)
+      in at least one feature dimension
+    - Metadata includes n_clusters key
+    """
+
+    def test_cluster_id_is_in_observed_visitor_features(self) -> None:
+        """cluster_id must be a column in the observed visitor DataFrames."""
+        config, _ = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+        for variant in bundle.observed.variants:
+            assert "cluster_id" in variant.visitors.columns, (
+                f"clustered: cluster_id must be in {variant.name} visitor columns, "
+                f"got columns: {list(variant.visitors.columns)}"
+            )
+
+    def test_cluster_id_is_in_feature_list(self) -> None:
+        """cluster_id must be accessible from the generated bundle as an observed feature."""
+        import pandas as pd
+
+        config, _ = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        assert "cluster_id" in all_visitors.columns, (
+            f"clustered: cluster_id must be in concatenated visitor columns"
+        )
+
+    def test_cluster_conditional_feature_means_differ(self) -> None:
+        """Feature means must differ across clusters by > RECOVERY in at least one dimension.
+
+        Method:
+        1. Generate data with clustered template.
+        2. Concatenate all visitors across variants.
+        3. Group by cluster_id.
+        4. For each feature column, compute per-cluster means.
+        5. Assert at least one feature has max inter-cluster difference > RECOVERY.
+        """
+        import pandas as pd
+        from pytyche.v2.generate_core import MixtureConfig
+
+        config, _ = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig)
+        bundle = generate_v2_core(config)
+
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+
+        cluster_ids = all_visitors["cluster_id"].values
+        unique_clusters = np.unique(cluster_ids)
+
+        # Check continuous feature columns (x1 through x5)
+        feature_cols = [c for c in all_visitors.columns if c.startswith("x")]
+        assert len(feature_cols) > 0, "clustered: must have feature columns starting with 'x'"
+
+        found_separating_feature = False
+        for col in feature_cols:
+            col_values = all_visitors[col].values.astype(float)
+            cluster_means = [
+                float(np.mean(col_values[cluster_ids == c])) for c in unique_clusters
+            ]
+            max_diff = max(
+                abs(cluster_means[i] - cluster_means[j])
+                for i in range(len(cluster_means))
+                for j in range(i + 1, len(cluster_means))
+            )
+            if max_diff > RECOVERY:
+                found_separating_feature = True
+                break
+
+        assert found_separating_feature, (
+            f"clustered: cluster-conditional feature means must differ by > RECOVERY ({RECOVERY}) "
+            f"in at least one feature dimension. Feature columns: {feature_cols}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 6.3 — Sampler override on non-clustered template
+# ---------------------------------------------------------------------------
+
+
+class TestSamplerOverride:
+    """reversal template can be called with sampler=MixtureConfig to override the default CopulaConfig.
+
+    Spec requirement: "Template sampler override"
+    - reversal template called with sampler=MixtureConfig(...) produces config with
+      feature_sampler as MixtureConfig
+    - Generated data includes cluster_id as an observed feature
+    """
+
+    @staticmethod
+    def _make_test_mixture_config():
+        """Create a minimal 2-cluster MixtureConfig for testing sampler override."""
+        from pytyche.v2.generate_core import FeatureSpec, MixtureConfig
+
+        features = (
+            FeatureSpec(name="x1", kind="continuous"),
+            FeatureSpec(name="x2", kind="continuous"),
+            FeatureSpec(name="x3", kind="continuous"),
+            FeatureSpec(name="x4", kind="continuous"),
+            FeatureSpec(name="x5", kind="continuous"),
+            FeatureSpec(name="z0", kind="continuous"),
+            FeatureSpec(name="z1", kind="continuous"),
+            FeatureSpec(name="z2", kind="continuous"),
+            FeatureSpec(name="z3", kind="continuous"),
+            FeatureSpec(name="z4", kind="continuous"),
+        )
+        cluster_params = (
+            {
+                "x1_mean": 0.5, "x1_std": 1.0,
+                "x2_mean": 0.0, "x2_std": 1.0,
+                "x3_mean": 0.0, "x3_std": 1.0,
+                "x4_mean": 0.0, "x4_std": 1.0,
+                "x5_mean": 0.0, "x5_std": 1.0,
+                "z0_mean": 0.0, "z0_std": 1.0,
+                "z1_mean": 0.0, "z1_std": 1.0,
+                "z2_mean": 0.0, "z2_std": 1.0,
+                "z3_mean": 0.0, "z3_std": 1.0,
+                "z4_mean": 0.0, "z4_std": 1.0,
+            },
+            {
+                "x1_mean": -0.5, "x1_std": 1.0,
+                "x2_mean": 0.0, "x2_std": 1.0,
+                "x3_mean": 0.0, "x3_std": 1.0,
+                "x4_mean": 0.0, "x4_std": 1.0,
+                "x5_mean": 0.0, "x5_std": 1.0,
+                "z0_mean": 0.0, "z0_std": 1.0,
+                "z1_mean": 0.0, "z1_std": 1.0,
+                "z2_mean": 0.0, "z2_std": 1.0,
+                "z3_mean": 0.0, "z3_std": 1.0,
+                "z4_mean": 0.0, "z4_std": 1.0,
+            },
+        )
+        return MixtureConfig(
+            features=features,
+            weights=(0.5, 0.5),
+            cluster_params=cluster_params,
+        )
+
+    def test_sampler_override_produces_mixture_config(self) -> None:
+        """reversal called with sampler=MixtureConfig must have MixtureConfig as feature_sampler."""
+        from pytyche.v2.generate_core import MixtureConfig
+
+        mixture = self._make_test_mixture_config()
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            sampler=mixture,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig), (
+            f"reversal with sampler override: feature_sampler must be MixtureConfig, "
+            f"got {type(config.feature_sampler).__name__}"
+        )
+
+    def test_sampler_override_generated_data_has_cluster_id(self) -> None:
+        """reversal called with sampler=MixtureConfig must include cluster_id in observed features."""
+        mixture = self._make_test_mixture_config()
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            sampler=mixture,
+        )
+        bundle = generate_v2_core(config)
+        for variant in bundle.observed.variants:
+            assert "cluster_id" in variant.visitors.columns, (
+                f"reversal with sampler override: cluster_id must be in {variant.name} "
+                f"visitor columns, got columns: {list(variant.visitors.columns)}"
+            )

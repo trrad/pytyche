@@ -517,6 +517,175 @@ def _template_nonlinear(
     return config, metadata
 
 
+def _template_clustered(
+    metric_id: str,
+    effect_scale: float,
+    *,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
+    seed: int = 42,
+    baseline_rate: float = 0.05,
+    severity_sigma: float = 0.5,
+    **_kwargs,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Clustered: monotone_gradient surface shape with MixtureConfig (2 clusters).
+
+    Fixed bundle: 2 clusters with per-cluster logit-additive parameters.
+
+    Per-cluster parameters:
+        Cluster 0 (60%): baseline = +0.3 + 0.3×x1
+                         delta    = +0.4 + 0.2×x1  (positive treatment effect)
+        Cluster 1 (40%): baseline = -0.3 + 0.2×x1
+                         delta    = -0.4 - 0.1×x1  (negative treatment effect)
+
+    The constant terms in delta (+0.4 and -0.4) ensure per-cluster mean CATEs are
+    clearly different (cluster 0 positive, cluster 1 negative), satisfying the
+    recoverable subpopulations property. The slope terms add x1-monotone variation
+    within each cluster.
+
+    Surfaces:
+        p0 = sigmoid(baseline(x, cluster_id))
+        p1 = sigmoid(baseline(x, cluster_id) + effect_scale × delta(x, cluster_id))
+
+    Composite surface uses np.where(X["cluster_id"] == 0, ...) to dispatch per cluster.
+    cluster_id is observed — included automatically by generate_core when MixtureConfig is used.
+
+    Both clusters draw x1 from N(+1.0, 1) and N(-1.0, 1) respectively, so cluster_id
+    is recoverable from the feature distribution (observable separation in x1).
+
+    Note: does NOT support sampler override — its surface logic depends on cluster_id
+    from MixtureConfig, so overriding to CopulaConfig would crash.
+
+    At effect_scale=0, p1 = p0 (A/A condition).
+    """
+    _N_CLUSTERS = 2
+    _WEIGHTS = (0.6, 0.4)
+
+    core_features: list[FeatureSpec] = [
+        FeatureSpec(name=f"x{i}", kind="continuous") for i in range(1, 6)
+    ]
+    nuisance_features: list[FeatureSpec] = [
+        FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)
+    ]
+    all_feature_specs = tuple(core_features + nuisance_features)
+
+    # Per-cluster feature distribution: clusters differ in x1 mean to make cluster_id
+    # recoverable from observed features (cluster 0: x1_mean=+1.0, cluster 1: x1_mean=-1.0).
+    cluster_params_list = []
+    x1_means = [1.0, -1.0]
+    for c_idx in range(_N_CLUSTERS):
+        params: dict[str, float] = {}
+        for feat in all_feature_specs:
+            if feat.name == "x1":
+                params[f"{feat.name}_mean"] = x1_means[c_idx]
+            else:
+                params[f"{feat.name}_mean"] = 0.0
+            params[f"{feat.name}_std"] = 1.0
+        cluster_params_list.append(params)
+
+    mixture_sampler = MixtureConfig(
+        features=all_feature_specs,
+        weights=_WEIGHTS,
+        cluster_params=tuple(cluster_params_list),
+    )
+
+    # Per-cluster logit-additive parameters:
+    # Cluster 0: baseline = +0.3 + 0.3×x1, delta = +0.4 + 0.2×x1  (positive treatment)
+    # Cluster 1: baseline = -0.3 + 0.2×x1, delta = -0.4 - 0.1×x1  (negative treatment)
+    def _p0_fn(X: "pd.DataFrame") -> "np.ndarray":
+        x1 = X["x1"].values.astype(float)
+        cluster_id = X["cluster_id"].values
+        baseline_c0 = 0.3 + 0.3 * x1
+        baseline_c1 = -0.3 + 0.2 * x1
+        baseline = np.where(cluster_id == 0, baseline_c0, baseline_c1)
+        return 1.0 / (1.0 + np.exp(-baseline))
+
+    def _p1_fn(X: "pd.DataFrame", _es: float) -> "np.ndarray":
+        x1 = X["x1"].values.astype(float)
+        cluster_id = X["cluster_id"].values
+        baseline_c0 = 0.3 + 0.3 * x1
+        baseline_c1 = -0.3 + 0.2 * x1
+        baseline = np.where(cluster_id == 0, baseline_c0, baseline_c1)
+        delta_c0 = 0.4 + 0.2 * x1
+        delta_c1 = -0.4 - 0.1 * x1
+        delta = np.where(cluster_id == 0, delta_c0, delta_c1)
+        logit_val = baseline + _es * delta
+        return 1.0 / (1.0 + np.exp(-logit_val))
+
+    p0_surface = SurfaceConfig(fn=_p0_fn)
+
+    def p1_surface_fn(es: float) -> SurfaceConfig:
+        return SurfaceConfig(fn=lambda X, _es=es: _p1_fn(X, _es))
+
+    # Severity mirroring for hurdle: per-cluster constant severity delta.
+    # Cluster 0 (positive treatment) gets positive severity lift.
+    # Cluster 1 (negative treatment) gets negative severity lift.
+    _severity_base = 50.0
+    _severity_slope = 5.0
+
+    def m1_surface_fn(es: float) -> SurfaceConfig:
+        def _m1_fn(X: "pd.DataFrame", _es: float = es) -> "np.ndarray":
+            x1 = X["x1"].values.astype(float)
+            cluster_id = X["cluster_id"].values
+            delta_c0 = 0.4 + 0.2 * x1
+            delta_c1 = -0.4 - 0.1 * x1
+            delta = np.where(cluster_id == 0, delta_c0, delta_c1)
+            return _severity_base + _es * _severity_slope * delta
+        return SurfaceConfig(fn=_m1_fn)
+
+    # Build MetricMode
+    if metric_id == "conversion_rate":
+        metric_mode = MetricMode(
+            metric_id="conversion_rate",
+            p0_surface=p0_surface,
+            p1_surface=p1_surface_fn(effect_scale),
+        )
+    elif metric_id == "revenue_per_visitor":
+        m0_surface = _const_surface(_severity_base)
+        m1_surf = m1_surface_fn(effect_scale)
+        sigma0_surface = _const_surface(severity_sigma)
+        sigma1_surface = _const_surface(severity_sigma)
+        metric_mode = MetricMode(
+            metric_id="revenue_per_visitor",
+            p0_surface=p0_surface,
+            p1_surface=p1_surface_fn(effect_scale),
+            m0_surface=m0_surface,
+            m1_surface=m1_surf,
+            sigma0_surface=sigma0_surface,
+            sigma1_surface=sigma1_surface,
+        )
+    else:
+        raise ValueError(
+            f"_template_clustered: unsupported metric_id {metric_id!r}. "
+            "Must be 'conversion_rate' or 'revenue_per_visitor'."
+        )
+
+    config = V2GeneratorConfig(
+        n_visitors=n_visitors,
+        feature_sampler=mixture_sampler,
+        metric_mode=metric_mode,
+        assignment=AssignmentConfig(treatment_allocation=treatment_allocation),
+        seed=seed,
+        experiment_id=f"clustered-es{effect_scale}-seed{seed}",
+    )
+
+    metadata: dict[str, str | int | float] = {
+        "scenario_class": "clustered",
+        "template": "clustered",
+        "metric_id": metric_id,
+        "effect_scale": effect_scale,
+        "n_visitors": n_visitors,
+        "seed": seed,
+        "treatment_allocation": treatment_allocation,
+        "baseline_rate": baseline_rate,
+        "n_nuisance": n_nuisance,
+        "n_clusters": _N_CLUSTERS,
+    }
+
+    return config, metadata
+
+
 def _template_monotone_gradient(
     metric_id: str,
     effect_scale: float,
@@ -599,6 +768,7 @@ TEMPLATES: dict[str, Callable[..., tuple[V2GeneratorConfig, dict]]] = {
     "nonlinear": _template_nonlinear,
     "monotone_gradient": _template_monotone_gradient,
     "interaction_only": _template_interaction_only,
+    "clustered": _template_clustered,
 }
 
 
