@@ -588,6 +588,18 @@ class CalibrationTruth:
             (e.g. ``{"conv_effect": 0.02, "aov_effect": 0.10}``).
         cate_per_visitor: Per-visitor true CATEs, aligned with
             concatenated visitor rows.
+        conv_cate_per_visitor: Per-visitor conversion CATE (p1 - p0) * m0.
+            Hurdle metrics only; ``None`` for binary.
+        aov_cate_per_visitor: Per-visitor AOV CATE p1 * (m1 - m0).
+            Hurdle metrics only; ``None`` for binary.
+        p0_per_visitor: Per-visitor control conversion probabilities.
+            Hurdle metrics only; ``None`` for binary.
+        p1_per_visitor: Per-visitor treatment conversion probabilities.
+            Hurdle metrics only; ``None`` for binary.
+        m0_per_visitor: Per-visitor control severity means.
+            Hurdle metrics only; ``None`` for binary.
+        m1_per_visitor: Per-visitor treatment severity means.
+            Hurdle metrics only; ``None`` for binary.
     """
 
     CONTRACT_VERSION: ClassVar[int] = 1
@@ -597,6 +609,12 @@ class CalibrationTruth:
     metric_family: MetricFamily
     effect_components: dict[str, float]
     cate_per_visitor: AlignedVisitorArray
+    conv_cate_per_visitor: AlignedVisitorArray | None = None
+    aov_cate_per_visitor: AlignedVisitorArray | None = None
+    p0_per_visitor: AlignedVisitorArray | None = None
+    p1_per_visitor: AlignedVisitorArray | None = None
+    m0_per_visitor: AlignedVisitorArray | None = None
+    m1_per_visitor: AlignedVisitorArray | None = None
 
 
 class CalibrationBundle(NamedTuple):

@@ -758,14 +758,48 @@ def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> Calibrati
     -------
     CalibrationTruth
         Typed, frozen ground truth with aligned ``cate_per_visitor``.
+        For hurdle metrics, also carries per-visitor component arrays
+        (``conv_cate_per_visitor``, ``aov_cate_per_visitor``, and raw
+        surfaces ``p0/p1/m0/m1_per_visitor``).  Binary metrics leave
+        all component fields as ``None``.
     """
     family = _metric_to_family(metric_mode.metric_id)
+    n = truth_result.cate_per_visitor.n_visitors
+
+    # Wire through raw surface values as AlignedVisitorArrays for hurdle metrics.
+    p0_per_visitor = (
+        AlignedVisitorArray(values=truth_result.p0_values, n_visitors=n)
+        if truth_result.p0_values is not None and metric_mode.metric_id == "revenue_per_visitor"
+        else None
+    )
+    p1_per_visitor = (
+        AlignedVisitorArray(values=truth_result.p1_values, n_visitors=n)
+        if truth_result.p1_values is not None and metric_mode.metric_id == "revenue_per_visitor"
+        else None
+    )
+    m0_per_visitor = (
+        AlignedVisitorArray(values=truth_result.m0_values, n_visitors=n)
+        if truth_result.m0_values is not None
+        else None
+    )
+    m1_per_visitor = (
+        AlignedVisitorArray(values=truth_result.m1_values, n_visitors=n)
+        if truth_result.m1_values is not None
+        else None
+    )
+
     return CalibrationTruth(
         effect=truth_result.effect,
         metric_id=metric_mode.metric_id,
         metric_family=family,
         effect_components=truth_result.effect_components,
         cate_per_visitor=truth_result.cate_per_visitor,
+        conv_cate_per_visitor=truth_result.conv_per_visitor,
+        aov_cate_per_visitor=truth_result.aov_per_visitor,
+        p0_per_visitor=p0_per_visitor,
+        p1_per_visitor=p1_per_visitor,
+        m0_per_visitor=m0_per_visitor,
+        m1_per_visitor=m1_per_visitor,
     )
 
 

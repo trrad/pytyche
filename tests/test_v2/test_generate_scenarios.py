@@ -1493,3 +1493,602 @@ class TestSamplerOverride:
                 f"reversal with sampler override: cluster_id must be in {variant.name} "
                 f"visitor columns, got columns: {list(variant.visitors.columns)}"
             )
+
+
+# ---------------------------------------------------------------------------
+# Task 12.1 — Hurdle truth component arrays are populated
+# ---------------------------------------------------------------------------
+
+
+class TestHurdleTruthComponentArrays:
+    """Hurdle CalibrationBundle truth carries all 6 per-visitor component arrays.
+
+    Spec requirement: CalibrationTruth for hurdle metrics carries
+    conv_cate_per_visitor, aov_cate_per_visitor, p0/p1/m0/m1_per_visitor.
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_hurdle_truth_has_conv_cate_per_visitor(self, template_name: str) -> None:
+        """Hurdle CalibrationBundle truth.conv_cate_per_visitor must be non-None with shape (n_visitors,)."""
+        from pytyche.v2.contracts import AlignedVisitorArray
+
+        config, _ = invoke_template(
+            template_name, metric_id="revenue_per_visitor", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+
+        assert bundle.truth.conv_cate_per_visitor is not None, (
+            f"Template '{template_name}': truth.conv_cate_per_visitor must be non-None for hurdle metric"
+        )
+        assert isinstance(bundle.truth.conv_cate_per_visitor, AlignedVisitorArray), (
+            f"Template '{template_name}': truth.conv_cate_per_visitor must be AlignedVisitorArray"
+        )
+        assert bundle.truth.conv_cate_per_visitor.values.shape == (config.n_visitors,), (
+            f"Template '{template_name}': conv_cate_per_visitor shape must be ({config.n_visitors},), "
+            f"got {bundle.truth.conv_cate_per_visitor.values.shape}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_hurdle_truth_has_aov_cate_per_visitor(self, template_name: str) -> None:
+        """Hurdle CalibrationBundle truth.aov_cate_per_visitor must be non-None with shape (n_visitors,)."""
+        from pytyche.v2.contracts import AlignedVisitorArray
+
+        config, _ = invoke_template(
+            template_name, metric_id="revenue_per_visitor", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+
+        assert bundle.truth.aov_cate_per_visitor is not None, (
+            f"Template '{template_name}': truth.aov_cate_per_visitor must be non-None for hurdle metric"
+        )
+        assert isinstance(bundle.truth.aov_cate_per_visitor, AlignedVisitorArray), (
+            f"Template '{template_name}': truth.aov_cate_per_visitor must be AlignedVisitorArray"
+        )
+        assert bundle.truth.aov_cate_per_visitor.values.shape == (config.n_visitors,), (
+            f"Template '{template_name}': aov_cate_per_visitor shape must be ({config.n_visitors},), "
+            f"got {bundle.truth.aov_cate_per_visitor.values.shape}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_hurdle_truth_has_p0_per_visitor(self, template_name: str) -> None:
+        """Hurdle CalibrationBundle truth.p0_per_visitor must be non-None with shape (n_visitors,)."""
+        from pytyche.v2.contracts import AlignedVisitorArray
+
+        config, _ = invoke_template(
+            template_name, metric_id="revenue_per_visitor", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+
+        assert bundle.truth.p0_per_visitor is not None, (
+            f"Template '{template_name}': truth.p0_per_visitor must be non-None for hurdle metric"
+        )
+        assert isinstance(bundle.truth.p0_per_visitor, AlignedVisitorArray), (
+            f"Template '{template_name}': truth.p0_per_visitor must be AlignedVisitorArray"
+        )
+        assert bundle.truth.p0_per_visitor.values.shape == (config.n_visitors,), (
+            f"Template '{template_name}': p0_per_visitor shape must be ({config.n_visitors},), "
+            f"got {bundle.truth.p0_per_visitor.values.shape}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_hurdle_truth_has_p1_per_visitor(self, template_name: str) -> None:
+        """Hurdle CalibrationBundle truth.p1_per_visitor must be non-None with shape (n_visitors,)."""
+        from pytyche.v2.contracts import AlignedVisitorArray
+
+        config, _ = invoke_template(
+            template_name, metric_id="revenue_per_visitor", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+
+        assert bundle.truth.p1_per_visitor is not None, (
+            f"Template '{template_name}': truth.p1_per_visitor must be non-None for hurdle metric"
+        )
+        assert isinstance(bundle.truth.p1_per_visitor, AlignedVisitorArray), (
+            f"Template '{template_name}': truth.p1_per_visitor must be AlignedVisitorArray"
+        )
+        assert bundle.truth.p1_per_visitor.values.shape == (config.n_visitors,), (
+            f"Template '{template_name}': p1_per_visitor shape must be ({config.n_visitors},), "
+            f"got {bundle.truth.p1_per_visitor.values.shape}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_hurdle_truth_has_m0_per_visitor(self, template_name: str) -> None:
+        """Hurdle CalibrationBundle truth.m0_per_visitor must be non-None with shape (n_visitors,)."""
+        from pytyche.v2.contracts import AlignedVisitorArray
+
+        config, _ = invoke_template(
+            template_name, metric_id="revenue_per_visitor", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+
+        assert bundle.truth.m0_per_visitor is not None, (
+            f"Template '{template_name}': truth.m0_per_visitor must be non-None for hurdle metric"
+        )
+        assert isinstance(bundle.truth.m0_per_visitor, AlignedVisitorArray), (
+            f"Template '{template_name}': truth.m0_per_visitor must be AlignedVisitorArray"
+        )
+        assert bundle.truth.m0_per_visitor.values.shape == (config.n_visitors,), (
+            f"Template '{template_name}': m0_per_visitor shape must be ({config.n_visitors},), "
+            f"got {bundle.truth.m0_per_visitor.values.shape}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_hurdle_truth_has_m1_per_visitor(self, template_name: str) -> None:
+        """Hurdle CalibrationBundle truth.m1_per_visitor must be non-None with shape (n_visitors,)."""
+        from pytyche.v2.contracts import AlignedVisitorArray
+
+        config, _ = invoke_template(
+            template_name, metric_id="revenue_per_visitor", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+
+        assert bundle.truth.m1_per_visitor is not None, (
+            f"Template '{template_name}': truth.m1_per_visitor must be non-None for hurdle metric"
+        )
+        assert isinstance(bundle.truth.m1_per_visitor, AlignedVisitorArray), (
+            f"Template '{template_name}': truth.m1_per_visitor must be AlignedVisitorArray"
+        )
+        assert bundle.truth.m1_per_visitor.values.shape == (config.n_visitors,), (
+            f"Template '{template_name}': m1_per_visitor shape must be ({config.n_visitors},), "
+            f"got {bundle.truth.m1_per_visitor.values.shape}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 12.2 — Binary truth has None component arrays
+# ---------------------------------------------------------------------------
+
+
+class TestBinaryTruthComponentsAreNone:
+    """Binary CalibrationBundle truth has all 6 hurdle component fields as None.
+
+    Spec: binary metrics have no hurdle decomposition.
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_binary_truth_conv_cate_per_visitor_is_none(self, template_name: str) -> None:
+        """Binary CalibrationBundle truth.conv_cate_per_visitor must be None."""
+        config, _ = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+        assert bundle.truth.conv_cate_per_visitor is None, (
+            f"Template '{template_name}': truth.conv_cate_per_visitor must be None for binary metric"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_binary_truth_aov_cate_per_visitor_is_none(self, template_name: str) -> None:
+        """Binary CalibrationBundle truth.aov_cate_per_visitor must be None."""
+        config, _ = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+        assert bundle.truth.aov_cate_per_visitor is None, (
+            f"Template '{template_name}': truth.aov_cate_per_visitor must be None for binary metric"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_binary_truth_p0_per_visitor_is_none(self, template_name: str) -> None:
+        """Binary CalibrationBundle truth.p0_per_visitor must be None."""
+        config, _ = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+        assert bundle.truth.p0_per_visitor is None, (
+            f"Template '{template_name}': truth.p0_per_visitor must be None for binary metric"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_binary_truth_p1_per_visitor_is_none(self, template_name: str) -> None:
+        """Binary CalibrationBundle truth.p1_per_visitor must be None."""
+        config, _ = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+        assert bundle.truth.p1_per_visitor is None, (
+            f"Template '{template_name}': truth.p1_per_visitor must be None for binary metric"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_binary_truth_m0_per_visitor_is_none(self, template_name: str) -> None:
+        """Binary CalibrationBundle truth.m0_per_visitor must be None."""
+        config, _ = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+        assert bundle.truth.m0_per_visitor is None, (
+            f"Template '{template_name}': truth.m0_per_visitor must be None for binary metric"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_binary_truth_m1_per_visitor_is_none(self, template_name: str) -> None:
+        """Binary CalibrationBundle truth.m1_per_visitor must be None."""
+        config, _ = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+        assert bundle.truth.m1_per_visitor is None, (
+            f"Template '{template_name}': truth.m1_per_visitor must be None for binary metric"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 12.3 — RPV composition identity from raw surface arrays
+# ---------------------------------------------------------------------------
+
+
+class TestRPVCompositionIdentity:
+    """cate_per_visitor ≈ p1*m1 - p0*m0 computed from raw surface arrays.
+
+    Spec requirement: RPV CATE decomposition identity.
+    Uses EXACT tolerance (1e-10) as this is a mathematical identity.
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL))
+    def test_rpv_cate_equals_p1m1_minus_p0m0(self, template_name: str) -> None:
+        """truth.cate_per_visitor must equal p1*m1 - p0*m0 to EXACT tolerance."""
+        config, _ = invoke_template(
+            template_name, metric_id="revenue_per_visitor", effect_scale=1.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+        truth = bundle.truth
+
+        cate = truth.cate_per_visitor.values
+        p0 = truth.p0_per_visitor.values
+        p1 = truth.p1_per_visitor.values
+        m0 = truth.m0_per_visitor.values
+        m1 = truth.m1_per_visitor.values
+
+        expected_cate = p1 * m1 - p0 * m0
+        max_err = float(np.max(np.abs(cate - expected_cate)))
+        assert max_err < EXACT, (
+            f"Template '{template_name}': cate_per_visitor != p1*m1 - p0*m0; "
+            f"max |diff| = {max_err:.2e}, expected < {EXACT:.2e}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 8.1 — Mirror backward compat: channel_mode="mirror" == no channel_mode
+# ---------------------------------------------------------------------------
+
+
+class TestChannelModeMirrorBackwardCompat:
+    """channel_mode='mirror' produces identical results to omitting channel_mode.
+
+    Spec: mirror is the default/None behavior (existing behavior preserved).
+    """
+
+    def test_mirror_cate_equals_no_channel_mode(self) -> None:
+        """hurdle with channel_mode='mirror' must produce same cate_per_visitor as without."""
+        config_default, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+        )
+        config_mirror, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            channel_mode="mirror",
+        )
+        bundle_default = generate_v2_core(config_default)
+        bundle_mirror = generate_v2_core(config_mirror)
+
+        max_diff = float(np.max(np.abs(
+            bundle_default.truth.cate_per_visitor.values
+            - bundle_mirror.truth.cate_per_visitor.values
+        )))
+        assert max_diff < EXACT, (
+            f"channel_mode='mirror' must be identical to no channel_mode; "
+            f"max |diff| = {max_diff:.2e}"
+        )
+
+    def test_mirror_conv_cate_equals_no_channel_mode(self) -> None:
+        """channel_mode='mirror' conv_cate_per_visitor must equal no-channel-mode conv_cate."""
+        config_default, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+        )
+        config_mirror, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            channel_mode="mirror",
+        )
+        bundle_default = generate_v2_core(config_default)
+        bundle_mirror = generate_v2_core(config_mirror)
+
+        max_diff = float(np.max(np.abs(
+            bundle_default.truth.conv_cate_per_visitor.values
+            - bundle_mirror.truth.conv_cate_per_visitor.values
+        )))
+        assert max_diff < EXACT, (
+            f"channel_mode='mirror' conv_cate must equal no-channel-mode; "
+            f"max |diff| = {max_diff:.2e}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 8.2 — Opposing: conv and severity CATEs have opposite signs
+# ---------------------------------------------------------------------------
+
+
+class TestChannelModeOpposing:
+    """channel_mode='opposing': severity delta is negated, RPV CATE has smaller magnitude.
+
+    Spec: negate the severity delta; RPV CATE magnitude < either component alone.
+    """
+
+    def test_opposing_conv_and_severity_cates_have_opposite_signs(self) -> None:
+        """Mean conv CATE and mean AOV CATE must have opposite signs."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="opposing",
+        )
+        bundle = generate_v2_core(config)
+        truth = bundle.truth
+
+        mean_conv = float(np.mean(truth.conv_cate_per_visitor.values))
+        mean_aov = float(np.mean(truth.aov_cate_per_visitor.values))
+
+        assert mean_conv * mean_aov < 0, (
+            f"channel_mode='opposing': mean conv CATE ({mean_conv:.6f}) and "
+            f"mean AOV CATE ({mean_aov:.6f}) must have opposite signs"
+        )
+
+    def test_opposing_rpv_cate_magnitude_less_than_conv_alone(self) -> None:
+        """Mean |RPV CATE| must be less than mean |conv CATE| with opposing channel."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="opposing",
+        )
+        bundle = generate_v2_core(config)
+        truth = bundle.truth
+
+        mean_abs_rpv = float(np.mean(np.abs(truth.cate_per_visitor.values)))
+        mean_abs_conv = float(np.mean(np.abs(truth.conv_cate_per_visitor.values)))
+
+        assert mean_abs_rpv < mean_abs_conv, (
+            f"channel_mode='opposing': mean |RPV CATE| ({mean_abs_rpv:.6f}) "
+            f"must be < mean |conv CATE| ({mean_abs_conv:.6f})"
+        )
+
+    def test_opposing_rpv_cate_smaller_than_mirror(self) -> None:
+        """Mean |RPV CATE| with opposing must be smaller than with mirror (cancellation)."""
+        config_mirror, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="mirror",
+        )
+        config_opposing, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="opposing",
+        )
+        bundle_mirror = generate_v2_core(config_mirror)
+        bundle_opposing = generate_v2_core(config_opposing)
+
+        mean_abs_mirror = float(np.mean(np.abs(bundle_mirror.truth.cate_per_visitor.values)))
+        mean_abs_opposing = float(np.mean(np.abs(bundle_opposing.truth.cate_per_visitor.values)))
+
+        assert mean_abs_opposing < mean_abs_mirror, (
+            f"channel_mode='opposing': mean |RPV CATE| ({mean_abs_opposing:.6f}) "
+            f"must be < mirror mean |RPV CATE| ({mean_abs_mirror:.6f}) due to cancellation"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 8.3 — Conversion-only: m0 == m1 (identical severity surfaces)
+# ---------------------------------------------------------------------------
+
+
+class TestChannelModeConversionOnly:
+    """channel_mode='conversion_only': m0 == m1 everywhere, conversion CATEs non-zero.
+
+    Spec: m0 = m1 (identical severity surfaces), conversion varies.
+    """
+
+    def test_conversion_only_m0_equals_m1(self) -> None:
+        """m0 surface must equal m1 surface everywhere for conversion_only mode."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="conversion_only",
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+
+        m0_vals = config.metric_mode.m0_surface.fn(X)
+        m1_vals = config.metric_mode.m1_surface.fn(X)
+        max_diff = float(np.max(np.abs(m0_vals - m1_vals)))
+        assert max_diff < EXACT, (
+            f"channel_mode='conversion_only': m0 must equal m1 everywhere; "
+            f"max |m0 - m1| = {max_diff:.2e}"
+        )
+
+    def test_conversion_only_conv_cates_nonzero(self) -> None:
+        """Conversion CATEs must be non-zero (effect_scale=1.0 produces real effect)."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="conversion_only",
+        )
+        bundle = generate_v2_core(config)
+        mean_abs_conv = float(np.mean(np.abs(bundle.truth.conv_cate_per_visitor.values)))
+        assert mean_abs_conv > NUMERICAL, (
+            f"channel_mode='conversion_only': mean |conv CATE| = {mean_abs_conv:.2e}, "
+            f"expected > {NUMERICAL:.2e}"
+        )
+
+    def test_conversion_only_aov_cate_is_zero(self) -> None:
+        """AOV CATE must be zero when m0 == m1 (conversion_only mode)."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="conversion_only",
+        )
+        bundle = generate_v2_core(config)
+        max_abs_aov = float(np.max(np.abs(bundle.truth.aov_cate_per_visitor.values)))
+        assert max_abs_aov < EXACT, (
+            f"channel_mode='conversion_only': max |AOV CATE| = {max_abs_aov:.2e}, "
+            f"expected < {EXACT:.2e} (m0==m1 means zero AOV component)"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 8.4 — Severity-only: p0 == p1 (identical conversion surfaces)
+# ---------------------------------------------------------------------------
+
+
+class TestChannelModeSeverityOnly:
+    """channel_mode='severity_only': p0 == p1 everywhere, severity CATEs non-zero.
+
+    Spec: p0 = p1 (identical conversion surfaces), severity varies normally.
+    """
+
+    def test_severity_only_p0_equals_p1(self) -> None:
+        """p0 surface must equal p1 surface everywhere for severity_only mode."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="severity_only",
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        max_diff = float(np.max(np.abs(p0_vals - p1_vals)))
+        assert max_diff < EXACT, (
+            f"channel_mode='severity_only': p0 must equal p1 everywhere; "
+            f"max |p0 - p1| = {max_diff:.2e}"
+        )
+
+    def test_severity_only_aov_cates_nonzero(self) -> None:
+        """AOV CATEs must be non-zero (severity varies)."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="severity_only",
+        )
+        bundle = generate_v2_core(config)
+        mean_abs_aov = float(np.mean(np.abs(bundle.truth.aov_cate_per_visitor.values)))
+        assert mean_abs_aov > NUMERICAL, (
+            f"channel_mode='severity_only': mean |AOV CATE| = {mean_abs_aov:.2e}, "
+            f"expected > {NUMERICAL:.2e}"
+        )
+
+    def test_severity_only_conv_cate_is_zero(self) -> None:
+        """Conversion CATE must be zero when p0 == p1 (severity_only mode)."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="severity_only",
+        )
+        bundle = generate_v2_core(config)
+        max_abs_conv = float(np.max(np.abs(bundle.truth.conv_cate_per_visitor.values)))
+        assert max_abs_conv < EXACT, (
+            f"channel_mode='severity_only': max |conv CATE| = {max_abs_conv:.2e}, "
+            f"expected < {EXACT:.2e} (p0==p1 means zero conversion component)"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 8.5 — Orthogonal: conv uses x1, severity uses x2 (independent)
+# ---------------------------------------------------------------------------
+
+
+class TestChannelModeOrthogonal:
+    """channel_mode='orthogonal': conversion uses x1, severity uses x2.
+
+    Spec: |Pearson corr| between conv and severity CATEs < RECOVERY (0.1).
+    """
+
+    def test_orthogonal_conv_and_severity_cates_are_uncorrelated(self) -> None:
+        """|Pearson corr| between conv CATE and severity CATE must be < RECOVERY."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            channel_mode="orthogonal",
+        )
+        bundle = generate_v2_core(config)
+        truth = bundle.truth
+
+        conv_cate = truth.conv_cate_per_visitor.values
+        aov_cate = truth.aov_cate_per_visitor.values
+
+        # Pearson correlation
+        corr = float(np.corrcoef(conv_cate, aov_cate)[0, 1])
+        assert abs(corr) < RECOVERY, (
+            f"channel_mode='orthogonal': |Pearson corr(conv_cate, aov_cate)| = {abs(corr):.4f}, "
+            f"expected < {RECOVERY} (x1 and x2 are independent features)"
+        )
+
+    def test_orthogonal_both_channels_nonzero(self) -> None:
+        """Both conv and AOV CATEs must be non-zero for orthogonal mode."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            channel_mode="orthogonal",
+        )
+        bundle = generate_v2_core(config)
+        truth = bundle.truth
+
+        mean_abs_conv = float(np.mean(np.abs(truth.conv_cate_per_visitor.values)))
+        mean_abs_aov = float(np.mean(np.abs(truth.aov_cate_per_visitor.values)))
+
+        assert mean_abs_conv > NUMERICAL, (
+            f"channel_mode='orthogonal': mean |conv CATE| = {mean_abs_conv:.2e}, "
+            f"expected > {NUMERICAL:.2e}"
+        )
+        assert mean_abs_aov > NUMERICAL, (
+            f"channel_mode='orthogonal': mean |AOV CATE| = {mean_abs_aov:.2e}, "
+            f"expected > {NUMERICAL:.2e}"
+        )

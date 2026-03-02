@@ -97,6 +97,7 @@ def _build_scenario(
     sampler: CopulaConfig | MixtureConfig | None = None,
     revenue_model: str = "lognormal",
     m1_surface_fn: Callable[[float], SurfaceConfig] | None = None,
+    channel_mode: str | None = None,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Shared wiring for all template-based scenario construction.
 
@@ -142,6 +143,24 @@ def _build_scenario(
         constant m1 surface (``m0_base + effect_scale * 5``). When ``None``,
         falls back to the constant severity offset. Used by templates that want
         severity surfaces to mirror the conversion spatial pattern.
+    channel_mode:
+        Controls severity surface construction for hurdle metrics.  Binary
+        metrics ignore this parameter.
+
+        - ``None`` / ``"mirror"`` (default): existing behavior — use
+          ``m1_surface_fn`` if provided, else constant offset.
+        - ``"opposing"``: negate the severity delta.  If ``m1_surface_fn`` is
+          provided, wrap its output to flip the sign of the delta around
+          ``m0_base``; otherwise ``m1 = m0_base - effect_scale * 5``.
+        - ``"conversion_only"``: ``m0 = m1`` (identical severity surfaces,
+          zero AOV component).
+        - ``"severity_only"``: ``p0 = p1`` (identical conversion surfaces,
+          zero conversion component).  Severity varies per the normal
+          ``m1_surface_fn`` / constant offset logic.
+        - ``"orthogonal"``: conversion uses ``x1``, severity uses ``x2``
+          (independent features).  The template's ``p1_surface_fn`` is
+          preserved; the severity surface becomes
+          ``m1 = m0_base + effect_scale * severity_slope * x2``.
 
     Returns
     -------
@@ -179,19 +198,81 @@ def _build_scenario(
         )
     elif metric_id == "revenue_per_visitor":
         # Severity surfaces: constant m0 at 50.0.
-        # m1 is either supplied via m1_surface_fn (spatial mirroring) or a constant offset.
-        # sigma surfaces are constant at severity_sigma.
-        m0_surface = _const_surface(50.0)
-        if m1_surface_fn is not None:
-            m1_surface = m1_surface_fn(effect_scale)
-        else:
-            m1_surface = _const_surface(50.0 + effect_scale * 5.0)
+        # channel_mode controls how m0/m1/p0/p1 are assembled.
+        _m0_base = 50.0
+        _severity_slope = 5.0
         sigma0_surface = _const_surface(severity_sigma)
         sigma1_surface = _const_surface(severity_sigma)
+
+        _resolved_mode = channel_mode if channel_mode is not None else "mirror"
+
+        if _resolved_mode == "mirror":
+            # Default: use m1_surface_fn if provided, else constant offset.
+            m0_surface = _const_surface(_m0_base)
+            if m1_surface_fn is not None:
+                m1_surface = m1_surface_fn(effect_scale)
+            else:
+                m1_surface = _const_surface(_m0_base + effect_scale * _severity_slope)
+            effective_p0 = p0_surface
+            effective_p1 = p1_surface
+
+        elif _resolved_mode == "opposing":
+            # Negate severity delta: m1 reflects opposite direction to m1_surface_fn.
+            m0_surface = _const_surface(_m0_base)
+            if m1_surface_fn is not None:
+                # Wrap m1_surface_fn output to negate delta around m0_base:
+                # m1_negated = m0_base - (m1_surface_fn(es)(X) - m0_base)
+                #            = 2 * m0_base - m1_surface_fn(es)(X)
+                _raw_m1 = m1_surface_fn(effect_scale)
+                m1_surface = SurfaceConfig(
+                    fn=lambda X, _m=_raw_m1, _b=_m0_base: 2.0 * _b - _m.fn(X)
+                )
+            else:
+                m1_surface = _const_surface(_m0_base - effect_scale * _severity_slope)
+            effective_p0 = p0_surface
+            effective_p1 = p1_surface
+
+        elif _resolved_mode == "conversion_only":
+            # m0 == m1 (identical severity surfaces — zero AOV component).
+            m0_surface = _const_surface(_m0_base)
+            m1_surface = _const_surface(_m0_base)
+            effective_p0 = p0_surface
+            effective_p1 = p1_surface
+
+        elif _resolved_mode == "severity_only":
+            # p0 == p1 (identical conversion surfaces — zero conversion component).
+            # Severity varies per the normal m1_surface_fn / constant offset logic.
+            m0_surface = _const_surface(_m0_base)
+            if m1_surface_fn is not None:
+                m1_surface = m1_surface_fn(effect_scale)
+            else:
+                m1_surface = _const_surface(_m0_base + effect_scale * _severity_slope)
+            # Override p1 to equal p0 (no conversion effect).
+            effective_p0 = p0_surface
+            effective_p1 = p0_surface
+
+        elif _resolved_mode == "orthogonal":
+            # Conversion uses x1 (via p1_surface_fn); severity uses x2.
+            m0_surface = _const_surface(_m0_base)
+            m1_surface = SurfaceConfig(
+                fn=lambda X, _es=effect_scale, _sl=_severity_slope, _b=_m0_base: (
+                    _b + _es * _sl * X["x2"].values.astype(float)
+                )
+            )
+            effective_p0 = p0_surface
+            effective_p1 = p1_surface
+
+        else:
+            raise ValueError(
+                f"_build_scenario: unsupported channel_mode {_resolved_mode!r}. "
+                "Must be one of 'mirror', 'opposing', 'conversion_only', "
+                "'severity_only', 'orthogonal', or None."
+            )
+
         metric_mode = MetricMode(
             metric_id="revenue_per_visitor",
-            p0_surface=p0_surface,
-            p1_surface=p1_surface,
+            p0_surface=effective_p0,
+            p1_surface=effective_p1,
             m0_surface=m0_surface,
             m1_surface=m1_surface,
             sigma0_surface=sigma0_surface,
@@ -697,6 +778,7 @@ def _template_monotone_gradient(
     baseline_rate: float = 0.05,
     severity_sigma: float = 0.5,
     sampler: CopulaConfig | MixtureConfig | None = None,
+    channel_mode: str | None = None,
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Monotone gradient: CATE increases smoothly and monotonically with x1.
@@ -750,6 +832,7 @@ def _template_monotone_gradient(
         baseline_rate=baseline_rate,
         sampler=sampler,
         m1_surface_fn=m1_surface_fn,
+        channel_mode=channel_mode,
     )
 
 
