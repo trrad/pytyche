@@ -1,9 +1,13 @@
-"""Tests for treatment_allocation parameter on all five single-scenario builders.
+"""Tests for generate_scenarios: treatment allocation parameter and TEMPLATES dict.
 
 Tasks:
+  1.1  Test infrastructure — TEMPLATE_NAMES list, parametrize fixture, helper
+       to invoke templates via the TEMPLATES dict.
   5.1  treatment_allocation parameter tests — verifies all five scenario builder
        functions accept the parameter, default to 0.5, propagate to AssignmentConfig,
        appear in metadata, and produce different scenario_ids for different values.
+  3.1/3.2  TEMPLATES dict — verifies that the 4 refactored templates are registered
+           and callable with the correct signature.
 
 Design
 ------
@@ -19,6 +23,12 @@ Each must:
 - Wire it to ``AssignmentConfig(treatment_allocation=treatment_allocation)``
 - Include ``"treatment_allocation": treatment_allocation`` in the returned metadata dict
 - Produce a different ``scenario_id`` (via ``make_scenario_id``) when the value differs
+
+TEMPLATES dict (tasks 3.1/3.2):
+- Must contain exactly the 4 initially refactored templates: constant, reversal,
+  sparse_benefit, nonlinear
+- Each template callable must accept (metric_id, effect_scale, **kwargs) and return
+  (V2GeneratorConfig, dict)
 """
 
 from __future__ import annotations
@@ -29,6 +39,7 @@ from tests.conftest import NUMERICAL
 
 from pytyche.v2.generate_core import V2GeneratorConfig
 from pytyche.v2.generate_scenarios import (
+    TEMPLATES,
     heavy_tail_scenario,
     nonlinear_scenario,
     nuisance_inflation_scenario,
@@ -36,6 +47,53 @@ from pytyche.v2.generate_scenarios import (
     sparse_benefit_scenario,
 )
 from pytyche.v2.runner import make_scenario_id
+
+
+# ---------------------------------------------------------------------------
+# Template infrastructure (Task 1.1)
+# ---------------------------------------------------------------------------
+
+#: The 4 templates present after tasks 3.1/3.2 (before 3.3 adds monotone_gradient,
+#: interaction_only, clustered).
+TEMPLATE_NAMES_INITIAL = {"constant", "reversal", "sparse_benefit", "nonlinear"}
+
+#: All 7 templates from the full spec (for future tasks).
+TEMPLATE_NAMES_ALL = {
+    "constant",
+    "reversal",
+    "sparse_benefit",
+    "nonlinear",
+    "monotone_gradient",
+    "interaction_only",
+    "clustered",
+}
+
+
+def invoke_template(
+    template_name: str,
+    metric_id: str = "conversion_rate",
+    effect_scale: float = 1.0,
+    **kwargs,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Invoke a template from the TEMPLATES dict.
+
+    Parameters
+    ----------
+    template_name:
+        Key into ``TEMPLATES``.
+    metric_id:
+        Metric ID to pass to the template.
+    effect_scale:
+        Effect scale to pass to the template.
+    **kwargs:
+        Additional kwargs forwarded to the template callable.
+
+    Returns
+    -------
+    tuple[V2GeneratorConfig, dict]
+    """
+    template_fn = TEMPLATES[template_name]
+    return template_fn(metric_id=metric_id, effect_scale=effect_scale, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -50,6 +108,101 @@ ALL_BUILDERS = [
     ("heavy_tail", heavy_tail_scenario, {}),
 ]
 """List of (name, builder_fn, extra_kwargs) for all five scenario builders."""
+
+
+# ---------------------------------------------------------------------------
+# Task 3.1/3.2 — TEMPLATES dict registration and callable signature
+# ---------------------------------------------------------------------------
+
+
+class TestTemplatesDict:
+    """TEMPLATES dict exists and contains the 4 initially refactored templates."""
+
+    def test_templates_dict_exists(self) -> None:
+        """TEMPLATES must be importable from generate_scenarios."""
+        assert isinstance(TEMPLATES, dict), (
+            "TEMPLATES must be a dict"
+        )
+
+    def test_templates_contains_required_initial_keys(self) -> None:
+        """TEMPLATES must contain the 4 initially refactored template keys."""
+        for name in TEMPLATE_NAMES_INITIAL:
+            assert name in TEMPLATES, (
+                f"TEMPLATES must contain '{name}' key after tasks 3.1/3.2"
+            )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_template_is_callable(self, template_name: str) -> None:
+        """Each template in TEMPLATES must be callable."""
+        assert callable(TEMPLATES[template_name]), (
+            f"TEMPLATES['{template_name}'] must be callable"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_template_accepts_metric_id_and_effect_scale(
+        self, template_name: str
+    ) -> None:
+        """Each template must accept (metric_id, effect_scale) and return (V2GeneratorConfig, dict)."""
+        config, metadata = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        assert isinstance(config, V2GeneratorConfig), (
+            f"Template '{template_name}' must return V2GeneratorConfig as first element"
+        )
+        assert isinstance(metadata, dict), (
+            f"Template '{template_name}' must return dict as second element"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_template_metadata_has_scenario_class(self, template_name: str) -> None:
+        """Each template's metadata must include 'scenario_class' key (required by make_scenario_id)."""
+        _, metadata = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=1.0, seed=42
+        )
+        assert "scenario_class" in metadata, (
+            f"Template '{template_name}' metadata must include 'scenario_class'"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_template_supports_revenue_per_visitor(self, template_name: str) -> None:
+        """Each template must produce valid config for revenue_per_visitor metric."""
+        config, metadata = invoke_template(
+            template_name,
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert config.metric_mode.metric_id == "revenue_per_visitor", (
+            f"Template '{template_name}' must produce revenue_per_visitor config"
+        )
+        assert config.metric_mode.m0_surface is not None, (
+            f"Template '{template_name}' hurdle config must have m0_surface"
+        )
+        assert config.metric_mode.m1_surface is not None, (
+            f"Template '{template_name}' hurdle config must have m1_surface"
+        )
+        assert config.metric_mode.sigma0_surface is not None, (
+            f"Template '{template_name}' hurdle config must have sigma0_surface"
+        )
+        assert config.metric_mode.sigma1_surface is not None, (
+            f"Template '{template_name}' hurdle config must have sigma1_surface"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_INITIAL))
+    def test_template_zero_effect_scale_produces_aa_condition(
+        self, template_name: str
+    ) -> None:
+        """effect_scale=0 must produce p1 = p0 (A/A condition)."""
+        from pytyche.v2.generate_core import generate_v2_core
+        config, metadata = invoke_template(
+            template_name, metric_id="conversion_rate", effect_scale=0.0, seed=42
+        )
+        bundle = generate_v2_core(config)
+        effect = bundle.truth.effect
+        assert abs(effect) < NUMERICAL, (
+            f"Template '{template_name}' with effect_scale=0 must have ~zero population effect, "
+            f"got {effect}"
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -2,6 +2,12 @@
 
 Public API
 ----------
+Template-based API (new):
+    TEMPLATES: dict[str, Callable] — registered scenario templates.
+        Keys: "constant", "reversal", "sparse_benefit", "nonlinear"
+        (further templates added in subsequent tasks)
+    Each template callable: (metric_id, effect_scale, **kwargs) -> (V2GeneratorConfig, dict)
+
 Single-scenario functions (return ``(V2GeneratorConfig, dict)``):
     reversal_scenario(*, n_visitors, seed)
     sparse_benefit_scenario(*, n_visitors, benefit_prevalence, seed)
@@ -29,14 +35,17 @@ Design
 from __future__ import annotations
 
 import itertools
+from typing import Callable
 
 import numpy as np
+from scipy.special import logit
 
 from pytyche.v2.generate_core import (
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,
     MetricMode,
+    MixtureConfig,
     SurfaceConfig,
     V2GeneratorConfig,
     sigmoid_surface,
@@ -65,6 +74,381 @@ def _base_binary_features() -> tuple[FeatureSpec, ...]:
 def _const_surface(value: float) -> SurfaceConfig:
     """Surface that returns the same scalar for every visitor."""
     return SurfaceConfig(fn=lambda X, v=value: np.full(len(X), v))
+
+
+# ---------------------------------------------------------------------------
+# Shared builder (Task 3.1)
+# ---------------------------------------------------------------------------
+
+
+def _build_scenario(
+    *,
+    template_name: str,
+    p0_surface: SurfaceConfig,
+    p1_surface_fn: Callable[[float], SurfaceConfig],
+    metric_id: str,
+    effect_scale: float,
+    severity_sigma: float = 0.5,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
+    seed: int = 42,
+    baseline_rate: float = 0.05,
+    sampler: CopulaConfig | MixtureConfig | None = None,
+    revenue_model: str = "lognormal",
+) -> tuple[V2GeneratorConfig, dict]:
+    """Shared wiring for all template-based scenario construction.
+
+    Handles feature list construction, sampler setup, MetricMode assembly,
+    hurdle severity mirroring, config assembly, and metadata emission.
+
+    Parameters
+    ----------
+    template_name:
+        Used in metadata as ``scenario_class`` and ``template``.
+    p0_surface:
+        Baseline conversion surface (control arm probability surface).
+    p1_surface_fn:
+        Callable of ``effect_scale`` returning the treatment conversion surface.
+        Must produce p1 == p0 when effect_scale == 0.
+    metric_id:
+        ``"conversion_rate"`` or ``"revenue_per_visitor"``.
+    effect_scale:
+        Controls CATE magnitude. 0 = A/A (p1 = p0).
+    severity_sigma:
+        LogNormal sigma for hurdle severity surfaces.
+    n_visitors:
+        Total visitor count.
+    n_nuisance:
+        Number of additional uncorrelated nuisance features (z0..z{n-1}).
+    treatment_allocation:
+        Fraction assigned to treatment.
+    seed:
+        Random seed.
+    baseline_rate:
+        Baseline conversion probability. Sets logit-additive intercept for
+        new shapes; for existing shapes with their own baseline structure,
+        this is recorded in metadata but shapes may use their own constants.
+    sampler:
+        Override the default CopulaConfig sampler. When ``MixtureConfig``
+        is provided, ``cluster_id`` is added as an observed feature by the
+        generate_core pipeline automatically.
+    revenue_model:
+        Revenue model type. ``"lognormal"`` (default) or a CartRevenueConfig.
+
+    Returns
+    -------
+    tuple[V2GeneratorConfig, dict]
+        Config ready for ``generate_v2_core()`` and machine-readable metadata.
+    """
+    # 1. Feature list: core features (x1..x5) + n_nuisance noise features
+    core_features: list[FeatureSpec] = [
+        FeatureSpec(name=f"x{i}", kind="continuous") for i in range(1, 6)
+    ]
+    nuisance_features: list[FeatureSpec] = [
+        FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)
+    ]
+    all_features = tuple(core_features + nuisance_features)
+
+    # 2. Sampler setup: use provided sampler or default CopulaConfig
+    if sampler is None:
+        n_total = len(all_features)
+        corr = _identity_corr(n_total)
+        feature_sampler: CopulaConfig | MixtureConfig = CopulaConfig(
+            features=all_features, correlation=corr
+        )
+    else:
+        feature_sampler = sampler
+
+    # 3. Build treatment surface from the callable
+    p1_surface = p1_surface_fn(effect_scale)
+
+    # 4. MetricMode assembly
+    if metric_id == "conversion_rate":
+        metric_mode = MetricMode(
+            metric_id="conversion_rate",
+            p0_surface=p0_surface,
+            p1_surface=p1_surface,
+        )
+    elif metric_id == "revenue_per_visitor":
+        # Severity surfaces: mirror the spatial pattern of p0 and p1.
+        # m0 and m1 are constant means (50 and 50 + effect_scale * 5).
+        # sigma surfaces are constant at severity_sigma.
+        m0_surface = _const_surface(50.0)
+        m1_surface = _const_surface(50.0 + effect_scale * 5.0)
+        sigma0_surface = _const_surface(severity_sigma)
+        sigma1_surface = _const_surface(severity_sigma)
+        metric_mode = MetricMode(
+            metric_id="revenue_per_visitor",
+            p0_surface=p0_surface,
+            p1_surface=p1_surface,
+            m0_surface=m0_surface,
+            m1_surface=m1_surface,
+            sigma0_surface=sigma0_surface,
+            sigma1_surface=sigma1_surface,
+        )
+    else:
+        raise ValueError(
+            f"_build_scenario: unsupported metric_id {metric_id!r}. "
+            "Must be 'conversion_rate' or 'revenue_per_visitor'."
+        )
+
+    # 5. Config assembly
+    config = V2GeneratorConfig(
+        n_visitors=n_visitors,
+        feature_sampler=feature_sampler,
+        metric_mode=metric_mode,
+        assignment=AssignmentConfig(treatment_allocation=treatment_allocation),
+        seed=seed,
+        experiment_id=f"{template_name}-es{effect_scale}-seed{seed}",
+    )
+
+    # 6. Metadata
+    metadata: dict[str, str | int | float] = {
+        "scenario_class": template_name,
+        "template": template_name,
+        "metric_id": metric_id,
+        "effect_scale": effect_scale,
+        "n_visitors": n_visitors,
+        "seed": seed,
+        "treatment_allocation": treatment_allocation,
+        "baseline_rate": baseline_rate,
+        "n_nuisance": n_nuisance,
+    }
+
+    return config, metadata
+
+
+# ---------------------------------------------------------------------------
+# Template surface shapes (Task 3.2)
+# ---------------------------------------------------------------------------
+
+
+def _template_constant(
+    metric_id: str,
+    effect_scale: float,
+    *,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
+    seed: int = 42,
+    baseline_rate: float = 0.05,
+    severity_sigma: float = 0.5,
+    sampler: CopulaConfig | MixtureConfig | None = None,
+    **_kwargs,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Constant treatment effect: homogeneous CATE across all visitors.
+
+    Uses logit-additive model with constant delta:
+        p0 = sigmoid(logit(baseline_rate))
+        p1 = sigmoid(logit(baseline_rate) + effect_scale)
+    At effect_scale=0, p1 = p0 (A/A condition).
+    """
+    intercept = float(logit(baseline_rate))
+    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.full(len(X), intercept)))
+
+    def p1_surface_fn(es: float) -> SurfaceConfig:
+        return sigmoid_surface(
+            SurfaceConfig(fn=lambda X, _es=es: np.full(len(X), intercept + _es))
+        )
+
+    return _build_scenario(
+        template_name="constant",
+        p0_surface=p0_surface,
+        p1_surface_fn=p1_surface_fn,
+        metric_id=metric_id,
+        effect_scale=effect_scale,
+        severity_sigma=severity_sigma,
+        n_visitors=n_visitors,
+        n_nuisance=n_nuisance,
+        treatment_allocation=treatment_allocation,
+        seed=seed,
+        baseline_rate=baseline_rate,
+        sampler=sampler,
+    )
+
+
+def _template_reversal(
+    metric_id: str,
+    effect_scale: float,
+    *,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
+    seed: int = 42,
+    baseline_rate: float = 0.05,
+    severity_sigma: float = 0.5,
+    sampler: CopulaConfig | MixtureConfig | None = None,
+    **_kwargs,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Reversal: CATE flips sign at x1 midpoint (x1=0 for standard normal).
+
+    Preserves original surface construction from reversal_scenario:
+        p0 = sigmoid(0) = 0.5 constant baseline
+        p1 = sigmoid(effect_scale * x1) — flips sign when x1 < 0 vs x1 > 0
+    At effect_scale=0, sigmoid(0*x1) = sigmoid(0) = 0.5 = p0 (A/A condition).
+
+    Note: ``baseline_rate`` is NOT used by this template. The baseline is fixed
+    at sigmoid(0) = 0.5 to preserve the original reversal surface construction.
+    The parameter is still accepted (via **kwargs) and recorded in metadata, but
+    does not affect the generated surfaces.
+    """
+    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.zeros(len(X))))
+
+    def p1_surface_fn(es: float) -> SurfaceConfig:
+        return sigmoid_surface(
+            SurfaceConfig(
+                fn=lambda X, _es=es: _es * X["x1"].values.astype(float)
+            )
+        )
+
+    return _build_scenario(
+        template_name="reversal",
+        p0_surface=p0_surface,
+        p1_surface_fn=p1_surface_fn,
+        metric_id=metric_id,
+        effect_scale=effect_scale,
+        severity_sigma=severity_sigma,
+        n_visitors=n_visitors,
+        n_nuisance=n_nuisance,
+        treatment_allocation=treatment_allocation,
+        seed=seed,
+        baseline_rate=baseline_rate,
+        sampler=sampler,
+    )
+
+
+def _template_sparse_benefit(
+    metric_id: str,
+    effect_scale: float,
+    *,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
+    seed: int = 42,
+    baseline_rate: float = 0.05,
+    severity_sigma: float = 0.5,
+    benefit_prevalence: float = 0.15,
+    sampler: CopulaConfig | MixtureConfig | None = None,
+    **_kwargs,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Sparse benefit: only visitors above a threshold have positive CATE.
+
+    Preserves original surface construction from sparse_benefit_scenario:
+        p0 = constant at baseline_rate (using threshold_surface both above/below=baseline_rate)
+        p1 = threshold_surface: above cutoff → min(baseline_rate + effect_scale*0.40, 0.99),
+             below → baseline_rate (zero CATE for non-benefit visitors)
+    At effect_scale=0, p1 = p0 everywhere (A/A condition).
+    """
+    from scipy import stats
+
+    cutoff = float(stats.norm.ppf(1.0 - benefit_prevalence))
+
+    p0_surface = _const_surface(baseline_rate)
+
+    def p1_surface_fn(es: float) -> SurfaceConfig:
+        above_p1 = min(baseline_rate + es * 0.40, 0.99)
+        return threshold_surface(
+            SurfaceConfig(fn=lambda X: X["x1"].values.astype(float)),
+            cutoff=cutoff,
+            above=above_p1,
+            below=baseline_rate,
+        )
+
+    config, metadata = _build_scenario(
+        template_name="sparse_benefit",
+        p0_surface=p0_surface,
+        p1_surface_fn=p1_surface_fn,
+        metric_id=metric_id,
+        effect_scale=effect_scale,
+        severity_sigma=severity_sigma,
+        n_visitors=n_visitors,
+        n_nuisance=n_nuisance,
+        treatment_allocation=treatment_allocation,
+        seed=seed,
+        baseline_rate=baseline_rate,
+        sampler=sampler,
+    )
+    metadata["benefit_prevalence"] = benefit_prevalence
+    return config, metadata
+
+
+def _template_nonlinear(
+    metric_id: str,
+    effect_scale: float,
+    *,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
+    seed: int = 42,
+    baseline_rate: float = 0.05,
+    severity_sigma: float = 0.5,
+    sampler: CopulaConfig | MixtureConfig | None = None,
+    **_kwargs,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Nonlinear: quadratic + interaction treatment surface.
+
+    Uses the logit-additive form to guarantee A/A at effect_scale=0:
+        p0 = constant(baseline_rate)
+        p1 = sigmoid(logit(baseline_rate) + effect_scale * (0.5*x1^2 + 0.5*x1*x2 - 0.5))
+
+    When effect_scale=0, p1 = sigmoid(logit(baseline_rate)) = baseline_rate = p0 (A/A).
+
+    Note: this differs from the original nonlinear_scenario(), which used a fixed
+    p0=0.30 and p1=sigmoid(0.5*x1^2 + 0.5*x1*x2 - 0.5) without a shared intercept,
+    so that function does NOT satisfy A/A at effect_scale=0.
+    """
+    # Use logit(baseline_rate) as the intercept for the logit-additive form.
+    # This ensures: when es=0, sigmoid(intercept + 0) = baseline_rate = p0.
+    intercept = float(logit(baseline_rate))
+    p0_surface = _const_surface(baseline_rate)
+
+    def p1_surface_fn(es: float) -> SurfaceConfig:
+        return sigmoid_surface(
+            SurfaceConfig(
+                fn=lambda X, _es=es, _ic=intercept: (
+                    _ic
+                    + _es * (
+                        0.5 * X["x1"].values.astype(float) ** 2
+                        + 0.5 * X["x1"].values.astype(float) * X["x2"].values.astype(float)
+                        - 0.5
+                    )
+                )
+            )
+        )
+
+    config, metadata = _build_scenario(
+        template_name="nonlinear",
+        p0_surface=p0_surface,
+        p1_surface_fn=p1_surface_fn,
+        metric_id=metric_id,
+        effect_scale=effect_scale,
+        severity_sigma=severity_sigma,
+        n_visitors=n_visitors,
+        n_nuisance=n_nuisance,
+        treatment_allocation=treatment_allocation,
+        seed=seed,
+        baseline_rate=baseline_rate,
+        sampler=sampler,
+    )
+    metadata["surface_type"] = "quadratic_interaction"
+    return config, metadata
+
+
+# ---------------------------------------------------------------------------
+# TEMPLATES dict (Task 3.2)
+# ---------------------------------------------------------------------------
+
+#: Registered scenario templates.
+#: Keys are template names; values are callables accepting
+#: ``(metric_id: str, effect_scale: float, **kwargs)`` and returning
+#: ``(V2GeneratorConfig, dict)``.
+TEMPLATES: dict[str, Callable[..., tuple[V2GeneratorConfig, dict]]] = {
+    "constant": _template_constant,
+    "reversal": _template_reversal,
+    "sparse_benefit": _template_sparse_benefit,
+    "nonlinear": _template_nonlinear,
+}
 
 
 # ---------------------------------------------------------------------------
