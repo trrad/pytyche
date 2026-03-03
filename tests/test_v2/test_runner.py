@@ -5,6 +5,7 @@ Unit tests (no MCMC) and statistical integration tests (real MCMC, @pytest.mark.
 
 from __future__ import annotations
 
+import functools
 from unittest.mock import MagicMock, call, patch
 
 import numpy as np
@@ -23,7 +24,7 @@ from pytyche.v2.generate_core import (
     SurfaceConfig,
     V2GeneratorConfig,
 )
-from pytyche.v2.generate_scenarios import heavy_tail_scenario, nuisance_inflation_scenario
+from pytyche.v2.generate_scenarios import TEMPLATES
 from pytyche.v2.runner import make_scenario_id, run_scenario, run_single, run_suite
 from pytyche.v2.scorecard import compute_scorecard
 
@@ -912,7 +913,7 @@ def multi_seed_records() -> list[CalibrationRecord]:
     n_visitors=2000 ensures adequate data for all downstream metric assertions.
     """
     return run_scenario(
-        scenario_fn=nuisance_inflation_scenario,
+        scenario_fn=functools.partial(TEMPLATES["constant"], metric_id="conversion_rate", effect_scale=1.0),
         scenario_kwargs={"n_visitors": 2000},
         seeds=[42, 43, 44],
         oracle=_ORACLE,
@@ -928,7 +929,7 @@ class TestRunSingleKnownEffectRecovery:
     def test_estimated_lift_within_recovery_of_true_effect(self) -> None:
         # nuisance_inflation has constant CATE = 0.05 (p1=0.35 - p0=0.30).
         # n_visitors=2000 gives sufficient data for RECOVERY=0.1 tolerance.
-        config, _metadata = nuisance_inflation_scenario(n_visitors=2000, seed=42)
+        config, _metadata = TEMPLATES["constant"](metric_id="conversion_rate", effect_scale=1.0, n_visitors=2000, seed=42)
         record = run_single(
             config=config,
             oracle=_ORACLE,
@@ -942,7 +943,7 @@ class TestRunSingleKnownEffectRecovery:
 
     @pytest.mark.statistical
     def test_calibration_record_fields_populated(self) -> None:
-        config, _metadata = nuisance_inflation_scenario(n_visitors=2000, seed=42)
+        config, _metadata = TEMPLATES["constant"](metric_id="conversion_rate", effect_scale=1.0, n_visitors=2000, seed=42)
         record = run_single(
             config=config,
             oracle=_ORACLE,
@@ -1028,7 +1029,7 @@ def heavy_tail_records() -> list[CalibrationRecord]:
     excessively slow. heavy_tail uses revenue_per_visitor (hurdle model).
     """
     return run_scenario(
-        scenario_fn=heavy_tail_scenario,
+        scenario_fn=functools.partial(TEMPLATES["constant"], metric_id="revenue_per_visitor", effect_scale=1.0),
         scenario_kwargs={"n_visitors": 1000},
         seeds=[42, 43, 44],
         oracle=_ORACLE,
@@ -1106,7 +1107,7 @@ class TestReproducibility:
     def test_decisions_are_identical_across_runs(self) -> None:
         # Run nuisance_inflation twice with the same seeds and sampling.
         records_run1 = run_scenario(
-            scenario_fn=nuisance_inflation_scenario,
+            scenario_fn=functools.partial(TEMPLATES["constant"], metric_id="conversion_rate", effect_scale=1.0),
             scenario_kwargs={"n_visitors": 2000},
             seeds=[42, 43],
             oracle=_ORACLE,
@@ -1114,7 +1115,7 @@ class TestReproducibility:
             ci_level=_CI_LEVEL,
         )
         records_run2 = run_scenario(
-            scenario_fn=nuisance_inflation_scenario,
+            scenario_fn=functools.partial(TEMPLATES["constant"], metric_id="conversion_rate", effect_scale=1.0),
             scenario_kwargs={"n_visitors": 2000},
             seeds=[42, 43],
             oracle=_ORACLE,
@@ -1127,7 +1128,7 @@ class TestReproducibility:
     @pytest.mark.statistical
     def test_estimated_lift_within_statistical_tolerance_across_runs(self) -> None:
         records_run1 = run_scenario(
-            scenario_fn=nuisance_inflation_scenario,
+            scenario_fn=functools.partial(TEMPLATES["constant"], metric_id="conversion_rate", effect_scale=1.0),
             scenario_kwargs={"n_visitors": 2000},
             seeds=[42, 43],
             oracle=_ORACLE,
@@ -1135,7 +1136,7 @@ class TestReproducibility:
             ci_level=_CI_LEVEL,
         )
         records_run2 = run_scenario(
-            scenario_fn=nuisance_inflation_scenario,
+            scenario_fn=functools.partial(TEMPLATES["constant"], metric_id="conversion_rate", effect_scale=1.0),
             scenario_kwargs={"n_visitors": 2000},
             seeds=[42, 43],
             oracle=_ORACLE,
@@ -1148,7 +1149,7 @@ class TestReproducibility:
     @pytest.mark.statistical
     def test_ci_bounds_within_statistical_tolerance_across_runs(self) -> None:
         records_run1 = run_scenario(
-            scenario_fn=nuisance_inflation_scenario,
+            scenario_fn=functools.partial(TEMPLATES["constant"], metric_id="conversion_rate", effect_scale=1.0),
             scenario_kwargs={"n_visitors": 2000},
             seeds=[42, 43],
             oracle=_ORACLE,
@@ -1156,7 +1157,7 @@ class TestReproducibility:
             ci_level=_CI_LEVEL,
         )
         records_run2 = run_scenario(
-            scenario_fn=nuisance_inflation_scenario,
+            scenario_fn=functools.partial(TEMPLATES["constant"], metric_id="conversion_rate", effect_scale=1.0),
             scenario_kwargs={"n_visitors": 2000},
             seeds=[42, 43],
             oracle=_ORACLE,

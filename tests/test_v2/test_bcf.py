@@ -22,7 +22,7 @@ from tests.conftest import EXACT, TIGHT, BUSINESS, RECOVERY
 from pytyche.v2.analyze import SamplingConfig
 from pytyche.v2.contracts import ObservedExperimentData
 from pytyche.v2.generate_core import V2GeneratorConfig, generate_v2_core
-from pytyche.v2.generate_scenarios import reversal_scenario, heavy_tail_scenario, sparse_benefit_scenario, nonlinear_scenario
+from pytyche.v2.generate_scenarios import TEMPLATES
 
 
 # ---------------------------------------------------------------------------
@@ -39,7 +39,7 @@ _FAST_BCF = SamplingConfig(draws=200, tune=100, chains=2, cores=2, random_seed=4
 
 @pytest.fixture(scope="module")
 def reversal_binary_fit() -> tuple[az.InferenceData, ObservedExperimentData]:
-    config, _meta = reversal_scenario(n_visitors=500, seed=42)
+    config, _meta = TEMPLATES["reversal"](metric_id="conversion_rate", effect_scale=1.0, n_visitors=500, seed=42)
     bundle = generate_v2_core(config)
     observed = bundle.observed
     idata = fit_binary_bcf(observed, ["x1", "x2"], _FAST_BCF)
@@ -86,7 +86,7 @@ def test_binary_bcf_posterior_shapes(reversal_binary_fit: tuple) -> None:
 
 @pytest.fixture(scope="module")
 def continuous_fit() -> tuple[az.InferenceData, int]:
-    config, _meta = heavy_tail_scenario(n_visitors=500, seed=42)
+    config, _meta = TEMPLATES["constant"](metric_id="revenue_per_visitor", effect_scale=1.0, n_visitors=500, seed=42)
     bundle = generate_v2_core(config)
     observed = bundle.observed
 
@@ -271,8 +271,8 @@ def _compute_true_cates_in_observed_order(
 
 @pytest.fixture(scope="module")
 def reversal_recovery() -> RecoveryFixture:
-    """Fit binary BCF on reversal_scenario and compute aligned truth CATEs."""
-    config, _meta = reversal_scenario(n_visitors=2000, seed=42)
+    """Fit binary BCF on reversal template and compute aligned truth CATEs."""
+    config, _meta = TEMPLATES["reversal"](metric_id="conversion_rate", effect_scale=1.0, n_visitors=2000, seed=42)
     bundle = generate_v2_core(config)
     observed = bundle.observed
 
@@ -292,8 +292,8 @@ def reversal_recovery() -> RecoveryFixture:
 
 @pytest.fixture(scope="module")
 def sparse_benefit_recovery() -> RecoveryFixture:
-    """Fit binary BCF on sparse_benefit_scenario and compute aligned truth CATEs."""
-    config, _meta = sparse_benefit_scenario(n_visitors=2000, seed=42)
+    """Fit binary BCF on sparse_benefit template and compute aligned truth CATEs."""
+    config, _meta = TEMPLATES["sparse_benefit"](metric_id="conversion_rate", effect_scale=1.0, n_visitors=2000, seed=42)
     bundle = generate_v2_core(config)
     observed = bundle.observed
 
@@ -313,8 +313,8 @@ def sparse_benefit_recovery() -> RecoveryFixture:
 
 @pytest.fixture(scope="module")
 def nonlinear_recovery() -> RecoveryFixture:
-    """Fit binary BCF on nonlinear_scenario and compute aligned truth CATEs."""
-    config, _meta = nonlinear_scenario(n_visitors=2000, seed=42)
+    """Fit binary BCF on nonlinear template and compute aligned truth CATEs."""
+    config, _meta = TEMPLATES["nonlinear"](metric_id="conversion_rate", effect_scale=1.0, n_visitors=2000, seed=42)
     bundle = generate_v2_core(config)
     observed = bundle.observed
 
@@ -643,8 +643,8 @@ class HeavyTailBundle:
 
 @pytest.fixture(scope="module")
 def heavy_tail_bundle() -> HeavyTailBundle:
-    """Generate heavy_tail_scenario data once; shared by both hurdle fit fixtures."""
-    config, _meta = heavy_tail_scenario(n_visitors=2000, seed=42)
+    """Generate constant revenue_per_visitor scenario data; shared by both hurdle fit fixtures."""
+    config, _meta = TEMPLATES["constant"](metric_id="revenue_per_visitor", effect_scale=1.0, n_visitors=2000, seed=42)
     bundle = generate_v2_core(config)
     observed = bundle.observed
     X, Z, Y_conv, Y_rev, _X_with_prop = _prepare_bcf_data(observed, ["x1", "x2"])
@@ -768,12 +768,12 @@ class TestHeavyTailSeverityBCF:
 
 @pytest.fixture(scope="module")
 def heavy_tail_hurdle() -> HurdleDecomposition:
-    """Fit hurdle BCF on heavy_tail_scenario using the public API.
+    """Fit hurdle BCF on constant revenue_per_visitor scenario using the public API.
 
     Calls fit_hurdle_bcf directly — tests the public API end-to-end without
     duplicating the intermediate fits from heavy_tail_bundle fixtures.
     """
-    config, _meta = heavy_tail_scenario(n_visitors=2000, seed=42)
+    config, _meta = TEMPLATES["constant"](metric_id="revenue_per_visitor", effect_scale=1.0, n_visitors=2000, seed=42)
     bundle = generate_v2_core(config)
     return fit_hurdle_bcf(bundle.observed, ["x1", "x2"], _RECOVERY_SAMPLING)
 
@@ -821,7 +821,7 @@ class TestRPVComposition:
     @pytest.mark.statistical
     def test_rpv_cates_aligned(self, heavy_tail_hurdle: HurdleDecomposition) -> None:
         """RPV CATE array length matches total visitor count."""
-        config, _meta = heavy_tail_scenario(n_visitors=2000, seed=42)
+        config, _meta = TEMPLATES["constant"](metric_id="revenue_per_visitor", effect_scale=1.0, n_visitors=2000, seed=42)
         bundle = generate_v2_core(config)
         n_total = sum(v.n_visitors for v in bundle.observed.variants)
         assert heavy_tail_hurdle.rpv_cates.shape == (n_total,), (
@@ -846,7 +846,7 @@ class TestRPVComposition:
         Expected to fail with severity_sigma=2.0 — the lognormal amplification
         factor exp(sigma^2/2) ~ 7.4 makes per-visitor recovery infeasible.
         """
-        config, _meta = heavy_tail_scenario(n_visitors=2000, seed=42)
+        config, _meta = TEMPLATES["constant"](metric_id="revenue_per_visitor", effect_scale=1.0, n_visitors=2000, seed=42)
         bundle = generate_v2_core(config)
         truth = _compute_true_rpv_cates_in_observed_order(config, bundle.observed)
         rmse = float(np.sqrt(np.mean((heavy_tail_hurdle.rpv_cates - truth) ** 2)))
@@ -1002,7 +1002,7 @@ class TestBenchmark:
         scaling data point for the findings document.
         """
         # --- Generate reversal scenario at n=10,000 ---
-        config, _meta = reversal_scenario(n_visitors=10_000, seed=42)
+        config, _meta = TEMPLATES["reversal"](metric_id="conversion_rate", effect_scale=1.0, n_visitors=10_000, seed=42)
         bundle = generate_v2_core(config)
         observed = bundle.observed
 
