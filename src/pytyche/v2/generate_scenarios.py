@@ -910,18 +910,31 @@ def _template_clustered(
 ) -> tuple[V2GeneratorConfig, dict]:
     """Clustered: monotone_gradient surface shape with MixtureConfig (2 clusters).
 
-    Fixed bundle: 2 clusters with per-cluster logit-additive parameters.
+    Fixed bundle: 2 clusters with per-cluster logit-additive parameters using
+    the standard mixed-type e-commerce feature schema.
 
-    Per-cluster parameters:
-        Cluster 0 (60%): baseline = +0.3 + 0.3×x1
-                         delta    = +0.4 + 0.2×x1  (positive treatment effect)
-        Cluster 1 (40%): baseline = -0.3 + 0.2×x1
-                         delta    = -0.4 - 0.1×x1  (negative treatment effect)
+    Features:
+        session_recency (continuous): how recently visitor last visited
+        browse_depth (continuous): pages viewed per session
+        device_type (categorical): mobile/desktop/tablet/other
+        is_returning (binary): returning visitor flag
+        channel (categorical): direct/organic/paid/social
+        z0..z{n-1} (continuous): nuisance features
+
+    Per-cluster parameters (distinct distributions make clusters recoverable):
+        Cluster 0 (60%): session_recency_mean=+1.5, browse_depth_mean=3.0
+                         is_returning_prob=0.45, device_type mobile-heavy
+                         baseline = +0.3 + 0.3×session_recency
+                         delta    = +0.4 + 0.2×session_recency  (positive treatment)
+        Cluster 1 (40%): session_recency_mean=-1.5, browse_depth_mean=1.5
+                         is_returning_prob=0.20, device_type desktop-heavy
+                         baseline = -0.3 + 0.2×session_recency
+                         delta    = -0.4 - 0.1×session_recency  (negative treatment)
 
     The constant terms in delta (+0.4 and -0.4) ensure per-cluster mean CATEs are
     clearly different (cluster 0 positive, cluster 1 negative), satisfying the
-    recoverable subpopulations property. The slope terms add x1-monotone variation
-    within each cluster.
+    recoverable subpopulations property. The slope terms add session_recency-monotone
+    variation within each cluster.
 
     Surfaces:
         p0 = sigmoid(baseline(x, cluster_id))
@@ -929,9 +942,6 @@ def _template_clustered(
 
     Composite surface uses np.where(X["cluster_id"] == 0, ...) to dispatch per cluster.
     cluster_id is observed — included automatically by generate_core when MixtureConfig is used.
-
-    Both clusters draw x1 from N(+1.0, 1) and N(-1.0, 1) respectively, so cluster_id
-    is recoverable from the feature distribution (observable separation in x1).
 
     Note: does NOT support sampler override — its surface logic depends on cluster_id
     from MixtureConfig, so overriding to CopulaConfig would crash.
@@ -947,27 +957,47 @@ def _template_clustered(
     _N_CLUSTERS = 2
     _WEIGHTS = (0.6, 0.4)
 
+    # Mixed-type semantic e-commerce feature schema
     core_features: list[FeatureSpec] = [
-        FeatureSpec(name=f"x{i}", kind="continuous") for i in range(1, 6)
+        FeatureSpec(name="session_recency", kind="continuous"),
+        FeatureSpec(name="browse_depth", kind="continuous"),
+        FeatureSpec(name="device_type", kind="categorical"),
+        FeatureSpec(name="is_returning", kind="binary"),
+        FeatureSpec(name="channel", kind="categorical"),
     ]
     nuisance_features: list[FeatureSpec] = [
         FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)
     ]
     all_feature_specs = tuple(core_features + nuisance_features)
 
-    # Per-cluster feature distribution: clusters differ in x1 mean to make cluster_id
-    # recoverable from observed features (cluster 0: x1_mean=+1.0, cluster 1: x1_mean=-1.0).
-    cluster_params_list = []
-    x1_means = [1.0, -1.0]
-    for c_idx in range(_N_CLUSTERS):
-        params: dict[str, float] = {}
-        for feat in all_feature_specs:
-            if feat.name == "x1":
-                params[f"{feat.name}_mean"] = x1_means[c_idx]
-            else:
-                params[f"{feat.name}_mean"] = 0.0
-            params[f"{feat.name}_std"] = 1.0
-        cluster_params_list.append(params)
+    # Per-cluster feature distributions: clusters differ in session_recency mean and
+    # categorical/binary probabilities so cluster_id is recoverable from observed features.
+    cluster_params_list: list[dict] = [
+        # Cluster 0 (60%): high recency, mobile-heavy, more returning visitors
+        {
+            "session_recency_mean": 1.5,
+            "session_recency_std": 1.0,
+            "browse_depth_mean": 3.0,
+            "browse_depth_std": 1.0,
+            "device_type_probs": {"mobile": 0.60, "desktop": 0.25, "tablet": 0.10, "other": 0.05},
+            "is_returning_prob": 0.45,
+            "channel_probs": {"direct": 0.40, "organic": 0.30, "paid": 0.20, "social": 0.10},
+            **{f"z{i}_mean": 0.0 for i in range(n_nuisance)},
+            **{f"z{i}_std": 1.0 for i in range(n_nuisance)},
+        },
+        # Cluster 1 (40%): low recency, desktop-heavy, fewer returning visitors
+        {
+            "session_recency_mean": -1.5,
+            "session_recency_std": 1.0,
+            "browse_depth_mean": 1.5,
+            "browse_depth_std": 1.0,
+            "device_type_probs": {"mobile": 0.20, "desktop": 0.60, "tablet": 0.15, "other": 0.05},
+            "is_returning_prob": 0.20,
+            "channel_probs": {"direct": 0.15, "organic": 0.25, "paid": 0.45, "social": 0.15},
+            **{f"z{i}_mean": 0.0 for i in range(n_nuisance)},
+            **{f"z{i}_std": 1.0 for i in range(n_nuisance)},
+        },
+    ]
 
     mixture_sampler = MixtureConfig(
         features=all_feature_specs,
@@ -975,25 +1005,25 @@ def _template_clustered(
         cluster_params=tuple(cluster_params_list),
     )
 
-    # Per-cluster logit-additive parameters:
-    # Cluster 0: baseline = +0.3 + 0.3×x1, delta = +0.4 + 0.2×x1  (positive treatment)
-    # Cluster 1: baseline = -0.3 + 0.2×x1, delta = -0.4 - 0.1×x1  (negative treatment)
+    # Per-cluster logit-additive parameters using session_recency as the driver:
+    # Cluster 0: baseline = +0.3 + 0.3×session_recency, delta = +0.4 + 0.2×session_recency
+    # Cluster 1: baseline = -0.3 + 0.2×session_recency, delta = -0.4 - 0.1×session_recency
     def _p0_fn(X: "pd.DataFrame") -> "np.ndarray":
-        x1 = X["x1"].values.astype(float)
+        sr = X["session_recency"].values.astype(float)
         cluster_id = X["cluster_id"].values
-        baseline_c0 = 0.3 + 0.3 * x1
-        baseline_c1 = -0.3 + 0.2 * x1
+        baseline_c0 = 0.3 + 0.3 * sr
+        baseline_c1 = -0.3 + 0.2 * sr
         baseline = np.where(cluster_id == 0, baseline_c0, baseline_c1)
         return 1.0 / (1.0 + np.exp(-baseline))
 
     def _p1_fn(X: "pd.DataFrame", _es: float) -> "np.ndarray":
-        x1 = X["x1"].values.astype(float)
+        sr = X["session_recency"].values.astype(float)
         cluster_id = X["cluster_id"].values
-        baseline_c0 = 0.3 + 0.3 * x1
-        baseline_c1 = -0.3 + 0.2 * x1
+        baseline_c0 = 0.3 + 0.3 * sr
+        baseline_c1 = -0.3 + 0.2 * sr
         baseline = np.where(cluster_id == 0, baseline_c0, baseline_c1)
-        delta_c0 = 0.4 + 0.2 * x1
-        delta_c1 = -0.4 - 0.1 * x1
+        delta_c0 = 0.4 + 0.2 * sr
+        delta_c1 = -0.4 - 0.1 * sr
         delta = np.where(cluster_id == 0, delta_c0, delta_c1)
         logit_val = baseline + _es * delta
         return 1.0 / (1.0 + np.exp(-logit_val))
@@ -1011,10 +1041,10 @@ def _template_clustered(
 
     def m1_surface_fn(es: float) -> SurfaceConfig:
         def _m1_fn(X: "pd.DataFrame", _es: float = es) -> "np.ndarray":
-            x1 = X["x1"].values.astype(float)
+            sr = X["session_recency"].values.astype(float)
             cluster_id = X["cluster_id"].values
-            delta_c0 = 0.4 + 0.2 * x1
-            delta_c1 = -0.4 - 0.1 * x1
+            delta_c0 = 0.4 + 0.2 * sr
+            delta_c1 = -0.4 - 0.1 * sr
             delta = np.where(cluster_id == 0, delta_c0, delta_c1)
             return _severity_base + _es * _severity_slope * delta
         return SurfaceConfig(fn=_m1_fn)

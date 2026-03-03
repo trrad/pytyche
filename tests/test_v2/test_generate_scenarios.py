@@ -1200,6 +1200,101 @@ class TestClusteredTemplateStructure:
             f"expected {expected}"
         )
 
+    def test_cluster_params_include_all_feature_kinds(self) -> None:
+        """cluster_params must include per-cluster distributions for all feature kinds.
+
+        Task 6.1 — Clustered MixtureConfig includes all feature kinds.
+
+        Spec: "MixtureConfig cluster_params SHALL include per-cluster distributions for all
+        feature kinds (continuous: mean/std, categorical: level probabilities, binary: probability)."
+
+        Checks:
+        - Each cluster_params dict contains continuous entries: session_recency_mean,
+          session_recency_std, browse_depth_mean, browse_depth_std
+        - Each cluster_params dict contains categorical entries: device_type_probs (dict),
+          channel_probs (dict)
+        - Each cluster_params dict contains binary entry: is_returning_prob (float)
+        - Distributions are distinct across clusters (the whole point of clustering)
+        - The mixture has at least 2 clusters
+        """
+        from pytyche.v2.generate_core import MixtureConfig
+
+        config, _ = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig)
+        sampler = config.feature_sampler
+        assert len(sampler.cluster_params) >= 2, (
+            f"clustered: must have at least 2 cluster_params entries, got {len(sampler.cluster_params)}"
+        )
+
+        for c_idx, params in enumerate(sampler.cluster_params):
+            # Continuous features: session_recency and browse_depth
+            for feat_name in ("session_recency", "browse_depth"):
+                mean_key = f"{feat_name}_mean"
+                std_key = f"{feat_name}_std"
+                assert mean_key in params, (
+                    f"clustered cluster {c_idx}: missing '{mean_key}' in cluster_params; "
+                    f"got keys: {sorted(params.keys())}"
+                )
+                assert std_key in params, (
+                    f"clustered cluster {c_idx}: missing '{std_key}' in cluster_params; "
+                    f"got keys: {sorted(params.keys())}"
+                )
+                assert isinstance(params[mean_key], (int, float)), (
+                    f"clustered cluster {c_idx}: '{mean_key}' must be numeric, "
+                    f"got {type(params[mean_key]).__name__}"
+                )
+                assert isinstance(params[std_key], (int, float)), (
+                    f"clustered cluster {c_idx}: '{std_key}' must be numeric, "
+                    f"got {type(params[std_key]).__name__}"
+                )
+
+            # Categorical features: device_type and channel
+            for feat_name in ("device_type", "channel"):
+                probs_key = f"{feat_name}_probs"
+                assert probs_key in params, (
+                    f"clustered cluster {c_idx}: missing '{probs_key}' in cluster_params; "
+                    f"got keys: {sorted(params.keys())}"
+                )
+                assert isinstance(params[probs_key], dict), (
+                    f"clustered cluster {c_idx}: '{probs_key}' must be a dict, "
+                    f"got {type(params[probs_key]).__name__}"
+                )
+                assert len(params[probs_key]) > 0, (
+                    f"clustered cluster {c_idx}: '{probs_key}' dict must be non-empty"
+                )
+
+            # Binary feature: is_returning
+            prob_key = "is_returning_prob"
+            assert prob_key in params, (
+                f"clustered cluster {c_idx}: missing '{prob_key}' in cluster_params; "
+                f"got keys: {sorted(params.keys())}"
+            )
+            assert isinstance(params[prob_key], (int, float)), (
+                f"clustered cluster {c_idx}: '{prob_key}' must be numeric, "
+                f"got {type(params[prob_key]).__name__}"
+            )
+
+        # Distributions must be distinct across clusters (the whole point of clustering)
+        # Check that at least one parameter value differs between cluster 0 and cluster 1
+        params_0 = sampler.cluster_params[0]
+        params_1 = sampler.cluster_params[1]
+        any_distinct = any(
+            params_0.get(key) != params_1.get(key)
+            for key in ("session_recency_mean", "browse_depth_mean", "is_returning_prob")
+        )
+        assert any_distinct, (
+            "clustered: cluster_params must have DISTINCT distributions per cluster "
+            "(session_recency_mean, browse_depth_mean, or is_returning_prob must differ "
+            f"between cluster 0 and cluster 1). "
+            f"Cluster 0: {params_0}, Cluster 1: {params_1}"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Task 6.2 — Clustered template observability tests
@@ -1282,12 +1377,16 @@ class TestClusteredTemplateObservability:
         cluster_ids = all_visitors["cluster_id"].values
         unique_clusters = np.unique(cluster_ids)
 
-        # Check continuous feature columns (x1 through x5)
-        feature_cols = [c for c in all_visitors.columns if c.startswith("x")]
-        assert len(feature_cols) > 0, "clustered: must have feature columns starting with 'x'"
+        # Check continuous feature columns (semantic names: session_recency, browse_depth)
+        feature_cols = ["session_recency", "browse_depth"]
+        present_cols = [c for c in feature_cols if c in all_visitors.columns]
+        assert len(present_cols) > 0, (
+            f"clustered: must have continuous feature columns {feature_cols} in visitor data; "
+            f"got columns: {list(all_visitors.columns)}"
+        )
 
         found_separating_feature = False
-        for col in feature_cols:
+        for col in present_cols:
             col_values = all_visitors[col].values.astype(float)
             cluster_means = [
                 float(np.mean(col_values[cluster_ids == c])) for c in unique_clusters
@@ -1303,7 +1402,7 @@ class TestClusteredTemplateObservability:
 
         assert found_separating_feature, (
             f"clustered: cluster-conditional feature means must differ by > RECOVERY ({RECOVERY}) "
-            f"in at least one feature dimension. Feature columns: {feature_cols}"
+            f"in at least one feature dimension. Feature columns: {present_cols}"
         )
 
 
