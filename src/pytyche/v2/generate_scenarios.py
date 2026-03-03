@@ -634,30 +634,78 @@ def _template_sparse_benefit(
     severity_sigma: float = 0.5,
     benefit_prevalence: float = 0.15,
     sampler: CopulaConfig | MixtureConfig | None = None,
+    driver: str = "session_recency",
+    driver_target_level: str | None = None,
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
-    """Sparse benefit: only visitors above a threshold have positive CATE.
+    """Sparse benefit: only a small fraction of visitors has positive CATE.
 
-    Preserves original surface construction from sparse_benefit_scenario:
-        p0 = constant at baseline_rate (using threshold_surface both above/below=baseline_rate)
+    For continuous drivers (default: session_recency):
+        p0 = constant at baseline_rate
         p1 = threshold_surface: above cutoff → min(baseline_rate + effect_scale*0.40, 0.99),
              below → baseline_rate (zero CATE for non-benefit visitors)
+    Cutoff is set at the (1 - benefit_prevalence) quantile of the driver distribution.
+
+    For categorical/binary drivers:
+        p0 = constant at baseline_rate
+        p1 = min(baseline_rate + effect_scale*0.40, 0.99) for the target level,
+             baseline_rate for all others.
+    driver_target_level is required for multi-level categorical drivers.
+
     At effect_scale=0, p1 = p0 everywhere (A/A condition).
     """
     from scipy import stats
 
-    cutoff = float(stats.norm(loc=_SESSION_RECENCY_MEAN, scale=_SESSION_RECENCY_STD).ppf(1.0 - benefit_prevalence))
+    driver_kind = _get_driver_kind(driver)
 
     p0_surface = _const_surface(baseline_rate)
 
-    def p1_surface_fn(es: float) -> SurfaceConfig:
-        above_p1 = min(baseline_rate + es * 0.40, 0.99)
-        return threshold_surface(
-            SurfaceConfig(fn=lambda X: X["session_recency"].values.astype(float)),
-            cutoff=cutoff,
-            above=above_p1,
-            below=baseline_rate,
-        )
+    if driver_kind == "continuous":
+        # Use empirical mean/std for the driver distribution to set the cutoff.
+        if driver == "session_recency":
+            _mu = _SESSION_RECENCY_MEAN
+            _std = _SESSION_RECENCY_STD
+        else:
+            _mu = 0.0
+            _std = 1.0
+        cutoff = float(stats.norm(loc=_mu, scale=_std).ppf(1.0 - benefit_prevalence))
+
+        def p1_surface_fn(es: float) -> SurfaceConfig:
+            above_p1 = min(baseline_rate + es * 0.40, 0.99)
+            return threshold_surface(
+                SurfaceConfig(fn=lambda X, _d=driver: X[_d].values.astype(float)),
+                cutoff=cutoff,
+                above=above_p1,
+                below=baseline_rate,
+            )
+
+    else:
+        # Categorical/binary: the "sparse" subgroup is the target level.
+        if driver_kind == "binary":
+            # Binary: True → benefit group, False → no benefit.
+            def _benefit_mask_fn(X: "pd.DataFrame", _d: str = driver) -> "np.ndarray":
+                return X[_d].values.astype(bool)
+        else:
+            if driver_target_level is None:
+                raise ValueError(
+                    f"_template_sparse_benefit: categorical driver {driver!r} requires "
+                    f"driver_target_level to identify the benefit subgroup."
+                )
+            _target = driver_target_level
+
+            def _benefit_mask_fn(X: "pd.DataFrame", _d: str = driver, _t: str = _target) -> "np.ndarray":
+                return X[_d].values == _t
+
+        def p1_surface_fn(es: float) -> SurfaceConfig:
+            above_p1 = min(baseline_rate + es * 0.40, 0.99)
+
+            def _fn(X: "pd.DataFrame", _es: float = es, _br: float = baseline_rate,
+                    _ap: float = above_p1, _mask_fn=_benefit_mask_fn) -> "np.ndarray":
+                mask = _mask_fn(X)
+                result = np.where(mask, _ap, _br)
+                return result.astype(float)
+
+            return SurfaceConfig(fn=_fn)
 
     config, metadata = _build_scenario(
         template_name="sparse_benefit",
@@ -672,8 +720,11 @@ def _template_sparse_benefit(
         seed=seed,
         baseline_rate=baseline_rate,
         sampler=sampler,
+        driver=driver,
     )
     metadata["benefit_prevalence"] = benefit_prevalence
+    if driver_target_level is not None:
+        metadata["driver_target_level"] = driver_target_level
     return config, metadata
 
 
@@ -688,40 +739,60 @@ def _template_interaction_only(
     baseline_rate: float = 0.05,
     severity_sigma: float = 0.5,
     sampler: CopulaConfig | MixtureConfig | None = None,
+    driver: str = "session_recency",
+    driver_secondary: str = "browse_depth",
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
-    """Interaction-only: CATE dominated by session_recency×browse_depth product term.
+    """Interaction-only: CATE dominated by driver×driver_secondary product term.
+
+    Requires continuous drivers for both driver and driver_secondary. Raises
+    ValueError if either is categorical or binary.
 
     Uses the logit-additive model with a pure interaction delta:
         p0 = sigmoid(logit(baseline_rate))  — constant baseline
-        p1 = sigmoid(logit(baseline_rate) + effect_scale × coeff × session_recency × browse_depth)
+        p1 = sigmoid(logit(baseline_rate) + effect_scale × coeff × driver × driver_secondary)
 
     The coefficient (3.0) is large enough to produce clear interaction effects.
-    Due to Jensen's inequality on the sigmoid, the marginal effects of session_recency and browse_depth
+    Due to Jensen's inequality on the sigmoid, the marginal effects of driver and driver_secondary
     are weak but not exactly zero.  The test is whether the estimator can find
     interactions when marginal signals are minimal.
 
     For hurdle variants:
-        m1 = m0_base + effect_scale × severity_coeff × session_recency × browse_depth
+        m1 = m0_base + effect_scale × severity_coeff × driver × driver_secondary
 
     At effect_scale=0, p1 = p0 (A/A condition).
     """
+    # Validate both drivers are continuous — this shape requires arithmetic operations.
+    driver_kind = _get_driver_kind(driver)
+    driver_secondary_kind = _get_driver_kind(driver_secondary)
+    if driver_kind != "continuous":
+        raise ValueError(
+            f"interaction_only template requires continuous drivers, but driver={driver!r} has kind={driver_kind!r}. "
+            "Use a continuous feature (e.g. 'session_recency', 'browse_depth') for interaction_only."
+        )
+    if driver_secondary_kind != "continuous":
+        raise ValueError(
+            f"interaction_only template requires continuous drivers, but driver_secondary={driver_secondary!r} "
+            f"has kind={driver_secondary_kind!r}. "
+            "Use a continuous feature (e.g. 'session_recency', 'browse_depth') for interaction_only."
+        )
+
     coeff = 3.0
     intercept = float(logit(baseline_rate))
 
-    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.full(len(X), intercept)))
+    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X, _ic=intercept: np.full(len(X), _ic)))
 
     def p1_surface_fn(es: float) -> SurfaceConfig:
         return sigmoid_surface(
             SurfaceConfig(
-                fn=lambda X, _es=es, _ic=intercept, _c=coeff: (
+                fn=lambda X, _es=es, _ic=intercept, _c=coeff, _d=driver, _ds=driver_secondary: (
                     _ic
-                    + _es * _c * X["session_recency"].values.astype(float) * X["browse_depth"].values.astype(float)
+                    + _es * _c * X[_d].values.astype(float) * X[_ds].values.astype(float)
                 )
             )
         )
 
-    return _build_scenario(
+    config, metadata = _build_scenario(
         template_name="interaction_only",
         p0_surface=p0_surface,
         p1_surface_fn=p1_surface_fn,
@@ -734,7 +805,10 @@ def _template_interaction_only(
         seed=seed,
         baseline_rate=baseline_rate,
         sampler=sampler,
+        driver=driver,
     )
+    metadata["driver_secondary"] = driver_secondary
+    return config, metadata
 
 
 def _template_nonlinear(
@@ -748,13 +822,18 @@ def _template_nonlinear(
     baseline_rate: float = 0.05,
     severity_sigma: float = 0.5,
     sampler: CopulaConfig | MixtureConfig | None = None,
+    driver: str = "session_recency",
+    driver_secondary: str = "browse_depth",
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Nonlinear: quadratic + interaction treatment surface.
 
+    Requires continuous drivers for both driver and driver_secondary. Raises
+    ValueError if either is categorical or binary.
+
     Uses the logit-additive form to guarantee A/A at effect_scale=0:
         p0 = constant(baseline_rate)
-        p1 = sigmoid(logit(baseline_rate) + effect_scale * (0.5*session_recency^2 + 0.5*session_recency*browse_depth - 0.5))
+        p1 = sigmoid(logit(baseline_rate) + effect_scale * (0.5*driver^2 + 0.5*driver*driver_secondary - 0.5))
 
     When effect_scale=0, p1 = sigmoid(logit(baseline_rate)) = baseline_rate = p0 (A/A).
 
@@ -762,6 +841,21 @@ def _template_nonlinear(
     p0=0.30 and p1=sigmoid(0.5*session_recency^2 + 0.5*session_recency*browse_depth - 0.5) without a shared intercept,
     so that function does NOT satisfy A/A at effect_scale=0.
     """
+    # Validate both drivers are continuous — this shape requires arithmetic operations.
+    driver_kind = _get_driver_kind(driver)
+    driver_secondary_kind = _get_driver_kind(driver_secondary)
+    if driver_kind != "continuous":
+        raise ValueError(
+            f"nonlinear template requires continuous drivers, but driver={driver!r} has kind={driver_kind!r}. "
+            "Use a continuous feature (e.g. 'session_recency', 'browse_depth') for nonlinear."
+        )
+    if driver_secondary_kind != "continuous":
+        raise ValueError(
+            f"nonlinear template requires continuous drivers, but driver_secondary={driver_secondary!r} "
+            f"has kind={driver_secondary_kind!r}. "
+            "Use a continuous feature (e.g. 'session_recency', 'browse_depth') for nonlinear."
+        )
+
     # Use logit(baseline_rate) as the intercept for the logit-additive form.
     # This ensures: when es=0, sigmoid(intercept + 0) = baseline_rate = p0.
     intercept = float(logit(baseline_rate))
@@ -770,11 +864,11 @@ def _template_nonlinear(
     def p1_surface_fn(es: float) -> SurfaceConfig:
         return sigmoid_surface(
             SurfaceConfig(
-                fn=lambda X, _es=es, _ic=intercept: (
+                fn=lambda X, _es=es, _ic=intercept, _d=driver, _ds=driver_secondary: (
                     _ic
                     + _es * (
-                        0.5 * X["session_recency"].values.astype(float) ** 2
-                        + 0.5 * X["session_recency"].values.astype(float) * X["browse_depth"].values.astype(float)
+                        0.5 * X[_d].values.astype(float) ** 2
+                        + 0.5 * X[_d].values.astype(float) * X[_ds].values.astype(float)
                         - 0.5
                     )
                 )
@@ -794,8 +888,10 @@ def _template_nonlinear(
         seed=seed,
         baseline_rate=baseline_rate,
         sampler=sampler,
+        driver=driver,
     )
     metadata["surface_type"] = "quadratic_interaction"
+    metadata["driver_secondary"] = driver_secondary
     return config, metadata
 
 
@@ -990,46 +1086,91 @@ def _template_monotone_gradient(
     channel_mode: str | None = None,
     prognostic_features: list[str] | None = None,
     prescriptive_features: list[str] | None = None,
+    driver: str = "session_recency",
+    driver_target_level: str | None = None,
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
-    """Monotone gradient: CATE increases smoothly and monotonically with session_recency.
+    """Monotone gradient: CATE increases smoothly and monotonically with the driver feature.
 
     Uses the logit-additive model:
         p0 = sigmoid(logit(baseline_rate))  — constant baseline
-        p1 = sigmoid(logit(baseline_rate) + effect_scale × slope × session_recency)
-    where slope = 2.0.
+        p1 = sigmoid(logit(baseline_rate) + effect_scale × h(X))
 
-    CATE increases smoothly with session_recency (dose-response curve).
+    For continuous drivers (default: session_recency), h(X) is a centered linear signal:
+        h(X) = slope × (X[driver] - mean)
+    where slope = 2.0. CATE increases smoothly with the driver (dose-response curve).
+
+    For categorical drivers (including binary), h(X) uses contrast coding:
+        h(X) = +1.0 for target level, 0.0 for all others (step function).
+    driver_target_level is required for multi-level categorical drivers.
+
     At effect_scale=0, p1 = p0 (A/A condition).
 
-    For hurdle variants, severity also follows the same monotone pattern:
-        m1 = m0_base + effect_scale × severity_slope × session_recency
-    This mirrors the conversion spatial pattern — severity effect is positive
-    for high-session_recency visitors and negative for low-session_recency visitors.
+    For hurdle variants, severity mirrors the conversion spatial pattern using the
+    same h(X) signal.
     """
+    driver_kind = _get_driver_kind(driver)
     slope = 2.0
     severity_slope = 5.0
     intercept = float(logit(baseline_rate))
 
-    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.full(len(X), intercept)))
+    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X, _ic=intercept: np.full(len(X), _ic)))
 
-    def p1_surface_fn(es: float) -> SurfaceConfig:
-        return sigmoid_surface(
-            SurfaceConfig(
-                fn=lambda X, _es=es, _ic=intercept, _sl=slope: (
-                    _ic + _es * _sl * X["session_recency"].values.astype(float)
+    if driver_kind == "continuous":
+        _mu = _SESSION_RECENCY_MEAN if driver == "session_recency" else 0.0
+
+        def p1_surface_fn(es: float) -> SurfaceConfig:
+            return sigmoid_surface(
+                SurfaceConfig(
+                    fn=lambda X, _es=es, _ic=intercept, _sl=slope, _d=driver, _m=_mu: (
+                        _ic + _es * _sl * (X[_d].values.astype(float) - _m)
+                    )
                 )
             )
-        )
 
-    def m1_surface_fn(es: float) -> SurfaceConfig:
-        return SurfaceConfig(
-            fn=lambda X, _es=es, _sl=severity_slope: (
-                50.0 + _es * _sl * X["session_recency"].values.astype(float)
+        def m1_surface_fn(es: float) -> SurfaceConfig:
+            return SurfaceConfig(
+                fn=lambda X, _es=es, _sl=severity_slope, _d=driver, _m=_mu: (
+                    50.0 + _es * _sl * (X[_d].values.astype(float) - _m)
+                )
             )
-        )
 
-    return _build_scenario(
+    else:
+        # Categorical dispatch (including binary — binary is a two-level categorical).
+        # Contrast: target level → +1.0, all others → 0.0.
+        if driver_kind == "binary":
+            # Binary: True → +1.0, False → 0.0 via astype(float).
+            def _contrast_fn(X: "pd.DataFrame", _d: str = driver) -> "np.ndarray":
+                return X[_d].values.astype(float)
+        else:
+            # Multi-level categorical: target level → +1.0, others → 0.0.
+            if driver_target_level is None:
+                raise ValueError(
+                    f"_template_monotone_gradient: categorical driver {driver!r} requires "
+                    f"driver_target_level to identify the positive-CATE group."
+                )
+            _target = driver_target_level
+
+            def _contrast_fn(X: "pd.DataFrame", _d: str = driver, _t: str = _target) -> "np.ndarray":
+                return np.where(X[_d].values == _t, 1.0, 0.0).astype(float)
+
+        def p1_surface_fn(es: float) -> SurfaceConfig:
+            return sigmoid_surface(
+                SurfaceConfig(
+                    fn=lambda X, _es=es, _ic=intercept, _sl=slope, _cf=_contrast_fn: (
+                        _ic + _es * _sl * _cf(X)
+                    )
+                )
+            )
+
+        def m1_surface_fn(es: float) -> SurfaceConfig:
+            return SurfaceConfig(
+                fn=lambda X, _es=es, _sl=severity_slope, _b=50.0, _cf=_contrast_fn: (
+                    _b + _es * _sl * _cf(X)
+                )
+            )
+
+    config, metadata = _build_scenario(
         template_name="monotone_gradient",
         p0_surface=p0_surface,
         p1_surface_fn=p1_surface_fn,
@@ -1047,7 +1188,11 @@ def _template_monotone_gradient(
         channel_mode=channel_mode,
         prognostic_features=prognostic_features,
         prescriptive_features=prescriptive_features,
+        driver=driver,
     )
+    if driver_target_level is not None:
+        metadata["driver_target_level"] = driver_target_level
+    return config, metadata
 
 
 # ---------------------------------------------------------------------------

@@ -4165,3 +4165,267 @@ class TestReversalBinaryDriverStep:
             f"mean CATE for mobile ({mean_cate_mobile:.6f}) "
             f"and other ({mean_cate_other:.6f}) must have opposite signs"
         )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.3 — Categorical driver (multi-level) uses contrast coding in
+# monotone_gradient
+# ---------------------------------------------------------------------------
+
+
+class TestMonotoneGradientCategoricalDriver:
+    """monotone_gradient template with driver="device_type" produces distinct mean
+    CATEs per device_type level using contrast coding.
+
+    Spec scenario: "Driver feature with categorical kind uses contrast coding"
+    - monotone_gradient called with driver="device_type" (categorical feature)
+    - generated data has distinct mean CATEs per device_type level
+    - treatment surface maps categorical levels to numeric contrasts (target +1, others 0)
+    """
+
+    def test_monotone_gradient_categorical_driver_produces_distinct_cates_per_level(self) -> None:
+        """device_type levels must have distinct mean CATEs when used as categorical driver.
+
+        The target level (mobile) receives a positive contrast; all other levels receive 0.
+        So mean CATE for mobile must differ from mean CATE for non-mobile levels.
+        """
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        device = X["device_type"].values
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        mobile_mask = device == "mobile"
+        other_mask = ~mobile_mask
+
+        mean_cate_mobile = float(np.mean(cate_values[mobile_mask]))
+        mean_cate_other = float(np.mean(cate_values[other_mask]))
+
+        # Mobile (target level) gets positive contrast → higher CATE than non-target
+        assert mean_cate_mobile > mean_cate_other, (
+            f"monotone_gradient with driver='device_type', target='mobile': "
+            f"mean CATE for mobile ({mean_cate_mobile:.6f}) must exceed "
+            f"mean CATE for other levels ({mean_cate_other:.6f})"
+        )
+
+    def test_monotone_gradient_categorical_driver_target_has_nonzero_cate(self) -> None:
+        """Target device_type level must have nonzero mean |CATE| at effect_scale=1.0."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        device = X["device_type"].values
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        mobile_mask = device == "mobile"
+        abs_mean_cate_mobile = float(abs(np.mean(cate_values[mobile_mask])))
+
+        assert abs_mean_cate_mobile > NUMERICAL, (
+            f"monotone_gradient with driver='device_type', target='mobile': "
+            f"|mean CATE| for mobile = {abs_mean_cate_mobile:.6f}, "
+            f"expected > {NUMERICAL:.2e}"
+        )
+
+    def test_monotone_gradient_categorical_driver_zero_effect_scale_produces_zero_cate(self) -> None:
+        """effect_scale=0 must produce zero CATE regardless of categorical driver."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=0.0,
+            n_visitors=1000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"monotone_gradient with driver='device_type', effect_scale=0: "
+            f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A condition)"
+        )
+
+    def test_monotone_gradient_categorical_driver_metadata_includes_driver_target_level(self) -> None:
+        """Metadata must include driver_target_level when categorical driver is used."""
+        _, metadata = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+        assert "driver_target_level" in metadata, (
+            f"monotone_gradient with categorical driver: metadata must include 'driver_target_level', "
+            f"got keys: {list(metadata.keys())}"
+        )
+        assert metadata["driver_target_level"] == "mobile", (
+            f"monotone_gradient: metadata['driver_target_level'] = {metadata['driver_target_level']!r}, "
+            f"expected 'mobile'"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 5.2 — Template default drivers (all non-clustered templates)
+# ---------------------------------------------------------------------------
+
+
+class TestTemplateDefaultDrivers:
+    """All non-clustered templates bundle a default driver and pass it to _build_scenario.
+
+    Spec: each template has a sensible default driver from the schema. Templates
+    pass driver kwarg through to _build_scenario() for metadata inclusion.
+
+    Templates:
+        constant         — driver=None (homogeneous CATE, no feature dependence)
+        reversal         — driver="session_recency" (ALREADY DONE, regression)
+        sparse_benefit   — driver="session_recency"
+        nonlinear        — driver="session_recency" (continuous only)
+        monotone_gradient — driver="session_recency" (default)
+        interaction_only  — driver="session_recency" (continuous only)
+    """
+
+    def test_constant_template_passes_no_driver_to_metadata(self) -> None:
+        """constant template must not include 'driver' in metadata (homogeneous CATE)."""
+        _, metadata = invoke_template(
+            "constant",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        # constant has no driver — no feature dependence
+        assert "driver" not in metadata, (
+            f"constant template: metadata must NOT include 'driver' (homogeneous CATE), "
+            f"got metadata keys: {list(metadata.keys())}"
+        )
+
+    def test_reversal_template_default_driver_is_session_recency(self) -> None:
+        """reversal template default must have driver='session_recency' in metadata."""
+        _, metadata = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert metadata.get("driver") == "session_recency", (
+            f"reversal default driver must be 'session_recency', got {metadata.get('driver')!r}"
+        )
+
+    def test_sparse_benefit_template_default_driver_is_session_recency(self) -> None:
+        """sparse_benefit template default must have driver='session_recency' in metadata."""
+        _, metadata = invoke_template(
+            "sparse_benefit",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert metadata.get("driver") == "session_recency", (
+            f"sparse_benefit default driver must be 'session_recency', got {metadata.get('driver')!r}"
+        )
+
+    def test_nonlinear_template_default_driver_is_session_recency(self) -> None:
+        """nonlinear template default must have driver='session_recency' in metadata."""
+        _, metadata = invoke_template(
+            "nonlinear",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert metadata.get("driver") == "session_recency", (
+            f"nonlinear default driver must be 'session_recency', got {metadata.get('driver')!r}"
+        )
+
+    def test_monotone_gradient_template_default_driver_is_session_recency(self) -> None:
+        """monotone_gradient template default must have driver='session_recency' in metadata."""
+        _, metadata = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert metadata.get("driver") == "session_recency", (
+            f"monotone_gradient default driver must be 'session_recency', got {metadata.get('driver')!r}"
+        )
+
+    def test_interaction_only_template_default_driver_is_session_recency(self) -> None:
+        """interaction_only template default must have driver='session_recency' in metadata."""
+        _, metadata = invoke_template(
+            "interaction_only",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert metadata.get("driver") == "session_recency", (
+            f"interaction_only default driver must be 'session_recency', got {metadata.get('driver')!r}"
+        )
+
+    def test_nonlinear_template_rejects_categorical_driver(self) -> None:
+        """nonlinear template must raise ValueError when driver is categorical (device_type)."""
+        with pytest.raises(ValueError, match="nonlinear"):
+            invoke_template(
+                "nonlinear",
+                metric_id="conversion_rate",
+                effect_scale=1.0,
+                seed=42,
+                driver="device_type",
+            )
+
+    def test_interaction_only_template_rejects_categorical_driver(self) -> None:
+        """interaction_only template must raise ValueError when driver is categorical (device_type)."""
+        with pytest.raises(ValueError, match="interaction_only"):
+            invoke_template(
+                "interaction_only",
+                metric_id="conversion_rate",
+                effect_scale=1.0,
+                seed=42,
+                driver="device_type",
+            )
+
+    def test_nonlinear_template_rejects_binary_driver(self) -> None:
+        """nonlinear template must raise ValueError when driver is binary (is_returning)."""
+        with pytest.raises(ValueError, match="nonlinear"):
+            invoke_template(
+                "nonlinear",
+                metric_id="conversion_rate",
+                effect_scale=1.0,
+                seed=42,
+                driver="is_returning",
+            )
+
+    def test_interaction_only_template_rejects_binary_driver(self) -> None:
+        """interaction_only template must raise ValueError when driver is binary (is_returning)."""
+        with pytest.raises(ValueError, match="interaction_only"):
+            invoke_template(
+                "interaction_only",
+                metric_id="conversion_rate",
+                effect_scale=1.0,
+                seed=42,
+                driver="is_returning",
+            )
