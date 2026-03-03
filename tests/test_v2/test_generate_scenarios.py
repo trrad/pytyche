@@ -4429,3 +4429,219 @@ class TestTemplateDefaultDrivers:
                 seed=42,
                 driver="is_returning",
             )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.5 — effect_scale=0 produces zero CATE for all driver kinds
+# ---------------------------------------------------------------------------
+
+
+class TestZeroEffectScaleAllDriverKinds:
+    """effect_scale=0 produces zero CATEs regardless of driver kind.
+
+    Spec: "effect_scale=0 produces zero CATE regardless of driver kind"
+    - Any template with effect_scale=0.0 and any valid driver produces approximately zero CATEs.
+    Covers: reversal+continuous, reversal+binary, monotone_gradient+categorical
+    (monotone_gradient+categorical is also covered in TestMonotoneGradientCategoricalDriver,
+     but we include it here for co-location of the spec scenario coverage).
+    """
+
+    def test_reversal_continuous_driver_zero_effect_scale_produces_zero_cate(self) -> None:
+        """reversal with continuous driver (session_recency) and effect_scale=0 must produce zero CATE."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=0.0,
+            n_visitors=1000,
+            seed=42,
+            driver="session_recency",
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"reversal with driver='session_recency' (continuous), effect_scale=0: "
+            f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A condition)"
+        )
+
+    def test_reversal_binary_driver_zero_effect_scale_produces_zero_cate(self) -> None:
+        """reversal with binary driver (is_returning) and effect_scale=0 must produce zero CATE."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=0.0,
+            n_visitors=1000,
+            seed=42,
+            driver="is_returning",
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"reversal with driver='is_returning' (binary), effect_scale=0: "
+            f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A condition)"
+        )
+
+    def test_monotone_gradient_categorical_driver_zero_effect_scale_produces_zero_cate(self) -> None:
+        """monotone_gradient with categorical driver (device_type) and effect_scale=0 must produce zero CATE."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=0.0,
+            n_visitors=1000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"monotone_gradient with driver='device_type' (categorical), effect_scale=0: "
+            f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A condition)"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 5.3 — Driver metadata in scenario metadata (all templates)
+# ---------------------------------------------------------------------------
+
+#: Templates that must include 'driver' in metadata (all except constant).
+DRIVER_METADATA_TEMPLATES = {
+    "reversal",
+    "sparse_benefit",
+    "nonlinear",
+    "monotone_gradient",
+    "interaction_only",
+}
+
+#: Templates that must include 'driver_secondary' in metadata.
+DRIVER_SECONDARY_TEMPLATES = {"nonlinear", "interaction_only"}
+
+
+class TestDriverMetadataInScenarioMetadata:
+    """All non-constant templates include driver metadata in the returned metadata dict.
+
+    Spec: "Driver metadata included in scenario metadata"
+    - metadata["driver"] is a string naming the primary heterogeneity feature for all
+      non-constant templates (constant has no driver by design)
+    - metadata["driver_secondary"] is present for templates with secondary drivers
+      (nonlinear, interaction_only)
+    - metadata["driver_target_level"] is present when driver is categorical
+    - clustered template has no driver (cluster_id is the implicit heterogeneity mechanism)
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(DRIVER_METADATA_TEMPLATES))
+    def test_non_constant_template_includes_driver_in_metadata(
+        self, template_name: str
+    ) -> None:
+        """Non-constant templates must include 'driver' as a string in metadata."""
+        _, metadata = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert "driver" in metadata, (
+            f"Template '{template_name}': metadata must include 'driver' key; "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+        assert isinstance(metadata["driver"], str), (
+            f"Template '{template_name}': metadata['driver'] must be a string, "
+            f"got {type(metadata['driver']).__name__}"
+        )
+        assert len(metadata["driver"]) > 0, (
+            f"Template '{template_name}': metadata['driver'] must be non-empty"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(DRIVER_SECONDARY_TEMPLATES))
+    def test_multi_driver_template_includes_driver_secondary_in_metadata(
+        self, template_name: str
+    ) -> None:
+        """Templates with secondary drivers must include 'driver_secondary' in metadata."""
+        _, metadata = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert "driver_secondary" in metadata, (
+            f"Template '{template_name}': metadata must include 'driver_secondary' key; "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+        assert isinstance(metadata["driver_secondary"], str), (
+            f"Template '{template_name}': metadata['driver_secondary'] must be a string, "
+            f"got {type(metadata['driver_secondary']).__name__}"
+        )
+
+    def test_constant_template_has_no_driver_in_metadata(self) -> None:
+        """constant template must not include 'driver' in metadata (homogeneous CATE, no driver)."""
+        _, metadata = invoke_template(
+            "constant",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert "driver" not in metadata, (
+            f"constant template: metadata must NOT include 'driver' (homogeneous CATE); "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+
+    def test_clustered_template_has_no_driver_in_metadata(self) -> None:
+        """clustered template must not include 'driver' in metadata (uses cluster_id, not a named driver)."""
+        _, metadata = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert "driver" not in metadata, (
+            f"clustered template: metadata must NOT include 'driver'; "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+
+    def test_reversal_with_categorical_driver_includes_driver_target_level(self) -> None:
+        """reversal with categorical driver must include driver_target_level in metadata."""
+        _, metadata = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+        assert "driver_target_level" in metadata, (
+            f"reversal with categorical driver: metadata must include 'driver_target_level'; "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+        assert metadata["driver_target_level"] == "mobile", (
+            f"reversal: metadata['driver_target_level'] = {metadata['driver_target_level']!r}, "
+            f"expected 'mobile'"
+        )
+
+    def test_reversal_with_binary_driver_has_no_driver_target_level(self) -> None:
+        """reversal with binary driver must NOT include driver_target_level (binary has implicit contrast)."""
+        _, metadata = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+            driver="is_returning",
+        )
+        assert "driver_target_level" not in metadata, (
+            f"reversal with binary driver: metadata must NOT include 'driver_target_level' "
+            f"(binary driver uses implicit True/False contrast); "
+            f"got keys: {sorted(metadata.keys())}"
+        )
