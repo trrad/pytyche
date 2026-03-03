@@ -721,20 +721,37 @@ class ProductCategory:
 
     Fields:
         name: Category identifier (e.g. ``"budget"``, ``"mid"``, ``"premium"``).
-        base_price: Mean price for this category (in dollars).
+        base_price: Mean price for this category (in dollars).  Must be > 0.
         price_std: Standard deviation of within-category price variation.
             Actual price is drawn from ``Normal(base_price, price_std)``,
             clipped to ``base_price / 2`` minimum (no near-zero prices).
-            Use ``0.0`` for deterministic prices.
+            Use ``0.0`` for deterministic prices.  Must be >= 0.
         base_purchase_prob: Baseline Bernoulli purchase probability for this
             category (before visitor-level affinity and treatment adjustments).
-            Must be in ``(0, 1)``.
+            Must be in ``(0, 1]``.
     """
 
     name: str
     base_price: float
     price_std: float
     base_purchase_prob: float
+
+    def __post_init__(self) -> None:
+        if self.base_price <= 0:
+            raise ValueError(
+                f"ProductCategory({self.name!r}): base_price must be > 0, "
+                f"got {self.base_price}"
+            )
+        if self.price_std < 0:
+            raise ValueError(
+                f"ProductCategory({self.name!r}): price_std must be >= 0, "
+                f"got {self.price_std}"
+            )
+        if not (0 < self.base_purchase_prob <= 1):
+            raise ValueError(
+                f"ProductCategory({self.name!r}): base_purchase_prob must be "
+                f"in (0, 1], got {self.base_purchase_prob}"
+            )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -758,6 +775,27 @@ class CartRevenueConfig:
 
     Fields:
         categories: Ordered list of product categories.  Must be non-empty.
+        base_quantity_mu: Mean of per-converter quantity distribution.  Must be > 0.
+        base_quantity_sigma: Std of per-converter quantity distribution.  Must be >= 0.
     """
 
     categories: list[ProductCategory]
+    base_quantity_mu: float = 1.0
+    base_quantity_sigma: float = 0.0
+
+    def __post_init__(self) -> None:
+        if len(self.categories) < 1:
+            raise ValueError(
+                "CartRevenueConfig: categories must have at least 1 entry, "
+                f"got {len(self.categories)}"
+            )
+        if self.base_quantity_mu <= 0:
+            raise ValueError(
+                f"CartRevenueConfig: base_quantity_mu must be > 0, "
+                f"got {self.base_quantity_mu}"
+            )
+        if self.base_quantity_sigma < 0:
+            raise ValueError(
+                f"CartRevenueConfig: base_quantity_sigma must be >= 0, "
+                f"got {self.base_quantity_sigma}"
+            )

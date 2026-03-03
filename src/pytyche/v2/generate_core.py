@@ -654,8 +654,24 @@ def _compute_cart_expected_revenue(
     categories = cart_config.categories
     base_probs = np.array([c.base_purchase_prob for c in categories], dtype=float)
     base_prices = np.array([c.base_price for c in categories], dtype=float)
+    price_stds = np.array([c.price_std for c in categories], dtype=float)
     weights = base_probs / base_probs.sum()
     logit_base = np.log(base_probs / (1.0 - base_probs))
+
+    # Compute expected price per category under the truncated normal sampling
+    # distribution: X ~ N(mu, sigma) truncated below at a = mu / 2.
+    # E[X | X > a] = mu + sigma * phi(alpha) / (1 - Phi(alpha))
+    # where alpha = (a - mu) / sigma.
+    expected_prices = np.empty_like(base_prices)
+    for j in range(len(categories)):
+        if price_stds[j] == 0.0:
+            expected_prices[j] = base_prices[j]
+        else:
+            a = base_prices[j] / 2.0
+            alpha = (a - base_prices[j]) / price_stds[j]
+            expected_prices[j] = base_prices[j] + price_stds[j] * (
+                stats.norm.pdf(alpha) / (1.0 - stats.norm.cdf(alpha))
+            )
 
     # (n_visitors, n_categories)
     logit_probs = (
@@ -664,15 +680,17 @@ def _compute_cart_expected_revenue(
     )
     purchase_probs = 1.0 / (1.0 + np.exp(-logit_probs))  # sigmoid
 
-    # Expected revenue from each category.
-    expected_per_category = purchase_probs * base_prices[np.newaxis, :]  # (n, n_cat)
+    # Expected revenue from each category using truncated-normal expected prices.
+    expected_per_category = purchase_probs * expected_prices[np.newaxis, :]  # (n, n_cat)
 
     # Empty-cart probability: prod(1 - purchase_prob_j).
     empty_prob = np.prod(1.0 - purchase_probs, axis=1)  # (n,)
 
-    cheapest_price = float(base_prices.min())
+    # Empty-cart fallback uses the truncated mean of the cheapest category's price.
+    cheapest_idx = int(np.argmin(base_prices))
+    cheapest_expected_price = float(expected_prices[cheapest_idx])
 
-    return expected_per_category.sum(axis=1) + empty_prob * cheapest_price
+    return expected_per_category.sum(axis=1) + empty_prob * cheapest_expected_price
 
 
 def _compute_hurdle_truth(

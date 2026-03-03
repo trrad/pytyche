@@ -241,10 +241,17 @@ def _build_scenario(
 
             m1_surface_fn = _wrapped_m1_surface_fn
 
-    # 3. Build treatment surface from the callable
+    # 3. Reject incompatible knobs early.
+    if channel_mode is not None and metric_id == "conversion_rate":
+        raise ValueError(
+            f"channel_mode={channel_mode!r} is not supported for binary metric "
+            f"{metric_id!r}; channel_mode applies only to hurdle metrics"
+        )
+
+    # 4. Build treatment surface from the callable
     p1_surface = p1_surface_fn(effect_scale)
 
-    # 4. MetricMode assembly
+    # 5. MetricMode assembly
     if metric_id == "conversion_rate":
         metric_mode = MetricMode(
             metric_id="conversion_rate",
@@ -677,6 +684,7 @@ def _template_clustered(
     seed: int = 42,
     baseline_rate: float = 0.05,
     severity_sigma: float = 0.5,
+    sampler: CopulaConfig | MixtureConfig | None = None,
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Clustered: monotone_gradient surface shape with MixtureConfig (2 clusters).
@@ -709,6 +717,12 @@ def _template_clustered(
 
     At effect_scale=0, p1 = p0 (A/A condition).
     """
+    if sampler is not None:
+        raise ValueError(
+            "clustered template uses its own MixtureConfig sampler; "
+            "external sampler= override is not supported"
+        )
+
     _N_CLUSTERS = 2
     _WEIGHTS = (0.6, 0.4)
 
