@@ -588,6 +588,18 @@ class CalibrationTruth:
             (e.g. ``{"conv_effect": 0.02, "aov_effect": 0.10}``).
         cate_per_visitor: Per-visitor true CATEs, aligned with
             concatenated visitor rows.
+        conv_cate_per_visitor: Per-visitor conversion CATE (p1 - p0) * m0.
+            Hurdle metrics only; ``None`` for binary.
+        aov_cate_per_visitor: Per-visitor AOV CATE p1 * (m1 - m0).
+            Hurdle metrics only; ``None`` for binary.
+        p0_per_visitor: Per-visitor control conversion probabilities.
+            Hurdle metrics only; ``None`` for binary.
+        p1_per_visitor: Per-visitor treatment conversion probabilities.
+            Hurdle metrics only; ``None`` for binary.
+        m0_per_visitor: Per-visitor control severity means.
+            Hurdle metrics only; ``None`` for binary.
+        m1_per_visitor: Per-visitor treatment severity means.
+            Hurdle metrics only; ``None`` for binary.
     """
 
     CONTRACT_VERSION: ClassVar[int] = 1
@@ -597,6 +609,12 @@ class CalibrationTruth:
     metric_family: MetricFamily
     effect_components: dict[str, float]
     cate_per_visitor: AlignedVisitorArray
+    conv_cate_per_visitor: AlignedVisitorArray | None = None
+    aov_cate_per_visitor: AlignedVisitorArray | None = None
+    p0_per_visitor: AlignedVisitorArray | None = None
+    p1_per_visitor: AlignedVisitorArray | None = None
+    m0_per_visitor: AlignedVisitorArray | None = None
+    m1_per_visitor: AlignedVisitorArray | None = None
 
 
 class CalibrationBundle(NamedTuple):
@@ -690,3 +708,94 @@ class CalibrationRecord:
     oracle_decision: Decision
     decision_correct: bool | None
     regret: float | None
+
+
+# ---------------------------------------------------------------------------
+# Revenue model contracts (simulation only)
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class ProductCategory:
+    """A single product category in a cart-based revenue model.
+
+    Fields:
+        name: Category identifier (e.g. ``"budget"``, ``"mid"``, ``"premium"``).
+        base_price: Mean price for this category (in dollars).  Must be > 0.
+        price_std: Standard deviation of within-category price variation.
+            Actual price is drawn from ``Normal(base_price, price_std)``,
+            clipped to ``base_price / 2`` minimum (no near-zero prices).
+            Use ``0.0`` for deterministic prices.  Must be >= 0.
+        base_purchase_prob: Baseline Bernoulli purchase probability for this
+            category (before visitor-level affinity and treatment adjustments).
+            Must be in ``(0, 1]``.
+    """
+
+    name: str
+    base_price: float
+    price_std: float
+    base_purchase_prob: float
+
+    def __post_init__(self) -> None:
+        if self.base_price <= 0:
+            raise ValueError(
+                f"ProductCategory({self.name!r}): base_price must be > 0, "
+                f"got {self.base_price}"
+            )
+        if self.price_std < 0:
+            raise ValueError(
+                f"ProductCategory({self.name!r}): price_std must be >= 0, "
+                f"got {self.price_std}"
+            )
+        if not (0 < self.base_purchase_prob <= 1):
+            raise ValueError(
+                f"ProductCategory({self.name!r}): base_purchase_prob must be "
+                f"in (0, 1], got {self.base_purchase_prob}"
+            )
+
+
+@dataclasses.dataclass(frozen=True)
+class CartRevenueConfig:
+    """Cart-based revenue model configuration.
+
+    Revenue for a converter is computed as the sum of prices for categories
+    where a per-visitor Bernoulli event fires.  The purchase probability for
+    category ``j`` and visitor ``i`` is:
+
+        ``purchase_prob_j(i) = sigmoid(logit(base_purchase_prob_j)
+                                       + visitor_affinity_j(i)
+                                       + effect_scale × treatment_delta_j(i))``
+
+    The cart sampler distributes the severity surface scalar shift across
+    categories proportionally to each category's ``base_purchase_prob``
+    (see design doc D9).
+
+    When all Bernoulli events fail (empty cart), a minimum-purchase fallback
+    forces the cheapest category.
+
+    Fields:
+        categories: Ordered list of product categories.  Must be non-empty.
+        base_quantity_mu: Mean of per-converter quantity distribution.  Must be > 0.
+        base_quantity_sigma: Std of per-converter quantity distribution.  Must be >= 0.
+    """
+
+    categories: list[ProductCategory]
+    base_quantity_mu: float = 1.0
+    base_quantity_sigma: float = 0.0
+
+    def __post_init__(self) -> None:
+        if len(self.categories) < 1:
+            raise ValueError(
+                "CartRevenueConfig: categories must have at least 1 entry, "
+                f"got {len(self.categories)}"
+            )
+        if self.base_quantity_mu <= 0:
+            raise ValueError(
+                f"CartRevenueConfig: base_quantity_mu must be > 0, "
+                f"got {self.base_quantity_mu}"
+            )
+        if self.base_quantity_sigma < 0:
+            raise ValueError(
+                f"CartRevenueConfig: base_quantity_sigma must be >= 0, "
+                f"got {self.base_quantity_sigma}"
+            )

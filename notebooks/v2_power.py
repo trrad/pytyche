@@ -30,13 +30,7 @@ def _():
     import plotly.graph_objects as go
 
     from pytyche.v2.calibrate import OracleConfig
-    from pytyche.v2.generate_scenarios import (
-        heavy_tail_scenario,
-        nonlinear_scenario,
-        nuisance_inflation_scenario,
-        reversal_scenario,
-        sparse_benefit_scenario,
-    )
+    from pytyche.v2.generate_scenarios import PROFILES, build_catalog
     from pytyche.v2.runner import run_suite_parallel
 
     mo.callout(
@@ -55,19 +49,16 @@ def _():
     )
     return (
         OracleConfig,
+        PROFILES,
+        build_catalog,
         go,
-        heavy_tail_scenario,
         mo,
-        nonlinear_scenario,
         np,
-        nuisance_inflation_scenario,
         os,
         pd,
         px,
         re,
-        reversal_scenario,
         run_suite_parallel,
-        sparse_benefit_scenario,
     )
 
 
@@ -258,19 +249,16 @@ def _(mo, simulation_controls, threshold_controls):
 @app.cell
 def _(
     OracleConfig,
+    PROFILES,
+    build_catalog,
     ci_level,
-    heavy_tail_scenario,
     mo,
     n_seeds,
     n_visitors,
-    nonlinear_scenario,
-    nuisance_inflation_scenario,
     null_epsilon,
-    reversal_scenario,
     run_button,
     run_suite_parallel,
     ship_threshold,
-    sparse_benefit_scenario,
     treatment_allocation,
     validate_mode,
 ):
@@ -304,13 +292,8 @@ def _(
 
     _seeds = list(range(42, 42 + _n_seeds))
 
-    _scenario_builders = [
-        (reversal_scenario, {"n_visitors": _n_visitors, "treatment_allocation": _treatment_allocation}),
-        (sparse_benefit_scenario, {"n_visitors": _n_visitors, "treatment_allocation": _treatment_allocation}),
-        (nonlinear_scenario, {"n_visitors": _n_visitors, "treatment_allocation": _treatment_allocation}),
-        (nuisance_inflation_scenario, {"n_visitors": _n_visitors, "treatment_allocation": _treatment_allocation}),
-        (heavy_tail_scenario, {"n_visitors": _n_visitors, "treatment_allocation": _treatment_allocation}),
-    ]
+    _catalog_kwargs = PROFILES["standard"] | {"default_n_visitors": _n_visitors}
+    _scenario_builders = build_catalog(**_catalog_kwargs)
 
     all_records = run_suite_parallel(
         scenarios=_scenario_builders,
