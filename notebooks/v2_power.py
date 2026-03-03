@@ -30,7 +30,7 @@ def _():
     import plotly.graph_objects as go
 
     from pytyche.v2.calibrate import OracleConfig
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.v2.generate_scenarios import PROFILES, build_catalog
     from pytyche.v2.runner import run_suite_parallel
 
     mo.callout(
@@ -49,7 +49,8 @@ def _():
     )
     return (
         OracleConfig,
-        TEMPLATES,
+        PROFILES,
+        build_catalog,
         go,
         mo,
         np,
@@ -248,7 +249,8 @@ def _(mo, simulation_controls, threshold_controls):
 @app.cell
 def _(
     OracleConfig,
-    TEMPLATES,
+    PROFILES,
+    build_catalog,
     ci_level,
     mo,
     n_seeds,
@@ -290,13 +292,8 @@ def _(
 
     _seeds = list(range(42, 42 + _n_seeds))
 
-    _scenario_builders = [
-        (TEMPLATES["reversal"], {"metric_id": "conversion_rate", "effect_scale": 1.0, "n_visitors": _n_visitors, "treatment_allocation": _treatment_allocation}),
-        (TEMPLATES["sparse_benefit"], {"metric_id": "conversion_rate", "effect_scale": 1.0, "n_visitors": _n_visitors, "treatment_allocation": _treatment_allocation}),
-        (TEMPLATES["nonlinear"], {"metric_id": "conversion_rate", "effect_scale": 1.0, "n_visitors": _n_visitors, "treatment_allocation": _treatment_allocation}),
-        (TEMPLATES["constant"], {"metric_id": "conversion_rate", "effect_scale": 1.0, "n_visitors": _n_visitors, "treatment_allocation": _treatment_allocation}),
-        (TEMPLATES["constant"], {"metric_id": "revenue_per_visitor", "effect_scale": 1.0, "n_visitors": _n_visitors, "treatment_allocation": _treatment_allocation}),
-    ]
+    _catalog_kwargs = PROFILES["standard"] | {"default_n_visitors": _n_visitors}
+    _scenario_builders = build_catalog(**_catalog_kwargs)
 
     all_records = run_suite_parallel(
         scenarios=_scenario_builders,
