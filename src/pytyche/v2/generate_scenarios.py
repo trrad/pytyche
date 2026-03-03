@@ -62,11 +62,59 @@ def _identity_corr(n: int) -> np.ndarray:
     return np.eye(n)
 
 
-def _base_binary_features() -> tuple[FeatureSpec, ...]:
-    """Two continuous features used as the causal signal in most scenarios."""
-    return (
-        FeatureSpec(name="x1", kind="continuous"),
-        FeatureSpec(name="x2", kind="continuous"),
+# ---------------------------------------------------------------------------
+# Default mixed-type feature schema (Task 3.1)
+# ---------------------------------------------------------------------------
+
+#: session_recency distribution parameters — N(_SESSION_RECENCY_MEAN, _SESSION_RECENCY_STD).
+#: Must match the values in _build_default_mixture_sampler.
+_SESSION_RECENCY_MEAN: float = 2.0
+_SESSION_RECENCY_STD: float = 1.5
+
+#: Default core features for non-clustered templates.
+#: Semantic e-commerce names, mixed types: 2 continuous + 2 categorical + 1 binary.
+_DEFAULT_CORE_FEATURES: tuple[FeatureSpec, ...] = (
+    FeatureSpec(name="session_recency", kind="continuous"),
+    FeatureSpec(name="browse_depth", kind="continuous"),
+    FeatureSpec(name="device_type", kind="categorical"),
+    FeatureSpec(name="is_returning", kind="binary"),
+    FeatureSpec(name="channel", kind="categorical"),
+)
+
+
+def _build_default_mixture_sampler(n_nuisance: int = 5) -> MixtureConfig:
+    """Build the default single-cluster MixtureConfig with realistic e-commerce marginals.
+
+    Schema:
+        session_recency — continuous, mean=2.0 std=1.5 (right-skewed recency proxy)
+        browse_depth    — continuous, mean=3.0 std=2.0 (pages viewed per session)
+        device_type     — categorical, mobile 55% / desktop 35% / tablet 10%
+        is_returning    — binary, 35% True (65% new visitors)
+        channel         — categorical, organic 40% / paid 30% / social 20% / email 10%
+        z0..z{n-1}      — continuous nuisance features, N(0, 1)
+    """
+    nuisance_features: tuple[FeatureSpec, ...] = tuple(
+        FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)
+    )
+    all_features = _DEFAULT_CORE_FEATURES + nuisance_features
+
+    cluster_params: dict[str, Any] = {
+        "session_recency_mean": 2.0,
+        "session_recency_std": 1.5,
+        "browse_depth_mean": 3.0,
+        "browse_depth_std": 2.0,
+        "device_type_probs": {"mobile": 0.55, "desktop": 0.35, "tablet": 0.10},
+        "is_returning_prob": 0.35,
+        "channel_probs": {"organic": 0.40, "paid": 0.30, "social": 0.20, "email": 0.10},
+    }
+    for i in range(n_nuisance):
+        cluster_params[f"z{i}_mean"] = 0.0
+        cluster_params[f"z{i}_std"] = 1.0
+
+    return MixtureConfig(
+        features=all_features,
+        weights=(1.0,),
+        cluster_params=(cluster_params,),
     )
 
 
@@ -133,7 +181,7 @@ def _build_scenario(
         new shapes; for existing shapes with their own baseline structure,
         this is recorded in metadata but shapes may use their own constants.
     sampler:
-        Override the default CopulaConfig sampler. When ``MixtureConfig``
+        Override the default MixtureConfig sampler. When ``MixtureConfig``
         is provided, ``cluster_id`` is added as an observed feature by the
         generate_core pipeline automatically.
     revenue_model:
@@ -158,10 +206,10 @@ def _build_scenario(
         - ``"severity_only"``: ``p0 = p1`` (identical conversion surfaces,
           zero conversion component).  Severity varies per the normal
           ``m1_surface_fn`` / constant offset logic.
-        - ``"orthogonal"``: conversion uses ``x1``, severity uses ``x2``
+        - ``"orthogonal"``: conversion uses ``session_recency``, severity uses ``browse_depth``
           (independent features).  The template's ``p1_surface_fn`` is
           preserved; the severity surface becomes
-          ``m1 = m0_base + effect_scale * severity_slope * x2``.
+          ``m1 = m0_base + effect_scale * severity_slope * browse_depth``.
     prognostic_features:
         Optional list of feature names that drive only the baseline surfaces
         (``p0``, ``m0``).  When specified, baseline surfaces receive only
@@ -178,22 +226,11 @@ def _build_scenario(
     tuple[V2GeneratorConfig, dict]
         Config ready for ``generate_v2_core()`` and machine-readable metadata.
     """
-    # 1. Feature list: core features (x1..x5) + n_nuisance noise features
-    core_features: list[FeatureSpec] = [
-        FeatureSpec(name=f"x{i}", kind="continuous") for i in range(1, 6)
-    ]
-    nuisance_features: list[FeatureSpec] = [
-        FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)
-    ]
-    all_features = tuple(core_features + nuisance_features)
-
-    # 2. Sampler setup: use provided sampler or default CopulaConfig
+    # 1. Sampler setup: use provided sampler or build default MixtureConfig.
+    # Default is a single-cluster MixtureConfig with semantic mixed-type e-commerce features.
+    # CopulaConfig is still available via the sampler override.
     if sampler is None:
-        n_total = len(all_features)
-        corr = _identity_corr(n_total)
-        feature_sampler: CopulaConfig | MixtureConfig = CopulaConfig(
-            features=all_features, correlation=corr
-        )
+        feature_sampler: CopulaConfig | MixtureConfig = _build_default_mixture_sampler(n_nuisance)
     else:
         feature_sampler = sampler
 
@@ -206,10 +243,10 @@ def _build_scenario(
     # Zeroing (not projection) is used so surface functions that read any column
     # still work — they just receive 0.0 for non-designated features.
     def _zero_non_designated(X: "pd.DataFrame", keep_cols: list[str]) -> "pd.DataFrame":
-        """Return a copy of X with all continuous feature columns NOT in keep_cols set to 0."""
+        """Return a copy of X with continuous (float) feature columns NOT in keep_cols set to 0."""
         X_masked = X.copy()
         for col in X_masked.columns:
-            if col not in keep_cols:
+            if col not in keep_cols and X_masked[col].dtype == float:
                 X_masked[col] = 0.0
         return X_masked
 
@@ -314,11 +351,14 @@ def _build_scenario(
             effective_p1 = p0_surface
 
         elif _resolved_mode == "orthogonal":
-            # Conversion uses x1 (via p1_surface_fn); severity uses x2.
+            # Conversion uses session_recency (via p1_surface_fn); severity uses browse_depth.
+            # Center browse_depth around its mean so the severity CATE flips sign around 0
+            # and is uncorrelated with session_recency-driven conv CATE.
+            _BROWSE_DEPTH_MEAN = 3.0  # matches _build_default_mixture_sampler
             m0_surface = _const_surface(_m0_base)
             m1_surface = SurfaceConfig(
-                fn=lambda X, _es=effect_scale, _sl=_severity_slope, _b=_m0_base: (
-                    _b + _es * _sl * X["x2"].values.astype(float)
+                fn=lambda X, _es=effect_scale, _sl=_severity_slope, _b=_m0_base, _mu=_BROWSE_DEPTH_MEAN: (
+                    _b + _es * _sl * (X["browse_depth"].values.astype(float) - _mu)
                 )
             )
             effective_p0 = p0_surface
@@ -448,35 +488,42 @@ def _template_reversal(
     sampler: CopulaConfig | MixtureConfig | None = None,
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
-    """Reversal: CATE flips sign at x1 midpoint (x1=0 for standard normal).
+    """Reversal: CATE flips sign at the session_recency population mean (session_recency = 2.0).
 
-    Preserves original surface construction from reversal_scenario:
+    Surface construction:
         p0 = sigmoid(0) = 0.5 constant baseline
-        p1 = sigmoid(effect_scale * x1) — flips sign when x1 < 0 vs x1 > 0
-    At effect_scale=0, sigmoid(0*x1) = sigmoid(0) = 0.5 = p0 (A/A condition).
+        p1 = sigmoid(effect_scale * (session_recency - 2.0))
+    CATE is negative for session_recency < 2.0, positive for session_recency > 2.0.
+    At effect_scale=0, p1 = sigmoid(0) = 0.5 = p0 (A/A condition).
 
     Note: ``baseline_rate`` is NOT used by this template. The baseline is fixed
     at sigmoid(0) = 0.5 to preserve the original reversal surface construction.
     The parameter is still accepted (via **kwargs) and recorded in metadata, but
     does not affect the generated surfaces.
     """
+    # Reversal flips sign at session_recency = _SESSION_RECENCY_MEAN (the feature mean).
+    # Centering around the mean ensures roughly half visitors have positive CATE,
+    # half negative — matching the reversal semantics regardless of feature scale.
+
     p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.zeros(len(X))))
 
     def p1_surface_fn(es: float) -> SurfaceConfig:
         return sigmoid_surface(
             SurfaceConfig(
-                fn=lambda X, _es=es: _es * X["x1"].values.astype(float)
+                fn=lambda X, _es=es, _mu=_SESSION_RECENCY_MEAN: (
+                    _es * (X["session_recency"].values.astype(float) - _mu)
+                )
             )
         )
 
-    # Severity mirroring for hurdle: m1 = m0_base + effect_scale * severity_slope * x1
-    # This mirrors the reversal pattern — negative below x1=0, positive above.
+    # Severity mirroring for hurdle: m1 = m0_base + es * severity_slope * (session_recency - mean)
+    # This mirrors the reversal pattern — negative below mean, positive above.
     _severity_slope = 5.0
 
     def _reversal_m1_surface_fn(es: float) -> SurfaceConfig:
         return SurfaceConfig(
-            fn=lambda X, _es=es, _sl=_severity_slope: (
-                50.0 + _es * _sl * X["x1"].values.astype(float)
+            fn=lambda X, _es=es, _sl=_severity_slope, _mu=_SESSION_RECENCY_MEAN: (
+                50.0 + _es * _sl * (X["session_recency"].values.astype(float) - _mu)
             )
         )
 
@@ -521,14 +568,14 @@ def _template_sparse_benefit(
     """
     from scipy import stats
 
-    cutoff = float(stats.norm.ppf(1.0 - benefit_prevalence))
+    cutoff = float(stats.norm(loc=_SESSION_RECENCY_MEAN, scale=_SESSION_RECENCY_STD).ppf(1.0 - benefit_prevalence))
 
     p0_surface = _const_surface(baseline_rate)
 
     def p1_surface_fn(es: float) -> SurfaceConfig:
         above_p1 = min(baseline_rate + es * 0.40, 0.99)
         return threshold_surface(
-            SurfaceConfig(fn=lambda X: X["x1"].values.astype(float)),
+            SurfaceConfig(fn=lambda X: X["session_recency"].values.astype(float)),
             cutoff=cutoff,
             above=above_p1,
             below=baseline_rate,
@@ -565,19 +612,19 @@ def _template_interaction_only(
     sampler: CopulaConfig | MixtureConfig | None = None,
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
-    """Interaction-only: CATE dominated by x1×x2 product term.
+    """Interaction-only: CATE dominated by session_recency×browse_depth product term.
 
     Uses the logit-additive model with a pure interaction delta:
         p0 = sigmoid(logit(baseline_rate))  — constant baseline
-        p1 = sigmoid(logit(baseline_rate) + effect_scale × coeff × x1 × x2)
+        p1 = sigmoid(logit(baseline_rate) + effect_scale × coeff × session_recency × browse_depth)
 
     The coefficient (3.0) is large enough to produce clear interaction effects.
-    Due to Jensen's inequality on the sigmoid, the marginal effects of x1 and x2
+    Due to Jensen's inequality on the sigmoid, the marginal effects of session_recency and browse_depth
     are weak but not exactly zero.  The test is whether the estimator can find
     interactions when marginal signals are minimal.
 
     For hurdle variants:
-        m1 = m0_base + effect_scale × severity_coeff × x1 × x2
+        m1 = m0_base + effect_scale × severity_coeff × session_recency × browse_depth
 
     At effect_scale=0, p1 = p0 (A/A condition).
     """
@@ -591,7 +638,7 @@ def _template_interaction_only(
             SurfaceConfig(
                 fn=lambda X, _es=es, _ic=intercept, _c=coeff: (
                     _ic
-                    + _es * _c * X["x1"].values.astype(float) * X["x2"].values.astype(float)
+                    + _es * _c * X["session_recency"].values.astype(float) * X["browse_depth"].values.astype(float)
                 )
             )
         )
@@ -629,12 +676,12 @@ def _template_nonlinear(
 
     Uses the logit-additive form to guarantee A/A at effect_scale=0:
         p0 = constant(baseline_rate)
-        p1 = sigmoid(logit(baseline_rate) + effect_scale * (0.5*x1^2 + 0.5*x1*x2 - 0.5))
+        p1 = sigmoid(logit(baseline_rate) + effect_scale * (0.5*session_recency^2 + 0.5*session_recency*browse_depth - 0.5))
 
     When effect_scale=0, p1 = sigmoid(logit(baseline_rate)) = baseline_rate = p0 (A/A).
 
     Note: this differs from the original nonlinear_scenario(), which used a fixed
-    p0=0.30 and p1=sigmoid(0.5*x1^2 + 0.5*x1*x2 - 0.5) without a shared intercept,
+    p0=0.30 and p1=sigmoid(0.5*session_recency^2 + 0.5*session_recency*browse_depth - 0.5) without a shared intercept,
     so that function does NOT satisfy A/A at effect_scale=0.
     """
     # Use logit(baseline_rate) as the intercept for the logit-additive form.
@@ -648,8 +695,8 @@ def _template_nonlinear(
                 fn=lambda X, _es=es, _ic=intercept: (
                     _ic
                     + _es * (
-                        0.5 * X["x1"].values.astype(float) ** 2
-                        + 0.5 * X["x1"].values.astype(float) * X["x2"].values.astype(float)
+                        0.5 * X["session_recency"].values.astype(float) ** 2
+                        + 0.5 * X["session_recency"].values.astype(float) * X["browse_depth"].values.astype(float)
                         - 0.5
                     )
                 )
@@ -867,20 +914,20 @@ def _template_monotone_gradient(
     prescriptive_features: list[str] | None = None,
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
-    """Monotone gradient: CATE increases smoothly and monotonically with x1.
+    """Monotone gradient: CATE increases smoothly and monotonically with session_recency.
 
     Uses the logit-additive model:
         p0 = sigmoid(logit(baseline_rate))  — constant baseline
-        p1 = sigmoid(logit(baseline_rate) + effect_scale × slope × x1)
+        p1 = sigmoid(logit(baseline_rate) + effect_scale × slope × session_recency)
     where slope = 2.0.
 
-    CATE increases smoothly with x1 (dose-response curve).
+    CATE increases smoothly with session_recency (dose-response curve).
     At effect_scale=0, p1 = p0 (A/A condition).
 
     For hurdle variants, severity also follows the same monotone pattern:
-        m1 = m0_base + effect_scale × severity_slope × x1
+        m1 = m0_base + effect_scale × severity_slope × session_recency
     This mirrors the conversion spatial pattern — severity effect is positive
-    for high-x1 visitors and negative for low-x1 visitors.
+    for high-session_recency visitors and negative for low-session_recency visitors.
     """
     slope = 2.0
     severity_slope = 5.0
@@ -892,7 +939,7 @@ def _template_monotone_gradient(
         return sigmoid_surface(
             SurfaceConfig(
                 fn=lambda X, _es=es, _ic=intercept, _sl=slope: (
-                    _ic + _es * _sl * X["x1"].values.astype(float)
+                    _ic + _es * _sl * X["session_recency"].values.astype(float)
                 )
             )
         )
@@ -900,7 +947,7 @@ def _template_monotone_gradient(
     def m1_surface_fn(es: float) -> SurfaceConfig:
         return SurfaceConfig(
             fn=lambda X, _es=es, _sl=severity_slope: (
-                50.0 + _es * _sl * X["x1"].values.astype(float)
+                50.0 + _es * _sl * X["session_recency"].values.astype(float)
             )
         )
 
