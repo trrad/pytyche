@@ -40,7 +40,11 @@ from pytyche.v2.generate_scenarios import (
     PROFILES,
     TEMPLATES,
     ScenarioSpec,
+    _HURDLE_METRICS,
     _build_scenario,
+    _get_driver_kind,
+    _template_clustered,
+    _template_constant,
     build_catalog,
 )
 from pytyche.v2.runner import make_scenario_id
@@ -3102,17 +3106,17 @@ class TestBuildCatalogBasic:
 
     def test_returns_list(self) -> None:
         """build_catalog() returns a list."""
-        result = build_catalog(effect_scale_grid=[1.0])
+        result = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         assert isinstance(result, list)
 
     def test_returns_nonempty_with_minimal_args(self) -> None:
         """build_catalog(effect_scale_grid=[1.0]) returns a non-empty list."""
-        result = build_catalog(effect_scale_grid=[1.0])
+        result = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         assert len(result) > 0
 
     def test_all_templates_and_metrics_represented_with_minimal_args(self) -> None:
         """All 7 templates and both metric IDs appear when using defaults."""
-        result = build_catalog(effect_scale_grid=[1.0])
+        result = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         templates_seen = set()
         metrics_seen = set()
         for fn, kwargs in result:
@@ -3126,9 +3130,10 @@ class TestBuildCatalogBasic:
     def test_tuples_invocable_with_seed(self) -> None:
         """Each (fn, kwargs) tuple can be invoked as fn(seed=42, **kwargs)."""
         result = build_catalog(
-            templates=["constant"],
+            templates=["constant", "reversal"],
             metric_ids=["conversion_rate"],
             effect_scale_grid=[1.0],
+            categorical_driver="is_returning",
         )
         assert len(result) >= 1
         fn, kwargs = result[0]
@@ -3143,6 +3148,7 @@ class TestBuildCatalogBasic:
             templates=["constant", "reversal"],
             metric_ids=["conversion_rate"],
             effect_scale_grid=[0.5, 1.0],
+            categorical_driver="is_returning",
         )
         for fn, kwargs in result:
             assert "seed" not in kwargs, f"kwargs contains 'seed': {kwargs}"
@@ -3156,6 +3162,7 @@ class TestBuildCatalogBasic:
             templates=templates,
             metric_ids=metrics,
             effect_scale_grid=effect_scales,
+            categorical_driver="is_returning",
         )
         # Collect (template, metric, effect_scale) triples from core grid entries.
         # We invoke each to inspect metadata.
@@ -3174,11 +3181,15 @@ class TestBuildCatalogBasic:
     def test_metadata_includes_required_keys(self) -> None:
         """Metadata from invoked tuple includes template, metric_id, n_visitors, effect_scale, seed."""
         result = build_catalog(
-            templates=["constant"],
+            templates=["constant", "reversal"],
             metric_ids=["conversion_rate"],
             effect_scale_grid=[1.0],
+            categorical_driver="is_returning",
         )
-        fn, kwargs = result[0]
+        # Use the first spec (constant template spec from core grid).
+        fn, kwargs = next(
+            (f, k) for f, k in result if k.get("metric_id") == "conversion_rate" and "driver" not in k
+        )
         config, meta = fn(seed=99, **kwargs)
         for key in ("template", "metric_id", "n_visitors", "effect_scale", "seed"):
             assert key in meta, f"Metadata missing required key: {key!r}"
@@ -3200,6 +3211,7 @@ class TestBuildCatalogStarSweep:
             metric_ids=metrics,
             effect_scale_grid=effect_scales,
             n_visitors_grid=n_visitors_grid,
+            categorical_driver="is_returning",
         )
 
         # Full Cartesian: templates × metrics × effect_scales × n_visitors
@@ -3224,6 +3236,7 @@ class TestBuildCatalogStarSweep:
             metric_ids=metrics,
             effect_scale_grid=effect_scales,
             n_visitors_grid=n_visitors_grid,
+            categorical_driver="is_returning",
         )
 
         seen = set()
@@ -3249,6 +3262,7 @@ class TestBuildCatalogStarSweep:
             metric_ids=metrics,
             effect_scale_grid=[1.0],
             n_visitors_grid=n_visitors_grid,
+            categorical_driver="is_returning",
         )
 
         # Collect marginal sweep entries: those with non-default n_visitors.
@@ -3279,6 +3293,7 @@ class TestBuildCatalogStarSweep:
             metric_ids=metrics,
             effect_scale_grid=[1.0],
             baseline_rate_grid=baseline_rate_grid,
+            categorical_driver="is_returning",
         )
 
         # Marginal entries have baseline_rate in {0.02, 0.10, 0.30} (non-default).
@@ -3308,7 +3323,7 @@ class TestBuildCatalogChannelModeGrid:
 
     def test_channel_mode_grid_crosses_hurdle_only(self) -> None:
         """channel_mode_grid adds entries for hurdle metrics but not binary."""
-        templates = ["constant"]
+        templates = ["constant", "reversal"]
         metrics = ["conversion_rate", "revenue_per_visitor"]
         effect_scales = [1.0]
         channel_modes = ["mirror", "opposing"]
@@ -3318,55 +3333,59 @@ class TestBuildCatalogChannelModeGrid:
             metric_ids=metrics,
             effect_scale_grid=effect_scales,
             channel_mode_grid=channel_modes,
+            categorical_driver="is_returning",
         )
 
-        binary_entries = []
-        hurdle_entries = []
+        # All binary (conversion_rate) entries should not have channel_mode crossing.
+        # All hurdle (revenue_per_visitor) entries should have channel_mode in kwargs.
+        hurdle_modes_seen: set[str] = set()
+        binary_has_channel_mode = False
         for fn, kwargs in result:
-            config, meta = fn(seed=42, **kwargs)
-            if meta["metric_id"] == "conversion_rate":
-                binary_entries.append(meta)
-            else:
-                hurdle_entries.append(meta)
+            if kwargs.get("metric_id") == "conversion_rate":
+                if "channel_mode" in kwargs:
+                    binary_has_channel_mode = True
+            elif kwargs.get("metric_id") == "revenue_per_visitor":
+                if "channel_mode" in kwargs:
+                    hurdle_modes_seen.add(kwargs["channel_mode"])
 
-        # Binary gets one entry (no channel_mode crossing).
-        assert len(binary_entries) == 1, (
-            f"Binary should have 1 entry (no channel_mode), got {len(binary_entries)}"
+        # Binary entries must not have channel_mode.
+        assert not binary_has_channel_mode, (
+            "Binary (conversion_rate) entries must not have channel_mode from the grid"
         )
 
-        # Hurdle gets one entry per channel mode.
-        assert len(hurdle_entries) == len(channel_modes), (
-            f"Hurdle should have {len(channel_modes)} entries (one per channel_mode), "
-            f"got {len(hurdle_entries)}"
+        # Hurdle entries must cover all requested channel_modes.
+        assert set(channel_modes).issubset(hurdle_modes_seen), (
+            f"Hurdle entries missing channel_modes; expected {channel_modes}, "
+            f"got {sorted(hurdle_modes_seen)}"
         )
 
     def test_channel_mode_default_is_mirror(self) -> None:
         """When channel_mode_grid not provided, hurdle defaults to ['mirror']."""
         result = build_catalog(
-            templates=["constant"],
+            templates=["constant", "reversal"],
             metric_ids=["revenue_per_visitor"],
             effect_scale_grid=[1.0],
+            categorical_driver="is_returning",
         )
-        assert len(result) == 1
-        fn, kwargs = result[0]
-        # Should be invocable without error (uses mirror mode).
-        config, meta = fn(seed=42, **kwargs)
-        assert isinstance(config, V2GeneratorConfig)
+        # All hurdle specs should be invocable with implicit mirror mode.
+        for fn, kwargs in result:
+            config, meta = fn(seed=42, **kwargs)
+            assert isinstance(config, V2GeneratorConfig)
 
     def test_channel_mode_in_kwargs(self) -> None:
         """channel_mode appears in kwargs for hurdle entries when channel_mode_grid provided."""
         result = build_catalog(
-            templates=["constant"],
+            templates=["constant", "reversal"],
             metric_ids=["revenue_per_visitor"],
             effect_scale_grid=[1.0],
             channel_mode_grid=["mirror", "conversion_only"],
+            categorical_driver="is_returning",
         )
-        assert len(result) == 2
         modes_seen = set()
         for fn, kwargs in result:
             assert "channel_mode" in kwargs, "channel_mode should be in kwargs for hurdle"
             modes_seen.add(kwargs["channel_mode"])
-        assert modes_seen == {"mirror", "conversion_only"}
+        assert {"mirror", "conversion_only"}.issubset(modes_seen)
 
 
 # ---------------------------------------------------------------------------
@@ -3380,9 +3399,10 @@ class TestCatalogTupleCompatibility:
     and kwargs must NOT contain a 'seed' key."""
 
     _SMALL_CATALOG_ARGS: dict = dict(
-        templates=["constant"],
+        templates=["constant", "reversal"],
         metric_ids=["conversion_rate"],
         effect_scale_grid=[1.0],
+        categorical_driver="is_returning",
     )
 
     def test_kwargs_does_not_contain_seed(self) -> None:
@@ -3427,26 +3447,34 @@ class TestCatalogMetadataSweepCoordinates:
     matches the template name."""
 
     _SMALL_CATALOG_ARGS: dict = dict(
-        templates=["constant"],
+        templates=["constant", "reversal"],
         metric_ids=["conversion_rate"],
         effect_scale_grid=[1.0],
+        categorical_driver="is_returning",
     )
+
+    def _constant_spec(self, catalog: list) -> tuple:
+        """Return the first constant-template spec (no driver key, constant fn)."""
+        return next(
+            (fn, kw) for fn, kw in catalog
+            if fn is _template_constant
+        )
 
     def test_metadata_contains_required_keys(self) -> None:
         """Metadata must contain template, metric_id, n_visitors, effect_scale, seed."""
         catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
         assert len(catalog) >= 1
-        fn, kwargs = catalog[0]
+        fn, kwargs = self._constant_spec(catalog)
         _config, metadata = fn(seed=42, **kwargs)
         required_keys = {"template", "metric_id", "n_visitors", "effect_scale", "seed"}
         missing = required_keys - set(metadata.keys())
         assert not missing, f"Metadata missing required keys: {missing}"
 
     def test_metadata_template_matches_template_name(self) -> None:
-        """metadata['template'] must equal the template name used to build the catalog."""
+        """metadata['template'] must equal the template name for the constant template."""
         catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
         assert len(catalog) >= 1
-        fn, kwargs = catalog[0]
+        fn, kwargs = self._constant_spec(catalog)
         _config, metadata = fn(seed=42, **kwargs)
         assert metadata["template"] == "constant", (
             f"Expected metadata['template']='constant', got {metadata['template']!r}"
@@ -3456,7 +3484,7 @@ class TestCatalogMetadataSweepCoordinates:
         """metadata['seed'] must equal the seed passed at invocation time."""
         catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
         assert len(catalog) >= 1
-        fn, kwargs = catalog[0]
+        fn, kwargs = self._constant_spec(catalog)
         _config, metadata = fn(seed=42, **kwargs)
         assert metadata["seed"] == 42, (
             f"Expected metadata['seed']=42, got {metadata['seed']!r}"
@@ -3466,7 +3494,7 @@ class TestCatalogMetadataSweepCoordinates:
         """metadata['effect_scale'] must equal the effect_scale in kwargs."""
         catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
         assert len(catalog) >= 1
-        fn, kwargs = catalog[0]
+        fn, kwargs = self._constant_spec(catalog)
         _config, metadata = fn(seed=42, **kwargs)
         assert metadata["effect_scale"] == kwargs["effect_scale"], (
             f"metadata['effect_scale']={metadata['effect_scale']!r} != "
@@ -3477,7 +3505,7 @@ class TestCatalogMetadataSweepCoordinates:
         """metadata['metric_id'] must equal the metric_id in kwargs."""
         catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
         assert len(catalog) >= 1
-        fn, kwargs = catalog[0]
+        fn, kwargs = self._constant_spec(catalog)
         _config, metadata = fn(seed=42, **kwargs)
         assert metadata["metric_id"] == kwargs["metric_id"], (
             f"metadata['metric_id']={metadata['metric_id']!r} != "
@@ -3496,12 +3524,12 @@ class TestDefaultCatalogCoverage:
 
     def test_catalog_is_non_empty(self) -> None:
         """build_catalog with effect_scale_grid=[1.0] must return a non-empty list."""
-        catalog = build_catalog(effect_scale_grid=[1.0])
+        catalog = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         assert len(catalog) > 0, "build_catalog must return a non-empty list"
 
     def test_catalog_covers_all_seven_templates(self) -> None:
         """Catalog must contain entries for all 7 template names."""
-        catalog = build_catalog(effect_scale_grid=[1.0])
+        catalog = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         templates_seen: set[str] = set()
         for fn, kwargs in catalog:
             _config, metadata = fn(seed=42, **kwargs)
@@ -3514,7 +3542,7 @@ class TestDefaultCatalogCoverage:
     def test_catalog_covers_both_metric_ids(self) -> None:
         """Catalog must contain entries for both conversion_rate and revenue_per_visitor."""
         expected_metrics = {"conversion_rate", "revenue_per_visitor"}
-        catalog = build_catalog(effect_scale_grid=[1.0])
+        catalog = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         metrics_seen: set[str] = set()
         for _fn, kwargs in catalog:
             metrics_seen.add(kwargs["metric_id"])
@@ -4743,4 +4771,171 @@ class TestDriverMetadataInScenarioMetadata:
             f"reversal with binary driver: metadata must NOT include 'driver_target_level' "
             f"(binary driver uses implicit True/False contrast); "
             f"got keys: {sorted(metadata.keys())}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 9.1 — build_catalog rejects insufficient driver coverage
+# ---------------------------------------------------------------------------
+
+# Default drivers for each template function — used to determine driver kind
+# when a spec's kwargs does not include an explicit "driver" key.
+_TEMPLATE_DEFAULT_DRIVERS: dict = {
+    _template_constant: None,       # constant has no driver
+    _template_clustered: "session_recency",  # uses session_recency internally → continuous
+}
+# All other templates default to "session_recency" (continuous).
+for _tmpl_name, _tmpl_fn in TEMPLATES.items():
+    if _tmpl_fn not in _TEMPLATE_DEFAULT_DRIVERS:
+        _TEMPLATE_DEFAULT_DRIVERS[_tmpl_fn] = "session_recency"
+
+
+def _spec_driver_kind(fn, kwargs: dict) -> str | None:
+    """Return the driver kind for a spec, or None if excluded from coverage check.
+
+    Returns None for specs that are excluded from the coverage check (i.e., constant
+    and clustered's implicit session_recency from cluster_id logic is treated as continuous).
+    For clustered: returns "continuous" (uses session_recency internally).
+    For constant: returns None (no driver — excluded from coverage).
+    """
+    explicit_driver = kwargs.get("driver")
+    if explicit_driver is not None:
+        kind = _get_driver_kind(explicit_driver)
+        # binary counts as categorical for coverage purposes
+        return "categorical" if kind in ("binary", "categorical") else "continuous"
+
+    default_driver = _TEMPLATE_DEFAULT_DRIVERS.get(fn)
+    if default_driver is None:
+        # constant template: no driver, excluded from coverage
+        return None
+    kind = _get_driver_kind(default_driver)
+    return "categorical" if kind in ("binary", "categorical") else "continuous"
+
+
+class TestBuildCatalogDriverCoverageGate:
+    """Task 9.1: build_catalog rejects insufficient driver coverage.
+
+    Spec requirement: "build_catalog rejects insufficient driver coverage"
+    - build_catalog() raises ValueError when all assembled specs have only
+      continuous-driver scenarios for some metric family.
+    - constant template has no driver and is excluded from the coverage check.
+    """
+
+    def test_continuous_only_templates_raise_value_error(self) -> None:
+        """build_catalog with only continuous-driver templates raises ValueError."""
+        # reversal defaults to session_recency (continuous)
+        # constant has no driver (excluded from coverage)
+        # Together: only continuous drivers for both metric families → should raise
+        with pytest.raises(ValueError, match="(?i)categorical|driver"):
+            build_catalog(
+                templates=["reversal", "constant"],
+                effect_scale_grid=[1.0],
+            )
+
+    def test_error_message_mentions_categorical(self) -> None:
+        """ValueError from insufficient coverage mentions categorical driver coverage."""
+        with pytest.raises(ValueError) as exc_info:
+            build_catalog(
+                templates=["reversal", "constant"],
+                effect_scale_grid=[1.0],
+            )
+        error_msg = str(exc_info.value).lower()
+        assert "categorical" in error_msg or "driver" in error_msg, (
+            f"ValueError message should mention categorical driver coverage; got: {exc_info.value!r}"
+        )
+
+    def test_single_continuous_template_raises_value_error(self) -> None:
+        """build_catalog with a single continuous-driver template raises ValueError."""
+        # reversal alone: only session_recency (continuous) → insufficient coverage
+        with pytest.raises(ValueError):
+            build_catalog(
+                templates=["reversal"],
+                metric_ids=["conversion_rate"],
+                effect_scale_grid=[1.0],
+            )
+
+    def test_constant_only_raises_value_error(self) -> None:
+        """build_catalog with only constant template raises ValueError (no drivers at all)."""
+        # constant has no driver — excluded from coverage, so no driver kinds present
+        with pytest.raises(ValueError):
+            build_catalog(
+                templates=["constant"],
+                metric_ids=["conversion_rate"],
+                effect_scale_grid=[1.0],
+            )
+
+
+# ---------------------------------------------------------------------------
+# Task 9.2 — Named profiles satisfy driver coverage gate
+# ---------------------------------------------------------------------------
+
+
+class TestNamedProfilesDriverCoverage:
+    """Task 9.2: Named profiles satisfy driver coverage gate.
+
+    Spec requirement: "Named profiles satisfy driver coverage gate"
+    - build_catalog(**PROFILES[name]) does not raise ValueError
+    - The returned specs include at least one continuous-driver AND one
+      categorical-driver (binary counts as categorical) scenario per metric family.
+
+    """
+
+    @pytest.mark.parametrize("profile_name", ["validate", "standard", "thorough"])
+    def test_profile_does_not_raise(self, profile_name: str) -> None:
+        """Named profile must not raise ValueError."""
+        # Will fail RED until task 10.1 adds categorical-driver coverage to profiles.
+        build_catalog(**PROFILES[profile_name])
+
+    @pytest.mark.parametrize("profile_name", ["validate", "standard", "thorough"])
+    def test_profile_has_continuous_driver_for_binary_metric_family(self, profile_name: str) -> None:
+        """Named profile must include at least one continuous-driver spec for binary metrics."""
+        specs = build_catalog(**PROFILES[profile_name])
+        has_continuous = any(
+            _spec_driver_kind(fn, kwargs) == "continuous"
+            and kwargs.get("metric_id") not in _HURDLE_METRICS
+            for fn, kwargs in specs
+        )
+        assert has_continuous, (
+            f"Profile '{profile_name}': no continuous-driver spec found for binary metric family"
+        )
+
+    @pytest.mark.parametrize("profile_name", ["validate", "standard", "thorough"])
+    def test_profile_has_categorical_driver_for_binary_metric_family(self, profile_name: str) -> None:
+        """Named profile must include at least one categorical-driver spec for binary metrics."""
+        # Will fail RED until task 10.1 adds categorical-driver scenarios.
+        specs = build_catalog(**PROFILES[profile_name])
+        has_categorical = any(
+            _spec_driver_kind(fn, kwargs) == "categorical"
+            and kwargs.get("metric_id") not in _HURDLE_METRICS
+            for fn, kwargs in specs
+        )
+        assert has_categorical, (
+            f"Profile '{profile_name}': no categorical-driver spec found for binary metric family"
+        )
+
+    @pytest.mark.parametrize("profile_name", ["validate", "standard", "thorough"])
+    def test_profile_has_continuous_driver_for_hurdle_metric_family(self, profile_name: str) -> None:
+        """Named profile must include at least one continuous-driver spec for hurdle metrics."""
+        specs = build_catalog(**PROFILES[profile_name])
+        has_continuous = any(
+            _spec_driver_kind(fn, kwargs) == "continuous"
+            and kwargs.get("metric_id") in _HURDLE_METRICS
+            for fn, kwargs in specs
+        )
+        assert has_continuous, (
+            f"Profile '{profile_name}': no continuous-driver spec found for hurdle metric family"
+        )
+
+    @pytest.mark.parametrize("profile_name", ["validate", "standard", "thorough"])
+    def test_profile_has_categorical_driver_for_hurdle_metric_family(self, profile_name: str) -> None:
+        """Named profile must include at least one categorical-driver spec for hurdle metrics."""
+        # Will fail RED until task 10.1 adds categorical-driver scenarios.
+        specs = build_catalog(**PROFILES[profile_name])
+        has_categorical = any(
+            _spec_driver_kind(fn, kwargs) == "categorical"
+            and kwargs.get("metric_id") in _HURDLE_METRICS
+            for fn, kwargs in specs
+        )
+        assert has_categorical, (
+            f"Profile '{profile_name}': no categorical-driver spec found for hurdle metric family"
         )

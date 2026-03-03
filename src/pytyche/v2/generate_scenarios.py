@@ -1312,6 +1312,8 @@ def build_catalog(
     default_treatment_allocation: float = 0.5,
     default_benefit_prevalence: float = 0.15,
     default_baseline_rate: float = 0.05,
+    # Driver coverage
+    categorical_driver: str | None = None,
 ) -> list[ScenarioSpec]:
     """Build a star-sweep catalog of ``(scenario_fn, kwargs)`` tuples.
 
@@ -1338,12 +1340,25 @@ def build_catalog(
     default_n_visitors, default_severity_sigma, default_n_nuisance,
     default_treatment_allocation, default_benefit_prevalence, default_baseline_rate:
         Default values for non-swept dimensions.
+    categorical_driver:
+        When provided, one additional ``reversal`` spec with this driver is
+        appended per metric family (binary and hurdle) before the coverage gate
+        is validated.  Must be a categorical or binary feature from the default
+        schema (e.g. ``"is_returning"``).  Named profiles set this to
+        ``"is_returning"`` so they satisfy the coverage gate by construction.
 
     Returns
     -------
     list[ScenarioSpec]
         List of ``(scenario_fn, kwargs)`` tuples consumable by
         ``run_suite_parallel``.  The kwargs dicts do NOT include ``seed``.
+
+    Raises
+    ------
+    ValueError
+        If the assembled spec list does not include at least one continuous-driver
+        and one categorical-driver (binary counts as categorical) scenario per
+        metric family.
     """
     if templates is None:
         templates = list(TEMPLATES.keys())
@@ -1440,6 +1455,70 @@ def build_catalog(
                     kwargs["channel_mode"] = _channel_mode_grid[0]
                 specs.append((ref_tmpl_fn, kwargs))
 
+    # ------------------------------------------------------------------
+    # Categorical driver injection (D5): when categorical_driver is
+    # provided, add one reversal spec per metric family with that driver.
+    # This ensures profiles satisfy the coverage gate by construction.
+    # ------------------------------------------------------------------
+    if categorical_driver is not None:
+        for metric_id in metric_ids:
+            cat_kwargs: dict[str, Any] = {
+                **_base_kwargs,
+                "metric_id": metric_id,
+                "effect_scale": default_effect_scale,
+                "driver": categorical_driver,
+            }
+            if metric_id in _HURDLE_METRICS:
+                cat_kwargs["channel_mode"] = _channel_mode_grid[0]
+            specs.append((_template_reversal, cat_kwargs))
+
+    # ------------------------------------------------------------------
+    # Coverage gate (D5): validate that the assembled specs include at
+    # least one continuous-driver and one categorical-driver (binary counts
+    # as categorical) scenario per metric family.
+    # ------------------------------------------------------------------
+    _coverage: dict[str, set[str]] = {
+        "binary": set(),   # metric family: metric_id NOT in _HURDLE_METRICS
+        "hurdle": set(),   # metric family: metric_id IN _HURDLE_METRICS
+    }
+
+    for fn, kw in specs:
+        metric_id = kw.get("metric_id", "")
+        family = "hurdle" if metric_id in _HURDLE_METRICS else "binary"
+
+        # Determine effective driver and kind.
+        explicit_driver = kw.get("driver")
+        if explicit_driver is not None:
+            raw_kind = _get_driver_kind(explicit_driver)
+            # binary counts as categorical for coverage purposes
+            driver_coverage_kind = "categorical" if raw_kind in ("binary", "categorical") else "continuous"
+            _coverage[family].add(driver_coverage_kind)
+        elif fn is _template_constant:
+            # constant has no driver — excluded from coverage check.
+            pass
+        elif fn is _template_clustered:
+            # clustered uses session_recency internally → continuous.
+            _coverage[family].add("continuous")
+        else:
+            # All other templates default to session_recency (continuous).
+            _coverage[family].add("continuous")
+
+    # Only validate metric families that are actually present in the specs.
+    _families_present = {
+        ("hurdle" if kw.get("metric_id", "") in _HURDLE_METRICS else "binary")
+        for _, kw in specs
+    }
+    for family in _families_present:
+        missing = {"continuous", "categorical"} - _coverage[family]
+        if missing:
+            raise ValueError(
+                f"build_catalog: insufficient driver coverage for {family!r} metric family. "
+                f"Missing driver kinds: {sorted(missing)}. "
+                "The catalog must include at least one continuous-driver and one "
+                "categorical-driver (binary counts as categorical) scenario per metric family. "
+                "Use categorical_driver='is_returning' or include templates with categorical drivers."
+            )
+
     return specs
 
 
@@ -1461,16 +1540,19 @@ PROFILES: dict[str, dict] = {
     # validate — minimal smoke test: 1 effect_scale, no marginals, small n.
     # Core grid: 7 templates × 2 metrics × 1 es = 14 binary + 14 hurdle
     # = 14 binary + 14 hurdle (mirror) = 28 total.
+    # categorical_driver ensures the coverage gate is satisfied by construction.
     # ------------------------------------------------------------------
     "validate": {
         "effect_scale_grid": [1.0],
         "default_n_visitors": 200,
+        "categorical_driver": "is_returning",
     },
     # ------------------------------------------------------------------
     # standard — routine development calibration, ~50 configs.
     # Core: 7 × 2 × 3 es = 42 (binary) + 42 (hurdle) = 84 core.
     # Marginals add ~14–20 more via severity_sigma, n_nuisance, n_visitors,
     # and baseline_rate_grid sweeps.
+    # categorical_driver ensures the coverage gate is satisfied by construction.
     # ------------------------------------------------------------------
     "standard": {
         "effect_scale_grid": [0.5, 1.0, 2.0],
@@ -1479,12 +1561,14 @@ PROFILES: dict[str, dict] = {
         "n_visitors_grid": [500, 2000],
         "baseline_rate_grid": [0.02, 0.05, 0.15],
         "default_n_visitors": 1000,
+        "categorical_driver": "is_returning",
     },
     # ------------------------------------------------------------------
     # thorough — pre-release dense coverage, ~150 configs.
     # Denser effect_scale grid + all marginal dimensions including
     # channel_mode_grid, treatment_allocation, benefit_prevalence,
     # and revenue_model_grid.
+    # categorical_driver ensures the coverage gate is satisfied by construction.
     # ------------------------------------------------------------------
     "thorough": {
         "effect_scale_grid": [0.25, 0.5, 1.0, 2.0, 4.0],
@@ -1497,6 +1581,7 @@ PROFILES: dict[str, dict] = {
         "revenue_model_grid": ["lognormal", _DEFAULT_CART_CONFIG],
         "channel_mode_grid": ["mirror", "opposing", "conversion_only", "severity_only"],
         "default_n_visitors": 1000,
+        "categorical_driver": "is_returning",
     },
 }
 
