@@ -3912,3 +3912,256 @@ class TestReversalDocstringFlipPoint:
         assert "2.0" in doc, (
             "_template_reversal docstring must show the flip point at session_recency = 2.0."
         )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.1 — Continuous driver produces gradient heterogeneity in reversal
+# ---------------------------------------------------------------------------
+
+
+class TestReversalContinuousDriverGradient:
+    """reversal template with default continuous driver (session_recency) produces
+    opposite-sign CATEs across the feature midpoint using logit-additive baseline.
+
+    Spec scenario: "Driver feature controls heterogeneity direction"
+    - reversal called with driver="session_recency" (continuous, the default)
+    - p0 surface uses baseline_rate (default 0.05), NOT sigmoid(0)=0.5
+    - visitors below the session_recency mean have negative mean CATE
+    - visitors above the session_recency mean have positive mean CATE
+    """
+
+    def test_reversal_continuous_driver_p0_uses_baseline_rate(self) -> None:
+        """p0 surface must equal baseline_rate (0.05), not sigmoid(0)=0.5."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            driver="session_recency",
+            baseline_rate=0.05,
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+
+        mean_p0 = float(np.mean(p0_vals))
+        assert abs(mean_p0 - 0.05) < 0.01, (
+            f"reversal p0 surface must use baseline_rate=0.05 (logit-additive model), "
+            f"but mean p0 = {mean_p0:.4f}. "
+            f"Got sigmoid(0)=0.5 — reversal is not using logit-additive model."
+        )
+
+    def test_reversal_continuous_driver_cate_negative_below_midpoint(self) -> None:
+        """Visitors with session_recency below the mean must have negative mean CATE."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            driver="session_recency",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        sr_values = X["session_recency"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        # Session_recency mean is _SESSION_RECENCY_MEAN = 2.0
+        below_mask = sr_values < 2.0
+        mean_cate_below = float(np.mean(cate_values[below_mask]))
+
+        assert mean_cate_below < 0, (
+            f"reversal with driver='session_recency': mean CATE below midpoint "
+            f"({mean_cate_below:.6f}) must be negative"
+        )
+
+    def test_reversal_continuous_driver_cate_positive_above_midpoint(self) -> None:
+        """Visitors with session_recency above the mean must have positive mean CATE."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            driver="session_recency",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        sr_values = X["session_recency"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        # Session_recency mean is _SESSION_RECENCY_MEAN = 2.0
+        above_mask = sr_values >= 2.0
+        mean_cate_above = float(np.mean(cate_values[above_mask]))
+
+        assert mean_cate_above > 0, (
+            f"reversal with driver='session_recency': mean CATE above midpoint "
+            f"({mean_cate_above:.6f}) must be positive"
+        )
+
+    def test_reversal_continuous_driver_sign_flip_across_midpoint(self) -> None:
+        """Mean CATE below midpoint must be negative and above midpoint must be positive."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="session_recency",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        sr_values = X["session_recency"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        below_mask = sr_values < 2.0
+        above_mask = sr_values >= 2.0
+        mean_cate_below = float(np.mean(cate_values[below_mask]))
+        mean_cate_above = float(np.mean(cate_values[above_mask]))
+
+        assert mean_cate_below < 0 < mean_cate_above, (
+            f"reversal with driver='session_recency': expected negative CATE below midpoint "
+            f"({mean_cate_below:.6f}) and positive above ({mean_cate_above:.6f})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.2 — Binary driver produces step heterogeneity in reversal
+# ---------------------------------------------------------------------------
+
+
+class TestReversalBinaryDriverStep:
+    """reversal template with driver="is_returning" (binary, treated as two-level categorical)
+    produces opposite-sign mean CATEs for True vs False groups with logit-additive baseline.
+
+    Spec scenario: "Driver feature controls heterogeneity direction"
+    - reversal called with driver="is_returning" (binary feature)
+    - p0 surface uses baseline_rate (default 0.05), NOT sigmoid(0)=0.5
+    - binary is dispatched as categorical (two-level contrast)
+    - is_returning=True visitors have opposite-sign mean CATE vs is_returning=False visitors
+    """
+
+    def test_reversal_binary_driver_p0_uses_baseline_rate(self) -> None:
+        """p0 surface must equal baseline_rate (0.05), not sigmoid(0)=0.5 for binary driver."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="is_returning",
+            baseline_rate=0.05,
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+
+        mean_p0 = float(np.mean(p0_vals))
+        assert abs(mean_p0 - 0.05) < 0.01, (
+            f"reversal p0 surface (binary driver) must use baseline_rate=0.05 (logit-additive model), "
+            f"but mean p0 = {mean_p0:.4f}. "
+            f"Got sigmoid(0)=0.5 — reversal is not using logit-additive model."
+        )
+
+    def test_reversal_binary_driver_produces_opposite_sign_cates(self) -> None:
+        """is_returning=True and is_returning=False visitors must have opposite-sign mean CATEs."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="is_returning",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        is_ret = X["is_returning"].values.astype(bool)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        mean_cate_true = float(np.mean(cate_values[is_ret]))
+        mean_cate_false = float(np.mean(cate_values[~is_ret]))
+
+        assert mean_cate_true * mean_cate_false < 0, (
+            f"reversal with driver='is_returning': mean CATE for True ({mean_cate_true:.6f}) "
+            f"and False ({mean_cate_false:.6f}) must have opposite signs"
+        )
+
+    def test_reversal_binary_driver_nonzero_group_cates(self) -> None:
+        """Both is_returning=True and is_returning=False groups must have nonzero mean |CATE|."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="is_returning",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        is_ret = X["is_returning"].values.astype(bool)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        abs_mean_true = float(abs(np.mean(cate_values[is_ret])))
+        abs_mean_false = float(abs(np.mean(cate_values[~is_ret])))
+
+        assert abs_mean_true > NUMERICAL, (
+            f"reversal with driver='is_returning': |mean CATE| for True group "
+            f"({abs_mean_true:.6f}) must exceed {NUMERICAL:.2e}"
+        )
+        assert abs_mean_false > NUMERICAL, (
+            f"reversal with driver='is_returning': |mean CATE| for False group "
+            f"({abs_mean_false:.6f}) must exceed {NUMERICAL:.2e}"
+        )
+
+    def test_reversal_categorical_driver_produces_opposite_sign_cates(self) -> None:
+        """reversal with a multi-level categorical driver must produce opposite-sign mean CATEs.
+
+        Binary is a subset of categorical — the dispatch must handle both under the same code path.
+        Using driver="device_type" (categorical) with driver_target_level="mobile".
+        """
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        device = X["device_type"].values
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        mobile_mask = device == "mobile"
+        other_mask = ~mobile_mask
+
+        mean_cate_mobile = float(np.mean(cate_values[mobile_mask]))
+        mean_cate_other = float(np.mean(cate_values[other_mask]))
+
+        assert mean_cate_mobile * mean_cate_other < 0, (
+            f"reversal with driver='device_type', target='mobile': "
+            f"mean CATE for mobile ({mean_cate_mobile:.6f}) "
+            f"and other ({mean_cate_other:.6f}) must have opposite signs"
+        )

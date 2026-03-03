@@ -123,6 +123,21 @@ def _const_surface(value: float) -> SurfaceConfig:
     return SurfaceConfig(fn=lambda X, v=value: np.full(len(X), v))
 
 
+def _get_driver_kind(driver: str) -> str:
+    """Look up the kind ('continuous', 'binary', 'categorical') for a named driver feature.
+
+    Searches ``_DEFAULT_CORE_FEATURES`` for a matching name.  Raises ``ValueError``
+    if the driver is not found in the default feature schema.
+    """
+    for spec in _DEFAULT_CORE_FEATURES:
+        if spec.name == driver:
+            return spec.kind
+    raise ValueError(
+        f"Driver feature {driver!r} not found in the default feature schema. "
+        f"Known features: {[s.name for s in _DEFAULT_CORE_FEATURES]}"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Shared builder (Task 3.1)
 # ---------------------------------------------------------------------------
@@ -147,6 +162,7 @@ def _build_scenario(
     channel_mode: str | None = None,
     prognostic_features: list[str] | None = None,
     prescriptive_features: list[str] | None = None,
+    driver: str | None = None,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Shared wiring for all template-based scenario construction.
 
@@ -220,6 +236,10 @@ def _build_scenario(
         surfaces (``p1 - p0``, ``m1 - m0``).  When specified, treatment
         surfaces receive only these columns.  When ``None``, all features are
         available (backward compatible).
+    driver:
+        Name of the primary feature driving CATE heterogeneity.  When provided,
+        recorded in metadata as ``"driver"``.  When ``None``, the key is absent
+        from metadata.
 
     Returns
     -------
@@ -421,6 +441,10 @@ def _build_scenario(
     else:
         metadata["revenue_model"] = revenue_model
 
+    # Record driver in metadata when provided.
+    if driver is not None:
+        metadata["driver"] = driver
+
     return config, metadata
 
 
@@ -486,48 +510,98 @@ def _template_reversal(
     baseline_rate: float = 0.05,
     severity_sigma: float = 0.5,
     sampler: CopulaConfig | MixtureConfig | None = None,
+    driver: str = "session_recency",
+    driver_target_level: str | None = None,
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
-    """Reversal: CATE flips sign at the session_recency population mean (session_recency = 2.0).
+    """Reversal: CATE flips sign based on the driver feature.
 
-    Surface construction:
-        p0 = sigmoid(0) = 0.5 constant baseline
-        p1 = sigmoid(effect_scale * (session_recency - 2.0))
-    CATE is negative for session_recency < 2.0, positive for session_recency > 2.0.
-    At effect_scale=0, p1 = sigmoid(0) = 0.5 = p0 (A/A condition).
+    Uses the logit-additive model with ``baseline_rate`` as the operating point:
+        intercept = logit(baseline_rate)
+        p0 = sigmoid(intercept)  — constant baseline at baseline_rate
+        p1 = sigmoid(intercept + effect_scale * h(X))
+    where h(X) is a zero-centered contrast from the driver feature.
 
-    Note: ``baseline_rate`` is NOT used by this template. The baseline is fixed
-    at sigmoid(0) = 0.5 to preserve the original reversal surface construction.
-    The parameter is still accepted (via **kwargs) and recorded in metadata, but
-    does not affect the generated surfaces.
+    Default driver is ``session_recency`` (continuous), which flips at the
+    population mean (session_recency = 2.0):
+        h(X) = session_recency - 2.0
+    CATE is negative below the driver mean, positive above.
+
+    For categorical drivers (including binary — binary is a two-level categorical):
+        h(X) = +0.5 for target level, -0.5 for all others
+    This produces symmetric opposite-sign CATEs for the target vs non-target groups.
+    For binary drivers (e.g., ``is_returning``), True → +0.5, False → -0.5.
+
+    At effect_scale=0, p1 = sigmoid(intercept) = p0 (A/A condition).
+    ``baseline_rate`` controls the operating point (default 0.05 for e-commerce).
     """
-    # Reversal flips sign at session_recency = _SESSION_RECENCY_MEAN (the feature mean).
-    # Centering around the mean ensures roughly half visitors have positive CATE,
-    # half negative — matching the reversal semantics regardless of feature scale.
+    driver_kind = _get_driver_kind(driver)
+    intercept = float(logit(baseline_rate))
 
-    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.zeros(len(X))))
+    p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X, _ic=intercept: np.full(len(X), _ic)))
 
-    def p1_surface_fn(es: float) -> SurfaceConfig:
-        return sigmoid_surface(
-            SurfaceConfig(
-                fn=lambda X, _es=es, _mu=_SESSION_RECENCY_MEAN: (
-                    _es * (X["session_recency"].values.astype(float) - _mu)
+    _severity_slope = 5.0
+    _m0_base = 50.0
+
+    if driver_kind == "continuous":
+        # Continuous: center around the feature mean so roughly half visitors have
+        # positive CATE and half negative.
+        _mu = _SESSION_RECENCY_MEAN if driver == "session_recency" else 0.0
+
+        def p1_surface_fn(es: float) -> SurfaceConfig:
+            return sigmoid_surface(
+                SurfaceConfig(
+                    fn=lambda X, _es=es, _ic=intercept, _d=driver, _m=_mu: (
+                        _ic + _es * (X[_d].values.astype(float) - _m)
+                    )
                 )
             )
-        )
 
-    # Severity mirroring for hurdle: m1 = m0_base + es * severity_slope * (session_recency - mean)
-    # This mirrors the reversal pattern — negative below mean, positive above.
-    _severity_slope = 5.0
-
-    def _reversal_m1_surface_fn(es: float) -> SurfaceConfig:
-        return SurfaceConfig(
-            fn=lambda X, _es=es, _sl=_severity_slope, _mu=_SESSION_RECENCY_MEAN: (
-                50.0 + _es * _sl * (X["session_recency"].values.astype(float) - _mu)
+        def _reversal_m1_surface_fn(es: float) -> SurfaceConfig:
+            return SurfaceConfig(
+                fn=lambda X, _es=es, _sl=_severity_slope, _d=driver, _m=_mu, _b=_m0_base: (
+                    _b + _es * _sl * (X[_d].values.astype(float) - _m)
+                )
             )
-        )
 
-    return _build_scenario(
+    else:
+        # Categorical dispatch (including binary — binary is a two-level categorical).
+        # Contrast: target level → +0.5, all others → -0.5 (zero-centered, symmetric).
+        # For binary features, True (1) → +0.5, False (0) → -0.5.
+        # For multi-level categoricals, driver_target_level specifies the positive-CATE group.
+        if driver_kind == "binary":
+            # Binary: True → +0.5, False → -0.5 via (astype(float) - 0.5).
+            def _contrast_fn(X: "pd.DataFrame", _d: str = driver) -> "np.ndarray":
+                return X[_d].values.astype(float) - 0.5
+        else:
+            # Multi-level categorical: target level → +0.5, others → -0.5.
+            if driver_target_level is None:
+                raise ValueError(
+                    f"_template_reversal: categorical driver {driver!r} requires "
+                    f"driver_target_level to identify the positive-CATE group."
+                )
+            _target = driver_target_level
+
+            def _contrast_fn(X: "pd.DataFrame", _d: str = driver, _t: str = _target) -> "np.ndarray":
+                return np.where(X[_d].values == _t, 0.5, -0.5).astype(float)
+
+        def p1_surface_fn(es: float) -> SurfaceConfig:
+            return sigmoid_surface(
+                SurfaceConfig(
+                    fn=lambda X, _es=es, _ic=intercept, _cf=_contrast_fn: (
+                        _ic + _es * _cf(X)
+                    )
+                )
+            )
+
+        def _reversal_m1_surface_fn(es: float) -> SurfaceConfig:
+            return SurfaceConfig(
+                fn=lambda X, _es=es, _sl=_severity_slope, _b=_m0_base, _cf=_contrast_fn: (
+                    _b + _es * _sl * _cf(X)
+                )
+            )
+
+    config, metadata = _build_scenario(
         template_name="reversal",
         p0_surface=p0_surface,
         p1_surface_fn=p1_surface_fn,
@@ -541,7 +615,11 @@ def _template_reversal(
         baseline_rate=baseline_rate,
         sampler=sampler,
         m1_surface_fn=_reversal_m1_surface_fn,
+        driver=driver,
     )
+    if driver_target_level is not None:
+        metadata["driver_target_level"] = driver_target_level
+    return config, metadata
 
 
 def _template_sparse_benefit(
