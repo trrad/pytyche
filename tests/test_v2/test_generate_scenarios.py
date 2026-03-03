@@ -37,8 +37,11 @@ from pytyche.v2.generate_core import (
     sigmoid_surface,
 )
 from pytyche.v2.generate_scenarios import (
+    PROFILES,
     TEMPLATES,
+    ScenarioSpec,
     _build_scenario,
+    build_catalog,
 )
 from pytyche.v2.runner import make_scenario_id
 
@@ -2971,4 +2974,529 @@ class TestCartChannelModeCombinations:
             f"between arms (cart composition varies with severity shift); "
             f"ctrl={ctrl_mean_rev:.2f}, treat={treat_mean_rev:.2f}, "
             f"rel_diff={rel_diff:.4f}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# build_catalog (Tasks 18.1, 9.2, 17.1)
+# ---------------------------------------------------------------------------
+
+
+class TestBuildCatalogTypeAlias:
+    """ScenarioSpec type alias is exported from generate_scenarios."""
+
+    def test_scenario_spec_is_exported(self) -> None:
+        """ScenarioSpec can be imported from generate_scenarios."""
+        # Just importing it (done at module level) is sufficient.
+        assert ScenarioSpec is not None
+
+
+class TestBuildCatalogBasic:
+    """Task 18.1: build_catalog() basic behavior."""
+
+    def test_returns_list(self) -> None:
+        """build_catalog() returns a list."""
+        result = build_catalog(effect_scale_grid=[1.0])
+        assert isinstance(result, list)
+
+    def test_returns_nonempty_with_minimal_args(self) -> None:
+        """build_catalog(effect_scale_grid=[1.0]) returns a non-empty list."""
+        result = build_catalog(effect_scale_grid=[1.0])
+        assert len(result) > 0
+
+    def test_all_templates_and_metrics_represented_with_minimal_args(self) -> None:
+        """All 7 templates and both metric IDs appear when using defaults."""
+        result = build_catalog(effect_scale_grid=[1.0])
+        templates_seen = set()
+        metrics_seen = set()
+        for fn, kwargs in result:
+            # Invoke to get metadata.
+            config, meta = fn(seed=42, **kwargs)
+            templates_seen.add(meta["template"])
+            metrics_seen.add(meta["metric_id"])
+        assert templates_seen == TEMPLATE_NAMES_ALL
+        assert metrics_seen == {"conversion_rate", "revenue_per_visitor"}
+
+    def test_tuples_invocable_with_seed(self) -> None:
+        """Each (fn, kwargs) tuple can be invoked as fn(seed=42, **kwargs)."""
+        result = build_catalog(
+            templates=["constant"],
+            metric_ids=["conversion_rate"],
+            effect_scale_grid=[1.0],
+        )
+        assert len(result) >= 1
+        fn, kwargs = result[0]
+        assert "seed" not in kwargs, "kwargs must not include seed"
+        config, meta = fn(seed=42, **kwargs)
+        assert isinstance(config, V2GeneratorConfig)
+        assert isinstance(meta, dict)
+
+    def test_kwargs_do_not_include_seed(self) -> None:
+        """All returned kwargs dicts must not include 'seed' key."""
+        result = build_catalog(
+            templates=["constant", "reversal"],
+            metric_ids=["conversion_rate"],
+            effect_scale_grid=[0.5, 1.0],
+        )
+        for fn, kwargs in result:
+            assert "seed" not in kwargs, f"kwargs contains 'seed': {kwargs}"
+
+    def test_core_grid_covered(self) -> None:
+        """Core grid: template × metric × effect_scale is fully covered."""
+        templates = ["constant", "reversal"]
+        metrics = ["conversion_rate", "revenue_per_visitor"]
+        effect_scales = [0.5, 1.0, 2.0]
+        result = build_catalog(
+            templates=templates,
+            metric_ids=metrics,
+            effect_scale_grid=effect_scales,
+        )
+        # Collect (template, metric, effect_scale) triples from core grid entries.
+        # We invoke each to inspect metadata.
+        seen = set()
+        for fn, kwargs in result:
+            config, meta = fn(seed=42, **kwargs)
+            seen.add((meta["template"], meta["metric_id"], meta["effect_scale"]))
+
+        for tmpl in templates:
+            for metric in metrics:
+                for es in effect_scales:
+                    assert (tmpl, metric, es) in seen, (
+                        f"Core grid entry ({tmpl}, {metric}, {es}) missing from catalog"
+                    )
+
+    def test_metadata_includes_required_keys(self) -> None:
+        """Metadata from invoked tuple includes template, metric_id, n_visitors, effect_scale, seed."""
+        result = build_catalog(
+            templates=["constant"],
+            metric_ids=["conversion_rate"],
+            effect_scale_grid=[1.0],
+        )
+        fn, kwargs = result[0]
+        config, meta = fn(seed=99, **kwargs)
+        for key in ("template", "metric_id", "n_visitors", "effect_scale", "seed"):
+            assert key in meta, f"Metadata missing required key: {key!r}"
+        assert meta["seed"] == 99
+
+
+class TestBuildCatalogStarSweep:
+    """Task 17.1: Star sweep grid size properties."""
+
+    def test_star_sweep_smaller_than_cartesian(self) -> None:
+        """Star sweep with n_visitors_grid produces fewer configs than full Cartesian."""
+        templates = ["constant", "reversal"]
+        metrics = ["conversion_rate", "revenue_per_visitor"]
+        effect_scales = [0.5, 1.0, 2.0]
+        n_visitors_grid = [500, 1000, 2000]
+
+        result = build_catalog(
+            templates=templates,
+            metric_ids=metrics,
+            effect_scale_grid=effect_scales,
+            n_visitors_grid=n_visitors_grid,
+        )
+
+        # Full Cartesian: templates × metrics × effect_scales × n_visitors
+        full_cartesian = (
+            len(templates) * len(metrics) * len(effect_scales) * len(n_visitors_grid)
+        )
+        assert len(result) < full_cartesian, (
+            f"Star sweep ({len(result)}) should be smaller than full Cartesian "
+            f"({full_cartesian}); templates={templates}, metrics={metrics}, "
+            f"effect_scales={effect_scales}, n_visitors_grid={n_visitors_grid}"
+        )
+
+    def test_core_grid_fully_covered(self) -> None:
+        """Core grid (template × metric × effect_scale) is fully covered."""
+        templates = ["constant", "reversal"]
+        metrics = ["conversion_rate", "revenue_per_visitor"]
+        effect_scales = [0.5, 1.0, 2.0]
+        n_visitors_grid = [500, 1000, 2000]
+
+        result = build_catalog(
+            templates=templates,
+            metric_ids=metrics,
+            effect_scale_grid=effect_scales,
+            n_visitors_grid=n_visitors_grid,
+        )
+
+        seen = set()
+        for fn, kwargs in result:
+            config, meta = fn(seed=42, **kwargs)
+            seen.add((meta["template"], meta["metric_id"], meta["effect_scale"]))
+
+        for tmpl in templates:
+            for metric in metrics:
+                for es in effect_scales:
+                    assert (tmpl, metric, es) in seen, (
+                        f"Core grid entry ({tmpl}, {metric}, {es}) not covered"
+                    )
+
+    def test_n_visitors_marginal_sweep_uses_constant_template(self) -> None:
+        """n_visitors marginal sweep runs only against 'constant' template."""
+        templates = ["constant", "reversal"]
+        metrics = ["conversion_rate", "revenue_per_visitor"]
+        n_visitors_grid = [500, 1000, 2000]
+
+        result = build_catalog(
+            templates=templates,
+            metric_ids=metrics,
+            effect_scale_grid=[1.0],
+            n_visitors_grid=n_visitors_grid,
+        )
+
+        # Collect marginal sweep entries: those with non-default n_visitors.
+        # Default n_visitors is 1000; entries with 500 or 2000 are from the sweep.
+        marginal_entries = []
+        for fn, kwargs in result:
+            config, meta = fn(seed=42, **kwargs)
+            if meta["n_visitors"] in (500, 2000):
+                marginal_entries.append(meta)
+
+        assert len(marginal_entries) > 0, "Expected marginal sweep entries with n_visitors != 1000"
+
+        # All marginal sweep entries must use 'constant' template only.
+        for meta in marginal_entries:
+            assert meta["template"] == "constant", (
+                f"n_visitors marginal sweep entry uses template {meta['template']!r}; "
+                "expected 'constant' only"
+            )
+
+    def test_baseline_rate_marginal_sweep_uses_constant_both_metrics(self) -> None:
+        """baseline_rate marginal sweep runs against 'constant' template, both metrics."""
+        templates = ["constant", "reversal"]
+        metrics = ["conversion_rate", "revenue_per_visitor"]
+        baseline_rate_grid = [0.02, 0.10, 0.30]
+
+        result = build_catalog(
+            templates=templates,
+            metric_ids=metrics,
+            effect_scale_grid=[1.0],
+            baseline_rate_grid=baseline_rate_grid,
+        )
+
+        # Marginal entries have baseline_rate in {0.02, 0.10, 0.30} (non-default).
+        # Default baseline_rate is 0.05.
+        marginal_entries = []
+        for fn, kwargs in result:
+            config, meta = fn(seed=42, **kwargs)
+            if abs(meta["baseline_rate"] - 0.05) > 1e-9:
+                marginal_entries.append(meta)
+
+        assert len(marginal_entries) > 0, "Expected marginal sweep entries for baseline_rate"
+
+        # All use constant template.
+        for meta in marginal_entries:
+            assert meta["template"] == "constant", (
+                f"baseline_rate marginal sweep uses {meta['template']!r}; expected 'constant'"
+            )
+
+        # Both metrics must appear.
+        metrics_in_marginal = {m["metric_id"] for m in marginal_entries}
+        assert "conversion_rate" in metrics_in_marginal
+        assert "revenue_per_visitor" in metrics_in_marginal
+
+
+class TestBuildCatalogChannelModeGrid:
+    """Task 9.2: channel_mode_grid crosses into core grid for hurdle metrics."""
+
+    def test_channel_mode_grid_crosses_hurdle_only(self) -> None:
+        """channel_mode_grid adds entries for hurdle metrics but not binary."""
+        templates = ["constant"]
+        metrics = ["conversion_rate", "revenue_per_visitor"]
+        effect_scales = [1.0]
+        channel_modes = ["mirror", "opposing"]
+
+        result = build_catalog(
+            templates=templates,
+            metric_ids=metrics,
+            effect_scale_grid=effect_scales,
+            channel_mode_grid=channel_modes,
+        )
+
+        binary_entries = []
+        hurdle_entries = []
+        for fn, kwargs in result:
+            config, meta = fn(seed=42, **kwargs)
+            if meta["metric_id"] == "conversion_rate":
+                binary_entries.append(meta)
+            else:
+                hurdle_entries.append(meta)
+
+        # Binary gets one entry (no channel_mode crossing).
+        assert len(binary_entries) == 1, (
+            f"Binary should have 1 entry (no channel_mode), got {len(binary_entries)}"
+        )
+
+        # Hurdle gets one entry per channel mode.
+        assert len(hurdle_entries) == len(channel_modes), (
+            f"Hurdle should have {len(channel_modes)} entries (one per channel_mode), "
+            f"got {len(hurdle_entries)}"
+        )
+
+    def test_channel_mode_default_is_mirror(self) -> None:
+        """When channel_mode_grid not provided, hurdle defaults to ['mirror']."""
+        result = build_catalog(
+            templates=["constant"],
+            metric_ids=["revenue_per_visitor"],
+            effect_scale_grid=[1.0],
+        )
+        assert len(result) == 1
+        fn, kwargs = result[0]
+        # Should be invocable without error (uses mirror mode).
+        config, meta = fn(seed=42, **kwargs)
+        assert isinstance(config, V2GeneratorConfig)
+
+    def test_channel_mode_in_kwargs(self) -> None:
+        """channel_mode appears in kwargs for hurdle entries when channel_mode_grid provided."""
+        result = build_catalog(
+            templates=["constant"],
+            metric_ids=["revenue_per_visitor"],
+            effect_scale_grid=[1.0],
+            channel_mode_grid=["mirror", "conversion_only"],
+        )
+        assert len(result) == 2
+        modes_seen = set()
+        for fn, kwargs in result:
+            assert "channel_mode" in kwargs, "channel_mode should be in kwargs for hurdle"
+            modes_seen.add(kwargs["channel_mode"])
+        assert modes_seen == {"mirror", "conversion_only"}
+
+
+# ---------------------------------------------------------------------------
+# Task 17.2 — Tuple compatibility: kwargs must not contain seed, tuple invocable
+# ---------------------------------------------------------------------------
+
+
+class TestCatalogTupleCompatibility:
+    """Each (scenario_fn, kwargs) from build_catalog() can be invoked as
+    scenario_fn(seed=42, **kwargs) to produce a valid (V2GeneratorConfig, dict),
+    and kwargs must NOT contain a 'seed' key."""
+
+    _SMALL_CATALOG_ARGS: dict = dict(
+        templates=["constant"],
+        metric_ids=["conversion_rate"],
+        effect_scale_grid=[1.0],
+    )
+
+    def test_kwargs_does_not_contain_seed(self) -> None:
+        """kwargs in each ScenarioSpec must not contain the 'seed' key."""
+        catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
+        assert len(catalog) >= 1
+        for _fn, kwargs in catalog:
+            assert "seed" not in kwargs, (
+                f"kwargs must not contain 'seed' (run_suite_parallel injects it), "
+                f"got keys: {list(kwargs.keys())}"
+            )
+
+    def test_tuple_invocable_returns_config(self) -> None:
+        """scenario_fn(seed=42, **kwargs) returns a V2GeneratorConfig as first element."""
+        catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
+        assert len(catalog) >= 1
+        fn, kwargs = catalog[0]
+        config, metadata = fn(seed=42, **kwargs)
+        assert isinstance(config, V2GeneratorConfig), (
+            f"First return value must be V2GeneratorConfig, got {type(config).__name__}"
+        )
+
+    def test_tuple_invocable_returns_metadata_dict(self) -> None:
+        """scenario_fn(seed=42, **kwargs) returns a dict as second element."""
+        catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
+        assert len(catalog) >= 1
+        fn, kwargs = catalog[0]
+        config, metadata = fn(seed=42, **kwargs)
+        assert isinstance(metadata, dict), (
+            f"Second return value must be dict, got {type(metadata).__name__}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 17.3 — Metadata sweep coordinates: required keys present and correct
+# ---------------------------------------------------------------------------
+
+
+class TestCatalogMetadataSweepCoordinates:
+    """Invoking a catalog tuple as scenario_fn(seed=42, **kwargs) produces metadata
+    with template, metric_id, n_visitors, effect_scale, and seed keys, and template
+    matches the template name."""
+
+    _SMALL_CATALOG_ARGS: dict = dict(
+        templates=["constant"],
+        metric_ids=["conversion_rate"],
+        effect_scale_grid=[1.0],
+    )
+
+    def test_metadata_contains_required_keys(self) -> None:
+        """Metadata must contain template, metric_id, n_visitors, effect_scale, seed."""
+        catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
+        assert len(catalog) >= 1
+        fn, kwargs = catalog[0]
+        _config, metadata = fn(seed=42, **kwargs)
+        required_keys = {"template", "metric_id", "n_visitors", "effect_scale", "seed"}
+        missing = required_keys - set(metadata.keys())
+        assert not missing, f"Metadata missing required keys: {missing}"
+
+    def test_metadata_template_matches_template_name(self) -> None:
+        """metadata['template'] must equal the template name used to build the catalog."""
+        catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
+        assert len(catalog) >= 1
+        fn, kwargs = catalog[0]
+        _config, metadata = fn(seed=42, **kwargs)
+        assert metadata["template"] == "constant", (
+            f"Expected metadata['template']='constant', got {metadata['template']!r}"
+        )
+
+    def test_metadata_seed_matches_injected_seed(self) -> None:
+        """metadata['seed'] must equal the seed passed at invocation time."""
+        catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
+        assert len(catalog) >= 1
+        fn, kwargs = catalog[0]
+        _config, metadata = fn(seed=42, **kwargs)
+        assert metadata["seed"] == 42, (
+            f"Expected metadata['seed']=42, got {metadata['seed']!r}"
+        )
+
+    def test_metadata_effect_scale_matches_kwargs(self) -> None:
+        """metadata['effect_scale'] must equal the effect_scale in kwargs."""
+        catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
+        assert len(catalog) >= 1
+        fn, kwargs = catalog[0]
+        _config, metadata = fn(seed=42, **kwargs)
+        assert metadata["effect_scale"] == kwargs["effect_scale"], (
+            f"metadata['effect_scale']={metadata['effect_scale']!r} != "
+            f"kwargs effect_scale={kwargs['effect_scale']!r}"
+        )
+
+    def test_metadata_metric_id_matches_kwargs(self) -> None:
+        """metadata['metric_id'] must equal the metric_id in kwargs."""
+        catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
+        assert len(catalog) >= 1
+        fn, kwargs = catalog[0]
+        _config, metadata = fn(seed=42, **kwargs)
+        assert metadata["metric_id"] == kwargs["metric_id"], (
+            f"metadata['metric_id']={metadata['metric_id']!r} != "
+            f"kwargs metric_id={kwargs['metric_id']!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 17.4 — Default catalog coverage: all 7 templates × 2 metric IDs
+# ---------------------------------------------------------------------------
+
+
+class TestDefaultCatalogCoverage:
+    """build_catalog(effect_scale_grid=[1.0]) returns a non-empty list covering
+    all 7 templates and both metric IDs."""
+
+    def test_catalog_is_non_empty(self) -> None:
+        """build_catalog with effect_scale_grid=[1.0] must return a non-empty list."""
+        catalog = build_catalog(effect_scale_grid=[1.0])
+        assert len(catalog) > 0, "build_catalog must return a non-empty list"
+
+    def test_catalog_covers_all_seven_templates(self) -> None:
+        """Catalog must contain entries for all 7 template names."""
+        catalog = build_catalog(effect_scale_grid=[1.0])
+        templates_seen: set[str] = set()
+        for fn, kwargs in catalog:
+            _config, metadata = fn(seed=42, **kwargs)
+            templates_seen.add(metadata["template"])
+        assert templates_seen == TEMPLATE_NAMES_ALL, (
+            f"Expected all 7 templates {TEMPLATE_NAMES_ALL}, "
+            f"got {templates_seen}"
+        )
+
+    def test_catalog_covers_both_metric_ids(self) -> None:
+        """Catalog must contain entries for both conversion_rate and revenue_per_visitor."""
+        expected_metrics = {"conversion_rate", "revenue_per_visitor"}
+        catalog = build_catalog(effect_scale_grid=[1.0])
+        metrics_seen: set[str] = set()
+        for _fn, kwargs in catalog:
+            metrics_seen.add(kwargs["metric_id"])
+        assert metrics_seen == expected_metrics, (
+            f"Expected metric IDs {expected_metrics}, got {metrics_seen}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 17.5 — Profile validation: PROFILES dict keys and catalog sizes
+# ---------------------------------------------------------------------------
+
+
+class TestProfiles:
+    """PROFILES dict contains required keys; each produces a valid non-empty catalog.
+
+    Spec requirement: "Named profiles provide preset catalog configurations"
+    - PROFILES contains 'validate', 'standard', 'thorough' keys
+    - Each profile value is valid kwargs for build_catalog()
+    - build_catalog(**PROFILES[name]) succeeds and returns a non-empty list
+    - Profile sizes ordered: validate < standard < thorough
+    """
+
+    def test_profiles_contains_validate_key(self) -> None:
+        """PROFILES must contain the 'validate' key."""
+        assert "validate" in PROFILES, (
+            f"PROFILES must contain 'validate' key, got keys: {list(PROFILES.keys())}"
+        )
+
+    def test_profiles_contains_standard_key(self) -> None:
+        """PROFILES must contain the 'standard' key."""
+        assert "standard" in PROFILES, (
+            f"PROFILES must contain 'standard' key, got keys: {list(PROFILES.keys())}"
+        )
+
+    def test_profiles_contains_thorough_key(self) -> None:
+        """PROFILES must contain the 'thorough' key."""
+        assert "thorough" in PROFILES, (
+            f"PROFILES must contain 'thorough' key, got keys: {list(PROFILES.keys())}"
+        )
+
+    def test_validate_profile_produces_valid_nonempty_catalog(self) -> None:
+        """build_catalog(**PROFILES['validate']) must succeed and return a non-empty list."""
+        catalog = build_catalog(**PROFILES["validate"])
+        assert isinstance(catalog, list), (
+            f"build_catalog(**PROFILES['validate']) must return a list, "
+            f"got {type(catalog).__name__}"
+        )
+        assert len(catalog) > 0, (
+            "build_catalog(**PROFILES['validate']) must return a non-empty list"
+        )
+
+    def test_standard_profile_produces_valid_nonempty_catalog(self) -> None:
+        """build_catalog(**PROFILES['standard']) must succeed and return a non-empty list."""
+        catalog = build_catalog(**PROFILES["standard"])
+        assert isinstance(catalog, list), (
+            f"build_catalog(**PROFILES['standard']) must return a list, "
+            f"got {type(catalog).__name__}"
+        )
+        assert len(catalog) > 0, (
+            "build_catalog(**PROFILES['standard']) must return a non-empty list"
+        )
+
+    def test_thorough_profile_produces_valid_nonempty_catalog(self) -> None:
+        """build_catalog(**PROFILES['thorough']) must succeed and return a non-empty list."""
+        catalog = build_catalog(**PROFILES["thorough"])
+        assert isinstance(catalog, list), (
+            f"build_catalog(**PROFILES['thorough']) must return a list, "
+            f"got {type(catalog).__name__}"
+        )
+        assert len(catalog) > 0, (
+            "build_catalog(**PROFILES['thorough']) must return a non-empty list"
+        )
+
+    def test_profile_sizes_are_ordered_validate_lt_standard(self) -> None:
+        """validate catalog must be smaller than standard catalog."""
+        n_validate = len(build_catalog(**PROFILES["validate"]))
+        n_standard = len(build_catalog(**PROFILES["standard"]))
+        assert n_validate < n_standard, (
+            f"validate catalog size ({n_validate}) must be less than "
+            f"standard catalog size ({n_standard})"
+        )
+
+    def test_profile_sizes_are_ordered_standard_lt_thorough(self) -> None:
+        """standard catalog must be smaller than thorough catalog."""
+        n_standard = len(build_catalog(**PROFILES["standard"]))
+        n_thorough = len(build_catalog(**PROFILES["thorough"]))
+        assert n_standard < n_thorough, (
+            f"standard catalog size ({n_standard}) must be less than "
+            f"thorough catalog size ({n_thorough})"
         )

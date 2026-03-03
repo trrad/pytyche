@@ -26,7 +26,7 @@ Design
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 from scipy.special import logit
@@ -927,5 +927,262 @@ TEMPLATES: dict[str, Callable[..., tuple[V2GeneratorConfig, dict]]] = {
     "monotone_gradient": _template_monotone_gradient,
     "interaction_only": _template_interaction_only,
     "clustered": _template_clustered,
+}
+
+
+# ---------------------------------------------------------------------------
+# Canonical sweep contract type alias
+# ---------------------------------------------------------------------------
+
+#: Canonical sweep contract: ``(scenario_fn, kwargs)`` tuple.
+#:
+#: Each tuple can be invoked as ``scenario_fn(seed=seed, **kwargs)`` to produce
+#: a ``(V2GeneratorConfig, dict)`` pair.  The kwargs dict MUST NOT include
+#: ``seed`` — seed is injected by ``run_suite_parallel``.
+ScenarioSpec = tuple[Callable[..., tuple[V2GeneratorConfig, dict]], dict[str, Any]]
+
+
+# ---------------------------------------------------------------------------
+# build_catalog (Tasks 18.1, 9.2)
+# ---------------------------------------------------------------------------
+
+# Hurdle metric IDs — channel_mode applies only to these.
+_HURDLE_METRICS = {"revenue_per_visitor"}
+
+# Marginal sweep relevance mapping:
+# key → (reference_templates, reference_metrics, kwarg_name)
+# "both" = all metric_ids provided by the caller.
+_MARGINAL_SWEEP_REF: dict[str, tuple[str, str]] = {
+    # (reference_template, reference_metric_set)
+    # Pairs are (template_name, "hurdle" | "both")
+    "severity_sigma_grid": ("constant", "hurdle"),
+    "n_nuisance_grid": ("constant", "both"),
+    "n_visitors_grid": ("constant", "both"),
+    "treatment_allocation_grid": ("constant", "both"),
+    "benefit_prevalence_grid": ("sparse_benefit", "both"),
+    "baseline_rate_grid": ("constant", "both"),
+    "revenue_model_grid": ("constant", "hurdle"),
+}
+
+# Maps each marginal grid parameter name to the template kwarg name it controls.
+_MARGINAL_GRID_TO_KWARG: dict[str, str] = {
+    "severity_sigma_grid": "severity_sigma",
+    "n_nuisance_grid": "n_nuisance",
+    "n_visitors_grid": "n_visitors",
+    "treatment_allocation_grid": "treatment_allocation",
+    "benefit_prevalence_grid": "benefit_prevalence",
+    "baseline_rate_grid": "baseline_rate",
+    "revenue_model_grid": "revenue_model",
+}
+
+
+def build_catalog(
+    *,
+    templates: list[str] | None = None,
+    metric_ids: list[str] | None = None,
+    effect_scale_grid: list[float],
+    # Optional marginal sweep grids
+    severity_sigma_grid: list[float] | None = None,
+    n_nuisance_grid: list[int] | None = None,
+    n_visitors_grid: list[int] | None = None,
+    treatment_allocation_grid: list[float] | None = None,
+    benefit_prevalence_grid: list[float] | None = None,
+    baseline_rate_grid: list[float] | None = None,
+    revenue_model_grid: list[Any] | None = None,
+    channel_mode_grid: list[str] | None = None,
+    # Defaults for non-swept dimensions
+    default_effect_scale: float = 1.0,
+    default_n_visitors: int = 1000,
+    default_severity_sigma: float = 0.5,
+    default_n_nuisance: int = 5,
+    default_treatment_allocation: float = 0.5,
+    default_benefit_prevalence: float = 0.15,
+    default_baseline_rate: float = 0.05,
+) -> list[ScenarioSpec]:
+    """Build a star-sweep catalog of ``(scenario_fn, kwargs)`` tuples.
+
+    Parameters
+    ----------
+    templates:
+        Template names to include.  Defaults to all 7.
+    metric_ids:
+        Metric IDs to include.  Defaults to both ``"conversion_rate"`` and
+        ``"revenue_per_visitor"``.
+    effect_scale_grid:
+        Required.  Core grid dimension — all templates × metrics are crossed
+        with every value in this list.
+    severity_sigma_grid, n_nuisance_grid, n_visitors_grid,
+    treatment_allocation_grid, benefit_prevalence_grid, baseline_rate_grid,
+    revenue_model_grid:
+        Optional marginal sweep grids.  Each grid varies one dimension at a time
+        against the relevant reference template / metric (star sweep strategy).
+    channel_mode_grid:
+        For hurdle metrics, crosses channel_mode into the core grid.
+        Defaults to ``["mirror"]`` for backward compatibility.
+    default_effect_scale:
+        ``effect_scale`` used for marginal sweeps (default 1.0).
+    default_n_visitors, default_severity_sigma, default_n_nuisance,
+    default_treatment_allocation, default_benefit_prevalence, default_baseline_rate:
+        Default values for non-swept dimensions.
+
+    Returns
+    -------
+    list[ScenarioSpec]
+        List of ``(scenario_fn, kwargs)`` tuples consumable by
+        ``run_suite_parallel``.  The kwargs dicts do NOT include ``seed``.
+    """
+    if templates is None:
+        templates = list(TEMPLATES.keys())
+    if metric_ids is None:
+        metric_ids = ["conversion_rate", "revenue_per_visitor"]
+
+    _channel_mode_grid = channel_mode_grid if channel_mode_grid is not None else ["mirror"]
+
+    # Base kwargs shared by all entries (defaults for non-swept dimensions).
+    _base_kwargs: dict[str, Any] = {
+        "n_visitors": default_n_visitors,
+        "severity_sigma": default_severity_sigma,
+        "n_nuisance": default_n_nuisance,
+        "treatment_allocation": default_treatment_allocation,
+        "benefit_prevalence": default_benefit_prevalence,
+        "baseline_rate": default_baseline_rate,
+    }
+
+    specs: list[ScenarioSpec] = []
+
+    # ------------------------------------------------------------------
+    # Core grid: template × metric_id × effect_scale
+    # For hurdle metrics, also cross with channel_mode_grid.
+    # ------------------------------------------------------------------
+    for tmpl_name in templates:
+        tmpl_fn = TEMPLATES[tmpl_name]
+        for metric_id in metric_ids:
+            for es in effect_scale_grid:
+                if metric_id in _HURDLE_METRICS:
+                    # Cross with channel_mode_grid for hurdle.
+                    for cm in _channel_mode_grid:
+                        kwargs: dict[str, Any] = {
+                            **_base_kwargs,
+                            "metric_id": metric_id,
+                            "effect_scale": es,
+                            "channel_mode": cm,
+                        }
+                        specs.append((tmpl_fn, kwargs))
+                else:
+                    kwargs = {
+                        **_base_kwargs,
+                        "metric_id": metric_id,
+                        "effect_scale": es,
+                    }
+                    specs.append((tmpl_fn, kwargs))
+
+    # ------------------------------------------------------------------
+    # Marginal sweeps: one dimension at a time, against relevant ref.
+    # ------------------------------------------------------------------
+    marginal_grids: dict[str, list[Any] | None] = {
+        "severity_sigma_grid": severity_sigma_grid,
+        "n_nuisance_grid": n_nuisance_grid,
+        "n_visitors_grid": n_visitors_grid,
+        "treatment_allocation_grid": treatment_allocation_grid,
+        "benefit_prevalence_grid": benefit_prevalence_grid,
+        "baseline_rate_grid": baseline_rate_grid,
+        "revenue_model_grid": revenue_model_grid,
+    }
+
+    for grid_name, grid_values in marginal_grids.items():
+        if grid_values is None:
+            continue
+
+        ref_tmpl_name, ref_metric_scope = _MARGINAL_SWEEP_REF[grid_name]
+        kwarg_name = _MARGINAL_GRID_TO_KWARG[grid_name]
+
+        # Determine which metrics this sweep runs against.
+        if ref_metric_scope == "hurdle":
+            ref_metrics = [m for m in metric_ids if m in _HURDLE_METRICS]
+        else:
+            ref_metrics = list(metric_ids)
+
+        # Skip if the reference template is not in the requested templates.
+        if ref_tmpl_name not in templates:
+            continue
+
+        ref_tmpl_fn = TEMPLATES[ref_tmpl_name]
+
+        for value in grid_values:
+            # Skip if this value matches the default (already in core grid).
+            default_val = _base_kwargs.get(kwarg_name)
+            if default_val is not None and value == default_val:
+                continue
+
+            for metric_id in ref_metrics:
+                kwargs = {
+                    **_base_kwargs,
+                    "metric_id": metric_id,
+                    "effect_scale": default_effect_scale,
+                    kwarg_name: value,
+                }
+                # For hurdle marginal sweeps, include default channel_mode.
+                if metric_id in _HURDLE_METRICS:
+                    kwargs["channel_mode"] = _channel_mode_grid[0]
+                specs.append((ref_tmpl_fn, kwargs))
+
+    return specs
+
+
+# ---------------------------------------------------------------------------
+# Named profiles — preset catalog configurations for build_catalog()
+# ---------------------------------------------------------------------------
+
+#: Default 3-category cart config for the thorough profile's revenue_model_grid.
+_DEFAULT_CART_CONFIG = CartRevenueConfig(
+    categories=[
+        ProductCategory(name="budget", base_price=15.0, price_std=3.0, base_purchase_prob=0.6),
+        ProductCategory(name="mid", base_price=45.0, price_std=8.0, base_purchase_prob=0.3),
+        ProductCategory(name="premium", base_price=120.0, price_std=20.0, base_purchase_prob=0.1),
+    ]
+)
+
+PROFILES: dict[str, dict] = {
+    # ------------------------------------------------------------------
+    # validate — minimal smoke test: 1 effect_scale, no marginals, small n.
+    # Core grid: 7 templates × 2 metrics × 1 es = 14 binary + 14 hurdle
+    # = 14 binary + 14 hurdle (mirror) = 28 total.
+    # ------------------------------------------------------------------
+    "validate": {
+        "effect_scale_grid": [1.0],
+        "default_n_visitors": 200,
+    },
+    # ------------------------------------------------------------------
+    # standard — routine development calibration, ~50 configs.
+    # Core: 7 × 2 × 3 es = 42 (binary) + 42 (hurdle) = 84 core.
+    # Marginals add ~14–20 more via severity_sigma, n_nuisance, n_visitors,
+    # and baseline_rate_grid sweeps.
+    # ------------------------------------------------------------------
+    "standard": {
+        "effect_scale_grid": [0.5, 1.0, 2.0],
+        "severity_sigma_grid": [0.3, 1.0],
+        "n_nuisance_grid": [0, 10],
+        "n_visitors_grid": [500, 2000],
+        "baseline_rate_grid": [0.02, 0.05, 0.15],
+        "default_n_visitors": 1000,
+    },
+    # ------------------------------------------------------------------
+    # thorough — pre-release dense coverage, ~150 configs.
+    # Denser effect_scale grid + all marginal dimensions including
+    # channel_mode_grid, treatment_allocation, benefit_prevalence,
+    # and revenue_model_grid.
+    # ------------------------------------------------------------------
+    "thorough": {
+        "effect_scale_grid": [0.25, 0.5, 1.0, 2.0, 4.0],
+        "severity_sigma_grid": [0.2, 0.5, 1.0, 2.0],
+        "n_nuisance_grid": [0, 5, 15],
+        "n_visitors_grid": [250, 500, 1000, 2000, 5000],
+        "treatment_allocation_grid": [0.3, 0.5, 0.7],
+        "benefit_prevalence_grid": [0.05, 0.15, 0.30],
+        "baseline_rate_grid": [0.02, 0.05, 0.10, 0.20],
+        "revenue_model_grid": ["lognormal", _DEFAULT_CART_CONFIG],
+        "channel_mode_grid": ["mirror", "opposing", "conversion_only", "severity_only"],
+        "default_n_visitors": 1000,
+    },
 }
 
