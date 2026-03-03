@@ -40,6 +40,7 @@ from typing import Callable
 import numpy as np
 from scipy.special import logit
 
+from pytyche.v2.contracts import CartRevenueConfig, ProductCategory
 from pytyche.v2.generate_core import (
     AssignmentConfig,
     CopulaConfig,
@@ -51,6 +52,13 @@ from pytyche.v2.generate_core import (
     sigmoid_surface,
     threshold_surface,
 )
+
+# Re-export for backward compatibility — callers that import these from
+# generate_scenarios continue to work after the move to contracts.py.
+__all__ = [
+    "CartRevenueConfig",
+    "ProductCategory",
+]
 
 
 # ---------------------------------------------------------------------------
@@ -95,9 +103,11 @@ def _build_scenario(
     seed: int = 42,
     baseline_rate: float = 0.05,
     sampler: CopulaConfig | MixtureConfig | None = None,
-    revenue_model: str = "lognormal",
+    revenue_model: str | CartRevenueConfig = "lognormal",
     m1_surface_fn: Callable[[float], SurfaceConfig] | None = None,
     channel_mode: str | None = None,
+    prognostic_features: list[str] | None = None,
+    prescriptive_features: list[str] | None = None,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Shared wiring for all template-based scenario construction.
 
@@ -161,6 +171,16 @@ def _build_scenario(
           (independent features).  The template's ``p1_surface_fn`` is
           preserved; the severity surface becomes
           ``m1 = m0_base + effect_scale * severity_slope * x2``.
+    prognostic_features:
+        Optional list of feature names that drive only the baseline surfaces
+        (``p0``, ``m0``).  When specified, baseline surfaces receive only
+        these columns from the feature matrix X.  When ``None``, all features
+        are available to baseline surfaces (backward compatible).
+    prescriptive_features:
+        Optional list of feature names that drive only the treatment delta
+        surfaces (``p1 - p0``, ``m1 - m0``).  When specified, treatment
+        surfaces receive only these columns.  When ``None``, all features are
+        available (backward compatible).
 
     Returns
     -------
@@ -185,6 +205,50 @@ def _build_scenario(
         )
     else:
         feature_sampler = sampler
+
+    # 2b. Feature separation: wrap surfaces to zero out non-designated columns in X.
+    # When prognostic_features is specified, p0 (baseline) receives X with all other
+    # continuous feature columns zeroed — removing their variation.
+    # When prescriptive_features is specified, p1 surface receives X with all other
+    # continuous feature columns zeroed.
+    # When neither is specified, all features are shared (backward compatible).
+    # Zeroing (not projection) is used so surface functions that read any column
+    # still work — they just receive 0.0 for non-designated features.
+    def _zero_non_designated(X: "pd.DataFrame", keep_cols: list[str]) -> "pd.DataFrame":
+        """Return a copy of X with all continuous feature columns NOT in keep_cols set to 0."""
+        X_masked = X.copy()
+        for col in X_masked.columns:
+            if col not in keep_cols:
+                X_masked[col] = 0.0
+        return X_masked
+
+    if prognostic_features is not None:
+        _prog_cols = list(prognostic_features)
+        _orig_p0_fn = p0_surface.fn
+        p0_surface = SurfaceConfig(
+            fn=lambda X, _fn=_orig_p0_fn, _cols=_prog_cols: _fn(_zero_non_designated(X, _cols))
+        )
+
+    if prescriptive_features is not None:
+        _presc_cols = list(prescriptive_features)
+        _orig_p1_fn_builder = p1_surface_fn
+
+        def _wrapped_p1_surface_fn(es: float, _builder=_orig_p1_fn_builder, _cols=_presc_cols) -> SurfaceConfig:
+            _inner = _builder(es)
+            return SurfaceConfig(fn=lambda X, _fn=_inner.fn, _c=_cols: _fn(_zero_non_designated(X, _c)))
+
+        p1_surface_fn = _wrapped_p1_surface_fn
+
+        # Also wrap m1_surface_fn (severity delta) when provided, so hurdle
+        # scenarios respect prescriptive feature separation on both channels.
+        if m1_surface_fn is not None:
+            _orig_m1_fn_builder = m1_surface_fn
+
+            def _wrapped_m1_surface_fn(es: float, _builder=_orig_m1_fn_builder, _cols=_presc_cols) -> SurfaceConfig:
+                _inner = _builder(es)
+                return SurfaceConfig(fn=lambda X, _fn=_inner.fn, _c=_cols: _fn(_zero_non_designated(X, _c)))
+
+            m1_surface_fn = _wrapped_m1_surface_fn
 
     # 3. Build treatment surface from the callable
     p1_surface = p1_surface_fn(effect_scale)
@@ -285,6 +349,11 @@ def _build_scenario(
         )
 
     # 5. Config assembly
+    # Pass CartRevenueConfig to V2GeneratorConfig.revenue_model so generate_core
+    # can dispatch to the cart sampler instead of lognormal.
+    cart_config: CartRevenueConfig | None = (
+        revenue_model if isinstance(revenue_model, CartRevenueConfig) else None
+    )
     config = V2GeneratorConfig(
         n_visitors=n_visitors,
         feature_sampler=feature_sampler,
@@ -292,6 +361,7 @@ def _build_scenario(
         assignment=AssignmentConfig(treatment_allocation=treatment_allocation),
         seed=seed,
         experiment_id=f"{template_name}-es{effect_scale}-seed{seed}",
+        revenue_model=cart_config,
     )
 
     # 6. Metadata
@@ -306,6 +376,12 @@ def _build_scenario(
         "baseline_rate": baseline_rate,
         "n_nuisance": n_nuisance,
     }
+
+    # Record revenue_model in metadata: "lognormal" for default, "cart" for CartRevenueConfig.
+    if isinstance(revenue_model, CartRevenueConfig):
+        metadata["revenue_model"] = "cart"
+    else:
+        metadata["revenue_model"] = revenue_model
 
     return config, metadata
 
@@ -326,6 +402,7 @@ def _template_constant(
     baseline_rate: float = 0.05,
     severity_sigma: float = 0.5,
     sampler: CopulaConfig | MixtureConfig | None = None,
+    revenue_model: str | CartRevenueConfig = "lognormal",
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Constant treatment effect: homogeneous CATE across all visitors.
@@ -356,6 +433,7 @@ def _template_constant(
         seed=seed,
         baseline_rate=baseline_rate,
         sampler=sampler,
+        revenue_model=revenue_model,
     )
 
 
@@ -778,7 +856,10 @@ def _template_monotone_gradient(
     baseline_rate: float = 0.05,
     severity_sigma: float = 0.5,
     sampler: CopulaConfig | MixtureConfig | None = None,
+    revenue_model: str | CartRevenueConfig = "lognormal",
     channel_mode: str | None = None,
+    prognostic_features: list[str] | None = None,
+    prescriptive_features: list[str] | None = None,
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
     """Monotone gradient: CATE increases smoothly and monotonically with x1.
@@ -831,8 +912,11 @@ def _template_monotone_gradient(
         seed=seed,
         baseline_rate=baseline_rate,
         sampler=sampler,
+        revenue_model=revenue_model,
         m1_surface_fn=m1_surface_fn,
         channel_mode=channel_mode,
+        prognostic_features=prognostic_features,
+        prescriptive_features=prescriptive_features,
     )
 
 

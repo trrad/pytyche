@@ -708,3 +708,56 @@ class CalibrationRecord:
     oracle_decision: Decision
     decision_correct: bool | None
     regret: float | None
+
+
+# ---------------------------------------------------------------------------
+# Revenue model contracts (simulation only)
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class ProductCategory:
+    """A single product category in a cart-based revenue model.
+
+    Fields:
+        name: Category identifier (e.g. ``"budget"``, ``"mid"``, ``"premium"``).
+        base_price: Mean price for this category (in dollars).
+        price_std: Standard deviation of within-category price variation.
+            Actual price is drawn from ``Normal(base_price, price_std)``,
+            clipped to ``base_price / 2`` minimum (no near-zero prices).
+            Use ``0.0`` for deterministic prices.
+        base_purchase_prob: Baseline Bernoulli purchase probability for this
+            category (before visitor-level affinity and treatment adjustments).
+            Must be in ``(0, 1)``.
+    """
+
+    name: str
+    base_price: float
+    price_std: float
+    base_purchase_prob: float
+
+
+@dataclasses.dataclass(frozen=True)
+class CartRevenueConfig:
+    """Cart-based revenue model configuration.
+
+    Revenue for a converter is computed as the sum of prices for categories
+    where a per-visitor Bernoulli event fires.  The purchase probability for
+    category ``j`` and visitor ``i`` is:
+
+        ``purchase_prob_j(i) = sigmoid(logit(base_purchase_prob_j)
+                                       + visitor_affinity_j(i)
+                                       + effect_scale × treatment_delta_j(i))``
+
+    The cart sampler distributes the severity surface scalar shift across
+    categories proportionally to each category's ``base_purchase_prob``
+    (see design doc D9).
+
+    When all Bernoulli events fail (empty cart), a minimum-purchase fallback
+    forces the cheapest category.
+
+    Fields:
+        categories: Ordered list of product categories.  Must be non-empty.
+    """
+
+    categories: list[ProductCategory]

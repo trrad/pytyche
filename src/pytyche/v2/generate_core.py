@@ -31,6 +31,7 @@ from pytyche.v2.contracts import (
     AlignedVisitorArray,
     CalibrationBundle,
     CalibrationTruth,
+    CartRevenueConfig,
     MetricFamily,
     ObservedExperimentData,
     VariantData,
@@ -286,6 +287,11 @@ class V2GeneratorConfig:
         seed: Random seed for full pipeline reproducibility.
         experiment_id: Identifier for the generated experiment.  Default
             ``"sim-v2"``.
+        revenue_model: Revenue sampling strategy for hurdle metrics.
+            ``None`` (default) uses LogNormal sampling (existing behavior).
+            A ``CartRevenueConfig`` activates cart-based revenue sampling —
+            per-category Bernoulli draws whose prices sum to converter revenue.
+            Ignored for binary (``conversion_rate``) metrics.
     """
 
     n_visitors: int
@@ -294,6 +300,7 @@ class V2GeneratorConfig:
     assignment: AssignmentConfig
     seed: int
     experiment_id: str = "sim-v2"
+    revenue_model: CartRevenueConfig | None = None
 
     def __post_init__(self) -> None:
         if self.n_visitors <= 0:
@@ -506,10 +513,17 @@ class TruthResult:
         p0_values: Per-visitor control conversion probabilities.  Populated
             by both binary and hurdle computations for use in outcome sampling.
         p1_values: Per-visitor treatment conversion probabilities.
-        m0_values: Per-visitor control severity means.  Hurdle only; ``None``
-            for binary.
-        m1_values: Per-visitor treatment severity means.  Hurdle only; ``None``
-            for binary.
+        m0_values: Per-visitor control severity means (raw surface output).
+            Hurdle only; ``None`` for binary.  Used by the sampler to compute
+            severity delta.
+        m1_values: Per-visitor treatment severity means (raw surface output).
+            Hurdle only; ``None`` for binary.
+        m0_effective: Per-visitor control expected revenue conditional on
+            conversion.  For lognormal, equals ``m0_values``.  For cart, this
+            is the analytical expected cart revenue.  ``None`` for binary.
+        m1_effective: Per-visitor treatment expected revenue conditional on
+            conversion.  For lognormal, equals ``m1_values``.  For cart, this
+            is the analytical expected cart revenue.  ``None`` for binary.
         sigma0_values: Per-visitor control LogNormal dispersion.  Hurdle only;
             ``None`` for binary.
         sigma1_values: Per-visitor treatment LogNormal dispersion.  Hurdle only;
@@ -525,6 +539,8 @@ class TruthResult:
     p1_values: np.ndarray | None = None
     m0_values: np.ndarray | None = None
     m1_values: np.ndarray | None = None
+    m0_effective: np.ndarray | None = None
+    m1_effective: np.ndarray | None = None
     sigma0_values: np.ndarray | None = None
     sigma1_values: np.ndarray | None = None
 
@@ -608,8 +624,61 @@ def _compute_binary_truth(
     )
 
 
+def _compute_cart_expected_revenue(
+    cart_config: CartRevenueConfig, severity_delta: np.ndarray
+) -> np.ndarray:
+    """Analytical expected cart revenue per converter given severity delta.
+
+    For each visitor *i* and category *j*:
+
+        purchase_prob_j(i) = sigmoid(logit(base_j) + severity_delta[i] × weight_j)
+
+    Expected revenue includes the empty-cart fallback (cheapest category forced):
+
+        E[rev | convert, i] = Σ_j(purchase_prob_j(i) × base_price_j)
+                              + P(empty_cart_i) × cheapest_price
+
+    Parameters
+    ----------
+    cart_config:
+        Cart revenue model configuration.
+    severity_delta:
+        Per-visitor logit-additive shift.  Shape ``(n,)``.  Pass zeros for
+        the control arm.
+
+    Returns
+    -------
+    np.ndarray
+        Shape ``(n,)`` — expected revenue conditional on conversion.
+    """
+    categories = cart_config.categories
+    base_probs = np.array([c.base_purchase_prob for c in categories], dtype=float)
+    base_prices = np.array([c.base_price for c in categories], dtype=float)
+    weights = base_probs / base_probs.sum()
+    logit_base = np.log(base_probs / (1.0 - base_probs))
+
+    # (n_visitors, n_categories)
+    logit_probs = (
+        logit_base[np.newaxis, :]
+        + severity_delta[:, np.newaxis] * weights[np.newaxis, :]
+    )
+    purchase_probs = 1.0 / (1.0 + np.exp(-logit_probs))  # sigmoid
+
+    # Expected revenue from each category.
+    expected_per_category = purchase_probs * base_prices[np.newaxis, :]  # (n, n_cat)
+
+    # Empty-cart probability: prod(1 - purchase_prob_j).
+    empty_prob = np.prod(1.0 - purchase_probs, axis=1)  # (n,)
+
+    cheapest_price = float(base_prices.min())
+
+    return expected_per_category.sum(axis=1) + empty_prob * cheapest_price
+
+
 def _compute_hurdle_truth(
-    features: pd.DataFrame, metric_mode: MetricMode
+    features: pd.DataFrame,
+    metric_mode: MetricMode,
+    revenue_model: CartRevenueConfig | None = None,
 ) -> TruthResult:
     """Compute per-visitor CATE and additive decomposition for a hurdle metric."""
     n = len(features)
@@ -640,9 +709,22 @@ def _compute_hurdle_truth(
         metric_mode.sigma1_surface.fn(features), n, "sigma1", lower_bound=0.0, strict_lower=True
     )
 
-    cate = p1 * m1 - p0 * m0
-    conv = (p1 - p0) * m0
-    aov = p1 * (m1 - m0)
+    # Effective "expected revenue | convert" values for the decomposition.
+    # For lognormal, the raw surface values (m0, m1) ARE the expected revenue.
+    # For cart, we compute analytical expected cart revenue per visitor.
+    if revenue_model is not None:
+        severity_delta_treat = m1 - m0
+        m0_eff = _compute_cart_expected_revenue(
+            revenue_model, np.zeros(n, dtype=float)
+        )
+        m1_eff = _compute_cart_expected_revenue(revenue_model, severity_delta_treat)
+    else:
+        m0_eff = m0
+        m1_eff = m1
+
+    cate = p1 * m1_eff - p0 * m0_eff
+    conv = (p1 - p0) * m0_eff
+    aov = p1 * (m1_eff - m0_eff)
 
     # Per-visitor decomposition identity check (ValueError, not assert).
     if not np.allclose(cate, conv + aov, atol=1e-10):
@@ -666,13 +748,17 @@ def _compute_hurdle_truth(
         p1_values=p1,
         m0_values=m0,
         m1_values=m1,
+        m0_effective=m0_eff,
+        m1_effective=m1_eff,
         sigma0_values=sigma0,
         sigma1_values=sigma1,
     )
 
 
 def compute_potential_outcomes(
-    features: pd.DataFrame, metric_mode: MetricMode
+    features: pd.DataFrame,
+    metric_mode: MetricMode,
+    revenue_model: CartRevenueConfig | None = None,
 ) -> TruthResult:
     """Compute per-visitor potential outcomes and derive truth arrays.
 
@@ -685,6 +771,10 @@ def compute_potential_outcomes(
     metric_mode:
         Metric and surface definitions.  Determines which computation path
         to use (binary or hurdle).
+    revenue_model:
+        Cart revenue configuration.  When provided, the hurdle decomposition
+        uses analytical expected cart revenue instead of the raw severity
+        surface values.  Ignored for binary metrics.
 
     Returns
     -------
@@ -699,7 +789,7 @@ def compute_potential_outcomes(
     if metric_mode.metric_id == "conversion_rate":
         return _compute_binary_truth(features, metric_mode)
     elif metric_mode.metric_id == "revenue_per_visitor":
-        return _compute_hurdle_truth(features, metric_mode)
+        return _compute_hurdle_truth(features, metric_mode, revenue_model)
     else:
         raise ValueError(
             f"compute_potential_outcomes: unsupported metric_id "
@@ -777,14 +867,19 @@ def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> Calibrati
         if truth_result.p1_values is not None and metric_mode.metric_id == "revenue_per_visitor"
         else None
     )
+    # Use effective m values (= analytical cart expected revenue when cart,
+    # = raw surface values when lognormal) for CalibrationTruth so downstream
+    # calibration compares against the correct ground truth.
+    m0_vals = truth_result.m0_effective if truth_result.m0_effective is not None else truth_result.m0_values
+    m1_vals = truth_result.m1_effective if truth_result.m1_effective is not None else truth_result.m1_values
     m0_per_visitor = (
-        AlignedVisitorArray(values=truth_result.m0_values, n_visitors=n)
-        if truth_result.m0_values is not None
+        AlignedVisitorArray(values=m0_vals, n_visitors=n)
+        if m0_vals is not None
         else None
     )
     m1_per_visitor = (
-        AlignedVisitorArray(values=truth_result.m1_values, n_visitors=n)
-        if truth_result.m1_values is not None
+        AlignedVisitorArray(values=m1_vals, n_visitors=n)
+        if m1_vals is not None
         else None
     )
 
@@ -897,6 +992,119 @@ def threshold_surface(
 
 
 # ---------------------------------------------------------------------------
+# Cart-based revenue sampler (Task 15.2)
+# ---------------------------------------------------------------------------
+
+
+def _sample_cart_revenue(
+    cart_config: CartRevenueConfig,
+    severity_delta: np.ndarray,
+    converter_mask: np.ndarray,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Sample revenue for each visitor using the cart-based model.
+
+    For each converter, fires a Bernoulli for each product category.  The
+    purchase probability for category ``j`` and visitor ``i`` is:
+
+        ``purchase_prob_j(i) = sigmoid(logit(base_purchase_prob_j)
+                                       + severity_delta[i] × weight_j)``
+
+    where ``weight_j = base_purchase_prob_j / sum(base_purchase_prob_k)``
+    distributes the scalar severity delta across categories proportionally
+    to their base purchase probability (design doc D9).
+
+    ``severity_delta`` is the arm-specific severity delta:
+    - Control arm: ``np.zeros(n_control)`` (no treatment effect).
+    - Treatment arm: ``m1[treatment_indices] - m0[treatment_indices]``.
+
+    Revenue for each converter = sum of ``price_j ~ Normal(base_price_j, price_std_j)``
+    clipped to ``base_price_j / 2`` minimum, for all categories that fired.
+    Empty-cart fallback forces the cheapest category.
+    Non-converters always get zero revenue.
+
+    Parameters
+    ----------
+    cart_config:
+        Cart revenue model configuration with category definitions.
+    severity_delta:
+        Per-visitor scalar severity delta (logit-additive shift on category
+        purchase probabilities).  Control arm passes zeros; treatment arm
+        passes ``m1 - m0``.  Shape: ``(n_arm,)``.
+    converter_mask:
+        Boolean mask of shape ``(n_arm,)`` — ``True`` for converters.
+    rng:
+        Caller-controlled RNG for reproducibility.
+
+    Returns
+    -------
+    np.ndarray
+        Shape ``(n_arm,)`` — revenue for each visitor. Non-converters have
+        zero revenue.
+    """
+    categories = cart_config.categories
+    n_visitors = len(converter_mask)
+    revenue = np.zeros(n_visitors, dtype=float)
+
+    if not np.any(converter_mask):
+        return revenue
+
+    # Pre-compute category weights for distributing severity delta.
+    base_probs = np.array([c.base_purchase_prob for c in categories], dtype=float)
+    total_base_prob = base_probs.sum()
+    weights = base_probs / total_base_prob  # shape: (n_categories,)
+
+    # Logit of base purchase probabilities.
+    logit_base = np.log(base_probs / (1.0 - base_probs))  # shape: (n_categories,)
+
+    converter_indices = np.where(converter_mask)[0]
+    n_converters = len(converter_indices)
+
+    # severity_delta for each converter: shape (n_converters,)
+    conv_delta = severity_delta[converter_indices]
+
+    # Purchase probabilities: shape (n_converters, n_categories)
+    # For each converter i and category j:
+    #   logit_prob_j(i) = logit(base_j) + conv_delta[i] * weight_j
+    logit_probs = logit_base[np.newaxis, :] + conv_delta[:, np.newaxis] * weights[np.newaxis, :]
+    purchase_probs = 1.0 / (1.0 + np.exp(-logit_probs))  # sigmoid
+
+    # Fire Bernoulli for each (converter, category) pair.
+    # fired[i, j] = True if converter i buys category j.
+    fired = rng.random((n_converters, len(categories))) < purchase_probs
+
+    # Sample prices for each (converter, category) pair.
+    # Price ~ Normal(base_price_j, price_std_j), clipped to base_price_j / 2 minimum.
+    base_prices = np.array([c.base_price for c in categories], dtype=float)
+    price_stds = np.array([c.price_std for c in categories], dtype=float)
+
+    if np.any(price_stds > 0):
+        raw_prices = rng.normal(
+            loc=base_prices[np.newaxis, :],
+            scale=np.maximum(price_stds[np.newaxis, :], 1e-12),
+            size=(n_converters, len(categories)),
+        )
+        min_prices = base_prices / 2.0
+        prices = np.maximum(raw_prices, min_prices[np.newaxis, :])
+    else:
+        # All price_std == 0: deterministic prices.
+        prices = np.broadcast_to(base_prices[np.newaxis, :], (n_converters, len(categories))).copy()
+
+    # Revenue = sum of prices for fired categories.
+    conv_revenue = (fired * prices).sum(axis=1)  # shape: (n_converters,)
+
+    # Empty-cart fallback: if no categories fired, force cheapest category.
+    empty_cart = ~np.any(fired, axis=1)  # shape: (n_converters,)
+    if np.any(empty_cart):
+        cheapest_idx = int(np.argmin(base_prices))
+        cheapest_price = prices[np.where(empty_cart)[0], cheapest_idx]
+        conv_revenue[empty_cart] = cheapest_price
+
+    revenue[converter_indices] = conv_revenue
+    return revenue
+
+
+# ---------------------------------------------------------------------------
 # Assignment and observed outcome sampling (Task 7.1)
 # ---------------------------------------------------------------------------
 
@@ -943,14 +1151,19 @@ def assign_and_observe(
     assignment: AssignmentConfig,
     metric_id: str,
     rng: np.random.Generator,
+    revenue_model: CartRevenueConfig | None = None,
 ) -> tuple[VariantData, VariantData]:
     """Assign visitors to arms and sample observed outcomes.
 
     Uses the potential outcome probabilities stored in ``truth_result`` (p0/p1
     for conversion, m0/m1 for severity means, sigma0/sigma1 for LogNormal
-    dispersion) to draw Bernoulli conversion outcomes and LogNormal revenue
-    for converters.  Revenue for non-converters is always zero (hurdle
-    invariant).
+    dispersion) to draw Bernoulli conversion outcomes and revenue for converters.
+    Revenue for non-converters is always zero (hurdle invariant).
+
+    When ``revenue_model`` is a ``CartRevenueConfig``, cart-based revenue
+    sampling is used instead of LogNormal.  The cart sampler fires a Bernoulli
+    per product category (with purchase probability derived from the severity
+    surface shift) and sums the resulting prices.
 
     Parameters
     ----------
@@ -965,6 +1178,10 @@ def assign_and_observe(
         Canonical metric identifier — determines revenue sampling path.
     rng:
         Caller-controlled RNG for reproducible assignment and sampling.
+    revenue_model:
+        Revenue sampling strategy for hurdle metrics.  ``None`` (default)
+        uses LogNormal sampling.  A ``CartRevenueConfig`` activates cart-based
+        sampling.  Ignored for binary metrics.
 
     Returns
     -------
@@ -998,42 +1215,63 @@ def assign_and_observe(
     ctrl_converted = rng.random(len(control_indices)) < p0[control_indices]
     treat_converted = rng.random(len(treatment_indices)) < p1[treatment_indices]
 
-    # Step 3: sample revenue — zero for binary, lognormal-free hurdle draw.
+    # Step 3: sample revenue — zero for binary, hurdle draw (lognormal or cart).
     if metric_id == "revenue_per_visitor":
         if truth_result.m0_values is None or truth_result.m1_values is None:
             raise ValueError(
                 "assign_and_observe: hurdle metric requires m0_values and m1_values "
                 "in truth_result."
             )
-        if truth_result.sigma0_values is None or truth_result.sigma1_values is None:
-            raise ValueError(
-                "assign_and_observe: hurdle metric requires sigma0_values and "
-                "sigma1_values in truth_result."
-            )
         m0 = truth_result.m0_values
         m1 = truth_result.m1_values
-        sigma0 = truth_result.sigma0_values
-        sigma1 = truth_result.sigma1_values
 
-        # Control arm: LogNormal sampling for converters.
-        ctrl_sigma = sigma0[control_indices]
-        ctrl_mu = np.log(m0[control_indices]) - ctrl_sigma**2 / 2
-        ctrl_sampled = np.exp(rng.normal(ctrl_mu, ctrl_sigma))
-        ctrl_revenue = np.where(ctrl_converted, ctrl_sampled, 0.0)
-        if not np.all(np.isfinite(ctrl_revenue)):
-            raise ValueError(
-                "Sampled control revenue contains non-finite values (extreme sigma?)"
+        if isinstance(revenue_model, CartRevenueConfig):
+            # Cart-based revenue: distribute severity delta across categories.
+            # Control arm has zero severity delta (baseline purchase probabilities).
+            # Treatment arm delta is (m1 - m0) distributed across categories.
+            ctrl_severity_delta = np.zeros(len(control_indices), dtype=float)
+            treat_severity_delta = m1[treatment_indices] - m0[treatment_indices]
+            ctrl_revenue = _sample_cart_revenue(
+                cart_config=revenue_model,
+                severity_delta=ctrl_severity_delta,
+                converter_mask=ctrl_converted,
+                rng=rng,
             )
+            treat_revenue = _sample_cart_revenue(
+                cart_config=revenue_model,
+                severity_delta=treat_severity_delta,
+                converter_mask=treat_converted,
+                rng=rng,
+            )
+        else:
+            # Default: LogNormal sampling for converters.
+            if truth_result.sigma0_values is None or truth_result.sigma1_values is None:
+                raise ValueError(
+                    "assign_and_observe: hurdle metric with lognormal requires "
+                    "sigma0_values and sigma1_values in truth_result."
+                )
+            sigma0 = truth_result.sigma0_values
+            sigma1 = truth_result.sigma1_values
 
-        # Treatment arm: LogNormal sampling for converters.
-        treat_sigma = sigma1[treatment_indices]
-        treat_mu = np.log(m1[treatment_indices]) - treat_sigma**2 / 2
-        treat_sampled = np.exp(rng.normal(treat_mu, treat_sigma))
-        treat_revenue = np.where(treat_converted, treat_sampled, 0.0)
-        if not np.all(np.isfinite(treat_revenue)):
-            raise ValueError(
-                "Sampled treatment revenue contains non-finite values (extreme sigma?)"
-            )
+            # Control arm: LogNormal sampling for converters.
+            ctrl_sigma = sigma0[control_indices]
+            ctrl_mu = np.log(m0[control_indices]) - ctrl_sigma**2 / 2
+            ctrl_sampled = np.exp(rng.normal(ctrl_mu, ctrl_sigma))
+            ctrl_revenue = np.where(ctrl_converted, ctrl_sampled, 0.0)
+            if not np.all(np.isfinite(ctrl_revenue)):
+                raise ValueError(
+                    "Sampled control revenue contains non-finite values (extreme sigma?)"
+                )
+
+            # Treatment arm: LogNormal sampling for converters.
+            treat_sigma = sigma1[treatment_indices]
+            treat_mu = np.log(m1[treatment_indices]) - treat_sigma**2 / 2
+            treat_sampled = np.exp(rng.normal(treat_mu, treat_sigma))
+            treat_revenue = np.where(treat_converted, treat_sampled, 0.0)
+            if not np.all(np.isfinite(treat_revenue)):
+                raise ValueError(
+                    "Sampled treatment revenue contains non-finite values (extreme sigma?)"
+                )
     elif metric_id == "conversion_rate":
         ctrl_revenue = np.zeros(len(control_indices), dtype=float)
         treat_revenue = np.zeros(len(treatment_indices), dtype=float)
@@ -1170,9 +1408,16 @@ def generate_v2_core(config: V2GeneratorConfig) -> CalibrationBundle:
     """
     rng = np.random.default_rng(config.seed)
     features = sample_features(config.feature_sampler, rng, config.n_visitors)
-    truth_result = compute_potential_outcomes(features, config.metric_mode)
+    truth_result = compute_potential_outcomes(
+        features, config.metric_mode, revenue_model=config.revenue_model
+    )
     control, treatment = assign_and_observe(
-        features, truth_result, config.assignment, config.metric_mode.metric_id, rng
+        features,
+        truth_result,
+        config.assignment,
+        config.metric_mode.metric_id,
+        rng,
+        revenue_model=config.revenue_model,
     )
     return build_bundle(
         control=control,

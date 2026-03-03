@@ -29,9 +29,16 @@ import pytest
 
 from tests.conftest import BUSINESS, EXACT, NUMERICAL, RECOVERY
 
-from pytyche.v2.generate_core import V2GeneratorConfig, generate_v2_core, sample_features
+from pytyche.v2.generate_core import (
+    SurfaceConfig,
+    V2GeneratorConfig,
+    generate_v2_core,
+    sample_features,
+    sigmoid_surface,
+)
 from pytyche.v2.generate_scenarios import (
     TEMPLATES,
+    _build_scenario,
     heavy_tail_scenario,
     nonlinear_scenario,
     nuisance_inflation_scenario,
@@ -2091,4 +2098,975 @@ class TestChannelModeOrthogonal:
         assert mean_abs_aov > NUMERICAL, (
             f"channel_mode='orthogonal': mean |AOV CATE| = {mean_abs_aov:.2e}, "
             f"expected > {NUMERICAL:.2e}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Tasks 10.1, 10.2, 10.3 — Prognostic vs prescriptive feature separation
+# ---------------------------------------------------------------------------
+
+
+class TestPrognosticVsPrescriptiveFeatures:
+    """Prognostic and prescriptive feature separation in _build_scenario().
+
+    Spec requirement: "Prognostic vs prescriptive feature separation"
+    - prognostic_features: features that drive p0 (baseline) only
+    - prescriptive_features: features that drive CATE (treatment delta) only
+    - Default (neither specified): all features shared (backward compatible)
+
+    Uses _build_scenario() directly to construct scenarios with custom surfaces
+    where x1 drives the baseline (p0) and x2 drives the treatment delta (p1-p0).
+    This makes the separation testable: specifying prognostic_features=["x1"] and
+    prescriptive_features=["x2"] correctly partitions the signal.
+
+    The surfaces used:
+        p0 = sigmoid(0.5 * x1)   — varies with x1
+        p1 = sigmoid(0.5 * x1 + effect_scale * 2.0 * x2)  — varies with both
+        With feature separation, delta surface is projected to x2 only, so
+        CATE = sigmoid(intercept_from_p0 + es * 2.0 * x2) - p0(x1), where
+        the p1 function only receives x2.
+    """
+
+    # Shared surface construction for all tests in this class.
+    # Both p0 and p1 surfaces use BOTH x1 and x2 by default.
+    # Feature separation wrapping restricts which columns each surface receives.
+    _SLOPE_X1 = 0.5   # slope on x1 in both p0 and delta
+    _SLOPE_X2 = 2.0   # slope on x2 in both p0 and delta
+
+    @staticmethod
+    def _make_surfaces() -> tuple:
+        """Build (p0_surface, p1_surface_fn) where BOTH p0 and p1 use x1 and x2.
+
+        Without feature separation:
+            p0 = sigmoid(slope_x1 * x1 + slope_x1 * x2)  — varies with both
+            p1 = sigmoid(slope_x1 * x1 + slope_x1 * x2 + es * slope_x2 * x2)
+
+        With prognostic_features=['x1'] applied to p0:
+            p0 receives only X[['x1']] → sigmoid(slope_x1 * x1)
+
+        With prescriptive_features=['x2'] applied to p1:
+            p1 receives only X[['x2']] → sigmoid(slope_x1 * x2 + es * slope_x2 * x2)
+
+        This design ensures:
+        - Without separation: p0 varies with x2 (test 10.2 without separation would FAIL)
+        - Without separation: p1 varies with x1 (test 10.1 without separation would FAIL)
+        - With separation: p0 projection to x1 → only x1 drives p0
+        - With separation: p1 projection to x2 → only x2 drives p1
+        """
+        slope_x1 = TestPrognosticVsPrescriptiveFeatures._SLOPE_X1
+        slope_x2 = TestPrognosticVsPrescriptiveFeatures._SLOPE_X2
+
+        # p0: uses both x1 and x2 — WITHOUT separation p0 varies with x2
+        p0_surface = sigmoid_surface(
+            SurfaceConfig(fn=lambda X, _sl=slope_x1: (
+                _sl * X["x1"].values.astype(float) + _sl * X["x2"].values.astype(float)
+            ))
+        )
+
+        # p1: uses both x1 and x2 — WITHOUT separation p1 varies with x1
+        def p1_surface_fn(es: float) -> SurfaceConfig:
+            return sigmoid_surface(
+                SurfaceConfig(
+                    fn=lambda X, _sl1=slope_x1, _sl2=slope_x2, _es=es: (
+                        _sl1 * X["x1"].values.astype(float)
+                        + _sl1 * X["x2"].values.astype(float)
+                        + _es * _sl2 * X["x2"].values.astype(float)
+                    )
+                )
+            )
+
+        return p0_surface, p1_surface_fn
+
+    @staticmethod
+    def _build_separated_scenario(
+        prognostic_features: list[str] | None = None,
+        prescriptive_features: list[str] | None = None,
+        n_visitors: int = 2000,
+        seed: int = 42,
+    ) -> V2GeneratorConfig:
+        """Build a config with feature separation applied."""
+        p0_surface, p1_surface_fn = TestPrognosticVsPrescriptiveFeatures._make_surfaces()
+        config, _ = _build_scenario(
+            template_name="monotone_gradient",
+            p0_surface=p0_surface,
+            p1_surface_fn=p1_surface_fn,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=n_visitors,
+            seed=seed,
+            prognostic_features=prognostic_features,
+            prescriptive_features=prescriptive_features,
+        )
+        return config
+
+    # ----- Task 10.1: p1 surface does not use x1 when x1 is prognostic-only -----
+
+    def test_prognostic_x1_p1_surface_does_not_use_x1(self) -> None:
+        """The p1 surface must not vary with x1 when prescriptive_features=['x2'].
+
+        With prescriptive_features=['x2'], the p1 surface is projected to x2
+        columns only. Holding x2 fixed and varying x1 must produce constant p1.
+
+        Without the implementation, p1 receives full X and varies with x1
+        (std > NUMERICAL). With implementation, p1 receives only x2 (std ≈ 0).
+        """
+        config = self._build_separated_scenario(
+            prognostic_features=["x1"],
+            prescriptive_features=["x2"],
+            n_visitors=2000,
+            seed=42,
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+
+        # Hold x2 constant at median, vary x1 freely
+        x2_median = float(np.median(X["x2"].values.astype(float)))
+        X_test = X.copy()
+        X_test = X_test.assign(x2=x2_median)
+
+        p1_vals = config.metric_mode.p1_surface.fn(X_test)
+        # If p1 doesn't use x1, all values are identical (x2 is constant)
+        p1_std = float(np.std(p1_vals))
+        assert p1_std < NUMERICAL, (
+            f"With prescriptive_features=['x2']: p1 surface must not vary with x1. "
+            f"std(p1) when x2 is held constant = {p1_std:.2e} (expected < {NUMERICAL})"
+        )
+
+    def test_prognostic_x1_baseline_varies_with_x1(self) -> None:
+        """p0 must vary with x1 when x1 is prognostic.
+
+        With prognostic_features=['x1']:
+        - p0 surface receives X projected to x1, so p0 varies with x1.
+        - Top x1 quartile must have different mean p0 than bottom quartile.
+        """
+        config = self._build_separated_scenario(
+            prognostic_features=["x1"],
+            prescriptive_features=["x2"],
+            n_visitors=2000,
+            seed=42,
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        x1 = X["x1"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+
+        q25 = float(np.percentile(x1, 25))
+        q75 = float(np.percentile(x1, 75))
+        bottom_mask = x1 <= q25
+        top_mask = x1 >= q75
+
+        mean_p0_bottom = float(np.mean(p0_vals[bottom_mask]))
+        mean_p0_top = float(np.mean(p0_vals[top_mask]))
+
+        # p0 MUST vary with x1 (x1 is prognostic, p0_surface uses x1)
+        diff = abs(mean_p0_top - mean_p0_bottom)
+        assert diff > NUMERICAL, (
+            f"With prognostic_features=['x1']: p0 must vary with x1. "
+            f"Top quartile mean p0 = {mean_p0_top:.6f}, "
+            f"bottom quartile mean p0 = {mean_p0_bottom:.6f}, "
+            f"diff = {diff:.6f} (expected > {NUMERICAL})"
+        )
+
+    # ----- Task 10.2: Purely prescriptive feature (x2) does not affect baseline -----
+
+    def test_prescriptive_x2_baseline_does_not_vary_with_x2(self) -> None:
+        """p0 must not vary with x2 when x2 is prescriptive-only.
+
+        With prognostic_features=['x1'], prescriptive_features=['x2']:
+        - p0 surface is wrapped to receive only x1 columns, so p0 is independent of x2.
+        - Top x2 quartile and bottom x2 quartile must have same mean p0
+          (difference < RECOVERY tolerance).
+        """
+        config = self._build_separated_scenario(
+            prognostic_features=["x1"],
+            prescriptive_features=["x2"],
+            n_visitors=2000,
+            seed=42,
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        x2 = X["x2"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+
+        q25 = float(np.percentile(x2, 25))
+        q75 = float(np.percentile(x2, 75))
+        bottom_mask = x2 <= q25
+        top_mask = x2 >= q75
+
+        mean_p0_bottom = float(np.mean(p0_vals[bottom_mask]))
+        mean_p0_top = float(np.mean(p0_vals[top_mask]))
+
+        # p0 must NOT vary with x2 (only x1 columns passed to p0)
+        diff = abs(mean_p0_top - mean_p0_bottom)
+        assert diff < RECOVERY, (
+            f"With prescriptive_features=['x2']: p0 must not vary with x2. "
+            f"Top quartile mean p0 = {mean_p0_top:.6f}, "
+            f"bottom quartile mean p0 = {mean_p0_bottom:.6f}, "
+            f"diff = {diff:.6f} (expected < {RECOVERY})"
+        )
+
+    def test_prescriptive_x2_cate_varies_with_x2(self) -> None:
+        """CATE must vary with x2 when x2 is prescriptive.
+
+        With prescriptive_features=['x2']:
+        - The p1 surface is projected to x2 columns, so CATE is driven by x2.
+        - Top x2 quartile must have different mean CATE than bottom quartile.
+        """
+        config = self._build_separated_scenario(
+            prognostic_features=["x1"],
+            prescriptive_features=["x2"],
+            n_visitors=2000,
+            seed=42,
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        x2 = X["x2"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        q25 = float(np.percentile(x2, 25))
+        q75 = float(np.percentile(x2, 75))
+        bottom_mask = x2 <= q25
+        top_mask = x2 >= q75
+
+        mean_cate_bottom = float(np.mean(cate_values[bottom_mask]))
+        mean_cate_top = float(np.mean(cate_values[top_mask]))
+
+        # CATE MUST vary with x2 (x2 is prescriptive)
+        diff = abs(mean_cate_top - mean_cate_bottom)
+        assert diff > NUMERICAL, (
+            f"With prescriptive_features=['x2']: CATE must vary with x2. "
+            f"Top quartile mean CATE = {mean_cate_top:.6f}, "
+            f"bottom quartile mean CATE = {mean_cate_bottom:.6f}, "
+            f"diff = {diff:.6f} (expected > {NUMERICAL})"
+        )
+
+    # ----- Task 10.3: Default (no separation) — all features affect both -----
+
+    def test_default_shared_features_p1_varies_with_x1(self) -> None:
+        """Without feature separation, p1 varies with x1 (backward compat — full X passed).
+
+        When neither prognostic_features nor prescriptive_features is given,
+        _build_scenario passes the full X to all surfaces. The p1_surface_fn
+        (which reads both x1 and x2) therefore varies with x1.
+        Holding x2 constant and varying x1 must produce non-constant p1.
+        """
+        # No feature separation — full X available to all surfaces
+        config = self._build_separated_scenario(
+            prognostic_features=None,
+            prescriptive_features=None,
+            n_visitors=2000,
+            seed=42,
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+
+        # Hold x2 constant at median, vary x1 freely
+        x2_median = float(np.median(X["x2"].values.astype(float)))
+        X_test = X.copy()
+        X_test = X_test.assign(x2=x2_median)
+
+        p1_vals = config.metric_mode.p1_surface.fn(X_test)
+        # Without separation, p1 uses x1 AND x2, so p1 varies with x1
+        # even when x2 is held constant
+        p1_std = float(np.std(p1_vals))
+        assert p1_std > NUMERICAL, (
+            f"Default (no separation): p1 must vary with x1 when x2 is held constant. "
+            f"std(p1) = {p1_std:.2e} (expected > {NUMERICAL})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 15.1 — ProductCategory and CartRevenueConfig dataclasses
+# ---------------------------------------------------------------------------
+
+
+class TestCartRevenueConfigDataclasses:
+    """ProductCategory and CartRevenueConfig are frozen dataclasses importable from
+    generate_scenarios.
+
+    Spec requirement: "Cart-based revenue model for hurdle scenarios" — data contract.
+    """
+
+    def test_product_category_is_importable(self) -> None:
+        """ProductCategory must be importable from generate_scenarios."""
+        from pytyche.v2.generate_scenarios import ProductCategory
+        assert ProductCategory is not None
+
+    def test_cart_revenue_config_is_importable(self) -> None:
+        """CartRevenueConfig must be importable from generate_scenarios."""
+        from pytyche.v2.generate_scenarios import CartRevenueConfig
+        assert CartRevenueConfig is not None
+
+    def test_product_category_has_required_fields(self) -> None:
+        """ProductCategory must have name, base_price, price_std, base_purchase_prob fields."""
+        from pytyche.v2.generate_scenarios import ProductCategory
+        cat = ProductCategory(
+            name="budget",
+            base_price=15.0,
+            price_std=2.0,
+            base_purchase_prob=0.6,
+        )
+        assert cat.name == "budget"
+        assert cat.base_price == 15.0
+        assert cat.price_std == 2.0
+        assert cat.base_purchase_prob == 0.6
+
+    def test_product_category_is_frozen(self) -> None:
+        """ProductCategory must be a frozen dataclass (immutable)."""
+        from pytyche.v2.generate_scenarios import ProductCategory
+        cat = ProductCategory(name="budget", base_price=15.0, price_std=2.0, base_purchase_prob=0.6)
+        with pytest.raises((AttributeError, TypeError)):
+            cat.name = "changed"  # type: ignore[misc]
+
+    def test_cart_revenue_config_has_categories_field(self) -> None:
+        """CartRevenueConfig must have a categories field holding a list of ProductCategory."""
+        from pytyche.v2.generate_scenarios import CartRevenueConfig, ProductCategory
+        categories = [
+            ProductCategory(name="budget", base_price=15.0, price_std=2.0, base_purchase_prob=0.6),
+            ProductCategory(name="mid", base_price=45.0, price_std=5.0, base_purchase_prob=0.3),
+            ProductCategory(name="premium", base_price=120.0, price_std=15.0, base_purchase_prob=0.1),
+        ]
+        config = CartRevenueConfig(categories=categories)
+        assert len(config.categories) == 3
+        assert config.categories[0].name == "budget"
+
+    def test_cart_revenue_config_is_frozen(self) -> None:
+        """CartRevenueConfig must be a frozen dataclass (immutable)."""
+        from pytyche.v2.generate_scenarios import CartRevenueConfig, ProductCategory
+        config = CartRevenueConfig(
+            categories=[ProductCategory(name="budget", base_price=15.0, price_std=2.0, base_purchase_prob=0.6)]
+        )
+        with pytest.raises((AttributeError, TypeError)):
+            config.categories = []  # type: ignore[misc]
+
+    def test_build_scenario_accepts_cart_revenue_config_as_revenue_model(self) -> None:
+        """_build_scenario must accept CartRevenueConfig as revenue_model without raising."""
+        from pytyche.v2.generate_scenarios import CartRevenueConfig, ProductCategory
+        from scipy.special import logit as _logit
+
+        categories = [
+            ProductCategory(name="budget", base_price=15.0, price_std=2.0, base_purchase_prob=0.6),
+            ProductCategory(name="mid", base_price=45.0, price_std=5.0, base_purchase_prob=0.3),
+        ]
+        cart_config = CartRevenueConfig(categories=categories)
+
+        intercept = float(_logit(0.05))
+        p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.full(len(X), intercept)))
+
+        def p1_surface_fn(es: float) -> SurfaceConfig:
+            return sigmoid_surface(SurfaceConfig(fn=lambda X, _es=es: np.full(len(X), intercept + _es)))
+
+        config, metadata = _build_scenario(
+            template_name="constant",
+            p0_surface=p0_surface,
+            p1_surface_fn=p1_surface_fn,
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            revenue_model=cart_config,
+            seed=42,
+        )
+        assert isinstance(config, V2GeneratorConfig)
+        assert isinstance(metadata, dict)
+
+    def test_revenue_model_appears_in_metadata_as_string_tag(self) -> None:
+        """When CartRevenueConfig is passed as revenue_model, metadata must record it."""
+        from pytyche.v2.generate_scenarios import CartRevenueConfig, ProductCategory
+        from scipy.special import logit as _logit
+
+        categories = [
+            ProductCategory(name="budget", base_price=15.0, price_std=2.0, base_purchase_prob=0.6),
+        ]
+        cart_config = CartRevenueConfig(categories=categories)
+
+        intercept = float(_logit(0.05))
+        p0_surface = sigmoid_surface(SurfaceConfig(fn=lambda X: np.full(len(X), intercept)))
+
+        def p1_surface_fn(es: float) -> SurfaceConfig:
+            return sigmoid_surface(SurfaceConfig(fn=lambda X, _es=es: np.full(len(X), intercept + _es)))
+
+        _, metadata = _build_scenario(
+            template_name="constant",
+            p0_surface=p0_surface,
+            p1_surface_fn=p1_surface_fn,
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            revenue_model=cart_config,
+            seed=42,
+        )
+        assert "revenue_model" in metadata, (
+            f"metadata must contain 'revenue_model' key when CartRevenueConfig is passed; "
+            f"got keys: {list(metadata.keys())}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 14.3 — Lognormal default unchanged (backward compatibility)
+# ---------------------------------------------------------------------------
+
+
+class TestLognormalDefaultUnchanged:
+    """Hurdle scenario built without revenue_model produces revenue from lognormal.
+
+    Spec: "When a hurdle scenario is built without specifying revenue_model,
+    revenue is sampled from lognormal (existing behavior unchanged)."
+
+    This is a backward-compatibility test. The test verifies that the default
+    behavior (lognormal) is preserved when revenue_model is not specified.
+    We verify this by checking that the bundle is valid and truth.aov_cate_per_visitor
+    is non-None (lognormal path computes AOV CATE from the severity surfaces).
+    """
+
+    def test_hurdle_without_revenue_model_produces_valid_bundle(self) -> None:
+        """Hurdle scenario without revenue_model produces a valid CalibrationBundle."""
+        from pytyche.v2.contracts import CalibrationBundle
+
+        config, _ = invoke_template(
+            "constant",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+        assert isinstance(bundle, CalibrationBundle)
+
+    def test_hurdle_without_revenue_model_has_aov_cate_per_visitor(self) -> None:
+        """Hurdle scenario without revenue_model must have non-None aov_cate_per_visitor.
+
+        The lognormal path populates aov_cate_per_visitor from the severity surfaces
+        in compute_potential_outcomes. This is the existing behavior.
+        """
+        from pytyche.v2.contracts import AlignedVisitorArray
+
+        config, _ = invoke_template(
+            "constant",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+        assert bundle.truth.aov_cate_per_visitor is not None, (
+            "Lognormal hurdle scenario must produce non-None aov_cate_per_visitor"
+        )
+        assert isinstance(bundle.truth.aov_cate_per_visitor, AlignedVisitorArray)
+
+    def test_hurdle_without_revenue_model_revenue_is_positive_for_converters(self) -> None:
+        """Revenue must be positive for converted visitors (lognormal always positive)."""
+        import pandas as pd
+
+        config, _ = invoke_template(
+            "constant",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        converters = all_visitors[all_visitors["converted"]]
+        if len(converters) > 0:
+            assert (converters["revenue"].values > 0).all(), (
+                "Lognormal path: all converters must have positive revenue"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Task 14.2 — Cart revenue preserves CalibrationBundle validity
+# ---------------------------------------------------------------------------
+
+
+class TestCartRevenuePreservesCalibrationBundle:
+    """Hurdle scenario using CartRevenueConfig produces a valid CalibrationBundle
+    with truth.aov_cate_per_visitor non-None.
+
+    Spec: "Cart revenue preserves CalibrationBundle validity"
+    - The bundle is valid (not raises)
+    - truth.aov_cate_per_visitor is non-None
+
+    NOTE: Cart sampling logic (task 15.2) is not yet implemented. The
+    CartRevenueConfig is passed through the scenario builder and stored.
+    The bundle is valid because aov_cate_per_visitor is derived from the
+    severity surfaces (in compute_potential_outcomes), not from the revenue
+    sampling distribution.
+    """
+
+    @staticmethod
+    def _make_default_cart_config():
+        """Create a 3-category CartRevenueConfig matching the spec defaults."""
+        from pytyche.v2.generate_scenarios import CartRevenueConfig, ProductCategory
+        return CartRevenueConfig(categories=[
+            ProductCategory(name="budget", base_price=15.0, price_std=2.0, base_purchase_prob=0.6),
+            ProductCategory(name="mid", base_price=45.0, price_std=5.0, base_purchase_prob=0.3),
+            ProductCategory(name="premium", base_price=120.0, price_std=15.0, base_purchase_prob=0.1),
+        ])
+
+    def test_cart_revenue_config_produces_valid_calibration_bundle(self) -> None:
+        """Hurdle scenario with CartRevenueConfig must produce a valid CalibrationBundle."""
+        from pytyche.v2.contracts import CalibrationBundle
+        from pytyche.v2.generate_scenarios import CartRevenueConfig
+
+        cart_config = self._make_default_cart_config()
+        config, _ = invoke_template(
+            "constant",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            revenue_model=cart_config,
+        )
+        bundle = generate_v2_core(config)
+        assert isinstance(bundle, CalibrationBundle), (
+            "CartRevenueConfig hurdle scenario must produce a valid CalibrationBundle"
+        )
+
+    def test_cart_revenue_config_bundle_has_aov_cate_per_visitor(self) -> None:
+        """Hurdle scenario with CartRevenueConfig must have non-None aov_cate_per_visitor."""
+        from pytyche.v2.contracts import AlignedVisitorArray
+        from pytyche.v2.generate_scenarios import CartRevenueConfig
+
+        cart_config = self._make_default_cart_config()
+        config, _ = invoke_template(
+            "constant",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            revenue_model=cart_config,
+        )
+        bundle = generate_v2_core(config)
+        assert bundle.truth.aov_cate_per_visitor is not None, (
+            "CartRevenueConfig hurdle scenario must have non-None truth.aov_cate_per_visitor"
+        )
+        assert isinstance(bundle.truth.aov_cate_per_visitor, AlignedVisitorArray)
+
+    def test_cart_revenue_config_bundle_metric_is_revenue_per_visitor(self) -> None:
+        """Bundle produced with CartRevenueConfig must have metric='revenue_per_visitor'."""
+        from pytyche.v2.generate_scenarios import CartRevenueConfig
+
+        cart_config = self._make_default_cart_config()
+        config, _ = invoke_template(
+            "constant",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            revenue_model=cart_config,
+        )
+        bundle = generate_v2_core(config)
+        assert bundle.observed.metric == "revenue_per_visitor", (
+            f"CartRevenueConfig bundle must have metric='revenue_per_visitor', "
+            f"got {bundle.observed.metric!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 14.1 — Cart revenue produces multi-modal distribution
+# ---------------------------------------------------------------------------
+
+
+class TestCartRevenueMultiModalDistribution:
+    """Hurdle scenario using CartRevenueConfig with 3 categories at prices $15, $45, $120
+    produces revenue distribution with multiple modes from the cart sampler.
+
+    Spec: "Cart-based revenue model for hurdle scenarios" — multi-modal distribution.
+    - Revenue for converters is the sum of category prices for categories that fired
+    - With no price_std, revenues are DISCRETE (exact combinations of category prices)
+    - Distribution is NOT from lognormal (lognormal is continuous)
+    - With price_std > 0, spread appears around each mode
+    """
+
+    @staticmethod
+    def _make_deterministic_cart_config():
+        """Cart config with zero price_std: revenues must be exact discrete sums.
+
+        With zero price_std, all budget purchases = exactly $15,
+        all mid purchases = exactly $45, all premium = exactly $120.
+        Combinations are: $15, $45, $120, $60, $135, $165, $180.
+        """
+        from pytyche.v2.generate_scenarios import CartRevenueConfig, ProductCategory
+        return CartRevenueConfig(categories=[
+            ProductCategory(name="budget", base_price=15.0, price_std=0.0, base_purchase_prob=0.6),
+            ProductCategory(name="mid", base_price=45.0, price_std=0.0, base_purchase_prob=0.3),
+            ProductCategory(name="premium", base_price=120.0, price_std=0.0, base_purchase_prob=0.1),
+        ])
+
+    @staticmethod
+    def _make_noisy_cart_config():
+        """Cart config with price_std > 0 for spread-within-modes test."""
+        from pytyche.v2.generate_scenarios import CartRevenueConfig, ProductCategory
+        return CartRevenueConfig(categories=[
+            ProductCategory(name="budget", base_price=15.0, price_std=2.0, base_purchase_prob=0.7),
+            ProductCategory(name="mid", base_price=45.0, price_std=5.0, base_purchase_prob=0.5),
+            ProductCategory(name="premium", base_price=120.0, price_std=15.0, base_purchase_prob=0.2),
+        ])
+
+    @staticmethod
+    def _get_converter_revenues(bundle) -> "np.ndarray":
+        import numpy as np
+        import pandas as pd
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        converters = all_visitors[all_visitors["converted"]]
+        return converters["revenue"].values
+
+    def test_cart_revenue_with_zero_price_std_produces_discrete_values(self) -> None:
+        """Cart sampling with zero price_std produces discrete revenue values.
+
+        All revenue must be exactly one of the valid cart total combinations:
+        $15, $45, $120, $60 ($15+$45), $135 ($15+$120), $165 ($45+$120), $180 (all).
+        Lognormal sampling would produce a continuous distribution — no exact integers.
+        """
+        import numpy as np
+
+        cart_config = self._make_deterministic_cart_config()
+        config, _ = invoke_template(
+            "constant",
+            metric_id="revenue_per_visitor",
+            effect_scale=0.0,
+            n_visitors=5000,
+            seed=42,
+            revenue_model=cart_config,
+        )
+        bundle = generate_v2_core(config)
+        revenues = self._get_converter_revenues(bundle)
+
+        assert len(revenues) > 50, (
+            f"Need enough converters to test discreteness; got {len(revenues)}"
+        )
+
+        # Valid combinations from {$15, $45, $120}
+        valid_cart_totals = {15.0, 45.0, 120.0, 60.0, 135.0, 165.0, 180.0}
+
+        # All revenues must be one of these discrete values (or fallback $15 from empty cart)
+        for rev in revenues:
+            assert rev in valid_cart_totals, (
+                f"Cart revenue with zero price_std must be a discrete sum of category prices; "
+                f"got {rev:.6f} which is not in {valid_cart_totals}. "
+                f"This indicates lognormal sampling is being used instead of cart sampling."
+            )
+
+    def test_cart_revenue_distribution_has_multiple_distinct_values(self) -> None:
+        """Cart sampling with 3 categories produces at least 2 distinct revenue levels.
+
+        The discrete combination structure means converters can land at different
+        price totals. Lognormal produces continuous values but not at the specific
+        discrete cart-total amounts.
+        """
+        import numpy as np
+
+        cart_config = self._make_deterministic_cart_config()
+        config, _ = invoke_template(
+            "constant",
+            metric_id="revenue_per_visitor",
+            effect_scale=0.0,
+            n_visitors=5000,
+            seed=42,
+            revenue_model=cart_config,
+        )
+        bundle = generate_v2_core(config)
+        revenues = self._get_converter_revenues(bundle)
+
+        unique_values = np.unique(revenues)
+        assert len(unique_values) >= 2, (
+            f"Cart sampling must produce at least 2 distinct revenue levels; "
+            f"got only {len(unique_values)}: {unique_values}"
+        )
+
+    def test_cart_revenue_price_std_produces_spread_within_mode(self) -> None:
+        """price_std > 0 produces spread: revenues near $15 should have std > 0.
+
+        With price_std=0, all budget-only purchases = exactly $15.
+        With price_std=2.0, budget-only purchases spread around $15.
+        This test confirms price_std is applied.
+        """
+        import numpy as np
+
+        noisy_config = self._make_noisy_cart_config()
+        config_noisy, _ = invoke_template(
+            "constant",
+            metric_id="revenue_per_visitor",
+            effect_scale=0.0,
+            n_visitors=5000,
+            seed=42,
+            revenue_model=noisy_config,
+        )
+        bundle_noisy = generate_v2_core(config_noisy)
+        revenues_noisy = self._get_converter_revenues(bundle_noisy)
+
+        # With noisy config, revenues near $15 should have std around price_std=2.0
+        low_revenues = revenues_noisy[revenues_noisy < 25.0]
+        assert len(low_revenues) > 10, (
+            f"Need enough low-revenue converters to measure spread; got {len(low_revenues)}"
+        )
+        assert low_revenues.std() > 0.5, (
+            f"Cart revenue near $15 should have spread (price_std=2.0); "
+            f"got std={low_revenues.std():.4f}. Indicates price_std is not being applied."
+        )
+
+    def test_cart_revenue_highest_revenue_reflects_full_cart(self) -> None:
+        """Maximum revenue reflects the full-cart combination ($15+$45+$120=$180).
+
+        With large n_visitors, someone should buy all 3 categories.
+        Max revenue must be above $120 (proving premium category fires and sums with others).
+        Lognormal with m0=50 would put max revenue at a completely different scale.
+        """
+        import numpy as np
+
+        cart_config = self._make_deterministic_cart_config()
+        config, _ = invoke_template(
+            "constant",
+            metric_id="revenue_per_visitor",
+            effect_scale=0.0,
+            n_visitors=5000,
+            seed=42,
+            revenue_model=cart_config,
+        )
+        bundle = generate_v2_core(config)
+        revenues = self._get_converter_revenues(bundle)
+
+        max_revenue = revenues.max()
+        assert max_revenue >= 120.0, (
+            f"With purchase_prob_premium=0.1 and n=5000, max revenue should reach "
+            f"at least $120 (premium category); got max={max_revenue:.2f}. "
+            f"Cart sampler may not be implemented."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 14.4 — Cart + channel_mode combinations
+# ---------------------------------------------------------------------------
+
+
+class TestCartChannelModeCombinations:
+    """CartRevenueConfig works correctly with channel_mode combinations.
+
+    Spec: "channel_mode='conversion_only' → cart composition constant between arms;
+           channel_mode='severity_only' → conversion identical, cart composition varies"
+    """
+
+    @staticmethod
+    def _make_cart_config():
+        """Create a 3-category CartRevenueConfig for channel mode tests.
+
+        Using zero price_std for deterministic cart behavior in channel mode tests.
+        """
+        from pytyche.v2.generate_scenarios import CartRevenueConfig, ProductCategory
+        return CartRevenueConfig(categories=[
+            ProductCategory(name="budget", base_price=15.0, price_std=0.0, base_purchase_prob=0.6),
+            ProductCategory(name="mid", base_price=45.0, price_std=0.0, base_purchase_prob=0.3),
+            ProductCategory(name="premium", base_price=120.0, price_std=0.0, base_purchase_prob=0.1),
+        ])
+
+    def test_conversion_only_produces_discrete_cart_revenues(self) -> None:
+        """channel_mode='conversion_only' with CartRevenueConfig must use cart sampling.
+
+        With zero price_std, revenues must be discrete cart totals (not continuous lognormal).
+        This verifies cart sampling is triggered even with conversion_only channel mode.
+        Uses monotone_gradient template which correctly forwards channel_mode.
+        """
+        import numpy as np
+
+        cart_config = self._make_cart_config()
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=3000,
+            seed=42,
+            revenue_model=cart_config,
+            channel_mode="conversion_only",
+        )
+        bundle = generate_v2_core(config)
+
+        import pandas as pd
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        converters = all_visitors[all_visitors["converted"]]
+        revenues = converters["revenue"].values
+
+        assert len(revenues) > 20, f"Need converters; got {len(revenues)}"
+
+        valid_cart_totals = {15.0, 45.0, 120.0, 60.0, 135.0, 165.0, 180.0}
+        for rev in revenues:
+            assert rev in valid_cart_totals, (
+                f"conversion_only with CartRevenueConfig: revenue {rev:.4f} is not a "
+                f"discrete cart total. Expected values in {valid_cart_totals}. "
+                f"Cart sampler not dispatched for conversion_only mode."
+            )
+
+    def test_conversion_only_cart_composition_same_in_both_arms(self) -> None:
+        """channel_mode='conversion_only': mean revenue per converter is equal between arms.
+
+        conversion_only means m0 == m1 (severity surfaces identical). The cart sampler
+        uses severity delta (m1 - m0) as the logit shift — if m0 == m1, the delta is 0
+        in both arms, so category purchase probabilities are equal between arms.
+        Uses monotone_gradient template which correctly forwards channel_mode.
+
+        Uses baseline_rate=0.30 to get enough converters in the control arm for
+        reliable estimation of the mean revenue.
+        """
+        import numpy as np
+
+        cart_config = self._make_cart_config()
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=5000,
+            seed=42,
+            revenue_model=cart_config,
+            channel_mode="conversion_only",
+            baseline_rate=0.30,  # Higher baseline to get more converters in control
+        )
+        bundle = generate_v2_core(config)
+
+        ctrl_visitors = bundle.observed.variants[0].visitors
+        treat_visitors = bundle.observed.variants[1].visitors
+
+        ctrl_converters = ctrl_visitors[ctrl_visitors["converted"]]
+        treat_converters = treat_visitors[treat_visitors["converted"]]
+
+        assert len(ctrl_converters) > 100 and len(treat_converters) > 100, (
+            f"Need enough converters in both arms to compare cart composition; "
+            f"ctrl={len(ctrl_converters)}, treat={len(treat_converters)}"
+        )
+
+        ctrl_mean_rev = ctrl_converters["revenue"].mean()
+        treat_mean_rev = treat_converters["revenue"].mean()
+
+        # Cart composition constant (delta=0 in both arms) → mean revenue per converter
+        # should be similar. Allow BUSINESS tolerance (20%) for sampling variance with
+        # discrete revenue values.
+        assert abs(ctrl_mean_rev - treat_mean_rev) / ctrl_mean_rev < BUSINESS, (
+            f"conversion_only: mean revenue per converter should be similar between arms "
+            f"(cart delta=0 in both arms since m0==m1); "
+            f"ctrl={ctrl_mean_rev:.2f}, treat={treat_mean_rev:.2f}"
+        )
+
+    def test_severity_only_produces_discrete_cart_revenues(self) -> None:
+        """channel_mode='severity_only' with CartRevenueConfig must use cart sampling.
+
+        With zero price_std, revenues must be discrete cart totals (not continuous lognormal).
+        This verifies cart sampling is triggered even with severity_only channel mode.
+        Uses monotone_gradient template which correctly forwards channel_mode.
+        """
+        import numpy as np
+
+        cart_config = self._make_cart_config()
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=3000,
+            seed=42,
+            revenue_model=cart_config,
+            channel_mode="severity_only",
+        )
+        bundle = generate_v2_core(config)
+
+        import pandas as pd
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        converters = all_visitors[all_visitors["converted"]]
+        revenues = converters["revenue"].values
+
+        assert len(revenues) > 20, f"Need converters; got {len(revenues)}"
+
+        valid_cart_totals = {15.0, 45.0, 120.0, 60.0, 135.0, 165.0, 180.0}
+        for rev in revenues:
+            assert rev in valid_cart_totals, (
+                f"severity_only with CartRevenueConfig: revenue {rev:.4f} is not a "
+                f"discrete cart total. Expected values in {valid_cart_totals}. "
+                f"Cart sampler not dispatched for severity_only mode."
+            )
+
+    def test_severity_only_conversion_rates_identical(self) -> None:
+        """With channel_mode='severity_only', conversion gate is constant.
+
+        p0 == p1 means conversion rate should be approximately equal between arms.
+        Uses monotone_gradient template which correctly forwards channel_mode.
+        """
+        import numpy as np
+
+        cart_config = self._make_cart_config()
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=5000,
+            seed=42,
+            revenue_model=cart_config,
+            channel_mode="severity_only",
+        )
+        bundle = generate_v2_core(config)
+
+        ctrl = bundle.observed.variants[0]
+        treat = bundle.observed.variants[1]
+
+        ctrl_rate = ctrl.n_conversions / ctrl.n_visitors
+        treat_rate = treat.n_conversions / treat.n_visitors
+
+        # Conversion gate constant → rates should be approximately equal
+        assert abs(treat_rate - ctrl_rate) < RECOVERY, (
+            f"severity_only: conversion rates should be approximately equal; "
+            f"ctrl={ctrl_rate:.3f}, treat={treat_rate:.3f}"
+        )
+
+    def test_severity_only_cart_composition_varies_between_arms(self) -> None:
+        """With channel_mode='severity_only', cart composition varies between arms.
+
+        Severity surfaces differ (m1 != m0), meaning the logit shift for category
+        purchase probabilities differs between arms (treatment gets positive delta).
+        Treatment arm converters should have different mean revenue per converter
+        than control arm converters.
+        Uses monotone_gradient template which correctly forwards channel_mode.
+        """
+        import numpy as np
+
+        cart_config = self._make_cart_config()
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=5000,
+            seed=42,
+            revenue_model=cart_config,
+            channel_mode="severity_only",
+        )
+        bundle = generate_v2_core(config)
+
+        ctrl_visitors = bundle.observed.variants[0].visitors
+        treat_visitors = bundle.observed.variants[1].visitors
+
+        ctrl_converters = ctrl_visitors[ctrl_visitors["converted"]]
+        treat_converters = treat_visitors[treat_visitors["converted"]]
+
+        assert len(ctrl_converters) > 20 and len(treat_converters) > 20, (
+            "Need enough converters in both arms to compare cart composition"
+        )
+
+        ctrl_mean_rev = ctrl_converters["revenue"].mean()
+        treat_mean_rev = treat_converters["revenue"].mean()
+
+        # Cart composition varies → mean revenue per converter must meaningfully differ
+        # (treatment gets positive severity delta, increasing higher-price category probs)
+        rel_diff = abs(treat_mean_rev - ctrl_mean_rev) / max(ctrl_mean_rev, 1e-12)
+        assert rel_diff > NUMERICAL, (
+            f"severity_only: mean revenue per converter should meaningfully differ "
+            f"between arms (cart composition varies with severity shift); "
+            f"ctrl={ctrl_mean_rev:.2f}, treat={treat_mean_rev:.2f}, "
+            f"rel_diff={rel_diff:.4f}"
         )
