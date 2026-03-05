@@ -10,6 +10,10 @@ TestClusterEffectProfile
 TestSignalEvaluation
     _evaluate_signal dispatches on signal_type, applies amplitude scaling, and
     uses existing _build_signal encoding for continuous/categorical drivers.
+TestTwoKnobScaling
+    hte_scale=0 produces step-function CATE (zero within-cluster variance);
+    hte_scale=1 produces within-cluster variation exceeding NUMERICAL (1e-4).
+    Cluster-level means are unaffected by hte_scale.
 """
 
 from __future__ import annotations
@@ -22,10 +26,14 @@ import pytest
 
 from scipy.special import expit, logit
 
+from tests.conftest import NUMERICAL
+
+from pytyche.v2.generate_core import MixtureConfig, sample_features
 from pytyche.v2.generate_scenarios import (
     ClusterEffectProfile,
     DriverInfo,
     SignalTerm,
+    TEMPLATES,
     _evaluate_signal,
     _relative_lift_to_logit_shift,
     _severity_multiplicative_factor,
@@ -472,3 +480,134 @@ class TestRelativeLiftCalibration:
             _severity_multiplicative_factor(severity_delta=-1.0)
         with pytest.raises(ValueError, match="severity_delta"):
             _severity_multiplicative_factor(severity_delta=-1.5)
+
+
+# ---------------------------------------------------------------------------
+# Task 5.1 — Two-knob scaling tests
+# ---------------------------------------------------------------------------
+
+
+def _compute_per_visitor_cate(
+    config,
+    n: int = 2000,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sample features from config's MixtureConfig and return (cate_values, cluster_ids).
+
+    Evaluates p0/p1 surfaces directly (no bundle generation) so tests are fast
+    and deterministic.
+    """
+    assert isinstance(config.feature_sampler, MixtureConfig)
+    rng = np.random.default_rng(seed)
+    X = sample_features(config.feature_sampler, rng, n=n)
+    p0_vals = config.metric_mode.p0_surface.fn(X)
+    p1_vals = config.metric_mode.p1_surface.fn(X)
+    cate_values = p1_vals - p0_vals
+    cluster_ids = X["cluster_id"].values
+    return cate_values, cluster_ids
+
+
+class TestTwoKnobScaling:
+    """hte_scale knob controls within-cluster CATE variance independently of effect_scale.
+
+    Spec requirement: "Two-knob scaling with hte_scale=0 produces step-function CATE"
+    - When hte_scale=0: all visitors in a cluster have identical CATE (step function)
+    - When hte_scale=1: within-cluster CATE variance > NUMERICAL (1e-4) in at least one cluster
+    - Cluster-level means are unaffected by changing hte_scale (only spread changes)
+    """
+
+    def test_clustered_realistic_is_registered(self) -> None:
+        """'clustered_realistic' must exist in TEMPLATES."""
+        assert "clustered_realistic" in TEMPLATES, (
+            "TEMPLATES must contain 'clustered_realistic' key"
+        )
+
+    def test_hte_scale_zero_produces_step_function_cate(self) -> None:
+        """hte_scale=0 → all visitors within the same cluster have identical CATE.
+
+        With hte_scale=0, within-cluster signals are suppressed. Every visitor in
+        cluster k receives exactly the same cluster-level shift, so variance
+        within each cluster is 0 (within EXACT tolerance).
+        """
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            hte_scale=0.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        cate_values, cluster_ids = _compute_per_visitor_cate(config, n=2000, seed=42)
+        unique_clusters = np.unique(cluster_ids)
+
+        for c in unique_clusters:
+            mask = cluster_ids == c
+            cluster_cate = cate_values[mask]
+            within_var = float(np.var(cluster_cate))
+            assert within_var < NUMERICAL, (
+                f"hte_scale=0: cluster {c} within-cluster CATE variance {within_var:.2e} "
+                f"should be < NUMERICAL ({NUMERICAL}). "
+                "All visitors in a cluster must have identical CATE when hte_scale=0."
+            )
+
+    def test_hte_scale_one_produces_within_cluster_variation(self) -> None:
+        """hte_scale=1 → within-cluster CATE variance exceeds NUMERICAL in at least one cluster.
+
+        With full within-cluster signals active, at least one cluster must show
+        meaningful per-visitor CATE variation (not a step function).
+        """
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            hte_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        cate_values, cluster_ids = _compute_per_visitor_cate(config, n=2000, seed=42)
+        unique_clusters = np.unique(cluster_ids)
+
+        within_vars = []
+        for c in unique_clusters:
+            mask = cluster_ids == c
+            cluster_cate = cate_values[mask]
+            within_vars.append(float(np.var(cluster_cate)))
+
+        max_within_var = max(within_vars)
+        assert max_within_var > NUMERICAL, (
+            f"hte_scale=1: max within-cluster CATE variance {max_within_var:.2e} "
+            f"must exceed NUMERICAL ({NUMERICAL}). "
+            "clustered_realistic with hte_scale=1 must have within-cluster gradients."
+        )
+
+    def test_hte_scale_zero_clusters_differ(self) -> None:
+        """hte_scale=0 → cluster-level step function with distinct CATE per cluster.
+
+        When within-cluster signals are suppressed, all variation comes from
+        cluster-level deltas. Clusters must still differ from each other
+        (the cluster-level logit shifts are non-zero and distinct).
+        """
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            hte_scale=0.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        cate_values, cluster_ids = _compute_per_visitor_cate(config, n=2000, seed=42)
+        unique_clusters = np.unique(cluster_ids)
+
+        # Collect cluster-level means (each cluster's CATE is constant with hte_scale=0).
+        cluster_means = [
+            float(np.mean(cate_values[cluster_ids == c])) for c in unique_clusters
+        ]
+
+        # At least two clusters must differ by more than NUMERICAL.
+        max_diff = max(
+            abs(cluster_means[i] - cluster_means[j])
+            for i in range(len(cluster_means))
+            for j in range(i + 1, len(cluster_means))
+        )
+        assert max_diff > NUMERICAL, (
+            f"hte_scale=0: cluster means must differ between clusters, "
+            f"got max diff = {max_diff:.6f} (cluster means: {cluster_means}). "
+            "Cluster-level deltas in profiles are distinct and non-zero."
+        )

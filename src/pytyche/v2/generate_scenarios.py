@@ -933,6 +933,302 @@ def _build_clustered_sampler(n_nuisance: int) -> MixtureConfig:
     )
 
 
+def _build_4cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
+    """Build the 4-cluster MixtureConfig for the clustered_realistic template.
+
+    Segments:
+        0 (30%): loyal-mobile — frequent mobile shoppers, high recency, returning.
+        1 (25%): new-desktop — new desktop visitors, medium recency, not returning.
+        2 (25%): deal-seekers — paid/email channel, medium browse depth.
+        3 (20%): inactive — low recency, low browse depth, mostly organic.
+    """
+    nuisance_features = [FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)]
+    all_feature_specs = tuple(list(_DEFAULT_CORE_FEATURES) + nuisance_features)
+    nuisance_params = {
+        **{f"z{i}_mean": 0.0 for i in range(n_nuisance)},
+        **{f"z{i}_std": 1.0 for i in range(n_nuisance)},
+    }
+    return MixtureConfig(
+        features=all_feature_specs,
+        weights=(0.30, 0.25, 0.25, 0.20),
+        cluster_params=(
+            # Cluster 0: loyal-mobile
+            {
+                "session_recency_mean": 2.5, "session_recency_std": 0.8,
+                "browse_depth_mean": 4.5, "browse_depth_std": 1.5,
+                "device_type_probs": {"mobile": 0.75, "desktop": 0.15, "tablet": 0.10},
+                "is_returning_prob": 0.70,
+                "channel_probs": {"organic": 0.50, "direct": 0.30, "paid": 0.15, "social": 0.05},
+                **nuisance_params,
+            },
+            # Cluster 1: new-desktop
+            {
+                "session_recency_mean": 1.0, "session_recency_std": 1.2,
+                "browse_depth_mean": 2.5, "browse_depth_std": 1.5,
+                "device_type_probs": {"mobile": 0.20, "desktop": 0.70, "tablet": 0.10},
+                "is_returning_prob": 0.15,
+                "channel_probs": {"organic": 0.35, "paid": 0.35, "social": 0.20, "email": 0.10},
+                **nuisance_params,
+            },
+            # Cluster 2: deal-seekers
+            {
+                "session_recency_mean": 0.5, "session_recency_std": 1.5,
+                "browse_depth_mean": 5.0, "browse_depth_std": 2.0,
+                "device_type_probs": {"mobile": 0.45, "desktop": 0.40, "tablet": 0.15},
+                "is_returning_prob": 0.40,
+                "channel_probs": {"paid": 0.45, "email": 0.30, "organic": 0.15, "social": 0.10},
+                **nuisance_params,
+            },
+            # Cluster 3: inactive
+            {
+                "session_recency_mean": -1.5, "session_recency_std": 1.0,
+                "browse_depth_mean": 1.0, "browse_depth_std": 0.8,
+                "device_type_probs": {"mobile": 0.35, "desktop": 0.50, "tablet": 0.15},
+                "is_returning_prob": 0.20,
+                "channel_probs": {"organic": 0.60, "social": 0.25, "paid": 0.10, "email": 0.05},
+                **nuisance_params,
+            },
+        ),
+    )
+
+
+def _build_6cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
+    """Build the 6-cluster MixtureConfig for the clustered_complex template.
+
+    Extends 4-cluster with:
+        4 (12%): premium-tablet — high AOV, tablet-heavy, returning, low browse depth.
+        5 (8%): social-browsers — social channel, high browse depth, low conversion intent.
+
+    Remaining weights re-normalized: (0.25, 0.20, 0.20, 0.15, 0.12, 0.08).
+    """
+    nuisance_features = [FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)]
+    all_feature_specs = tuple(list(_DEFAULT_CORE_FEATURES) + nuisance_features)
+    nuisance_params = {
+        **{f"z{i}_mean": 0.0 for i in range(n_nuisance)},
+        **{f"z{i}_std": 1.0 for i in range(n_nuisance)},
+    }
+    return MixtureConfig(
+        features=all_feature_specs,
+        weights=(0.25, 0.20, 0.20, 0.15, 0.12, 0.08),
+        cluster_params=(
+            # Cluster 0: loyal-mobile
+            {
+                "session_recency_mean": 2.5, "session_recency_std": 0.8,
+                "browse_depth_mean": 4.5, "browse_depth_std": 1.5,
+                "device_type_probs": {"mobile": 0.75, "desktop": 0.15, "tablet": 0.10},
+                "is_returning_prob": 0.70,
+                "channel_probs": {"organic": 0.50, "direct": 0.30, "paid": 0.15, "social": 0.05},
+                **nuisance_params,
+            },
+            # Cluster 1: new-desktop
+            {
+                "session_recency_mean": 1.0, "session_recency_std": 1.2,
+                "browse_depth_mean": 2.5, "browse_depth_std": 1.5,
+                "device_type_probs": {"mobile": 0.20, "desktop": 0.70, "tablet": 0.10},
+                "is_returning_prob": 0.15,
+                "channel_probs": {"organic": 0.35, "paid": 0.35, "social": 0.20, "email": 0.10},
+                **nuisance_params,
+            },
+            # Cluster 2: deal-seekers
+            {
+                "session_recency_mean": 0.5, "session_recency_std": 1.5,
+                "browse_depth_mean": 5.0, "browse_depth_std": 2.0,
+                "device_type_probs": {"mobile": 0.45, "desktop": 0.40, "tablet": 0.15},
+                "is_returning_prob": 0.40,
+                "channel_probs": {"paid": 0.45, "email": 0.30, "organic": 0.15, "social": 0.10},
+                **nuisance_params,
+            },
+            # Cluster 3: inactive
+            {
+                "session_recency_mean": -1.5, "session_recency_std": 1.0,
+                "browse_depth_mean": 1.0, "browse_depth_std": 0.8,
+                "device_type_probs": {"mobile": 0.35, "desktop": 0.50, "tablet": 0.15},
+                "is_returning_prob": 0.20,
+                "channel_probs": {"organic": 0.60, "social": 0.25, "paid": 0.10, "email": 0.05},
+                **nuisance_params,
+            },
+            # Cluster 4: premium-tablet
+            {
+                "session_recency_mean": 1.5, "session_recency_std": 1.0,
+                "browse_depth_mean": 2.0, "browse_depth_std": 1.0,
+                "device_type_probs": {"mobile": 0.15, "desktop": 0.20, "tablet": 0.65},
+                "is_returning_prob": 0.60,
+                "channel_probs": {"direct": 0.50, "organic": 0.30, "paid": 0.15, "email": 0.05},
+                **nuisance_params,
+            },
+            # Cluster 5: social-browsers
+            {
+                "session_recency_mean": 0.0, "session_recency_std": 1.5,
+                "browse_depth_mean": 6.0, "browse_depth_std": 2.5,
+                "device_type_probs": {"mobile": 0.60, "desktop": 0.25, "tablet": 0.15},
+                "is_returning_prob": 0.25,
+                "channel_probs": {"social": 0.70, "organic": 0.15, "paid": 0.10, "email": 0.05},
+                **nuisance_params,
+            },
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Cluster effect profile presets (Task 6.2)
+# ---------------------------------------------------------------------------
+
+#: Default 2-cluster profiles for the ``clustered`` template.
+#: Cluster 0: positive conversion lift with linear session_recency signal.
+#: Cluster 1: negative conversion lift with opposing linear signal.
+#: Amplitudes are sized so that per-cluster mean CATEs differ by > RECOVERY (0.1)
+#: at the default baseline_rate=0.05 with the default 2-cluster MixtureConfig.
+_CLUSTERED_DEFAULT_PROFILES: tuple[ClusterEffectProfile, ...] = (
+    ClusterEffectProfile(
+        conversion_delta=+0.60,
+        severity_delta=+0.15,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=0.5),
+        ),
+        severity_signals=(
+            SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=0.3),
+        ),
+    ),
+    ClusterEffectProfile(
+        conversion_delta=-0.50,
+        severity_delta=-0.15,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=-0.3),
+        ),
+        severity_signals=(
+            SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=-0.2),
+        ),
+    ),
+)
+
+#: 4-cluster profiles for ``clustered_realistic``.
+#: Clusters have distinct response profiles across conversion and severity.
+_CLUSTERED_REALISTIC_PROFILES: tuple[ClusterEffectProfile, ...] = (
+    # Cluster 0: loyal-mobile — strong positive lift, recency + browse interaction
+    ClusterEffectProfile(
+        conversion_delta=+0.30,
+        severity_delta=+0.15,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=0.6),
+            SignalTerm(
+                signal_type="interaction",
+                drivers=("session_recency", "browse_depth"),
+                amplitude=0.3,
+            ),
+        ),
+        severity_signals=(
+            SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=0.4),
+        ),
+    ),
+    # Cluster 1: new-desktop — moderate negative lift, browse depth signal
+    ClusterEffectProfile(
+        conversion_delta=-0.15,
+        severity_delta=-0.05,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=-0.4),
+        ),
+        severity_signals=(),
+    ),
+    # Cluster 2: deal-seekers — near-zero conversion lift, positive severity
+    ClusterEffectProfile(
+        conversion_delta=+0.05,
+        severity_delta=+0.20,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=0.2),
+        ),
+        severity_signals=(
+            SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=0.5),
+        ),
+    ),
+    # Cluster 3: inactive — negative lift both channels
+    ClusterEffectProfile(
+        conversion_delta=-0.25,
+        severity_delta=-0.15,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=-0.3),
+        ),
+        severity_signals=(),
+    ),
+)
+
+#: 6-cluster profiles for ``clustered_complex``.
+#: All signal types including reversed amplitudes; stress test for deep policy trees.
+_CLUSTERED_COMPLEX_PROFILES: tuple[ClusterEffectProfile, ...] = (
+    # Cluster 0: loyal-mobile — strong positive, recency + browse interaction
+    ClusterEffectProfile(
+        conversion_delta=+0.35,
+        severity_delta=+0.20,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=0.6),
+            SignalTerm(
+                signal_type="interaction",
+                drivers=("session_recency", "browse_depth"),
+                amplitude=0.4,
+            ),
+        ),
+        severity_signals=(
+            SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=0.5),
+        ),
+    ),
+    # Cluster 1: new-desktop — negative linear + quadratic on browse_depth
+    ClusterEffectProfile(
+        conversion_delta=-0.20,
+        severity_delta=-0.10,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=-0.5),
+            SignalTerm(signal_type="quadratic", drivers=("browse_depth",), amplitude=0.1),
+        ),
+        severity_signals=(),
+    ),
+    # Cluster 2: deal-seekers — small positive, step on channel
+    ClusterEffectProfile(
+        conversion_delta=+0.10,
+        severity_delta=+0.25,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=0.3),
+        ),
+        severity_signals=(
+            SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=0.6),
+        ),
+    ),
+    # Cluster 3: inactive — negative lift, reversed recency signal
+    ClusterEffectProfile(
+        conversion_delta=-0.30,
+        severity_delta=-0.20,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=-0.4),
+        ),
+        severity_signals=(),
+    ),
+    # Cluster 4: premium-tablet — positive lift, interaction with browse depth
+    ClusterEffectProfile(
+        conversion_delta=+0.25,
+        severity_delta=+0.30,
+        conversion_signals=(
+            SignalTerm(
+                signal_type="interaction",
+                drivers=("session_recency", "browse_depth"),
+                amplitude=0.5,
+            ),
+        ),
+        severity_signals=(
+            SignalTerm(signal_type="quadratic", drivers=("browse_depth",), amplitude=0.2),
+        ),
+    ),
+    # Cluster 5: social-browsers — near-zero conversion, negative severity (browse fatigue)
+    ClusterEffectProfile(
+        conversion_delta=+0.02,
+        severity_delta=-0.10,
+        conversion_signals=(
+            SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=-0.3),
+        ),
+        severity_signals=(
+            SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=-0.4),
+        ),
+    ),
+)
+
+
 # ---------------------------------------------------------------------------
 # Template surface shapes (Task 3.2)
 # ---------------------------------------------------------------------------
@@ -1205,6 +1501,139 @@ def _template_nonlinear(
     return config, metadata
 
 
+def _build_clustered_surfaces(
+    mixture_sampler: MixtureConfig,
+    profiles: tuple[ClusterEffectProfile, ...],
+    driver_info_map: dict[str, DriverInfo],
+    *,
+    baseline_rate: float,
+    effect_scale: float,
+    hte_scale: float,
+) -> tuple[SurfaceConfig, Callable[[float], SurfaceConfig], Callable[[float], SurfaceConfig]]:
+    """Build (p0_surface, p1_surface_fn, m1_surface_fn) for generalized clustered template.
+
+    Parameters
+    ----------
+    mixture_sampler:
+        MixtureConfig whose cluster_id column is available in X during surface evaluation.
+    profiles:
+        Per-cluster effect specifications.  Must have the same length as
+        ``mixture_sampler.weights``.
+    driver_info_map:
+        Resolved DriverInfo for every feature referenced in any SignalTerm across all profiles.
+    baseline_rate:
+        Baseline conversion probability used for logit-space shift calculation.
+    effect_scale:
+        Global CATE magnitude scaling.
+    hte_scale:
+        Within-cluster signal amplitude scaling.  ``hte_scale=0`` suppresses all
+        within-cluster gradients; ``hte_scale=1`` applies full signal amplitudes.
+
+    Returns
+    -------
+    tuple
+        ``(p0_surface, p1_surface_fn, m1_surface_fn)`` where:
+        - ``p0_surface`` is a constant sigmoid surface at ``baseline_rate``.
+        - ``p1_surface_fn(es)`` builds the treatment conversion surface.
+        - ``m1_surface_fn(es)`` builds the treatment severity mean surface.
+    """
+    n_clusters = len(profiles)
+    _m0_base = 50.0
+
+    # Pre-compute per-cluster logit shifts and severity factors (scalar per cluster).
+    _conv_shifts: list[float] = [
+        _relative_lift_to_logit_shift(profiles[k].conversion_delta, baseline_rate)
+        for k in range(n_clusters)
+    ]
+    _sev_factors: list[float] = [
+        _severity_multiplicative_factor(profiles[k].severity_delta)
+        for k in range(n_clusters)
+    ]
+
+    _logit_p0 = float(logit(baseline_rate))
+
+    # Uniform p0 surface — same for all clusters.
+    p0_surface = SurfaceConfig(fn=lambda X, _v=baseline_rate: np.full(len(X), _v))
+
+    def _eval_all_signals(
+        X: "pd.DataFrame",
+        signals: tuple[SignalTerm, ...],
+        _hs: float,
+        _di: dict[str, DriverInfo],
+    ) -> "np.ndarray":
+        """Sum all signal terms, scaled by hte_scale."""
+        if not signals or _hs == 0.0:
+            return np.zeros(len(X), dtype=float)
+        total = np.zeros(len(X), dtype=float)
+        for term in signals:
+            total += _evaluate_signal(term, X, _di)
+        return _hs * total
+
+    def p1_surface_fn(es: float) -> SurfaceConfig:
+        def _fn(
+            X: "pd.DataFrame",
+            _es: float = es,
+            _hs: float = hte_scale,
+            _shifts: list[float] = _conv_shifts,
+            _profs: tuple[ClusterEffectProfile, ...] = profiles,
+            _lp0: float = _logit_p0,
+            _di: dict[str, DriverInfo] = driver_info_map,
+        ) -> "np.ndarray":
+            cid = X["cluster_id"].values
+            logit_p1 = np.full(len(X), _lp0, dtype=float)
+            for k, (shift, prof) in enumerate(zip(_shifts, _profs)):
+                mask = cid == k
+                if not np.any(mask):
+                    continue
+                X_k = X[mask]
+                within = _eval_all_signals(X_k, prof.conversion_signals, _hs, _di)
+                logit_p1[mask] += _es * (shift + within)
+            return expit(logit_p1)
+
+        return SurfaceConfig(fn=_fn)
+
+    def m1_surface_fn(es: float) -> SurfaceConfig:
+        def _fn(
+            X: "pd.DataFrame",
+            _es: float = es,
+            _hs: float = hte_scale,
+            _factors: list[float] = _sev_factors,
+            _profs: tuple[ClusterEffectProfile, ...] = profiles,
+            _mb: float = _m0_base,
+            _di: dict[str, DriverInfo] = driver_info_map,
+        ) -> "np.ndarray":
+            cid = X["cluster_id"].values
+            m1 = np.full(len(X), _mb, dtype=float)
+            for k, (factor, prof) in enumerate(zip(_factors, _profs)):
+                mask = cid == k
+                if not np.any(mask):
+                    continue
+                X_k = X[mask]
+                within = _eval_all_signals(X_k, prof.severity_signals, _hs, _di)
+                # within already includes hte_scale from _eval_all_signals.
+                cluster_delta = _es * ((factor - 1.0) + within)
+                m1[mask] = np.maximum(_mb * (1.0 + cluster_delta), 1e-3)
+            return m1
+
+        return SurfaceConfig(fn=_fn)
+
+    return p0_surface, p1_surface_fn, m1_surface_fn
+
+
+def _collect_driver_info_for_profiles(
+    profiles: tuple[ClusterEffectProfile, ...],
+    mixture_sampler: MixtureConfig,
+) -> dict[str, DriverInfo]:
+    """Resolve DriverInfo for all features referenced in any SignalTerm across all profiles."""
+    driver_names: set[str] = set()
+    for prof in profiles:
+        for term in prof.conversion_signals:
+            driver_names.update(term.drivers)
+        for term in prof.severity_signals:
+            driver_names.update(term.drivers)
+    return {name: _resolve_driver(name, mixture_sampler) for name in driver_names}
+
+
 def _template_clustered(
     metric_id: str,
     effect_scale: float,
@@ -1216,13 +1645,21 @@ def _template_clustered(
     baseline_rate: float = 0.05,
     severity_sigma: float = 0.5,
     sampler: CopulaConfig | MixtureConfig | None = None,
+    hte_scale: float = 1.0,
     driver: str = "session_recency",
     driver_target_level: Any | None = None,
     **_kwargs,
 ) -> tuple[V2GeneratorConfig, dict]:
-    """Clustered: per-cluster logit-additive surfaces with 2-cluster MixtureConfig.
+    """Clustered: generalized per-cluster logit-additive surfaces with 2-cluster MixtureConfig.
 
-    Routes through ``_build_scenario`` for MetricMode assembly and metadata.
+    Uses ``_CLUSTERED_DEFAULT_PROFILES`` and ``_build_clustered_sampler`` to build
+    surfaces via the generalized ``_build_clustered_surfaces`` helper.
+
+    Parameters
+    ----------
+    hte_scale:
+        Within-cluster signal amplitude scaling.  ``0`` = step function (cluster-level
+        deltas only); ``1`` = full within-cluster gradients active.
     """
     if sampler is not None:
         raise ValueError(
@@ -1231,52 +1668,17 @@ def _template_clustered(
         )
 
     mixture_sampler = _build_clustered_sampler(n_nuisance)
-    driver_info = _resolve_driver(driver, mixture_sampler)
+    profiles = _CLUSTERED_DEFAULT_PROFILES
+    driver_info_map = _collect_driver_info_for_profiles(profiles, mixture_sampler)
 
-    # Build signal via shared helper — works for both continuous and categorical.
-    # Continuous: signal = X[driver] - mu (centered linear)
-    # Categorical: signal = +1.0 target / 0.0 others (step contrast)
-    signal_fn, extra_meta = _build_signal(
-        driver_info, driver, driver_target_level, "clustered",
-        cat_target_val=1.0, cat_other_val=0.0,
+    p0_surface, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
+        mixture_sampler,
+        profiles,
+        driver_info_map,
+        baseline_rate=baseline_rate,
+        effect_scale=effect_scale,
+        hte_scale=hte_scale,
     )
-    intercept = float(logit(baseline_rate))
-
-    # Per-cluster logit-additive parameters, centered on baseline_rate:
-    # Cluster 0: baseline = intercept + 0.3 + 0.3×signal, delta = +0.4 + 0.2×signal  (positive)
-    # Cluster 1: baseline = intercept - 0.3 + 0.2×signal, delta = -0.4 - 0.1×signal  (negative)
-    def _p0_fn(X: "pd.DataFrame", _sig: Callable = signal_fn, _ic: float = intercept) -> "np.ndarray":
-        sr = _sig(X)
-        cid = X["cluster_id"].values
-        return 1.0 / (1.0 + np.exp(-np.where(
-            cid == 0, _ic + 0.3 + 0.3 * sr, _ic - 0.3 + 0.2 * sr,
-        )))
-
-    def _delta_fn(X: "pd.DataFrame", _sig: Callable = signal_fn) -> "np.ndarray":
-        sr = _sig(X)
-        cid = X["cluster_id"].values
-        return np.where(cid == 0, 0.4 + 0.2 * sr, -0.4 - 0.1 * sr)
-
-    def _p1_fn(X: "pd.DataFrame", _es: float, _sig: Callable = signal_fn, _ic: float = intercept) -> "np.ndarray":
-        sr = _sig(X)
-        cid = X["cluster_id"].values
-        baseline = np.where(cid == 0, _ic + 0.3 + 0.3 * sr, _ic - 0.3 + 0.2 * sr)
-        return 1.0 / (1.0 + np.exp(-(baseline + _es * _delta_fn(X))))
-
-    p0_surface = SurfaceConfig(fn=_p0_fn)
-
-    def p1_surface_fn(es: float) -> SurfaceConfig:
-        return SurfaceConfig(fn=lambda X, _es=es: _p1_fn(X, _es))
-
-    _severity_base = 50.0
-    _severity_slope = 5.0
-
-    def m1_surface_fn(es: float) -> SurfaceConfig:
-        return SurfaceConfig(
-            fn=lambda X, _es=es, _ssl=_severity_slope, _b=_severity_base, _df=_delta_fn: (
-                _b + _es * _ssl * _df(X)
-            )
-        )
 
     config, metadata = _build_scenario(
         template_name="clustered",
@@ -1295,7 +1697,135 @@ def _template_clustered(
         driver=driver,
     )
     metadata["n_clusters"] = len(mixture_sampler.weights)
-    metadata.update(extra_meta)
+    metadata["hte_scale"] = hte_scale
+    return config, metadata
+
+
+def _template_clustered_realistic(
+    metric_id: str,
+    effect_scale: float,
+    *,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
+    seed: int = 42,
+    baseline_rate: float = 0.05,
+    severity_sigma: float = 0.5,
+    sampler: CopulaConfig | MixtureConfig | None = None,
+    hte_scale: float = 1.0,
+    **_kwargs,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Clustered realistic: 4-cluster MixtureConfig with additive within-cluster signals.
+
+    Primary scenario for sequential targeting validation.  Uses linear and
+    interaction signal terms across the 4 e-commerce segments.
+
+    Parameters
+    ----------
+    hte_scale:
+        Within-cluster signal amplitude scaling.  ``0`` = step function; ``1`` = full gradients.
+    """
+    if sampler is not None:
+        raise ValueError(
+            "clustered_realistic template uses its own MixtureConfig sampler; "
+            "external sampler= override is not supported"
+        )
+
+    mixture_sampler = _build_4cluster_ecommerce(n_nuisance)
+    profiles = _CLUSTERED_REALISTIC_PROFILES
+    driver_info_map = _collect_driver_info_for_profiles(profiles, mixture_sampler)
+
+    p0_surface, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
+        mixture_sampler,
+        profiles,
+        driver_info_map,
+        baseline_rate=baseline_rate,
+        effect_scale=effect_scale,
+        hte_scale=hte_scale,
+    )
+
+    config, metadata = _build_scenario(
+        template_name="clustered_realistic",
+        p0_surface=p0_surface,
+        p1_surface_fn=p1_surface_fn,
+        metric_id=metric_id,
+        effect_scale=effect_scale,
+        severity_sigma=severity_sigma,
+        n_visitors=n_visitors,
+        n_nuisance=n_nuisance,
+        treatment_allocation=treatment_allocation,
+        seed=seed,
+        baseline_rate=baseline_rate,
+        sampler=mixture_sampler,
+        m1_surface_fn=m1_surface_fn,
+        driver="session_recency",
+    )
+    metadata["n_clusters"] = len(mixture_sampler.weights)
+    metadata["hte_scale"] = hte_scale
+    return config, metadata
+
+
+def _template_clustered_complex(
+    metric_id: str,
+    effect_scale: float,
+    *,
+    n_visitors: int = 1000,
+    n_nuisance: int = 5,
+    treatment_allocation: float = 0.5,
+    seed: int = 42,
+    baseline_rate: float = 0.05,
+    severity_sigma: float = 0.5,
+    sampler: CopulaConfig | MixtureConfig | None = None,
+    hte_scale: float = 1.0,
+    **_kwargs,
+) -> tuple[V2GeneratorConfig, dict]:
+    """Clustered complex: 6-cluster MixtureConfig with all signal types.
+
+    Stress test for deep policy trees.  Includes linear, interaction, and
+    quadratic signal terms, with reversed amplitudes across clusters.
+
+    Parameters
+    ----------
+    hte_scale:
+        Within-cluster signal amplitude scaling.  ``0`` = step function; ``1`` = full gradients.
+    """
+    if sampler is not None:
+        raise ValueError(
+            "clustered_complex template uses its own MixtureConfig sampler; "
+            "external sampler= override is not supported"
+        )
+
+    mixture_sampler = _build_6cluster_ecommerce(n_nuisance)
+    profiles = _CLUSTERED_COMPLEX_PROFILES
+    driver_info_map = _collect_driver_info_for_profiles(profiles, mixture_sampler)
+
+    p0_surface, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
+        mixture_sampler,
+        profiles,
+        driver_info_map,
+        baseline_rate=baseline_rate,
+        effect_scale=effect_scale,
+        hte_scale=hte_scale,
+    )
+
+    config, metadata = _build_scenario(
+        template_name="clustered_complex",
+        p0_surface=p0_surface,
+        p1_surface_fn=p1_surface_fn,
+        metric_id=metric_id,
+        effect_scale=effect_scale,
+        severity_sigma=severity_sigma,
+        n_visitors=n_visitors,
+        n_nuisance=n_nuisance,
+        treatment_allocation=treatment_allocation,
+        seed=seed,
+        baseline_rate=baseline_rate,
+        sampler=mixture_sampler,
+        m1_surface_fn=m1_surface_fn,
+        driver="session_recency",
+    )
+    metadata["n_clusters"] = len(mixture_sampler.weights)
+    metadata["hte_scale"] = hte_scale
     return config, metadata
 
 
@@ -1377,6 +1907,8 @@ TEMPLATES: dict[str, Callable[..., tuple[V2GeneratorConfig, dict]]] = {
     "monotone_gradient": _template_monotone_gradient,
     "interaction_only": _template_interaction_only,
     "clustered": _template_clustered,
+    "clustered_realistic": _template_clustered_realistic,
+    "clustered_complex": _template_clustered_complex,
 }
 
 

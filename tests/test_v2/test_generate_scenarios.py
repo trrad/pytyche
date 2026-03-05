@@ -30,6 +30,9 @@ import pytest
 from tests.conftest import BUSINESS, EXACT, NUMERICAL, RECOVERY
 
 from pytyche.v2.generate_core import (
+    CopulaConfig,
+    FeatureSpec,
+    MixtureConfig,
     SurfaceConfig,
     V2GeneratorConfig,
     generate_v2_core,
@@ -41,11 +44,13 @@ from pytyche.v2.generate_scenarios import (
     TEMPLATES,
     ScenarioSpec,
     _HURDLE_METRICS,
+    _build_default_mixture_sampler,
     _build_scenario,
-    _get_driver_kind,
+    _resolve_driver,
     _template_clustered,
     _template_constant,
     build_catalog,
+    DriverInfo,
 )
 from pytyche.v2.runner import make_scenario_id
 
@@ -58,7 +63,7 @@ from pytyche.v2.runner import make_scenario_id
 #: interaction_only, clustered).
 TEMPLATE_NAMES_INITIAL = {"constant", "reversal", "sparse_benefit", "nonlinear"}
 
-#: All 7 templates from the full spec (for future tasks).
+#: All 9 templates from the full spec (7 original + clustered_realistic + clustered_complex).
 TEMPLATE_NAMES_ALL = {
     "constant",
     "reversal",
@@ -67,6 +72,8 @@ TEMPLATE_NAMES_ALL = {
     "monotone_gradient",
     "interaction_only",
     "clustered",
+    "clustered_realistic",
+    "clustered_complex",
 }
 
 
@@ -1306,17 +1313,18 @@ class TestClusteredTemplateStructure:
 
 
 class TestClusteredTemplateObservability:
-    """cluster_id is observed and cluster-conditional feature means differ.
+    """cluster_id is latent — NOT visible to the estimator.
 
     Spec requirement: "Clustered template produces recoverable subpopulations"
-    - cluster_id is an observed feature visible to the estimator
+    - cluster_id is used internally for surface dispatch but stripped from output
+    - The estimator must discover the latent structure from observed features
     - cluster-conditional feature means differ by more than RECOVERY (0.1)
-      in at least one feature dimension
+      in at least one feature dimension (structure IS recoverable)
     - Metadata includes n_clusters key
     """
 
-    def test_cluster_id_is_in_observed_visitor_features(self) -> None:
-        """cluster_id must be a column in the observed visitor DataFrames."""
+    def test_cluster_id_is_not_in_observed_visitor_features(self) -> None:
+        """cluster_id must NOT be a column in the observed visitor DataFrames."""
         config, _ = invoke_template(
             "clustered",
             metric_id="conversion_rate",
@@ -1326,13 +1334,13 @@ class TestClusteredTemplateObservability:
         )
         bundle = generate_v2_core(config)
         for variant in bundle.observed.variants:
-            assert "cluster_id" in variant.visitors.columns, (
-                f"clustered: cluster_id must be in {variant.name} visitor columns, "
-                f"got columns: {list(variant.visitors.columns)}"
+            assert "cluster_id" not in variant.visitors.columns, (
+                f"clustered: cluster_id must NOT be in {variant.name} visitor columns "
+                f"(latent structure must be discovered, not handed to estimator)"
             )
 
-    def test_cluster_id_is_in_feature_list(self) -> None:
-        """cluster_id must be accessible from the generated bundle as an observed feature."""
+    def test_cluster_id_is_not_in_feature_list(self) -> None:
+        """cluster_id must NOT appear in the generated bundle's observed features."""
         import pandas as pd
 
         config, _ = invoke_template(
@@ -1347,22 +1355,19 @@ class TestClusteredTemplateObservability:
         all_visitors = pd.concat(
             [v.visitors for v in bundle.observed.variants], ignore_index=True
         )
-        assert "cluster_id" in all_visitors.columns, (
-            f"clustered: cluster_id must be in concatenated visitor columns"
+        assert "cluster_id" not in all_visitors.columns, (
+            f"clustered: cluster_id must NOT be in concatenated visitor columns "
+            f"(latent structure must be discovered, not handed to estimator)"
         )
 
     def test_cluster_conditional_feature_means_differ(self) -> None:
         """Feature means must differ across clusters by > RECOVERY in at least one dimension.
 
-        Method:
-        1. Generate data with clustered template.
-        2. Concatenate all visitors across variants.
-        3. Group by cluster_id.
-        4. For each feature column, compute per-cluster means.
-        5. Assert at least one feature has max inter-cluster difference > RECOVERY.
+        Uses sample_features directly (which still includes cluster_id) to verify
+        that the mixture structure creates recoverable separation in observed features.
+        The estimator won't see cluster_id, but the feature distributions ARE separable.
         """
-        import pandas as pd
-        from pytyche.v2.generate_core import MixtureConfig
+        from pytyche.v2.generate_core import MixtureConfig, sample_features
 
         config, _ = invoke_template(
             "clustered",
@@ -1372,26 +1377,24 @@ class TestClusteredTemplateObservability:
             seed=42,
         )
         assert isinstance(config.feature_sampler, MixtureConfig)
-        bundle = generate_v2_core(config)
 
-        all_visitors = pd.concat(
-            [v.visitors for v in bundle.observed.variants], ignore_index=True
-        )
-
-        cluster_ids = all_visitors["cluster_id"].values
+        # Use sample_features directly — it still has cluster_id for verification.
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        cluster_ids = X["cluster_id"].values
         unique_clusters = np.unique(cluster_ids)
 
         # Check continuous feature columns (semantic names: session_recency, browse_depth)
         feature_cols = ["session_recency", "browse_depth"]
-        present_cols = [c for c in feature_cols if c in all_visitors.columns]
+        present_cols = [c for c in feature_cols if c in X.columns]
         assert len(present_cols) > 0, (
-            f"clustered: must have continuous feature columns {feature_cols} in visitor data; "
-            f"got columns: {list(all_visitors.columns)}"
+            f"clustered: must have continuous feature columns {feature_cols} in sampled data; "
+            f"got columns: {list(X.columns)}"
         )
 
         found_separating_feature = False
         for col in present_cols:
-            col_values = all_visitors[col].values.astype(float)
+            col_values = X[col].values.astype(float)
             cluster_means = [
                 float(np.mean(col_values[cluster_ids == c])) for c in unique_clusters
             ]
@@ -1421,7 +1424,7 @@ class TestSamplerOverride:
     Spec requirement: "Template sampler override"
     - reversal template called with sampler=MixtureConfig(...) produces config with
       feature_sampler as MixtureConfig
-    - Generated data includes cluster_id as an observed feature
+    - Generated data does NOT include cluster_id (latent, stripped by generate_v2_core)
 
     The override MixtureConfig must include session_recency (continuous) since the
     reversal template surface references that feature.
@@ -1497,8 +1500,8 @@ class TestSamplerOverride:
             f"got {type(config.feature_sampler).__name__}"
         )
 
-    def test_sampler_override_generated_data_has_cluster_id(self) -> None:
-        """reversal called with sampler=MixtureConfig must include cluster_id in observed features."""
+    def test_sampler_override_generated_data_hides_cluster_id(self) -> None:
+        """reversal with sampler=MixtureConfig must NOT expose cluster_id in observed features."""
         mixture = self._make_test_mixture_config()
         config, _ = invoke_template(
             "reversal",
@@ -1510,9 +1513,9 @@ class TestSamplerOverride:
         )
         bundle = generate_v2_core(config)
         for variant in bundle.observed.variants:
-            assert "cluster_id" in variant.visitors.columns, (
-                f"reversal with sampler override: cluster_id must be in {variant.name} "
-                f"visitor columns, got columns: {list(variant.visitors.columns)}"
+            assert "cluster_id" not in variant.visitors.columns, (
+                f"reversal with sampler override: cluster_id must NOT be in {variant.name} "
+                f"visitor columns (latent, not observed)"
             )
 
 
@@ -4098,7 +4101,7 @@ class TestReversalContinuousDriverGradient:
         p1_vals = config.metric_mode.p1_surface.fn(X)
         cate_values = p1_vals - p0_vals
 
-        # Session_recency mean is _SESSION_RECENCY_MEAN = 2.0
+        # session_recency population mean is 2.0 (from default MixtureConfig)
         below_mask = sr_values < 2.0
         mean_cate_below = float(np.mean(cate_values[below_mask]))
 
@@ -4125,7 +4128,7 @@ class TestReversalContinuousDriverGradient:
         p1_vals = config.metric_mode.p1_surface.fn(X)
         cate_values = p1_vals - p0_vals
 
-        # Session_recency mean is _SESSION_RECENCY_MEAN = 2.0
+        # session_recency population mean is 2.0 (from default MixtureConfig)
         above_mask = sr_values >= 2.0
         mean_cate_above = float(np.mean(cate_values[above_mask]))
 
@@ -4211,6 +4214,7 @@ class TestReversalBinaryDriverStep:
             n_visitors=2000,
             seed=42,
             driver="is_returning",
+            driver_target_level=True,
         )
 
         rng = np.random.default_rng(42)
@@ -4667,7 +4671,7 @@ class TestDriverMetadataInScenarioMetadata:
     - metadata["driver_secondary"] is present for templates with secondary drivers
       (nonlinear, interaction_only)
     - metadata["driver_target_level"] is present when driver is categorical
-    - clustered template has no driver (cluster_id is the implicit heterogeneity mechanism)
+    - clustered template uses latent cluster structure (cluster_id is hidden from estimator)
     """
 
     @pytest.mark.parametrize("template_name", sorted(DRIVER_METADATA_TEMPLATES))
@@ -4726,17 +4730,21 @@ class TestDriverMetadataInScenarioMetadata:
             f"got keys: {sorted(metadata.keys())}"
         )
 
-    def test_clustered_template_has_no_driver_in_metadata(self) -> None:
-        """clustered template must not include 'driver' in metadata (uses cluster_id, not a named driver)."""
+    def test_clustered_template_has_driver_in_metadata(self) -> None:
+        """clustered template must include 'driver' in metadata (defaults to session_recency)."""
         _, metadata = invoke_template(
             "clustered",
             metric_id="conversion_rate",
             effect_scale=1.0,
             seed=42,
         )
-        assert "driver" not in metadata, (
-            f"clustered template: metadata must NOT include 'driver'; "
+        assert "driver" in metadata, (
+            f"clustered template: metadata must include 'driver'; "
             f"got keys: {sorted(metadata.keys())}"
+        )
+        assert metadata["driver"] == "session_recency", (
+            f"clustered template: metadata['driver'] = {metadata['driver']!r}, "
+            f"expected 'session_recency'"
         )
 
     def test_reversal_with_categorical_driver_includes_driver_target_level(self) -> None:
@@ -4758,8 +4766,8 @@ class TestDriverMetadataInScenarioMetadata:
             f"expected 'mobile'"
         )
 
-    def test_reversal_with_binary_driver_has_no_driver_target_level(self) -> None:
-        """reversal with binary driver must NOT include driver_target_level (binary has implicit contrast)."""
+    def test_reversal_with_binary_driver_has_auto_driver_target_level(self) -> None:
+        """reversal with binary driver must auto-select driver_target_level (most frequent level)."""
         _, metadata = invoke_template(
             "reversal",
             metric_id="conversion_rate",
@@ -4767,10 +4775,18 @@ class TestDriverMetadataInScenarioMetadata:
             seed=42,
             driver="is_returning",
         )
-        assert "driver_target_level" not in metadata, (
-            f"reversal with binary driver: metadata must NOT include 'driver_target_level' "
-            f"(binary driver uses implicit True/False contrast); "
+        assert "driver_target_level" in metadata, (
+            f"reversal with binary driver: metadata must include 'driver_target_level' "
+            f"(binary is unified with categorical path); "
             f"got keys: {sorted(metadata.keys())}"
+        )
+        assert metadata["driver_target_level"] is False, (
+            f"reversal with binary driver: auto-selected target must be False "
+            f"(most frequent level at 65%); got {metadata['driver_target_level']!r}"
+        )
+        assert metadata["driver_target_source"] == "auto", (
+            f"reversal with binary driver: driver_target_source must be 'auto'; "
+            f"got {metadata.get('driver_target_source')!r}"
         )
 
 
@@ -4789,27 +4805,28 @@ for _tmpl_name, _tmpl_fn in TEMPLATES.items():
     if _tmpl_fn not in _TEMPLATE_DEFAULT_DRIVERS:
         _TEMPLATE_DEFAULT_DRIVERS[_tmpl_fn] = "session_recency"
 
+# Module-level sampler for driver resolution in test helpers.
+_default_test_sampler = _build_default_mixture_sampler(5)
+
 
 def _spec_driver_kind(fn, kwargs: dict) -> str | None:
     """Return the driver kind for a spec, or None if excluded from coverage check.
 
     Returns None for specs that are excluded from the coverage check (i.e., constant
-    and clustered's implicit session_recency from cluster_id logic is treated as continuous).
-    For clustered: returns "continuous" (uses session_recency internally).
-    For constant: returns None (no driver — excluded from coverage).
+    has no driver). For clustered: returns "continuous" (uses session_recency internally).
+    Uses _resolve_driver against the default test sampler.
     """
     explicit_driver = kwargs.get("driver")
     if explicit_driver is not None:
-        kind = _get_driver_kind(explicit_driver)
-        # binary counts as categorical for coverage purposes
-        return "categorical" if kind in ("binary", "categorical") else "continuous"
+        kind = _resolve_driver(explicit_driver, _default_test_sampler).kind
+        return kind  # "continuous" or "categorical" (binary maps to categorical)
 
     default_driver = _TEMPLATE_DEFAULT_DRIVERS.get(fn)
     if default_driver is None:
         # constant template: no driver, excluded from coverage
         return None
-    kind = _get_driver_kind(default_driver)
-    return "categorical" if kind in ("binary", "categorical") else "continuous"
+    kind = _resolve_driver(default_driver, _default_test_sampler).kind
+    return kind
 
 
 class TestBuildCatalogDriverCoverageGate:
@@ -4938,4 +4955,203 @@ class TestNamedProfilesDriverCoverage:
         )
         assert has_categorical, (
             f"Profile '{profile_name}': no categorical-driver spec found for hurdle metric family"
+        )
+
+
+# ---------------------------------------------------------------------------
+# _resolve_driver unit tests
+# ---------------------------------------------------------------------------
+
+
+class TestResolveDriver:
+    """Unit tests for _resolve_driver: schema-agnostic driver resolution."""
+
+    def test_continuous_from_default_sampler(self) -> None:
+        """session_recency resolves as continuous with correct population stats."""
+        sampler = _build_default_mixture_sampler(5)
+        info = _resolve_driver("session_recency", sampler)
+        assert info.kind == "continuous"
+        assert info.name == "session_recency"
+        assert abs(info.mean - 2.0) < 1e-9, f"expected mean=2.0, got {info.mean}"
+        assert abs(info.std - 1.5) < 1e-9, f"expected std=1.5, got {info.std}"
+        assert info.levels is None
+
+    def test_binary_from_default_sampler(self) -> None:
+        """is_returning resolves as categorical with bool levels (False first — more frequent)."""
+        sampler = _build_default_mixture_sampler(5)
+        info = _resolve_driver("is_returning", sampler)
+        assert info.kind == "categorical"
+        assert info.levels is not None
+        assert set(info.levels) == {True, False}
+        # False is 65% (more frequent) → sorted first by (-prob, str)
+        assert info.levels[0] is False, (
+            f"Expected False as first level (65% > 35%); got {info.levels}"
+        )
+
+    def test_categorical_from_default_sampler(self) -> None:
+        """device_type resolves as categorical with levels sorted by descending frequency."""
+        sampler = _build_default_mixture_sampler(5)
+        info = _resolve_driver("device_type", sampler)
+        assert info.kind == "categorical"
+        assert info.levels is not None
+        # mobile 55%, desktop 35%, tablet 10%
+        assert info.levels[0] == "mobile", f"expected 'mobile' first; got {info.levels}"
+        assert set(info.levels) == {"mobile", "desktop", "tablet"}
+
+    def test_multi_cluster_weighted_stats(self) -> None:
+        """Two-cluster MixtureConfig computes population-weighted mean and std."""
+        features = (FeatureSpec(name="x", kind="continuous"),)
+        sampler = MixtureConfig(
+            features=features,
+            weights=(0.6, 0.4),
+            cluster_params=(
+                {"x_mean": 1.5, "x_std": 1.0},
+                {"x_mean": -1.5, "x_std": 1.0},
+            ),
+        )
+        info = _resolve_driver("x", sampler)
+        assert info.kind == "continuous"
+        # pop_mean = 0.6*1.5 + 0.4*(-1.5) = 0.3
+        assert abs(info.mean - 0.3) < 1e-9, f"expected mean=0.3, got {info.mean}"
+        # pop_var = E[X^2] - E[X]^2
+        #   = (0.6*(1.0 + 2.25) + 0.4*(1.0 + 2.25)) - 0.09
+        #   = 3.25 - 0.09 = 3.16
+        expected_std = float(np.sqrt(3.16))
+        assert abs(info.std - expected_std) < 1e-6, (
+            f"expected std={expected_std:.6f}, got {info.std:.6f}"
+        )
+
+    def test_unknown_driver_raises(self) -> None:
+        """_resolve_driver raises ValueError for unknown feature name."""
+        sampler = _build_default_mixture_sampler(5)
+        with pytest.raises(ValueError, match="not found"):
+            _resolve_driver("nonexistent_feature", sampler)
+
+    def test_copula_continuous(self) -> None:
+        """CopulaConfig resolves continuous driver with default mean=0, std=1."""
+        sampler = CopulaConfig(
+            features=(FeatureSpec(name="x", kind="continuous"),),
+            correlation=np.eye(1),
+        )
+        info = _resolve_driver("x", sampler)
+        assert info.kind == "continuous"
+        assert info.mean == 0.0
+        assert info.std == 1.0
+
+    def test_copula_binary(self) -> None:
+        """CopulaConfig resolves binary driver as categorical with (False, True) levels."""
+        sampler = CopulaConfig(
+            features=(FeatureSpec(name="b", kind="binary"),),
+            correlation=np.eye(1),
+        )
+        info = _resolve_driver("b", sampler)
+        assert info.kind == "categorical"
+        assert info.levels == (False, True)
+
+
+# ---------------------------------------------------------------------------
+# Saturation acceptance: sigmoid clipping should not dominate
+# ---------------------------------------------------------------------------
+
+
+class TestSaturationAcceptance:
+    """Templates with nonlinear surfaces must not produce excessive saturation.
+
+    At effect_scale=1.0, the majority of visitors should have p1 values in the
+    interior of [0, 1] — not clipped against the sigmoid boundaries.
+    """
+
+    @pytest.mark.parametrize("template_name", ["interaction_only", "nonlinear"])
+    def test_low_saturation_rate(self, template_name: str) -> None:
+        """<20% of visitors should be saturated (p1 < 0.01 or p1 > 0.99)."""
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        pct_saturated = float(np.mean((p1_vals < 0.01) | (p1_vals > 0.99)))
+        assert pct_saturated < 0.20, (
+            f"{template_name}: {pct_saturated:.1%} of visitors are saturated (p1<0.01 or p1>0.99), "
+            f"expected <20%"
+        )
+
+    @pytest.mark.parametrize("template_name", ["interaction_only", "nonlinear"])
+    def test_mean_abs_cate_bounded(self, template_name: str) -> None:
+        """Mean |CATE| should be in a reasonable bounded range (not collapsed or exploded)."""
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        mean_abs_cate = float(np.mean(np.abs(p1_vals - p0_vals)))
+        assert 0.001 < mean_abs_cate < 0.5, (
+            f"{template_name}: mean |CATE| = {mean_abs_cate:.6f}, expected in (0.001, 0.5)"
+        )
+
+
+# ---------------------------------------------------------------------------
+# build_catalog categorical_driver validation
+# ---------------------------------------------------------------------------
+
+
+class TestCatalogCategoricalDriverValidation:
+    """build_catalog must reject continuous features passed as categorical_driver."""
+
+    def test_continuous_feature_as_categorical_driver_raises(self) -> None:
+        """categorical_driver='session_recency' must raise (it's continuous)."""
+        with pytest.raises(ValueError, match="continuous"):
+            build_catalog(
+                templates=["reversal"],
+                effect_scale_grid=[1.0],
+                categorical_driver="session_recency",
+            )
+
+    def test_categorical_feature_as_categorical_driver_succeeds(self) -> None:
+        """categorical_driver='device_type' must succeed (it's categorical)."""
+        specs = build_catalog(
+            templates=["reversal"],
+            effect_scale_grid=[1.0],
+            categorical_driver="device_type",
+        )
+        assert len(specs) > 0
+
+
+# ---------------------------------------------------------------------------
+# Custom sampler driver smoke test
+# ---------------------------------------------------------------------------
+
+
+class TestCustomSamplerDriverSmoke:
+    """reversal with categorical driver auto-selects target and produces valid output."""
+
+    def test_reversal_with_device_type_auto_target(self) -> None:
+        """reversal with driver='device_type' (no explicit target) auto-selects and runs."""
+        from pytyche.v2.contracts import CalibrationBundle
+
+        config, metadata = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+            driver="device_type",
+        )
+        bundle = generate_v2_core(config)
+        assert isinstance(bundle, CalibrationBundle)
+        assert metadata["driver"] == "device_type"
+        assert "driver_target_level" in metadata
+        assert metadata["driver_target_source"] == "auto"
+        # Auto-selected target should be 'mobile' (most frequent at 55%)
+        assert metadata["driver_target_level"] == "mobile", (
+            f"expected auto-selected target 'mobile'; got {metadata['driver_target_level']!r}"
         )
