@@ -54,9 +54,13 @@ class TargetingSimConfig:
     n_visitors_per_round: int = 10_000
     effect_scale: float = 1.0
     baseline_rate: float = 0.05
+    hte_scale: float = 1.0
     epsilon: float = 0.10
     tree_depth: int = 2
     seed: int = 42
+    # Feature space control
+    n_nuisance: int = 5
+    n_correlated: int = 0
     # Scheduling: "fixed" or "geometric" (visitors double each round)
     visitor_schedule: str = "fixed"
     # BCF params (joint hurdle defaults)
@@ -165,8 +169,11 @@ def _get_template_config(
         metric_id="revenue_per_visitor",
         effect_scale=config.effect_scale,
         baseline_rate=config.baseline_rate,
+        hte_scale=config.hte_scale,
         seed=config.seed,
         n_visitors=config.n_visitors_per_round,
+        n_nuisance=config.n_nuisance,
+        n_correlated=config.n_correlated,
     )
     return gen_config, meta
 

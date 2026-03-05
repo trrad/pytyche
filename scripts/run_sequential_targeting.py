@@ -281,6 +281,18 @@ def main() -> None:
         help="Baseline conversion rate (default: 0.05)",
     )
     parser.add_argument(
+        "--hte-scale", type=float, default=1.0,
+        help="Within-cluster HTE amplitude (0=step-function, 1=full gradients; default: 1.0)",
+    )
+    parser.add_argument(
+        "--n-nuisance", type=int, default=5,
+        help="Number of independent nuisance features (default: 5)",
+    )
+    parser.add_argument(
+        "--n-correlated", type=int, default=0,
+        help="Number of cluster-correlated nuisance features (default: 0)",
+    )
+    parser.add_argument(
         "--geometric", action="store_true",
         help="Double visitors each round (geometric schedule)",
     )
@@ -298,8 +310,11 @@ def main() -> None:
         n_visitors_per_round=args.n_visitors,
         effect_scale=args.effect_scale,
         baseline_rate=args.baseline_rate,
+        hte_scale=args.hte_scale,
         epsilon=args.epsilon,
         tree_depth=args.tree_depth,
+        n_nuisance=args.n_nuisance,
+        n_correlated=args.n_correlated,
         visitor_schedule="geometric" if args.geometric else "fixed",
         seed=args.seed,
     )
@@ -321,6 +336,8 @@ def main() -> None:
     console.print(f"  Tree depth: {config.tree_depth}")
     console.print(f"  Effect scale: {config.effect_scale}")
     console.print(f"  Baseline rate: {config.baseline_rate}")
+    console.print(f"  HTE scale: {config.hte_scale}")
+    console.print(f"  Nuisance features: {config.n_nuisance} independent + {config.n_correlated} correlated")
     console.print(f"  Epsilon: {config.epsilon}")
     console.print(f"  Output: {run_dir}/")
     console.print()

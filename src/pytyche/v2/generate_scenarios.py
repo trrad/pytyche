@@ -897,14 +897,94 @@ def _require_continuous(
         )
 
 
-def _build_clustered_sampler(n_nuisance: int) -> MixtureConfig:
+def _make_correlated_nuisance(
+    n_clusters: int,
+    n_correlated: int,
+    *,
+    spread: float = 1.5,
+    rng_seed: int = 98765,
+) -> tuple[tuple[FeatureSpec, ...], tuple[dict[str, Any], ...]]:
+    """Generate cluster-correlated nuisance features.
+
+    These features have cluster-varying distributions (different means for
+    continuous, different probability vectors for categorical) so they
+    correlate with latent cluster membership.  They are NOT added to any
+    ``SignalTerm`` — they exist purely as spurious correlates of the
+    latent type, creating a realistic "haystack" for the estimator.
+
+    Parameters
+    ----------
+    n_clusters:
+        Number of clusters in the mixture.
+    n_correlated:
+        Total number of correlated nuisance features to generate.
+        Split ~60% continuous (``xc0``, ``xc1``, ...) and
+        ~40% categorical (``xk0``, ``xk1``, ...).
+    spread:
+        Controls how separated cluster means are for continuous features.
+        Higher = more separable (easier); lower = noisier projection.
+    rng_seed:
+        Seed for deterministic generation of per-cluster parameters.
+
+    Returns
+    -------
+    (feature_specs, per_cluster_param_dicts)
+        ``feature_specs``: tuple of FeatureSpec for the new features.
+        ``per_cluster_param_dicts``: tuple of dicts (one per cluster)
+            with the sampling parameters to merge into cluster_params.
+    """
+    if n_correlated <= 0:
+        empty_params = tuple({} for _ in range(n_clusters))
+        return (), empty_params
+
+    rng = np.random.default_rng(rng_seed)
+
+    n_cont = round(n_correlated * 0.6)
+    n_cat = n_correlated - n_cont
+
+    feature_specs: list[FeatureSpec] = []
+    # Initialize one param dict per cluster
+    per_cluster: list[dict[str, Any]] = [{} for _ in range(n_clusters)]
+
+    # --- Continuous features: cluster-specific means, shared std=1.0 ---
+    for i in range(n_cont):
+        name = f"xc{i}"
+        feature_specs.append(FeatureSpec(name=name, kind="continuous"))
+        # Draw cluster means from N(0, spread) — seeded so deterministic
+        cluster_means = rng.normal(0.0, spread, size=n_clusters)
+        for c in range(n_clusters):
+            per_cluster[c][f"{name}_mean"] = float(cluster_means[c])
+            per_cluster[c][f"{name}_std"] = 1.0
+
+    # --- Categorical features: cluster-specific probability vectors ---
+    for i in range(n_cat):
+        name = f"xk{i}"
+        n_levels = int(rng.integers(3, 6))  # 3–5 levels
+        levels = [f"{name}_L{j}" for j in range(n_levels)]
+        feature_specs.append(FeatureSpec(name=name, kind="categorical"))
+        # Draw cluster-specific probability vectors from Dirichlet
+        # Concentration < 1 makes distributions peaky (different dominant levels)
+        alpha = np.full(n_levels, 0.5)
+        for c in range(n_clusters):
+            probs = rng.dirichlet(alpha)
+            per_cluster[c][f"{name}_probs"] = {
+                lev: float(p) for lev, p in zip(levels, probs)
+            }
+
+    return tuple(feature_specs), tuple(per_cluster)
+
+
+def _build_clustered_sampler(
+    n_nuisance: int, n_correlated: int = 0,
+) -> MixtureConfig:
     """Build the 2-cluster MixtureConfig for the clustered template.
 
     Cluster 0 (60%): high recency, mobile-heavy, more returning visitors.
     Cluster 1 (40%): low recency, desktop-heavy, fewer returning visitors.
     """
+    corr_specs, corr_params = _make_correlated_nuisance(2, n_correlated)
     nuisance_features = [FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)]
-    all_feature_specs = tuple(list(_DEFAULT_CORE_FEATURES) + nuisance_features)
+    all_feature_specs = tuple(list(_DEFAULT_CORE_FEATURES) + nuisance_features + list(corr_specs))
     nuisance_params = {
         **{f"z{i}_mean": 0.0 for i in range(n_nuisance)},
         **{f"z{i}_std": 1.0 for i in range(n_nuisance)},
@@ -920,6 +1000,7 @@ def _build_clustered_sampler(n_nuisance: int) -> MixtureConfig:
                 "is_returning_prob": 0.45,
                 "channel_probs": {"direct": 0.40, "organic": 0.30, "paid": 0.20, "social": 0.10},
                 **nuisance_params,
+                **corr_params[0],
             },
             {
                 "session_recency_mean": -1.5, "session_recency_std": 1.0,
@@ -928,12 +1009,15 @@ def _build_clustered_sampler(n_nuisance: int) -> MixtureConfig:
                 "is_returning_prob": 0.20,
                 "channel_probs": {"direct": 0.15, "organic": 0.25, "paid": 0.45, "social": 0.15},
                 **nuisance_params,
+                **corr_params[1],
             },
         ),
     )
 
 
-def _build_4cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
+def _build_4cluster_ecommerce(
+    n_nuisance: int = 5, n_correlated: int = 0,
+) -> MixtureConfig:
     """Build the 4-cluster MixtureConfig for the clustered_realistic template.
 
     Segments:
@@ -942,8 +1026,9 @@ def _build_4cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
         2 (25%): deal-seekers — paid/email channel, medium browse depth.
         3 (20%): inactive — low recency, low browse depth, mostly organic.
     """
+    corr_specs, corr_params = _make_correlated_nuisance(4, n_correlated)
     nuisance_features = [FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)]
-    all_feature_specs = tuple(list(_DEFAULT_CORE_FEATURES) + nuisance_features)
+    all_feature_specs = tuple(list(_DEFAULT_CORE_FEATURES) + nuisance_features + list(corr_specs))
     nuisance_params = {
         **{f"z{i}_mean": 0.0 for i in range(n_nuisance)},
         **{f"z{i}_std": 1.0 for i in range(n_nuisance)},
@@ -960,6 +1045,7 @@ def _build_4cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
                 "is_returning_prob": 0.70,
                 "channel_probs": {"organic": 0.50, "direct": 0.30, "paid": 0.15, "social": 0.05},
                 **nuisance_params,
+                **corr_params[0],
             },
             # Cluster 1: new-desktop
             {
@@ -969,6 +1055,7 @@ def _build_4cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
                 "is_returning_prob": 0.15,
                 "channel_probs": {"organic": 0.35, "paid": 0.35, "social": 0.20, "email": 0.10},
                 **nuisance_params,
+                **corr_params[1],
             },
             # Cluster 2: deal-seekers
             {
@@ -978,6 +1065,7 @@ def _build_4cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
                 "is_returning_prob": 0.40,
                 "channel_probs": {"paid": 0.45, "email": 0.30, "organic": 0.15, "social": 0.10},
                 **nuisance_params,
+                **corr_params[2],
             },
             # Cluster 3: inactive
             {
@@ -987,12 +1075,15 @@ def _build_4cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
                 "is_returning_prob": 0.20,
                 "channel_probs": {"organic": 0.60, "social": 0.25, "paid": 0.10, "email": 0.05},
                 **nuisance_params,
+                **corr_params[3],
             },
         ),
     )
 
 
-def _build_6cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
+def _build_6cluster_ecommerce(
+    n_nuisance: int = 5, n_correlated: int = 0,
+) -> MixtureConfig:
     """Build the 6-cluster MixtureConfig for the clustered_complex template.
 
     Extends 4-cluster with:
@@ -1001,8 +1092,9 @@ def _build_6cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
 
     Remaining weights re-normalized: (0.25, 0.20, 0.20, 0.15, 0.12, 0.08).
     """
+    corr_specs, corr_params = _make_correlated_nuisance(6, n_correlated)
     nuisance_features = [FeatureSpec(name=f"z{i}", kind="continuous") for i in range(n_nuisance)]
-    all_feature_specs = tuple(list(_DEFAULT_CORE_FEATURES) + nuisance_features)
+    all_feature_specs = tuple(list(_DEFAULT_CORE_FEATURES) + nuisance_features + list(corr_specs))
     nuisance_params = {
         **{f"z{i}_mean": 0.0 for i in range(n_nuisance)},
         **{f"z{i}_std": 1.0 for i in range(n_nuisance)},
@@ -1019,6 +1111,7 @@ def _build_6cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
                 "is_returning_prob": 0.70,
                 "channel_probs": {"organic": 0.50, "direct": 0.30, "paid": 0.15, "social": 0.05},
                 **nuisance_params,
+                **corr_params[0],
             },
             # Cluster 1: new-desktop
             {
@@ -1028,6 +1121,7 @@ def _build_6cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
                 "is_returning_prob": 0.15,
                 "channel_probs": {"organic": 0.35, "paid": 0.35, "social": 0.20, "email": 0.10},
                 **nuisance_params,
+                **corr_params[1],
             },
             # Cluster 2: deal-seekers
             {
@@ -1037,6 +1131,7 @@ def _build_6cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
                 "is_returning_prob": 0.40,
                 "channel_probs": {"paid": 0.45, "email": 0.30, "organic": 0.15, "social": 0.10},
                 **nuisance_params,
+                **corr_params[2],
             },
             # Cluster 3: inactive
             {
@@ -1046,6 +1141,7 @@ def _build_6cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
                 "is_returning_prob": 0.20,
                 "channel_probs": {"organic": 0.60, "social": 0.25, "paid": 0.10, "email": 0.05},
                 **nuisance_params,
+                **corr_params[3],
             },
             # Cluster 4: premium-tablet
             {
@@ -1055,6 +1151,7 @@ def _build_6cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
                 "is_returning_prob": 0.60,
                 "channel_probs": {"direct": 0.50, "organic": 0.30, "paid": 0.15, "email": 0.05},
                 **nuisance_params,
+                **corr_params[4],
             },
             # Cluster 5: social-browsers
             {
@@ -1064,6 +1161,7 @@ def _build_6cluster_ecommerce(n_nuisance: int = 5) -> MixtureConfig:
                 "is_returning_prob": 0.25,
                 "channel_probs": {"social": 0.70, "organic": 0.15, "paid": 0.10, "email": 0.05},
                 **nuisance_params,
+                **corr_params[5],
             },
         ),
     )
@@ -1646,6 +1744,7 @@ def _template_clustered(
     *,
     n_visitors: int = 1000,
     n_nuisance: int = 5,
+    n_correlated: int = 0,
     treatment_allocation: float = 0.5,
     seed: int = 42,
     baseline_rate: float = 0.05,
@@ -1666,6 +1765,8 @@ def _template_clustered(
     hte_scale:
         Within-cluster signal amplitude scaling.  ``0`` = step function (cluster-level
         deltas only); ``1`` = full within-cluster gradients active.
+    n_correlated:
+        Number of cluster-correlated nuisance features (default 0).
     """
     if sampler is not None:
         raise ValueError(
@@ -1673,7 +1774,7 @@ def _template_clustered(
             "external sampler= override is not supported"
         )
 
-    mixture_sampler = _build_clustered_sampler(n_nuisance)
+    mixture_sampler = _build_clustered_sampler(n_nuisance, n_correlated)
     profiles = _CLUSTERED_DEFAULT_PROFILES
     driver_info_map = _collect_driver_info_for_profiles(profiles, mixture_sampler)
 
@@ -1704,6 +1805,7 @@ def _template_clustered(
     )
     metadata["n_clusters"] = len(mixture_sampler.weights)
     metadata["hte_scale"] = hte_scale
+    metadata["n_correlated"] = n_correlated
     return config, metadata
 
 
@@ -1713,6 +1815,7 @@ def _template_clustered_realistic(
     *,
     n_visitors: int = 1000,
     n_nuisance: int = 5,
+    n_correlated: int = 0,
     treatment_allocation: float = 0.5,
     seed: int = 42,
     baseline_rate: float = 0.05,
@@ -1730,6 +1833,8 @@ def _template_clustered_realistic(
     ----------
     hte_scale:
         Within-cluster signal amplitude scaling.  ``0`` = step function; ``1`` = full gradients.
+    n_correlated:
+        Number of cluster-correlated nuisance features (default 0).
     """
     if sampler is not None:
         raise ValueError(
@@ -1737,7 +1842,7 @@ def _template_clustered_realistic(
             "external sampler= override is not supported"
         )
 
-    mixture_sampler = _build_4cluster_ecommerce(n_nuisance)
+    mixture_sampler = _build_4cluster_ecommerce(n_nuisance, n_correlated)
     profiles = _CLUSTERED_REALISTIC_PROFILES
     driver_info_map = _collect_driver_info_for_profiles(profiles, mixture_sampler)
 
@@ -1768,6 +1873,7 @@ def _template_clustered_realistic(
     )
     metadata["n_clusters"] = len(mixture_sampler.weights)
     metadata["hte_scale"] = hte_scale
+    metadata["n_correlated"] = n_correlated
     return config, metadata
 
 
@@ -1777,6 +1883,7 @@ def _template_clustered_complex(
     *,
     n_visitors: int = 1000,
     n_nuisance: int = 5,
+    n_correlated: int = 0,
     treatment_allocation: float = 0.5,
     seed: int = 42,
     baseline_rate: float = 0.05,
@@ -1794,6 +1901,8 @@ def _template_clustered_complex(
     ----------
     hte_scale:
         Within-cluster signal amplitude scaling.  ``0`` = step function; ``1`` = full gradients.
+    n_correlated:
+        Number of cluster-correlated nuisance features (default 0).
     """
     if sampler is not None:
         raise ValueError(
@@ -1801,7 +1910,7 @@ def _template_clustered_complex(
             "external sampler= override is not supported"
         )
 
-    mixture_sampler = _build_6cluster_ecommerce(n_nuisance)
+    mixture_sampler = _build_6cluster_ecommerce(n_nuisance, n_correlated)
     profiles = _CLUSTERED_COMPLEX_PROFILES
     driver_info_map = _collect_driver_info_for_profiles(profiles, mixture_sampler)
 
@@ -1832,6 +1941,7 @@ def _template_clustered_complex(
     )
     metadata["n_clusters"] = len(mixture_sampler.weights)
     metadata["hte_scale"] = hte_scale
+    metadata["n_correlated"] = n_correlated
     return config, metadata
 
 
