@@ -14,6 +14,15 @@ TestTwoKnobScaling
     hte_scale=0 produces step-function CATE (zero within-cluster variance);
     hte_scale=1 produces within-cluster variation exceeding NUMERICAL (1e-4).
     Cluster-level means are unaffected by hte_scale.
+TestAACondition
+    effect_scale=0 produces zero CATE for clustered_realistic and clustered_complex.
+TestClusteredBackwardCompat
+    clustered preset (2-cluster default) produces correct behavior with the
+    generalized infrastructure: non-zero CATE with effect_scale=1.0, step-function
+    CATE with hte_scale=0, and correct cluster count metadata.
+TestMultiClusterStructure
+    clustered_realistic has 4 clusters; clustered_complex has 6 clusters;
+    per-cluster mean CATEs differ across clusters; metadata includes n_clusters.
 """
 
 from __future__ import annotations
@@ -611,3 +620,202 @@ class TestTwoKnobScaling:
             f"got max diff = {max_diff:.6f} (cluster means: {cluster_means}). "
             "Cluster-level deltas in profiles are distinct and non-zero."
         )
+
+
+# ---------------------------------------------------------------------------
+# Task 5.2 — A/A condition for new presets
+# ---------------------------------------------------------------------------
+
+
+class TestAACondition:
+    """effect_scale=0 → zero CATE for clustered_realistic and clustered_complex."""
+
+    @pytest.mark.parametrize("template_name", ["clustered_realistic", "clustered_complex"])
+    def test_effect_scale_zero_produces_zero_cate(self, template_name: str) -> None:
+        """effect_scale=0 suppresses all treatment effect, yielding CATE=0 for every visitor."""
+        config, meta = TEMPLATES[template_name](
+            metric_id="conversion_rate", effect_scale=0.0, n_visitors=500, seed=42
+        )
+        cate_values, _ = _compute_per_visitor_cate(config, n=500, seed=42)
+        assert np.max(np.abs(cate_values)) < NUMERICAL, (
+            f"{template_name} with effect_scale=0: max |CATE| = "
+            f"{np.max(np.abs(cate_values)):.2e}, expected < NUMERICAL ({NUMERICAL})."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 5.3 — Backward compatibility for clustered preset
+# ---------------------------------------------------------------------------
+
+
+class TestClusteredBackwardCompat:
+    """clustered preset (2-cluster default) works correctly with the generalized infrastructure.
+
+    The legacy _template_clustered has been replaced by the generalized version.
+    These tests confirm the preset's observable behavior is correct:
+    - effect_scale=1.0 produces non-zero CATE
+    - hte_scale=0.0 produces step-function CATE (zero within-cluster variance)
+    - metadata reports n_clusters=2
+    """
+
+    def test_clustered_is_registered(self) -> None:
+        """'clustered' must exist in TEMPLATES."""
+        assert "clustered" in TEMPLATES
+
+    def test_clustered_default_has_2_clusters(self) -> None:
+        """clustered preset with default params reports n_clusters=2 in metadata."""
+        _, meta = TEMPLATES["clustered"](
+            metric_id="conversion_rate", effect_scale=1.0, n_visitors=1000, seed=42
+        )
+        assert meta["n_clusters"] == 2
+
+    def test_clustered_nonzero_cate_with_effect_scale_one(self) -> None:
+        """clustered with effect_scale=1.0 produces non-zero CATE for at least one visitor."""
+        config, _ = TEMPLATES["clustered"](
+            metric_id="conversion_rate", effect_scale=1.0, n_visitors=1000, seed=42
+        )
+        cate_values, _ = _compute_per_visitor_cate(config, n=1000, seed=42)
+        assert np.max(np.abs(cate_values)) > NUMERICAL, (
+            f"clustered with effect_scale=1.0: max |CATE| = {np.max(np.abs(cate_values)):.2e} "
+            f"must exceed NUMERICAL ({NUMERICAL})."
+        )
+
+    def test_clustered_hte_scale_zero_produces_step_function_cate(self) -> None:
+        """clustered with hte_scale=0 → zero within-cluster CATE variance (step function)."""
+        config, _ = TEMPLATES["clustered"](
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            hte_scale=0.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        cate_values, cluster_ids = _compute_per_visitor_cate(config, n=1000, seed=42)
+        for c in np.unique(cluster_ids):
+            mask = cluster_ids == c
+            within_var = float(np.var(cate_values[mask]))
+            assert within_var < NUMERICAL, (
+                f"clustered hte_scale=0: cluster {c} within-cluster variance "
+                f"{within_var:.2e} must be < NUMERICAL ({NUMERICAL})."
+            )
+
+    def test_clustered_hte_scale_one_produces_within_cluster_variation(self) -> None:
+        """clustered with hte_scale=1 → non-zero within-cluster CATE variation."""
+        config, _ = TEMPLATES["clustered"](
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            hte_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        cate_values, cluster_ids = _compute_per_visitor_cate(config, n=1000, seed=42)
+        within_vars = [
+            float(np.var(cate_values[cluster_ids == c]))
+            for c in np.unique(cluster_ids)
+        ]
+        assert max(within_vars) > NUMERICAL, (
+            f"clustered hte_scale=1: max within-cluster variance {max(within_vars):.2e} "
+            f"must exceed NUMERICAL ({NUMERICAL})."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 5.4 — Multi-cluster structure
+# ---------------------------------------------------------------------------
+
+
+class TestMultiClusterStructure:
+    """Multi-cluster templates have correct cluster counts and distinct per-cluster CATEs."""
+
+    def test_clustered_realistic_has_4_clusters(self) -> None:
+        """clustered_realistic metadata reports n_clusters=4."""
+        _, meta = TEMPLATES["clustered_realistic"](
+            metric_id="conversion_rate", effect_scale=1.0, n_visitors=2000, seed=42
+        )
+        assert meta["n_clusters"] == 4
+
+    def test_clustered_realistic_samples_4_unique_cluster_ids(self) -> None:
+        """Sampling from clustered_realistic produces exactly 4 distinct cluster_id values."""
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="conversion_rate", effect_scale=1.0, n_visitors=2000, seed=42
+        )
+        _, cluster_ids = _compute_per_visitor_cate(config, n=2000, seed=42)
+        assert len(np.unique(cluster_ids)) == 4
+
+    def test_clustered_complex_has_6_clusters(self) -> None:
+        """clustered_complex metadata reports n_clusters=6."""
+        _, meta = TEMPLATES["clustered_complex"](
+            metric_id="conversion_rate", effect_scale=1.0, n_visitors=2000, seed=42
+        )
+        assert meta["n_clusters"] == 6
+
+    def test_clustered_complex_samples_6_unique_cluster_ids(self) -> None:
+        """Sampling from clustered_complex produces exactly 6 distinct cluster_id values."""
+        config, _ = TEMPLATES["clustered_complex"](
+            metric_id="conversion_rate", effect_scale=1.0, n_visitors=2000, seed=42
+        )
+        _, cluster_ids = _compute_per_visitor_cate(config, n=2000, seed=42)
+        assert len(np.unique(cluster_ids)) == 6
+
+    def test_per_cluster_mean_cates_differ_realistic(self) -> None:
+        """clustered_realistic with hte_scale=0: each cluster has a distinct mean CATE."""
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            hte_scale=0.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        cate_values, cluster_ids = _compute_per_visitor_cate(config, n=2000, seed=42)
+        unique_clusters = np.unique(cluster_ids)
+        cluster_means = [
+            float(np.mean(cate_values[cluster_ids == c])) for c in unique_clusters
+        ]
+        # All 4 cluster means must be distinct (no two within NUMERICAL of each other).
+        for i in range(len(cluster_means)):
+            for j in range(i + 1, len(cluster_means)):
+                diff = abs(cluster_means[i] - cluster_means[j])
+                assert diff > NUMERICAL, (
+                    f"clustered_realistic: clusters {i} and {j} have nearly identical "
+                    f"mean CATEs ({cluster_means[i]:.6f} vs {cluster_means[j]:.6f}). "
+                    "Each cluster must have a distinct treatment effect."
+                )
+
+    def test_per_cluster_mean_cates_differ_complex(self) -> None:
+        """clustered_complex with hte_scale=0: each cluster has a distinct mean CATE."""
+        config, _ = TEMPLATES["clustered_complex"](
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            hte_scale=0.0,
+            n_visitors=3000,
+            seed=42,
+        )
+        cate_values, cluster_ids = _compute_per_visitor_cate(config, n=3000, seed=42)
+        unique_clusters = np.unique(cluster_ids)
+        cluster_means = [
+            float(np.mean(cate_values[cluster_ids == c])) for c in unique_clusters
+        ]
+        # All 6 cluster means must be distinct.
+        for i in range(len(cluster_means)):
+            for j in range(i + 1, len(cluster_means)):
+                diff = abs(cluster_means[i] - cluster_means[j])
+                assert diff > NUMERICAL, (
+                    f"clustered_complex: clusters {i} and {j} have nearly identical "
+                    f"mean CATEs ({cluster_means[i]:.6f} vs {cluster_means[j]:.6f}). "
+                    "Each cluster must have a distinct treatment effect."
+                )
+
+    def test_metadata_includes_n_clusters_realistic(self) -> None:
+        """clustered_realistic metadata contains both n_clusters and hte_scale keys."""
+        _, meta = TEMPLATES["clustered_realistic"](
+            metric_id="conversion_rate", effect_scale=1.0, n_visitors=500, seed=42
+        )
+        assert "n_clusters" in meta, "metadata must include 'n_clusters'"
+        assert "hte_scale" in meta, "metadata must include 'hte_scale'"
+
+    def test_metadata_includes_n_clusters_complex(self) -> None:
+        """clustered_complex metadata contains both n_clusters and hte_scale keys."""
+        _, meta = TEMPLATES["clustered_complex"](
+            metric_id="conversion_rate", effect_scale=1.0, n_visitors=500, seed=42
+        )
+        assert "n_clusters" in meta, "metadata must include 'n_clusters'"
+        assert "hte_scale" in meta, "metadata must include 'hte_scale'"
