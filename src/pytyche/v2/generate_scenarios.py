@@ -1180,12 +1180,18 @@ _CLUSTERED_COMPLEX_PROFILES: tuple[ClusterEffectProfile, ...] = (
         ),
         severity_signals=(),
     ),
-    # Cluster 2: deal-seekers — small positive, step on channel
+    # Cluster 2: deal-seekers — small positive, step on channel + linear on depth
     ClusterEffectProfile(
         conversion_delta=+0.10,
         severity_delta=+0.25,
         conversion_signals=(
             SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=0.3),
+            SignalTerm(
+                signal_type="step",
+                drivers=("channel",),
+                amplitude=0.4,
+                level_values={"paid": 0.8, "organic": -0.2, "direct": 0.0, "social": -0.3},
+            ),
         ),
         severity_signals=(
             SignalTerm(signal_type="linear", drivers=("browse_depth",), amplitude=0.6),
