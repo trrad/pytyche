@@ -1,0 +1,474 @@
+"""Tests for SignalTerm and ClusterEffectProfile dataclasses.
+
+Test classes
+------------
+TestSignalTermValidation
+    signal_type must be one of linear/interaction/quadratic/step; per-type
+    driver-count and level_values rules enforced in __post_init__.
+TestClusterEffectProfile
+    Frozen immutable config with conversion/severity deltas and signal tuples.
+TestSignalEvaluation
+    _evaluate_signal dispatches on signal_type, applies amplitude scaling, and
+    uses existing _build_signal encoding for continuous/categorical drivers.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from scipy.special import expit, logit
+
+from pytyche.v2.generate_scenarios import (
+    ClusterEffectProfile,
+    DriverInfo,
+    SignalTerm,
+    _evaluate_signal,
+    _relative_lift_to_logit_shift,
+    _severity_multiplicative_factor,
+)
+
+
+# ---------------------------------------------------------------------------
+# Task 1.1 — SignalTerm validation
+# ---------------------------------------------------------------------------
+
+
+class TestSignalTermValidation:
+    """SignalTerm.__post_init__ enforces signal_type, driver count, and level_values."""
+
+    # --- valid constructions ---
+
+    def test_linear_valid(self) -> None:
+        """linear with 1 driver constructs without error."""
+        term = SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=1.0)
+        assert term.signal_type == "linear"
+        assert term.drivers == ("session_recency",)
+        assert term.amplitude == 1.0
+
+    def test_interaction_valid(self) -> None:
+        """interaction with exactly 2 drivers constructs without error."""
+        term = SignalTerm(
+            signal_type="interaction",
+            drivers=("session_recency", "browse_depth"),
+            amplitude=0.5,
+        )
+        assert term.signal_type == "interaction"
+        assert len(term.drivers) == 2
+
+    def test_quadratic_valid(self) -> None:
+        """quadratic with exactly 1 driver constructs without error."""
+        term = SignalTerm(signal_type="quadratic", drivers=("browse_depth",), amplitude=-0.3)
+        assert term.signal_type == "quadratic"
+        assert len(term.drivers) == 1
+
+    def test_step_valid(self) -> None:
+        """step with 1 driver and level_values constructs without error."""
+        term = SignalTerm(
+            signal_type="step",
+            drivers=("device_type",),
+            amplitude=1.0,
+            level_values={"mobile": 1.0, "desktop": -0.5, "tablet": 0.0},
+        )
+        assert term.signal_type == "step"
+        assert term.level_values == {"mobile": 1.0, "desktop": -0.5, "tablet": 0.0}
+
+    def test_level_values_none_by_default(self) -> None:
+        """level_values defaults to None for non-step types."""
+        term = SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=1.0)
+        assert term.level_values is None
+
+    # --- invalid signal_type ---
+
+    def test_invalid_signal_type_raises(self) -> None:
+        """Unknown signal_type raises ValueError."""
+        with pytest.raises(ValueError, match="signal_type"):
+            SignalTerm(signal_type="polynomial", drivers=("session_recency",), amplitude=1.0)
+
+    def test_empty_signal_type_raises(self) -> None:
+        """Empty string signal_type raises ValueError."""
+        with pytest.raises(ValueError, match="signal_type"):
+            SignalTerm(signal_type="", drivers=("session_recency",), amplitude=1.0)
+
+    # --- linear driver count ---
+
+    def test_linear_requires_exactly_one_driver(self) -> None:
+        """linear with 2 drivers raises ValueError."""
+        with pytest.raises(ValueError):
+            SignalTerm(
+                signal_type="linear",
+                drivers=("session_recency", "browse_depth"),
+                amplitude=1.0,
+            )
+
+    def test_linear_zero_drivers_raises(self) -> None:
+        """linear with 0 drivers raises ValueError."""
+        with pytest.raises(ValueError):
+            SignalTerm(signal_type="linear", drivers=(), amplitude=1.0)
+
+    # --- interaction driver count ---
+
+    def test_interaction_requires_exactly_two_drivers(self) -> None:
+        """interaction with 1 driver raises ValueError."""
+        with pytest.raises(ValueError):
+            SignalTerm(signal_type="interaction", drivers=("session_recency",), amplitude=1.0)
+
+    def test_interaction_three_drivers_raises(self) -> None:
+        """interaction with 3 drivers raises ValueError."""
+        with pytest.raises(ValueError):
+            SignalTerm(
+                signal_type="interaction",
+                drivers=("session_recency", "browse_depth", "channel"),
+                amplitude=1.0,
+            )
+
+    # --- quadratic driver count ---
+
+    def test_quadratic_requires_exactly_one_driver(self) -> None:
+        """quadratic with 2 drivers raises ValueError."""
+        with pytest.raises(ValueError):
+            SignalTerm(
+                signal_type="quadratic",
+                drivers=("session_recency", "browse_depth"),
+                amplitude=1.0,
+            )
+
+    def test_quadratic_zero_drivers_raises(self) -> None:
+        """quadratic with 0 drivers raises ValueError."""
+        with pytest.raises(ValueError):
+            SignalTerm(signal_type="quadratic", drivers=(), amplitude=1.0)
+
+    # --- step level_values ---
+
+    def test_step_without_level_values_raises(self) -> None:
+        """step with level_values=None raises ValueError."""
+        with pytest.raises(ValueError, match="level_values"):
+            SignalTerm(
+                signal_type="step",
+                drivers=("device_type",),
+                amplitude=1.0,
+                level_values=None,
+            )
+
+    def test_step_requires_exactly_one_driver(self) -> None:
+        """step with 2 drivers raises ValueError."""
+        with pytest.raises(ValueError):
+            SignalTerm(
+                signal_type="step",
+                drivers=("device_type", "channel"),
+                amplitude=1.0,
+                level_values={"mobile": 1.0},
+            )
+
+    def test_step_zero_drivers_raises(self) -> None:
+        """step with 0 drivers raises ValueError."""
+        with pytest.raises(ValueError):
+            SignalTerm(
+                signal_type="step",
+                drivers=(),
+                amplitude=1.0,
+                level_values={"mobile": 1.0},
+            )
+
+    # --- frozen ---
+
+    def test_step_empty_level_values_raises(self) -> None:
+        """step with empty level_values dict raises ValueError."""
+        with pytest.raises(ValueError, match="level_values"):
+            SignalTerm(
+                signal_type="step",
+                drivers=("device_type",),
+                amplitude=1.0,
+                level_values={},
+            )
+
+    def test_signal_term_is_frozen(self) -> None:
+        """SignalTerm is frozen — mutation raises FrozenInstanceError."""
+        term = SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=1.0)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            term.amplitude = 2.0  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# Task 1.2 — ClusterEffectProfile dataclass
+# ---------------------------------------------------------------------------
+
+
+class TestClusterEffectProfile:
+    """ClusterEffectProfile is a frozen immutable config with sensible defaults."""
+
+    def test_default_construction(self) -> None:
+        """ClusterEffectProfile with no args has zero deltas and empty signal tuples."""
+        profile = ClusterEffectProfile()
+        assert profile.conversion_delta == 0.0
+        assert profile.severity_delta == 0.0
+        assert profile.conversion_signals == ()
+        assert profile.severity_signals == ()
+
+    def test_construction_with_deltas(self) -> None:
+        """ClusterEffectProfile with explicit deltas stores them correctly."""
+        profile = ClusterEffectProfile(conversion_delta=0.15, severity_delta=-0.10)
+        assert profile.conversion_delta == 0.15
+        assert profile.severity_delta == -0.10
+
+    def test_construction_with_signals(self) -> None:
+        """ClusterEffectProfile stores conversion_signals and severity_signals tuples."""
+        term1 = SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=0.8)
+        term2 = SignalTerm(
+            signal_type="interaction",
+            drivers=("session_recency", "browse_depth"),
+            amplitude=0.4,
+        )
+        profile = ClusterEffectProfile(
+            conversion_delta=0.10,
+            conversion_signals=(term1, term2),
+        )
+        assert len(profile.conversion_signals) == 2
+        assert profile.conversion_signals[0] is term1
+        assert profile.conversion_signals[1] is term2
+        assert profile.severity_signals == ()
+
+    def test_is_frozen(self) -> None:
+        """ClusterEffectProfile is frozen — mutation raises FrozenInstanceError."""
+        profile = ClusterEffectProfile(conversion_delta=0.10)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            profile.conversion_delta = 0.20  # type: ignore[misc]
+
+    def test_negative_deltas_accepted(self) -> None:
+        """Negative conversion_delta and severity_delta are valid."""
+        profile = ClusterEffectProfile(conversion_delta=-0.20, severity_delta=-0.30)
+        assert profile.conversion_delta == -0.20
+        assert profile.severity_delta == -0.30
+
+    def test_signals_stored_as_tuples(self) -> None:
+        """conversion_signals and severity_signals fields are tuples."""
+        term = SignalTerm(signal_type="linear", drivers=("session_recency",), amplitude=1.0)
+        profile = ClusterEffectProfile(
+            conversion_signals=(term,),
+            severity_signals=(term,),
+        )
+        assert isinstance(profile.conversion_signals, tuple)
+        assert isinstance(profile.severity_signals, tuple)
+
+
+# ---------------------------------------------------------------------------
+# Task 3.1 — _evaluate_signal dispatch
+# ---------------------------------------------------------------------------
+
+
+class TestSignalEvaluation:
+    """_evaluate_signal dispatches on signal_type and applies amplitude scaling."""
+
+    # --- shared fixtures ---
+
+    def _continuous_driver_info(self, name: str = "x", mean: float = 2.0) -> DriverInfo:
+        return DriverInfo(name=name, kind="continuous", mean=mean, std=1.0)
+
+    def _categorical_driver_info(
+        self, name: str = "cat", levels: tuple = ("a", "b", "c")
+    ) -> DriverInfo:
+        return DriverInfo(name=name, kind="categorical", levels=levels)
+
+    # --- linear on continuous ---
+
+    def test_linear_continuous_centered_and_scaled(self) -> None:
+        """linear on continuous driver returns (X[driver] - mean) * amplitude."""
+        driver_info = self._continuous_driver_info(name="x", mean=2.0)
+        X = pd.DataFrame({"x": [1.0, 2.0, 3.0]})
+        term = SignalTerm(signal_type="linear", drivers=("x",), amplitude=2.0)
+        result = _evaluate_signal(term, X, {"x": driver_info})
+        # centered: [-1.0, 0.0, 1.0], scaled by 2.0
+        np.testing.assert_allclose(result, [-2.0, 0.0, 2.0])
+
+    def test_linear_continuous_amplitude_one_is_centered_values(self) -> None:
+        """linear with amplitude=1.0 returns exactly the centered values."""
+        driver_info = self._continuous_driver_info(name="score", mean=5.0)
+        X = pd.DataFrame({"score": [3.0, 5.0, 7.0, 9.0]})
+        term = SignalTerm(signal_type="linear", drivers=("score",), amplitude=1.0)
+        result = _evaluate_signal(term, X, {"score": driver_info})
+        np.testing.assert_allclose(result, [-2.0, 0.0, 2.0, 4.0])
+
+    # --- linear on categorical ---
+
+    def test_linear_categorical_contrast_coding_and_scaled(self) -> None:
+        """linear on categorical driver uses contrast coding: +0.5 target / -0.5 others."""
+        # levels sorted by frequency; first level is target
+        driver_info = self._categorical_driver_info(name="cat", levels=("a", "b", "c"))
+        X = pd.DataFrame({"cat": ["a", "b", "c"]})
+        term = SignalTerm(signal_type="linear", drivers=("cat",), amplitude=1.0)
+        result = _evaluate_signal(term, X, {"cat": driver_info})
+        # target "a" → +0.5, others → -0.5
+        np.testing.assert_allclose(result, [0.5, -0.5, -0.5])
+
+    def test_linear_categorical_amplitude_scaling(self) -> None:
+        """linear on categorical driver scales contrast values by amplitude."""
+        driver_info = self._categorical_driver_info(name="cat", levels=("a", "b"))
+        X = pd.DataFrame({"cat": ["a", "b", "a"]})
+        term = SignalTerm(signal_type="linear", drivers=("cat",), amplitude=4.0)
+        result = _evaluate_signal(term, X, {"cat": driver_info})
+        # target "a" → +0.5, "b" → -0.5, scaled by 4.0
+        np.testing.assert_allclose(result, [2.0, -2.0, 2.0])
+
+    # --- interaction ---
+
+    def test_interaction_continuous_x_continuous(self) -> None:
+        """interaction on two continuous drivers returns product of centered values * amplitude."""
+        info_a = self._continuous_driver_info(name="a", mean=2.0)
+        info_b = self._continuous_driver_info(name="b", mean=5.0)
+        X = pd.DataFrame({"a": [1.0, 2.0, 3.0], "b": [4.0, 5.0, 6.0]})
+        term = SignalTerm(signal_type="interaction", drivers=("a", "b"), amplitude=0.5)
+        result = _evaluate_signal(term, X, {"a": info_a, "b": info_b})
+        # signal_a = [-1, 0, 1], signal_b = [-1, 0, 1], product = [1, 0, 1]
+        np.testing.assert_allclose(result, [0.5, 0.0, 0.5])
+
+    def test_interaction_continuous_x_categorical(self) -> None:
+        """interaction of continuous x categorical returns product of encodings * amplitude."""
+        info_x = self._continuous_driver_info(name="x", mean=2.0)
+        info_cat = self._categorical_driver_info(name="cat", levels=("a", "b", "c"))
+        X = pd.DataFrame({"x": [1.0, 2.0, 3.0], "cat": ["a", "b", "c"]})
+        term = SignalTerm(signal_type="interaction", drivers=("x", "cat"), amplitude=2.0)
+        result = _evaluate_signal(term, X, {"x": info_x, "cat": info_cat})
+        # signal_x = [-1, 0, 1], signal_cat = [0.5, -0.5, -0.5]
+        # product = [-0.5, 0.0, -0.5], * 2.0 = [-1.0, 0.0, -1.0]
+        np.testing.assert_allclose(result, [-1.0, 0.0, -1.0])
+
+    # --- quadratic ---
+
+    def test_quadratic_continuous_squared_centered_and_scaled(self) -> None:
+        """quadratic on continuous driver returns (X[driver] - mean)^2 * amplitude."""
+        driver_info = self._continuous_driver_info(name="x", mean=2.0)
+        X = pd.DataFrame({"x": [1.0, 2.0, 3.0, 4.0]})
+        term = SignalTerm(signal_type="quadratic", drivers=("x",), amplitude=3.0)
+        result = _evaluate_signal(term, X, {"x": driver_info})
+        # centered = [-1, 0, 1, 2], squared = [1, 0, 1, 4], * 3.0
+        np.testing.assert_allclose(result, [3.0, 0.0, 3.0, 12.0])
+
+    def test_quadratic_categorical_raises_value_error(self) -> None:
+        """quadratic on categorical driver raises ValueError."""
+        driver_info = self._categorical_driver_info(name="cat", levels=("a", "b"))
+        X = pd.DataFrame({"cat": ["a", "b"]})
+        term = SignalTerm(signal_type="quadratic", drivers=("cat",), amplitude=1.0)
+        with pytest.raises(ValueError, match="quadratic"):
+            _evaluate_signal(term, X, {"cat": driver_info})
+
+    # --- step ---
+
+    def test_step_maps_level_values_scaled_by_amplitude(self) -> None:
+        """step maps level_values onto X[driver] and scales by amplitude."""
+        driver_info = self._categorical_driver_info(name="cat", levels=("a", "b", "c"))
+        X = pd.DataFrame({"cat": ["a", "b", "c"]})
+        term = SignalTerm(
+            signal_type="step",
+            drivers=("cat",),
+            amplitude=2.0,
+            level_values={"a": 1.0, "b": -0.5, "c": 0.25},
+        )
+        result = _evaluate_signal(term, X, {"cat": driver_info})
+        np.testing.assert_allclose(result, [2.0, -1.0, 0.5])
+
+    def test_step_unknown_level_gets_zero(self) -> None:
+        """step assigns 0.0 to levels not present in level_values."""
+        driver_info = self._categorical_driver_info(name="cat", levels=("a", "b", "c"))
+        X = pd.DataFrame({"cat": ["a", "b", "c", "d"]})
+        term = SignalTerm(
+            signal_type="step",
+            drivers=("cat",),
+            amplitude=1.0,
+            level_values={"a": 1.0, "b": -0.5},
+        )
+        result = _evaluate_signal(term, X, {"cat": driver_info})
+        # "c" and "d" not in level_values → 0.0
+        np.testing.assert_allclose(result, [1.0, -0.5, 0.0, 0.0])
+
+    def test_step_all_unknown_levels_all_zeros(self) -> None:
+        """step with no matching levels returns all zeros (times amplitude)."""
+        driver_info = self._categorical_driver_info(name="cat", levels=("x", "y"))
+        X = pd.DataFrame({"cat": ["x", "y", "x"]})
+        term = SignalTerm(
+            signal_type="step",
+            drivers=("cat",),
+            amplitude=5.0,
+            level_values={"z": 1.0},
+        )
+        result = _evaluate_signal(term, X, {"cat": driver_info})
+        np.testing.assert_allclose(result, [0.0, 0.0, 0.0])
+
+    # --- return type ---
+
+    def test_returns_ndarray(self) -> None:
+        """_evaluate_signal always returns a numpy ndarray."""
+        driver_info = self._continuous_driver_info(name="x", mean=0.0)
+        X = pd.DataFrame({"x": [1.0, 2.0]})
+        term = SignalTerm(signal_type="linear", drivers=("x",), amplitude=1.0)
+        result = _evaluate_signal(term, X, {"x": driver_info})
+        assert isinstance(result, np.ndarray)
+
+    def test_result_shape_matches_input_rows(self) -> None:
+        """_evaluate_signal output length matches number of rows in X."""
+        driver_info = self._continuous_driver_info(name="x", mean=0.0)
+        X = pd.DataFrame({"x": np.arange(10, dtype=float)})
+        term = SignalTerm(signal_type="linear", drivers=("x",), amplitude=1.0)
+        result = _evaluate_signal(term, X, {"x": driver_info})
+        assert result.shape == (10,)
+
+
+# ---------------------------------------------------------------------------
+# Task 3.2 — Relative-lift calibration
+# ---------------------------------------------------------------------------
+
+
+class TestRelativeLiftCalibration:
+    """Relative-lift helpers convert deltas to internal representation correctly."""
+
+    # --- _relative_lift_to_logit_shift ---
+
+    def test_conversion_delta_015_baseline_003_produces_p1_0345(self) -> None:
+        """conversion_delta=+0.15, baseline_rate=0.03 → p1≈0.0345 at population centroid."""
+        shift = _relative_lift_to_logit_shift(conversion_delta=0.15, baseline_rate=0.03)
+        p1 = expit(logit(0.03) + shift)
+        assert abs(p1 - 0.0345) < 1e-6
+
+    def test_conversion_delta_015_baseline_010_produces_p1_0115(self) -> None:
+        """conversion_delta=+0.15, baseline_rate=0.10 → p1≈0.115 (same relative lift, different baseline)."""
+        shift = _relative_lift_to_logit_shift(conversion_delta=0.15, baseline_rate=0.10)
+        p1 = expit(logit(0.10) + shift)
+        assert abs(p1 - 0.115) < 1e-6
+
+    def test_conversion_delta_zero_produces_zero_shift(self) -> None:
+        """conversion_delta=0.0 → logit_shift=0.0 (identity)."""
+        shift = _relative_lift_to_logit_shift(conversion_delta=0.0, baseline_rate=0.05)
+        assert shift == 0.0
+
+    def test_negative_conversion_delta_reduces_probability(self) -> None:
+        """conversion_delta=-0.20 → p1 < p0 (negative lift)."""
+        baseline_rate = 0.08
+        shift = _relative_lift_to_logit_shift(conversion_delta=-0.20, baseline_rate=baseline_rate)
+        p1 = expit(logit(baseline_rate) + shift)
+        assert p1 < baseline_rate
+
+    # --- _severity_multiplicative_factor ---
+
+    def test_severity_delta_010_produces_factor_110(self) -> None:
+        """severity_delta=+0.10 → multiplicative_factor=1.10."""
+        factor = _severity_multiplicative_factor(severity_delta=0.10)
+        assert factor == pytest.approx(1.10)
+
+    def test_severity_delta_zero_produces_factor_one(self) -> None:
+        """severity_delta=0.0 → multiplicative_factor=1.0 (identity)."""
+        factor = _severity_multiplicative_factor(severity_delta=0.0)
+        assert factor == pytest.approx(1.0)
+
+    def test_negative_severity_delta_produces_factor_below_one(self) -> None:
+        """severity_delta=-0.15 → multiplicative_factor=0.85."""
+        factor = _severity_multiplicative_factor(severity_delta=-0.15)
+        assert factor == pytest.approx(0.85)
+
+    def test_severity_delta_at_minus_one_raises(self) -> None:
+        """severity_delta <= -1.0 raises ValueError (non-positive factor)."""
+        with pytest.raises(ValueError, match="severity_delta"):
+            _severity_multiplicative_factor(severity_delta=-1.0)
+        with pytest.raises(ValueError, match="severity_delta"):
+            _severity_multiplicative_factor(severity_delta=-1.5)

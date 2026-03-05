@@ -30,7 +30,7 @@ import dataclasses
 from typing import Any, Callable
 
 import numpy as np
-from scipy.special import logit
+from scipy.special import expit, logit
 
 from pytyche.v2.contracts import CartRevenueConfig, ProductCategory
 from pytyche.v2.generate_core import (
@@ -61,6 +61,59 @@ __all__ = [
 def _identity_corr(n: int) -> np.ndarray:
     """Return an n×n identity correlation matrix (no inter-feature correlation)."""
     return np.eye(n)
+
+
+def _relative_lift_to_logit_shift(conversion_delta: float, baseline_rate: float) -> float:
+    """Convert relative lift to logit-space shift.
+
+    ``conversion_delta=0.15`` means "+15% relative lift."
+    At ``baseline_rate=0.03``: ``p1 = 0.03 × 1.15 = 0.0345``.
+    The returned shift satisfies ``expit(logit(baseline_rate) + shift) == p1``.
+
+    Parameters
+    ----------
+    conversion_delta:
+        Relative lift (e.g. +0.15 = +15%, -0.20 = -20%).
+    baseline_rate:
+        Baseline conversion probability at the population centroid.
+
+    Returns
+    -------
+    float
+        Logit-space shift to apply to the baseline logit.
+    """
+    p0 = baseline_rate
+    p1 = p0 * (1.0 + conversion_delta)
+    # Clamp p1 to a valid probability range to avoid logit(0) or logit(1).
+    p1 = max(min(p1, 0.9999), 0.0001)
+    return float(logit(p1) - logit(p0))
+
+
+def _severity_multiplicative_factor(severity_delta: float) -> float:
+    """Convert a relative severity lift to a multiplicative factor.
+
+    ``severity_delta=0.10`` means "+10% AOV lift": ``m1 = m0 × 1.10``.
+    The returned factor is ``1 + severity_delta``.
+
+    Parameters
+    ----------
+    severity_delta:
+        Relative lift (e.g. +0.10 = +10%, -0.15 = -15%).
+
+    Returns
+    -------
+    float
+        Multiplicative factor for the severity mean.
+    Raises
+    ------
+    ValueError
+        If ``severity_delta <= -1.0`` (would produce a non-positive factor).
+    """
+    if severity_delta <= -1.0:
+        raise ValueError(
+            f"severity_delta must be > -1.0 to keep factor positive, got {severity_delta}"
+        )
+    return 1.0 + severity_delta
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +204,78 @@ class DriverInfo:
             raise ValueError("DriverInfo: categorical driver must have levels")
         if self.kind == "continuous" and self.levels is not None:
             raise ValueError("DriverInfo: continuous driver must not have levels")
+
+
+_VALID_SIGNAL_TYPES: frozenset[str] = frozenset({"linear", "interaction", "quadratic", "step"})
+
+
+@dataclasses.dataclass(frozen=True)
+class SignalTerm:
+    """One additive term in a within-cluster CATE surface.
+
+    Fields:
+        signal_type: One of ``"linear"``, ``"interaction"``, ``"quadratic"``, ``"step"``.
+        drivers: Feature name(s) for this term.  Count is type-dependent.
+        amplitude: Signed weight for this term.
+        level_values: Per-level signal values for ``"step"`` type; ``None`` for others.
+    """
+
+    signal_type: str
+    drivers: tuple[str, ...]
+    amplitude: float
+    level_values: dict[str, float] | None = None
+
+    def __post_init__(self) -> None:
+        if self.signal_type not in _VALID_SIGNAL_TYPES:
+            raise ValueError(
+                f"SignalTerm: signal_type must be one of {sorted(_VALID_SIGNAL_TYPES)}, "
+                f"got {self.signal_type!r}"
+            )
+        if self.signal_type == "linear":
+            if len(self.drivers) != 1:
+                raise ValueError(
+                    f"SignalTerm: 'linear' requires exactly 1 driver, "
+                    f"got {len(self.drivers)}"
+                )
+        elif self.signal_type == "interaction":
+            if len(self.drivers) != 2:
+                raise ValueError(
+                    f"SignalTerm: 'interaction' requires exactly 2 drivers, "
+                    f"got {len(self.drivers)}"
+                )
+        elif self.signal_type == "quadratic":
+            if len(self.drivers) != 1:
+                raise ValueError(
+                    f"SignalTerm: 'quadratic' requires exactly 1 driver, "
+                    f"got {len(self.drivers)}"
+                )
+        elif self.signal_type == "step":
+            if len(self.drivers) != 1:
+                raise ValueError(
+                    f"SignalTerm: 'step' requires exactly 1 driver, "
+                    f"got {len(self.drivers)}"
+                )
+            if not self.level_values:
+                raise ValueError(
+                    "SignalTerm: 'step' requires level_values to be provided and non-empty"
+                )
+
+
+@dataclasses.dataclass(frozen=True)
+class ClusterEffectProfile:
+    """Treatment effect specification for one cluster.
+
+    Fields:
+        conversion_delta: Relative lift for conversion probability (e.g. +0.15 = +15%).
+        severity_delta: Relative lift for severity mean (e.g. -0.10 = -10%).
+        conversion_signals: Additive within-cluster signal terms for conversion.
+        severity_signals: Additive within-cluster signal terms for severity.
+    """
+
+    conversion_delta: float = 0.0
+    severity_delta: float = 0.0
+    conversion_signals: tuple[SignalTerm, ...] = ()
+    severity_signals: tuple[SignalTerm, ...] = ()
 
 
 def _resolve_driver(
@@ -634,6 +759,90 @@ def _build_signal(
             np.where(X[_d].values == _tgt, _tv, _ov).astype(float)
         )
         return signal_fn, {"driver_target_level": _t, "driver_target_source": _src}
+
+
+def _evaluate_signal(
+    term: "SignalTerm",
+    X: "pd.DataFrame",
+    driver_info: dict[str, "DriverInfo"],
+) -> np.ndarray:
+    """Evaluate a SignalTerm against feature matrix X using driver_info statistics.
+
+    Dispatches on ``term.signal_type``:
+
+    - ``"linear"``: ``_build_signal`` encoding (centered continuous or contrast-coded
+      categorical) multiplied by ``term.amplitude``.
+    - ``"interaction"``: product of two ``_build_signal`` encodings, multiplied by
+      ``term.amplitude``.
+    - ``"quadratic"``: squared centered continuous value, multiplied by
+      ``term.amplitude``.  Raises ``ValueError`` for categorical drivers.
+    - ``"step"``: per-level values from ``term.level_values`` mapped onto
+      ``X[driver]``; unknown levels receive 0.0.  Multiplied by ``term.amplitude``.
+
+    Parameters
+    ----------
+    term:
+        SignalTerm describing signal type, drivers, amplitude, and (for step) level_values.
+    X:
+        Feature DataFrame with one row per visitor.
+    driver_info:
+        Mapping from feature name to resolved DriverInfo statistics.
+
+    Returns
+    -------
+    np.ndarray
+        1-D array of shape ``(len(X),)`` with the evaluated signal values.
+
+    Raises
+    ------
+    ValueError
+        If ``signal_type="quadratic"`` is used with a categorical driver.
+    """
+    if term.signal_type == "linear":
+        driver = term.drivers[0]
+        signal_fn, _ = _build_signal(
+            driver_info[driver], driver, None, "_evaluate_signal",
+            cat_target_val=0.5, cat_other_val=-0.5,
+        )
+        return term.amplitude * signal_fn(X)
+
+    elif term.signal_type == "interaction":
+        driver0 = term.drivers[0]
+        driver1 = term.drivers[1]
+        signal_fn0, _ = _build_signal(
+            driver_info[driver0], driver0, None, "_evaluate_signal",
+            cat_target_val=0.5, cat_other_val=-0.5,
+        )
+        signal_fn1, _ = _build_signal(
+            driver_info[driver1], driver1, None, "_evaluate_signal",
+            cat_target_val=0.5, cat_other_val=-0.5,
+        )
+        return term.amplitude * (signal_fn0(X) * signal_fn1(X))
+
+    elif term.signal_type == "quadratic":
+        driver = term.drivers[0]
+        info = driver_info[driver]
+        if info.kind != "continuous":
+            raise ValueError(
+                f"_evaluate_signal: signal_type='quadratic' requires a continuous driver, "
+                f"but driver={driver!r} has kind={info.kind!r}. "
+                f"Use a continuous feature for quadratic terms."
+            )
+        centered = X[driver].values.astype(float) - info.mean
+        return term.amplitude * (centered ** 2)
+
+    elif term.signal_type == "step":
+        driver = term.drivers[0]
+        col = X[driver].values
+        values = np.zeros(len(X), dtype=float)
+        for level, val in (term.level_values or {}).items():
+            values[col == level] = val
+        return term.amplitude * values
+
+    else:
+        raise ValueError(
+            f"_evaluate_signal: unhandled signal_type={term.signal_type!r}"
+        )
 
 
 def _logit_additive_surfaces(
