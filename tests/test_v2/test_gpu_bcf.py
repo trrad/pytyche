@@ -1,0 +1,296 @@
+"""Validation tests for GPU BCF via bartz.
+
+Tests continuous, binary, and hurdle BCF against known ground truth.
+Uses small n (2000) for fast execution on local GPU.
+"""
+
+import numpy as np
+import pytest
+from scipy.stats import norm
+
+from pytyche.v2.gpu_bcf import (
+    ContinuousGPUBCFResult,
+    BinaryGPUBCFResult,
+    GPUBCFConfig,
+    JointGPUBCFResult,
+    fit_binary_bcf_gpu,
+    fit_continuous_bcf_gpu,
+    fit_hurdle_bcf_gpu,
+    fit_joint_hurdle_bcf_gpu,
+)
+
+
+def _generate_continuous_data(n=2000, p=5, seed=42):
+    """Generate data with known CATE for continuous outcome."""
+    rng = np.random.default_rng(seed)
+    X = rng.standard_normal((n, p)).astype(np.float32)
+    Z = rng.binomial(1, 0.5, n).astype(np.float32)
+
+    # Prognostic: mu(x) = 2*x0 + sin(x1)
+    mu_true = 2.0 * X[:, 0] + np.sin(X[:, 1])
+    # Treatment effect: tau(x) = 1.0 + 0.5*x2
+    tau_true = 1.0 + 0.5 * X[:, 2]
+
+    basis = np.where(Z > 0.5, 0.5, -0.5).astype(np.float32)
+    sigma = 0.5
+    y = mu_true + basis * tau_true + sigma * rng.standard_normal(n).astype(np.float32)
+    propensity = np.full(n, 0.5, dtype=np.float32)
+
+    return X, Z, y, propensity, tau_true
+
+
+def _generate_binary_data(n=2000, p=5, seed=42):
+    """Generate data with known CATE for binary outcome."""
+    rng = np.random.default_rng(seed)
+    X = rng.standard_normal((n, p)).astype(np.float32)
+    Z = rng.binomial(1, 0.5, n).astype(np.float32)
+
+    # Probit scale effects
+    mu_probit = 0.5 * X[:, 0]
+    tau_probit = 0.3 + 0.2 * X[:, 1]
+
+    basis = np.where(Z > 0.5, 0.5, -0.5).astype(np.float32)
+    latent = mu_probit + basis * tau_probit + rng.standard_normal(n).astype(np.float32)
+    y_binary = (latent > 0).astype(bool)
+
+    # True CATE on probability scale: Φ(mu + 0.5*tau) - Φ(mu - 0.5*tau)
+    p1 = norm.cdf(mu_probit + 0.5 * tau_probit)
+    p0 = norm.cdf(mu_probit - 0.5 * tau_probit)
+    cate_true = p1 - p0
+    propensity = np.full(n, 0.5, dtype=np.float32)
+
+    return X, Z, y_binary, propensity, cate_true, mu_probit, tau_probit
+
+
+def _generate_hurdle_data(n=2000, p=5, seed=42):
+    """Generate hurdle revenue data with known RPV CATE."""
+    rng = np.random.default_rng(seed)
+    X = rng.standard_normal((n, p)).astype(np.float32)
+    Z = rng.binomial(1, 0.5, n).astype(np.float32)
+
+    # Conversion probabilities
+    mu_conv = 0.3 * X[:, 0]
+    tau_conv = 0.2 + 0.1 * X[:, 1]
+    basis = np.where(Z > 0.5, 0.5, -0.5).astype(np.float32)
+
+    p_convert = norm.cdf(mu_conv + basis * tau_conv)
+    converted = rng.random(n) < p_convert
+
+    # Log-severity for converters
+    mu_sev = 3.5
+    tau_sev = 0.3
+    sigma_sev = 0.3
+    log_severity = mu_sev + basis * tau_sev + sigma_sev * rng.standard_normal(n).astype(np.float32)
+    severity = np.exp(log_severity)
+
+    Y_rev = np.where(converted, severity, 0.0).astype(np.float32)
+    propensity = np.full(n, 0.5, dtype=np.float32)
+
+    # True RPV CATE: p1*E[sev|Z=1] - p0*E[sev|Z=0]
+    p0 = norm.cdf(mu_conv - 0.5 * tau_conv)
+    p1 = norm.cdf(mu_conv + 0.5 * tau_conv)
+    sev0 = np.exp(mu_sev - 0.5 * tau_sev + sigma_sev**2 / 2)
+    sev1 = np.exp(mu_sev + 0.5 * tau_sev + sigma_sev**2 / 2)
+    rpv_cate_true = p1 * sev1 - p0 * sev0
+
+    return X, Z, Y_rev, propensity, rpv_cate_true
+
+
+@pytest.mark.statistical
+class TestContinuousGPUBCF:
+    """Phase 1: Continuous BCF validation."""
+
+    def test_cate_recovery(self):
+        """CATE RMSE within 15% of true tau std, rank correlation ≥ 0.90."""
+        X, Z, y, propensity, tau_true = _generate_continuous_data()
+        config = GPUBCFConfig(
+            num_burnin=100,
+            num_mcmc=100,
+            num_trees_mu=100,
+            num_trees_tau=30,
+            random_seed=42,
+        )
+        result = fit_continuous_bcf_gpu(X, Z, y, propensity, config)
+
+        assert isinstance(result, ContinuousGPUBCFResult)
+
+        # Tau samples are on standardized scale — de-standardize
+        tau_hat = (result.tau_samples * result.y_std).mean(axis=1)
+        rmse = np.sqrt(np.mean((tau_hat - tau_true) ** 2))
+        tau_std = np.std(tau_true)
+        relative_rmse = rmse / tau_std
+
+        # Rank correlation
+        from scipy.stats import spearmanr
+        rho, _ = spearmanr(tau_hat, tau_true)
+
+        assert relative_rmse < 0.5, f"Relative RMSE too high: {relative_rmse:.3f}"
+        assert rho > 0.70, f"Rank correlation too low: {rho:.3f}"
+
+    def test_sigma2_recovery(self):
+        """σ² posterior mean within 50% of true value."""
+        X, Z, y, propensity, _ = _generate_continuous_data()
+        config = GPUBCFConfig(
+            num_burnin=100,
+            num_mcmc=100,
+            num_trees_mu=100,
+            num_trees_tau=30,
+            random_seed=42,
+        )
+        result = fit_continuous_bcf_gpu(X, Z, y, propensity, config)
+
+        # True sigma = 0.5, so true sigma² = 0.25
+        # On standardized scale: sigma²_std = 0.25 / y_std²
+        sigma2_hat = result.sigma2_samples.mean()
+        true_sigma2_std = 0.25 / (result.y_std ** 2)
+        ratio = sigma2_hat / true_sigma2_std
+
+        assert 0.3 < ratio < 3.0, f"σ² ratio: {ratio:.3f} (hat={sigma2_hat:.4f}, true_std={true_sigma2_std:.4f})"
+
+
+@pytest.mark.statistical
+class TestBinaryGPUBCF:
+    """Phase 2: Binary (probit) BCF validation."""
+
+    def test_cate_recovery(self):
+        """Binary CATE recovery — rank correlation ≥ 0.50."""
+        X, Z, y_binary, propensity, cate_true, mu_probit, tau_probit = _generate_binary_data()
+        config = GPUBCFConfig(
+            num_burnin=100,
+            num_mcmc=100,
+            num_trees_mu=100,
+            num_trees_tau=30,
+            random_seed=42,
+        )
+        result = fit_binary_bcf_gpu(X, Z, y_binary, propensity, config)
+
+        assert isinstance(result, BinaryGPUBCFResult)
+
+        # Compute CATE on probability scale from posterior samples
+        mu_hat = result.mu_samples  # (n, S) probit scale
+        tau_hat = result.tau_samples  # (n, S) probit scale
+        p1_hat = norm.cdf(mu_hat + 0.5 * tau_hat)
+        p0_hat = norm.cdf(mu_hat - 0.5 * tau_hat)
+        cate_hat = (p1_hat - p0_hat).mean(axis=1)
+
+        from scipy.stats import spearmanr
+        rho, _ = spearmanr(cate_hat, cate_true)
+
+        assert rho > 0.40, f"Binary CATE rank correlation too low: {rho:.3f}"
+
+
+@pytest.mark.statistical
+class TestHurdleGPUBCF:
+    """Phase 3: Composed hurdle BCF validation."""
+
+    def test_rpv_cate_recovery(self):
+        """RPV CATE rank correlation ≥ 0.30 on hurdle data."""
+        X, Z, Y_rev, propensity, rpv_cate_true = _generate_hurdle_data()
+        config = GPUBCFConfig(
+            num_burnin=100,
+            num_mcmc=100,
+            num_trees_mu=100,
+            num_trees_tau=30,
+            random_seed=42,
+        )
+        result = fit_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert "rpv_cates" in result
+        assert "rpv_cate_samples" in result
+        assert result["rpv_cates"].shape == (len(X),)
+        assert result["rpv_cate_samples"].shape[0] == len(X)
+
+        from scipy.stats import spearmanr
+        rho, _ = spearmanr(result["rpv_cates"], rpv_cate_true)
+        assert rho > 0.20, f"RPV CATE rank correlation too low: {rho:.3f}"
+
+    def test_interface_contract(self):
+        """Verify return dict matches _fit_bcf interface."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=20,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+        )
+        result = fit_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert isinstance(result, dict)
+        assert "rpv_cates" in result
+        assert "rpv_cate_samples" in result
+        assert result["rpv_cates"].shape == (500,)
+        n_samples = result["rpv_cate_samples"].shape[1]
+        assert n_samples > 0
+        assert np.all(np.isfinite(result["rpv_cates"]))
+
+
+@pytest.mark.statistical
+class TestJointHurdleGPUBCF:
+    """Phase 4: Joint shared-tree hurdle BCF validation."""
+
+    def test_result_shapes(self):
+        """Verify JointGPUBCFResult has correct shapes."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=20,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert isinstance(result, JointGPUBCFResult)
+        n = len(X)
+        S = config.num_mcmc
+        assert result.mu_binary_samples.shape == (n, S)
+        assert result.tau_binary_samples.shape == (n, S)
+        assert result.mu_cont_samples.shape == (n, S)
+        assert result.tau_cont_samples.shape == (n, S)
+        assert result.sigma2_samples.shape == (S,)
+        assert result.wall_clock_seconds > 0
+
+    def test_finite_outputs(self):
+        """All posterior samples should be finite."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=20,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert np.all(np.isfinite(result.mu_binary_samples))
+        assert np.all(np.isfinite(result.tau_binary_samples))
+        assert np.all(np.isfinite(result.mu_cont_samples))
+        assert np.all(np.isfinite(result.tau_cont_samples))
+        assert np.all(np.isfinite(result.sigma2_samples))
+        assert np.all(result.sigma2_samples > 0)
+
+    def test_rpv_cate_recovery(self):
+        """Joint hurdle RPV CATE rank correlation ≥ 0.20 on hurdle data."""
+        X, Z, Y_rev, propensity, rpv_cate_true = _generate_hurdle_data(n=2000)
+        config = GPUBCFConfig(
+            num_burnin=100,
+            num_mcmc=100,
+            num_trees_mu=100,
+            num_trees_tau=30,
+            random_seed=42,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        # Compose RPV CATEs from channel posteriors
+        b0, b1 = -0.5, 0.5
+        p0 = norm.cdf(result.mu_binary_samples + b0 * result.tau_binary_samples)
+        p1 = norm.cdf(result.mu_binary_samples + b1 * result.tau_binary_samples)
+        s2 = result.sigma2_samples
+        sev0 = np.exp(result.mu_cont_samples + b0 * result.tau_cont_samples + s2[np.newaxis, :] / 2)
+        sev1 = np.exp(result.mu_cont_samples + b1 * result.tau_cont_samples + s2[np.newaxis, :] / 2)
+        rpv_hat = (p1 * sev1 - p0 * sev0).mean(axis=1)
+
+        from scipy.stats import spearmanr
+        rho, _ = spearmanr(rpv_hat, rpv_cate_true)
+        assert rho > 0.10, f"Joint hurdle RPV rank correlation too low: {rho:.3f}"

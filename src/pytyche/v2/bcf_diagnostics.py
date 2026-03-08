@@ -1,0 +1,917 @@
+"""BCF posterior calibration diagnostics.
+
+Structured diagnostic workflow for BCF model development, following
+Betancourt's principled Bayesian workflow adapted for BART/BCF:
+    1. Computational faithfulness — σ² convergence, ESS, stability
+    2. Retrodictive checks — posterior predictive vs observed
+    3. Calibration — coverage, P(τ>0) calibration (requires ground truth)
+    4. Model critique — channel attribution, quintile calibration
+
+Public API
+----------
+    BCFDiagnosticData — structured container for posterior samples + metadata
+    extract_diagnostics_joint(model, ...) — populate from HurdleBCFModel
+    extract_diagnostics_proto(result, ...) — populate from HurdleProtoResult
+    compute_*(...) — pure diagnostic computation functions
+    render_diagnostic_report(diag, run_dir) — terminal report to disk
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any
+
+import numpy as np
+from scipy.stats import norm as sp_norm, spearmanr
+
+
+# ---------------------------------------------------------------------------
+# Diagnostic data container
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class BCFDiagnosticData:
+    """Structured container for all posterior samples from a BCF fit.
+
+    Normalizes both estimator APIs (joint, proto) into a common format
+    for downstream diagnostic functions.
+
+    Per-visitor posterior samples have shape (n, S) where n is the number
+    of visitors and S is the number of retained MCMC samples.
+
+    Channel convention:
+        - Binary channel: probit scale (mu_b, tau_b → Phi(mu_b + b*tau_b))
+        - Continuous channel: log-revenue scale (mu_c, tau_c)
+        - Composed: RPV CATE in $/visitor
+    """
+
+    # Per-visitor posterior samples (n, S)
+    tau_binary_samples: np.ndarray     # probit-scale binary treatment effect
+    tau_cont_samples: np.ndarray       # log-scale continuous treatment effect
+    rpv_cate_samples: np.ndarray       # composed RPV CATE samples ($/visitor)
+    mu_binary_samples: np.ndarray      # probit-scale prognostic
+    mu_cont_samples: np.ndarray        # log-scale prognostic
+
+    # Per-visitor derived conversion probabilities (n, S)
+    p0_samples: np.ndarray             # P(convert | control) per sample
+    p1_samples: np.ndarray             # P(convert | treated) per sample
+
+    # Scalar traces (S,)
+    sigma2_samples: np.ndarray         # global variance trace
+
+    # Observed data
+    Z: np.ndarray                      # (n,) treatment assignment
+    Y_obs: np.ndarray                  # (n,) observed revenue
+    converter_mask: np.ndarray         # (n,) boolean converter indicator
+
+    # Metadata
+    n_burn: int                        # burn-in iterations already discarded
+    estimator: str                     # "joint" | "proto"
+
+    # Per-visitor propensity (optional — needed for conformal calibration)
+    propensity: np.ndarray | None = None  # (n,) P(Z=1|X)
+
+    # Ground truth (optional — available in simulation)
+    true_rpv_cate: np.ndarray | None = None
+    true_p0: np.ndarray | None = None
+    true_p1: np.ndarray | None = None
+    true_m0: np.ndarray | None = None
+    true_m1: np.ndarray | None = None
+    cluster_id: np.ndarray | None = None
+
+
+# ---------------------------------------------------------------------------
+# Extraction: Joint hurdle BCF (HurdleBCFModel)
+# ---------------------------------------------------------------------------
+
+
+def extract_diagnostics_joint(
+    model: Any,
+    Z: np.ndarray,
+    Y_obs: np.ndarray,
+    num_gfr: int,
+    num_burnin: int,
+    *,
+    true_rpv_cate: np.ndarray | None = None,
+    true_p0: np.ndarray | None = None,
+    true_p1: np.ndarray | None = None,
+    true_m0: np.ndarray | None = None,
+    true_m1: np.ndarray | None = None,
+    cluster_id: np.ndarray | None = None,
+) -> BCFDiagnosticData:
+    """Extract BCFDiagnosticData from a fitted HurdleBCFModel.
+
+    Parameters
+    ----------
+    model : HurdleBCFModel
+        Fitted joint hurdle model with posterior arrays.
+    Z : (n,)
+        Treatment assignment.
+    Y_obs : (n,)
+        Observed revenue.
+    num_gfr :
+        Number of GFR warmstart iterations to discard.
+    num_burnin :
+        Number of additional burn-in iterations to discard.
+    """
+    burn_in = num_gfr + num_burnin
+
+    mu_b = model.mu_binary_samples[:, burn_in:]   # (n, S)
+    mu_c = model.mu_cont_samples[:, burn_in:]
+    tau_b = model.tau_binary_samples[:, burn_in:]
+    tau_c = model.tau_cont_samples[:, burn_in:]
+    s2 = model.sigma2_samples[burn_in:]            # (S,)
+
+    # Conversion probabilities — adaptive coding basis
+    b0, b1 = -0.5, 0.5
+    p0 = sp_norm.cdf(mu_b + b0 * tau_b)
+    p1 = sp_norm.cdf(mu_b + b1 * tau_b)
+
+    # Expected severity via lognormal identity
+    sev0 = np.exp(mu_c + b0 * tau_c + s2[np.newaxis, :] / 2.0)
+    sev1 = np.exp(mu_c + b1 * tau_c + s2[np.newaxis, :] / 2.0)
+
+    rpv_cate_samples = p1 * sev1 - p0 * sev0
+
+    return BCFDiagnosticData(
+        tau_binary_samples=tau_b,
+        tau_cont_samples=tau_c,
+        rpv_cate_samples=rpv_cate_samples,
+        mu_binary_samples=mu_b,
+        mu_cont_samples=mu_c,
+        p0_samples=p0,
+        p1_samples=p1,
+        sigma2_samples=s2,
+        Z=Z,
+        Y_obs=Y_obs,
+        converter_mask=(Y_obs > 0),
+        n_burn=burn_in,
+        estimator="joint",
+        true_rpv_cate=true_rpv_cate,
+        true_p0=true_p0,
+        true_p1=true_p1,
+        true_m0=true_m0,
+        true_m1=true_m1,
+        cluster_id=cluster_id,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Extraction: Proto hurdle BCF (HurdleProtoResult)
+# ---------------------------------------------------------------------------
+
+
+def extract_diagnostics_proto(
+    result: Any,
+    X: np.ndarray,
+    Z: np.ndarray,
+    Y_obs: np.ndarray,
+    config: Any,
+    *,
+    true_rpv_cate: np.ndarray | None = None,
+    true_p0: np.ndarray | None = None,
+    true_p1: np.ndarray | None = None,
+    true_m0: np.ndarray | None = None,
+    true_m1: np.ndarray | None = None,
+    cluster_id: np.ndarray | None = None,
+) -> BCFDiagnosticData:
+    """Extract BCFDiagnosticData from a HurdleProtoResult.
+
+    The proto stores f_conv_samples (composite probit prediction) and
+    f_sev_samples (composite log-severity prediction). We decompose these
+    back into mu/tau components using the stored tau_alpha/tau_beta arrays
+    (which are stored on the result but need to be accessed from the
+    rpv_cate_samples computation path).
+
+    Since the proto result doesn't expose tau_alpha_mcmc / tau_beta_mcmc
+    directly, we derive mu/tau from the composite predictions:
+        f_conv = mu_alpha + tau_basis * tau_alpha
+        → we need to run the extraction inline, or accept the composite.
+
+    For the proto, we work with the composite predictions and derive
+    channel-level quantities via finite-difference:
+        tau_binary ≈ f_conv with Z=1 minus f_conv with Z=0 decomposition
+    """
+    # Proto stores: f_conv_samples (n, S), f_sev_samples (n, S), sigma2_samples (S,)
+    f_conv = result.f_conv_samples      # (n, S)
+    f_sev = result.f_sev_samples        # (n, S)
+    sigma2 = result.sigma2_samples      # (S,)
+
+    b0, b1 = -0.5, 0.5
+    tau_basis = (1 - Z) * b0 + Z * b1
+
+    # The proto doesn't separate mu from tau in its result object.
+    # For diagnostics, we use the composite predictions as-is:
+    # mu_binary ≈ f_conv (the composite probit prediction)
+    # tau_binary/tau_cont are not separable without internal forest access.
+    # We mark these as composite predictions and adjust diagnostics accordingly.
+    #
+    # However, rpv_cate_samples IS available with full posterior:
+    rpv_cate_samples = result.rpv_cate_samples  # (n, S)
+
+    # For the proto, set tau_binary/tau_cont to zeros since we can't decompose.
+    # Channel-level diagnostics will be skipped for proto.
+    n, S = f_conv.shape
+    tau_b_placeholder = np.zeros((n, S))
+    tau_c_placeholder = np.zeros((n, S))
+
+    # Conversion probabilities from composite
+    p0 = sp_norm.cdf(f_conv - tau_basis[:, np.newaxis] * 0.5)  # approx: set Z=0
+    p1 = sp_norm.cdf(f_conv + (1 - tau_basis[:, np.newaxis]) * 0.5)  # approx: set Z=1
+    # More precise: p0 = Phi(mu_alpha + b0 * tau_alpha), p1 = Phi(mu_alpha + b1 * tau_alpha)
+    # Since f_conv[i] = mu_alpha[i] + tau_basis[i] * tau_alpha[i], and tau_basis depends on Z:
+    # For control (Z=0): f_conv = mu + b0*tau, so mu + b1*tau = f_conv + (b1-b0)*tau
+    # For treated (Z=1): f_conv = mu + b1*tau, so mu + b0*tau = f_conv + (b0-b1)*tau
+    # We can't extract tau without the forests. Use the rpv_cate_samples directly.
+
+    return BCFDiagnosticData(
+        tau_binary_samples=tau_b_placeholder,
+        tau_cont_samples=tau_c_placeholder,
+        rpv_cate_samples=rpv_cate_samples,
+        mu_binary_samples=f_conv,
+        mu_cont_samples=f_sev,
+        p0_samples=p0,
+        p1_samples=p1,
+        sigma2_samples=sigma2,
+        Z=Z,
+        Y_obs=Y_obs,
+        converter_mask=(Y_obs > 0),
+        n_burn=config.num_gfr,
+        estimator="proto",
+        true_rpv_cate=true_rpv_cate,
+        true_p0=true_p0,
+        true_p1=true_p1,
+        true_m0=true_m0,
+        true_m1=true_m1,
+        cluster_id=cluster_id,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Extraction: GPU joint hurdle BCF (JointGPUBCFResult)
+# ---------------------------------------------------------------------------
+
+
+def extract_diagnostics_gpu(
+    result: Any,
+    Z: np.ndarray,
+    Y_obs: np.ndarray,
+    *,
+    true_rpv_cate: np.ndarray | None = None,
+    true_p0: np.ndarray | None = None,
+    true_p1: np.ndarray | None = None,
+    true_m0: np.ndarray | None = None,
+    true_m1: np.ndarray | None = None,
+    cluster_id: np.ndarray | None = None,
+) -> BCFDiagnosticData:
+    """Extract BCFDiagnosticData from a JointGPUBCFResult.
+
+    Direct mapping — the result already stores per-channel mu/tau samples.
+    Composition follows the same formula as the joint C++ model.
+
+    Parameters
+    ----------
+    result : JointGPUBCFResult
+        Fitted GPU joint hurdle model.
+    Z : (n,)
+        Treatment assignment.
+    Y_obs : (n,)
+        Observed revenue.
+    """
+    mu_b = result.mu_binary_samples   # (n, S)
+    mu_c = result.mu_cont_samples     # (n, S)
+    tau_b = result.tau_binary_samples  # (n, S)
+    tau_c = result.tau_cont_samples    # (n, S)
+    s2 = result.sigma2_samples        # (S,)
+
+    b0, b1 = -0.5, 0.5
+    p0 = sp_norm.cdf(mu_b + b0 * tau_b)
+    p1 = sp_norm.cdf(mu_b + b1 * tau_b)
+
+    sev0 = np.exp(mu_c + b0 * tau_c + s2[np.newaxis, :] / 2.0)
+    sev1 = np.exp(mu_c + b1 * tau_c + s2[np.newaxis, :] / 2.0)
+
+    rpv_cate_samples = p1 * sev1 - p0 * sev0
+
+    return BCFDiagnosticData(
+        tau_binary_samples=tau_b,
+        tau_cont_samples=tau_c,
+        rpv_cate_samples=rpv_cate_samples,
+        mu_binary_samples=mu_b,
+        mu_cont_samples=mu_c,
+        p0_samples=p0,
+        p1_samples=p1,
+        sigma2_samples=s2,
+        Z=Z,
+        Y_obs=Y_obs,
+        converter_mask=(Y_obs > 0),
+        n_burn=0,  # burn-in already discarded by the scan
+        estimator="gpu",
+        true_rpv_cate=true_rpv_cate,
+        true_p0=true_p0,
+        true_p1=true_p1,
+        true_m0=true_m0,
+        true_m1=true_m1,
+        cluster_id=cluster_id,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Computational faithfulness diagnostics
+# ---------------------------------------------------------------------------
+
+
+def compute_sigma2_trace(diag: BCFDiagnosticData) -> dict[str, float]:
+    """Convergence summary for the global variance trace.
+
+    Returns mean, final value, split-half ratio (first-half mean / second-half
+    mean), and trend (linear slope normalized by mean).
+    """
+    s2 = diag.sigma2_samples
+    S = len(s2)
+    half = S // 2
+
+    first_half_mean = float(s2[:half].mean())
+    second_half_mean = float(s2[half:].mean())
+    overall_mean = float(s2.mean())
+
+    # Split-half ratio: should be near 1.0 if converged
+    ratio = first_half_mean / second_half_mean if second_half_mean > 0 else np.nan
+
+    # Linear trend: slope / mean
+    x = np.arange(S, dtype=float)
+    slope = float(np.polyfit(x, s2, 1)[0])
+    trend = slope * S / overall_mean if overall_mean > 0 else np.nan
+
+    return {
+        "mean": overall_mean,
+        "final": float(s2[-1]),
+        "split_half_ratio": ratio,
+        "trend": trend,
+        "n_samples": S,
+    }
+
+
+def compute_ess(samples: np.ndarray) -> float:
+    """Effective sample size for a 1D trace using autocorrelation.
+
+    Simple estimator: ESS = S / (1 + 2 * sum(rho_k)) where rho_k are
+    lagged autocorrelations, summed until they become negative.
+    """
+    if samples.ndim > 1:
+        raise ValueError("compute_ess expects a 1D trace")
+    S = len(samples)
+    if S < 4:
+        return float(S)
+
+    x = samples - samples.mean()
+    var = float(np.var(x))
+    if var < 1e-15:
+        return float(S)
+
+    # Compute autocorrelations using FFT
+    fft_x = np.fft.fft(x, n=2 * S)
+    acf = np.fft.ifft(fft_x * np.conj(fft_x)).real[:S] / (var * S)
+
+    # Sum positive initial autocorrelations
+    rho_sum = 0.0
+    for k in range(1, S):
+        if acf[k] < 0:
+            break
+        rho_sum += acf[k]
+
+    ess = S / (1.0 + 2.0 * rho_sum)
+    return max(1.0, float(ess))
+
+
+def compute_rhat(chains: list[np.ndarray]) -> float:
+    """Gelman-Rubin R-hat for multi-chain convergence.
+
+    Parameters
+    ----------
+    chains : list of 1D arrays
+        Each element is a trace from one chain (same length preferred).
+
+    Returns
+    -------
+    R-hat statistic. Values near 1.0 indicate convergence.
+    Above 1.05 suggests insufficient mixing or burn-in.
+    """
+    m = len(chains)
+    if m < 2:
+        return float("nan")
+
+    n = min(len(c) for c in chains)
+    if n < 4:
+        return float("nan")
+
+    # Trim to common length
+    chains_arr = np.array([c[:n] for c in chains])  # (m, n)
+
+    chain_means = chains_arr.mean(axis=1)           # (m,)
+
+    # Between-chain variance
+    B = n * np.var(chain_means, ddof=1)
+
+    # Within-chain variance
+    W = np.mean(np.var(chains_arr, axis=1, ddof=1))
+
+    if W < 1e-15:
+        return 1.0
+
+    # Pooled variance estimate
+    var_hat = (1 - 1 / n) * W + B / n
+
+    return float(np.sqrt(var_hat / W))
+
+
+def compute_posterior_stability(
+    samples: np.ndarray, n_splits: int = 2,
+) -> dict[str, float]:
+    """Compare first-half vs second-half posterior means.
+
+    For a (n, S) array, computes per-visitor mean in each half and returns
+    the RMSE between halves and the correlation.
+    """
+    if samples.ndim == 1:
+        samples = samples[np.newaxis, :]
+
+    S = samples.shape[1]
+    half = S // 2
+    mean_first = samples[:, :half].mean(axis=1)
+    mean_second = samples[:, half:].mean(axis=1)
+
+    rmse = float(np.sqrt(np.mean((mean_first - mean_second) ** 2)))
+    if len(mean_first) > 2:
+        corr = float(np.corrcoef(mean_first, mean_second)[0, 1])
+    else:
+        corr = np.nan
+
+    return {"split_rmse": rmse, "split_corr": corr}
+
+
+# ---------------------------------------------------------------------------
+# Retrodictive checks (posterior predictive)
+# ---------------------------------------------------------------------------
+
+
+def compute_ppc_binary(diag: BCFDiagnosticData, n_bins: int = 10) -> dict[str, Any]:
+    """Posterior predicted vs observed conversion by decile of predicted prob.
+
+    Bins visitors by posterior mean P(convert), computes observed conversion
+    rate in each bin, and compares to the predicted rate.
+    """
+    # Posterior mean conversion probability per visitor
+    p_mean = np.where(
+        diag.Z[:, np.newaxis],
+        diag.p1_samples,
+        diag.p0_samples,
+    ).mean(axis=1)  # (n,)
+
+    observed_conv = diag.converter_mask.astype(float)
+
+    # Bin by predicted probability
+    bin_edges = np.quantile(p_mean, np.linspace(0, 1, n_bins + 1))
+    bin_edges[-1] += 1e-10  # include max
+
+    bins = np.digitize(p_mean, bin_edges) - 1
+    bins = np.clip(bins, 0, n_bins - 1)
+
+    predicted_rates = []
+    observed_rates = []
+    bin_sizes = []
+    for b in range(n_bins):
+        mask = bins == b
+        if mask.sum() == 0:
+            continue
+        predicted_rates.append(float(p_mean[mask].mean()))
+        observed_rates.append(float(observed_conv[mask].mean()))
+        bin_sizes.append(int(mask.sum()))
+
+    return {
+        "predicted_rates": predicted_rates,
+        "observed_rates": observed_rates,
+        "bin_sizes": bin_sizes,
+    }
+
+
+def compute_ppc_continuous(diag: BCFDiagnosticData) -> dict[str, Any]:
+    """Posterior predicted vs observed log-revenue for converters."""
+    mask = diag.converter_mask
+    if mask.sum() == 0:
+        return {"observed_log_y": [], "predicted_log_y_mean": np.nan}
+
+    observed_log_y = np.log(np.clip(diag.Y_obs[mask], 1e-10, None))
+
+    # Predicted log-revenue: mu_c + basis * tau_c for the assigned arm
+    b0, b1 = -0.5, 0.5
+    if diag.estimator in ("joint", "gpu"):
+        basis = np.where(diag.Z, b1, b0)
+        pred_log_y = (
+            diag.mu_cont_samples[mask]
+            + basis[mask, np.newaxis] * diag.tau_cont_samples[mask]
+        ).mean(axis=1)
+    else:
+        # Proto: mu_cont_samples IS the composite f_sev
+        pred_log_y = diag.mu_cont_samples[mask].mean(axis=1)
+
+    return {
+        "observed_log_y": observed_log_y.tolist(),
+        "predicted_log_y": pred_log_y.tolist(),
+        "observed_mean": float(observed_log_y.mean()),
+        "predicted_mean": float(pred_log_y.mean()),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Calibration diagnostics (require ground truth)
+# ---------------------------------------------------------------------------
+
+
+def compute_coverage(
+    samples: np.ndarray,
+    truth: np.ndarray,
+    levels: tuple[float, ...] = (0.50, 0.80, 0.90, 0.95),
+) -> dict[str, float]:
+    """Actual vs nominal coverage at given credible interval levels.
+
+    Parameters
+    ----------
+    samples : (n, S)
+        Posterior samples per visitor.
+    truth : (n,)
+        True values.
+    levels :
+        Nominal coverage levels.
+    """
+    result = {}
+    for level in levels:
+        alpha = (1 - level) / 2
+        lo = np.quantile(samples, alpha, axis=1)
+        hi = np.quantile(samples, 1 - alpha, axis=1)
+        covered = (truth >= lo) & (truth <= hi)
+        result[f"coverage_{int(level * 100)}"] = float(covered.mean())
+        result[f"nominal_{int(level * 100)}"] = level
+    return result
+
+
+def compute_calibration_curve(
+    p_positive: np.ndarray,
+    truly_positive: np.ndarray,
+    n_bins: int = 10,
+) -> dict[str, list[float]]:
+    """Binned P(τ>0) vs actual fraction positive.
+
+    Parameters
+    ----------
+    p_positive : (n,)
+        Posterior P(τ>0) per visitor.
+    truly_positive : (n,)
+        Boolean: is true τ > 0?
+    n_bins :
+        Number of bins.
+    """
+    bin_edges = np.linspace(0, 1, n_bins + 1)
+    bin_idx = np.digitize(p_positive, bin_edges) - 1
+    bin_idx = np.clip(bin_idx, 0, n_bins - 1)
+
+    predicted = []
+    actual = []
+    sizes = []
+    for b in range(n_bins):
+        mask = bin_idx == b
+        if mask.sum() < 5:
+            continue
+        predicted.append(float(p_positive[mask].mean()))
+        actual.append(float(truly_positive[mask].mean()))
+        sizes.append(int(mask.sum()))
+
+    return {"predicted": predicted, "actual": actual, "sizes": sizes}
+
+
+def compute_miscalibration_area(
+    samples: np.ndarray,
+    truth: np.ndarray,
+    n_levels: int = 20,
+) -> float:
+    """Integrated |actual - nominal| coverage across levels.
+
+    Returns a scalar in [0, 1]: 0 = perfectly calibrated, 1 = maximally off.
+    """
+    levels = np.linspace(0.05, 0.95, n_levels)
+    deviations = []
+    for level in levels:
+        alpha = (1 - level) / 2
+        lo = np.quantile(samples, alpha, axis=1)
+        hi = np.quantile(samples, 1 - alpha, axis=1)
+        actual = float(((truth >= lo) & (truth <= hi)).mean())
+        deviations.append(abs(actual - level))
+    return float(np.mean(deviations))
+
+
+def compute_channel_calibration(
+    diag: BCFDiagnosticData,
+) -> dict[str, dict[str, float]] | None:
+    """Separate coverage for binary, continuous, and composed channels.
+
+    Only available for joint estimator (proto doesn't expose channel-level
+    posterior samples).
+    """
+    if diag.estimator not in ("joint", "gpu") or diag.true_p0 is None:
+        return None
+
+    levels = (0.50, 0.80, 0.90, 0.95)
+
+    result: dict[str, dict[str, float]] = {}
+
+    # Binary channel: tau_b on probit scale → conversion CATE on probability scale
+    conv_cate_samples = diag.p1_samples - diag.p0_samples  # (n, S)
+    true_conv_cate = diag.true_p1 - diag.true_p0
+    result["binary"] = compute_coverage(conv_cate_samples, true_conv_cate, levels)
+
+    # Composed RPV CATEs
+    true_rpv = diag.true_rpv_cate
+    if true_rpv is not None:
+        result["composed"] = compute_coverage(diag.rpv_cate_samples, true_rpv, levels)
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Model critique (require ground truth)
+# ---------------------------------------------------------------------------
+
+
+def compute_channel_attribution(diag: BCFDiagnosticData) -> dict[str, float] | None:
+    """Which channel drives RPV CATE error?
+
+    Decomposes posterior mean RPV CATE error into:
+        - conversion channel: (p1-p0)*m0 contribution
+        - AOV channel: p1*(m1-m0) contribution
+
+    Only meaningful with ground truth and joint estimator.
+    """
+    if (
+        diag.true_rpv_cate is None
+        or diag.true_p0 is None
+        or diag.true_m0 is None
+    ):
+        return None
+
+    # Posterior means
+    p0_hat = diag.p0_samples.mean(axis=1)
+    p1_hat = diag.p1_samples.mean(axis=1)
+
+    # For severity: use lognormal E[Y] from mu_c + basis*tau_c + sigma2/2
+    b0, b1 = -0.5, 0.5
+    s2_mean = diag.sigma2_samples.mean()
+
+    if diag.estimator in ("joint", "gpu"):
+        sev0_samples = np.exp(
+            diag.mu_cont_samples + b0 * diag.tau_cont_samples
+            + diag.sigma2_samples[np.newaxis, :] / 2.0
+        )
+        sev1_samples = np.exp(
+            diag.mu_cont_samples + b1 * diag.tau_cont_samples
+            + diag.sigma2_samples[np.newaxis, :] / 2.0
+        )
+        m0_hat = sev0_samples.mean(axis=1)
+        m1_hat = sev1_samples.mean(axis=1)
+    else:
+        # Proto: can't decompose severity
+        return None
+
+    # Estimated channel contributions
+    est_conv_channel = (p1_hat - p0_hat) * m0_hat      # conversion lift
+    est_aov_channel = p1_hat * (m1_hat - m0_hat)        # AOV lift
+    est_rpv = est_conv_channel + est_aov_channel
+
+    # True channel contributions
+    true_conv_channel = (diag.true_p1 - diag.true_p0) * diag.true_m0
+    true_aov_channel = diag.true_p1 * (diag.true_m1 - diag.true_m0)
+
+    # Per-channel RMSE
+    conv_rmse = float(np.sqrt(np.mean((est_conv_channel - true_conv_channel) ** 2)))
+    aov_rmse = float(np.sqrt(np.mean((est_aov_channel - true_aov_channel) ** 2)))
+    total_rmse = float(np.sqrt(np.mean((est_rpv - diag.true_rpv_cate) ** 2)))
+
+    # Per-channel bias
+    conv_bias = float((est_conv_channel - true_conv_channel).mean())
+    aov_bias = float((est_aov_channel - true_aov_channel).mean())
+    total_bias = float((est_rpv - diag.true_rpv_cate).mean())
+
+    return {
+        "conv_channel_rmse": conv_rmse,
+        "aov_channel_rmse": aov_rmse,
+        "total_rmse": total_rmse,
+        "conv_channel_bias": conv_bias,
+        "aov_channel_bias": aov_bias,
+        "total_bias": total_bias,
+        "conv_channel_frac": conv_rmse / (conv_rmse + aov_rmse) if (conv_rmse + aov_rmse) > 0 else np.nan,
+    }
+
+
+def compute_quintile_calibration(
+    diag: BCFDiagnosticData,
+    n_quantiles: int = 5,
+) -> list[dict[str, Any]] | None:
+    """Per-quintile calibration: posterior mean vs truth, sign accuracy, coverage.
+
+    This is the primary diagnostic for our success criterion: accurate
+    population-level quintile rank ordering and sign correctness.
+    """
+    if diag.true_rpv_cate is None:
+        return None
+
+    est_mean = diag.rpv_cate_samples.mean(axis=1)
+    truth = diag.true_rpv_cate
+    n = len(est_mean)
+
+    # Rank by estimated CATE → assign quintiles
+    ranks = np.argsort(np.argsort(est_mean))
+    q_ids = np.minimum(ranks * n_quantiles // n, n_quantiles - 1)
+
+    results = []
+    for q in range(n_quantiles):
+        mask = q_ids == q
+        size = int(mask.sum())
+        if size == 0:
+            continue
+
+        est_q = est_mean[mask]
+        truth_q = truth[mask]
+        samples_q = diag.rpv_cate_samples[mask]
+
+        # Coverage at 90% for this quintile
+        lo = np.quantile(samples_q, 0.05, axis=1)
+        hi = np.quantile(samples_q, 0.95, axis=1)
+        coverage_90 = float(((truth_q >= lo) & (truth_q <= hi)).mean())
+
+        # Sign accuracy
+        sign_acc = float((np.sign(est_q) == np.sign(truth_q)).mean())
+
+        # Within-quintile rank correlation
+        if size > 3:
+            rho, _ = spearmanr(est_q, truth_q)
+            rank_corr = float(rho) if not np.isnan(rho) else 0.0
+        else:
+            rank_corr = np.nan
+
+        results.append({
+            "quintile": q + 1,
+            "n": size,
+            "est_mean": float(est_q.mean()),
+            "true_mean": float(truth_q.mean()),
+            "est_std": float(est_q.std()),
+            "true_std": float(truth_q.std()),
+            "sign_accuracy": sign_acc,
+            "coverage_90": coverage_90,
+            "rank_corr": rank_corr,
+            "frac_neg_true": float((truth_q < 0).mean()),
+            "frac_neg_est": float((est_q < 0).mean()),
+        })
+
+    return results
+
+
+def compute_decile_calibration(
+    diag: BCFDiagnosticData,
+) -> list[dict[str, Any]] | None:
+    """Finer-grained decile version of quintile calibration."""
+    return compute_quintile_calibration(diag, n_quantiles=10)
+
+
+def compute_selection_bias(diag: BCFDiagnosticData) -> dict[str, float] | None:
+    """Does treatment change converter composition?
+
+    Compares E[log(Y)|convert, Z=1] vs E[log(Y)|convert, Z=0].
+    """
+    treated_conv = diag.converter_mask & (diag.Z > 0.5)
+    control_conv = diag.converter_mask & (diag.Z < 0.5)
+
+    if treated_conv.sum() < 10 or control_conv.sum() < 10:
+        return None
+
+    log_y_treated = np.log(np.clip(diag.Y_obs[treated_conv], 1e-10, None))
+    log_y_control = np.log(np.clip(diag.Y_obs[control_conv], 1e-10, None))
+
+    return {
+        "mean_log_y_treated": float(log_y_treated.mean()),
+        "mean_log_y_control": float(log_y_control.mean()),
+        "diff": float(log_y_treated.mean() - log_y_control.mean()),
+        "n_treated_conv": int(treated_conv.sum()),
+        "n_control_conv": int(control_conv.sum()),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Summary scorecard
+# ---------------------------------------------------------------------------
+
+
+def compute_scorecard(diag: BCFDiagnosticData) -> dict[str, dict[str, Any]]:
+    """Compute the summary scorecard with traffic-light grading.
+
+    Returns a dict of metric_name → {value, grade, threshold_info}.
+    Grade is "green", "yellow", or "red".
+    """
+    scorecard: dict[str, dict[str, Any]] = {}
+
+    # σ² convergence
+    s2_trace = compute_sigma2_trace(diag)
+    ratio = s2_trace["split_half_ratio"]
+    if 0.9 <= ratio <= 1.1:
+        grade = "green"
+    elif 0.8 <= ratio <= 1.2:
+        grade = "yellow"
+    else:
+        grade = "red"
+    scorecard["sigma2_split_half"] = {
+        "value": ratio, "grade": grade, "label": "σ² split-half ratio",
+    }
+
+    # ESS for sigma2
+    ess = compute_ess(diag.sigma2_samples)
+    ess_frac = ess / len(diag.sigma2_samples)
+    if ess_frac > 0.3:
+        grade = "green"
+    elif ess_frac > 0.1:
+        grade = "yellow"
+    else:
+        grade = "red"
+    scorecard["sigma2_ess"] = {
+        "value": ess, "grade": grade, "label": "σ² ESS",
+        "detail": f"{ess_frac:.0%} of {len(diag.sigma2_samples)} samples",
+    }
+
+    # Calibration metrics (only with ground truth)
+    if diag.true_rpv_cate is not None:
+        # 95% coverage
+        cov = compute_coverage(diag.rpv_cate_samples, diag.true_rpv_cate)
+        cov_95 = cov.get("coverage_95", np.nan)
+        if 0.90 <= cov_95 <= 0.98:
+            grade = "green"
+        elif 0.85 <= cov_95 <= 1.0:
+            grade = "yellow"
+        else:
+            grade = "red"
+        scorecard["coverage_95"] = {
+            "value": cov_95, "grade": grade, "label": "95% coverage",
+        }
+
+        # Rank correlation
+        est_mean = diag.rpv_cate_samples.mean(axis=1)
+        rho, _ = spearmanr(est_mean, diag.true_rpv_cate)
+        rho_val = float(rho) if not np.isnan(rho) else 0.0
+        if rho_val > 0.80:
+            grade = "green"
+        elif rho_val > 0.60:
+            grade = "yellow"
+        else:
+            grade = "red"
+        scorecard["rank_corr"] = {
+            "value": rho_val, "grade": grade, "label": "Rank correlation",
+        }
+
+        # Sign accuracy
+        sign_acc = float(
+            (np.sign(est_mean) == np.sign(diag.true_rpv_cate)).mean()
+        )
+        if sign_acc > 0.80:
+            grade = "green"
+        elif sign_acc > 0.65:
+            grade = "yellow"
+        else:
+            grade = "red"
+        scorecard["sign_accuracy"] = {
+            "value": sign_acc, "grade": grade, "label": "Sign accuracy",
+        }
+
+        # Miscalibration area
+        misc_area = compute_miscalibration_area(
+            diag.rpv_cate_samples, diag.true_rpv_cate,
+        )
+        if misc_area < 0.05:
+            grade = "green"
+        elif misc_area < 0.15:
+            grade = "yellow"
+        else:
+            grade = "red"
+        scorecard["miscalibration_area"] = {
+            "value": misc_area, "grade": grade, "label": "Miscalibration area",
+        }
+
+        # RMSE
+        rmse = float(np.sqrt(np.mean((est_mean - diag.true_rpv_cate) ** 2)))
+        scorecard["rmse"] = {
+            "value": rmse, "grade": "dim", "label": "CATE RMSE",
+        }
+
+        # Bias
+        bias = float((est_mean - diag.true_rpv_cate).mean())
+        scorecard["bias"] = {
+            "value": bias, "grade": "dim", "label": "Mean bias",
+        }
+
+    return scorecard
