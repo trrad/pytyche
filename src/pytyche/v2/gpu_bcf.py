@@ -71,6 +71,13 @@ class GPUBCFConfig:
         Number of quantile-based split cutpoints per covariate.
     random_seed:
         Seed for JAX PRNG.
+    num_chains:
+        Number of parallel MCMC chains (vmapped). 1 = single-chain (legacy).
+    diagnostic_interval:
+        Iterations per chunk for between-chunk diagnostics. Must divide both
+        num_burnin and num_mcmc evenly.
+    thin_factor:
+        Keep every thin_factor-th sample during MCMC (1 = keep all).
     """
 
     num_burnin: int = 200
@@ -84,6 +91,9 @@ class GPUBCFConfig:
     beta_tau: float = 3.0
     num_cuts: int = 100
     random_seed: int = 42
+    num_chains: int = 1
+    diagnostic_interval: int = 50
+    thin_factor: int = 1
 
 
 # ---------------------------------------------------------------------------
@@ -694,14 +704,19 @@ class JointGPUBCFResult:
     Each tree simultaneously estimates conversion (probit) and severity
     (log-revenue) parameters via shared tree structure. This couples the
     two channels so splits are jointly informative.
+
+    When num_chains > 1, samples are concatenated across chains:
+    S_total = (num_mcmc / thin_factor) * num_chains.
     """
 
-    mu_binary_samples: np.ndarray   # (n, S) probit-scale prognostic
-    tau_binary_samples: np.ndarray  # (n, S) probit-scale treatment effect
-    mu_cont_samples: np.ndarray     # (n, S) log-scale prognostic
-    tau_cont_samples: np.ndarray    # (n, S) log-scale treatment effect
-    sigma2_samples: np.ndarray      # (S,) continuous channel variance
+    mu_binary_samples: np.ndarray   # (n, S_total) probit-scale prognostic
+    tau_binary_samples: np.ndarray  # (n, S_total) probit-scale treatment effect
+    mu_cont_samples: np.ndarray     # (n, S_total) log-scale prognostic
+    tau_cont_samples: np.ndarray    # (n, S_total) log-scale treatment effect
+    sigma2_samples: np.ndarray      # (S_total,) continuous channel variance
     wall_clock_seconds: float
+    num_chains: int = 1
+    diagnostics: dict | None = None  # rhat_sigma2, per_chain_ess, etc.
 
 
 # ---------------------------------------------------------------------------
@@ -911,237 +926,111 @@ def _hurdle_propose_prune(
     key: jax.Array,
     var_tree: jax.Array,
     split_tree: jax.Array,
+    p_nonterminal: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array, bool]:
     """Propose a PRUNE move on a single hurdle tree.
 
     Picks a random singly-internal node (both children are leaves),
     converts it to a leaf by zeroing its split. Returns proposed tree
-    and structural log-ratio for MH.
+    and full structural+proposal log-ratio for MH (matching grow's
+    return convention).
 
     Returns
     -------
-    (new_var_tree, new_split_tree, log_ratio_struct, allowed)
+    (new_var_tree, new_split_tree, log_ratio_full, allowed)
     """
     half_size = split_tree.shape[0]
 
-    # Find singly-internal nodes
     si_mask = is_leaves_parent(split_tree)
     n_si = jnp.sum(si_mask)
 
-    # Pick random SI node
     si_probs = jnp.where(si_mask, 1.0, 0.0)
     si_probs = si_probs / jnp.maximum(si_probs.sum(), 1.0)
     node_idx = random.choice(key, half_size, p=si_probs)
 
     allowed = n_si > 0
 
-    # Construct proposed tree: zero the split to make it a leaf
     new_split_tree = split_tree.at[node_idx].set(0)
     new_var_tree = var_tree.at[node_idx].set(0)
 
-    # Structural prior ratio (reverse of grow)
+    # Structural prior ratio (negative of grow's)
     depth = jnp.floor(jnp.log2(jnp.maximum(node_idx, 1).astype(jnp.float32))).astype(jnp.int32)
+    p_split = p_nonterminal[jnp.minimum(depth, p_nonterminal.shape[0] - 1)]
+    child_depth = depth + 1
+    p_split_child = jnp.where(
+        child_depth < p_nonterminal.shape[0],
+        p_nonterminal[jnp.minimum(child_depth, p_nonterminal.shape[0] - 1)],
+        0.0,
+    )
+    log_struct = (
+        jnp.log(1 - p_split) - jnp.log(p_split)
+        - 2 * jnp.log(1 - p_split_child)
+    )
 
-    # We need p_nonterminal but don't have it here — compute inline
-    # Actually, we return the negative of grow's ratio, which is simpler:
-    # For prune, the log_ratio is -(grow's log_ratio)
-    # But we need to compute it from this direction.
-
-    # Count leaves after prune: current leaves - 1 (two children removed,
-    # parent becomes leaf = net -1)
-    n_leaves_before = jnp.sum(is_actual_leaf(split_tree))
-    n_leaves_after = n_leaves_before - 1
-
-    # Count SI nodes after prune
-    n_si_after = jnp.sum(is_leaves_parent(new_split_tree))
-
-    # Proposal ratio: prune picks 1/n_si, reverse (grow) picks 1/n_leaves_after
+    # Proposal ratio
+    n_leaves_after = jnp.sum(is_actual_leaf(split_tree)) - 1
     log_proposal = (
         jnp.log(1.0 / jnp.maximum(n_leaves_after, 1).astype(jnp.float32))
         - jnp.log(1.0 / jnp.maximum(n_si, 1).astype(jnp.float32))
     )
 
-    # Note: log_struct is negative of grow's. We pass p_nonterminal via
-    # the caller to avoid duplicating the array in the scan carry.
-    # For now, return log_proposal only; caller adds the struct prior.
-
-    return new_var_tree, new_split_tree, log_proposal, allowed
+    return new_var_tree, new_split_tree, log_struct + log_proposal, allowed
 
 
 # ---------------------------------------------------------------------------
-# Joint hurdle: single-tree MH step + leaf sampling
+# Joint hurdle: 3-stage parallel/sequential stepping
+# ---------------------------------------------------------------------------
+#
+# Restructured from per-tree sequential stepping to bartz's proven pattern:
+#   Stage 1 (vmap): Propose grow/prune for ALL trees, pre-traverse, pre-sample
+#   Stage 2 (scan): For each tree — suff stats, MH, leaf sample, backfit
+#   Stage 3 (vmap): Apply accepted structural moves
+#
+# This reduces kernel launches from ~1500 to ~3 per forest per iteration.
 # ---------------------------------------------------------------------------
 
 
-def _hurdle_step_tree(
+def _propose_single_tree(
     key: jax.Array,
     var_tree: jax.Array,
     split_tree: jax.Array,
-    alpha_leaves: jax.Array,
-    beta_leaves: jax.Array,
     X_binned: jax.Array,
     max_split: jax.Array,
-    leaf_indices: jax.Array,
-    resid_conv: jax.Array,
-    resid_sev: jax.Array,
-    conv_mask: jax.Array,
-    basis: jax.Array,
-    sigma2_sev: jax.Array,
-    tau_conv: jax.Array,
-    tau_sev: jax.Array,
     p_nonterminal: jax.Array,
-    n: int,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """One MH step for a single hurdle tree.
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Propose a grow/prune move for one tree and pre-traverse.
 
-    1. Propose grow or prune (50/50)
-    2. Compute current vs proposed joint log-marginal
-    3. Accept/reject via MH
-    4. Sample alpha and beta leaves from conjugate posteriors
-
-    Returns (var_tree, split_tree, alpha_leaves, beta_leaves, leaf_indices)
+    Returns (prop_var, prop_split, prop_leaf_indices, log_ratio, allowed, log_u).
     """
-    half_size = split_tree.shape[0]
-    tree_size = alpha_leaves.shape[0]
+    k_move, k_grow, k_prune, k_u = random.split(key, 4)
 
-    k_move, k_grow, k_prune, k_u, k_alpha, k_beta = random.split(key, 6)
-
-    # Decide grow vs prune
     n_si = jnp.sum(is_leaves_parent(split_tree))
-    n_leaves = jnp.sum(is_actual_leaf(split_tree))
-    # If stump (no SI nodes), must grow. If max depth, must prune.
-    # Otherwise 50/50.
     force_grow = n_si == 0
     do_grow = jnp.where(force_grow, True, random.uniform(k_move) < 0.5)
 
-    # Propose grow
-    grow_var, grow_split, grow_log_ratio, grow_ok = _hurdle_propose_grow(
+    grow_var, grow_split, grow_lr, grow_ok = _hurdle_propose_grow(
         k_grow, var_tree, split_tree, X_binned, max_split, p_nonterminal,
     )
-
-    # Propose prune
-    prune_var, prune_split, prune_log_ratio, prune_ok = _hurdle_propose_prune(
-        k_prune, var_tree, split_tree,
+    prune_var, prune_split, prune_lr, prune_ok = _hurdle_propose_prune(
+        k_prune, var_tree, split_tree, p_nonterminal,
     )
 
-    # Select proposed tree based on move type
     prop_var = jnp.where(do_grow, grow_var, prune_var)
     prop_split = jnp.where(do_grow, grow_split, prune_split)
-    move_allowed = jnp.where(do_grow, grow_ok, prune_ok)
-
-    # Compute leaf indices for proposed tree
-    prop_leaf_indices = _traverse_forest(
-        X_binned, prop_var[jnp.newaxis], prop_split[jnp.newaxis],
-    )[0]  # (n,) — squeeze out the tree dimension
-
-    # Current joint log-marginal
-    lml_current = _log_marginal_hurdle_tree(
-        leaf_indices, resid_conv, resid_sev, conv_mask, basis,
-        sigma2_sev, tau_conv, tau_sev, tree_size, n,
-    )
-
-    # Proposed joint log-marginal
-    lml_proposed = _log_marginal_hurdle_tree(
-        prop_leaf_indices, resid_conv, resid_sev, conv_mask, basis,
-        sigma2_sev, tau_conv, tau_sev, tree_size, n,
-    )
-
-    # For grow: add structural prior ratio from the proposal function
-    # For prune: the structural ratio is the negative of what grow would give
-    # Since _hurdle_propose_prune returns only proposal ratio, we need the
-    # struct prior too. The likelihood ratio (lml_proposed - lml_current)
-    # already captures the data evidence. For prune, the struct log-ratio
-    # is the negative of grow's.
-    #
-    # Simpler approach: the MH ratio from the data is lml_proposed - lml_current.
-    # The grow function returns the full non-likelihood log-ratio (struct + proposal).
-    # For prune, we negate the struct part but keep the proposal part.
-    # Since we don't separately track struct for prune, use the
-    # symmetric property: prune's full ratio = -(grow's full ratio that
-    # would reverse it). This means:
-    #   For grow: log_accept = grow_log_ratio + lml_proposed - lml_current
-    #   For prune: log_accept = prune_log_ratio + lml_proposed - lml_current
-    #     where prune_log_ratio includes the (negated) struct prior via the
-    #     proposal ratio term from _hurdle_propose_prune.
-    #
-    # Actually _hurdle_propose_prune only returns the proposal ratio, not
-    # the struct prior. To keep it simple and correct, compute the full
-    # MH ratio for prune as -(grow ratio that would undo it):
-    # Accept prune if log(u) < (lml_proposed - lml_current) + prune_log_ratio
-    # But we also need the depth-based struct prior for prune.
-    #
-    # Let's add the depth prior for prune inline:
-    # For a prune at node of depth d:
-    #   log_struct_prune = log(1-p_split(d)) - log(p_split(d))
-    #                     - 2*log(1 - p_split(d+1))
-    # This is exactly -(grow's log_struct).
-
-    # Find which node we're pruning to get its depth
-    si_mask = is_leaves_parent(split_tree)
-    si_probs = jnp.where(si_mask, 1.0, 0.0)
-    si_probs = si_probs / jnp.maximum(si_probs.sum(), 1.0)
-    # Reconstruct the prune node index (same key → same choice)
-    prune_node = random.choice(k_prune, half_size, p=si_probs)
-    prune_depth = jnp.floor(jnp.log2(jnp.maximum(prune_node, 1).astype(jnp.float32))).astype(jnp.int32)
-
-    p_split_prune = p_nonterminal[jnp.minimum(prune_depth, p_nonterminal.shape[0] - 1)]
-    child_depth_prune = prune_depth + 1
-    p_split_child_prune = jnp.where(
-        child_depth_prune < p_nonterminal.shape[0],
-        p_nonterminal[jnp.minimum(child_depth_prune, p_nonterminal.shape[0] - 1)],
-        0.0,
-    )
-    log_struct_prune = (
-        jnp.log(1 - p_split_prune) - jnp.log(p_split_prune)
-        - 2 * jnp.log(1 - p_split_child_prune)
-    )
-
-    prune_full_log_ratio = prune_log_ratio + log_struct_prune
-
-    log_ratio_struct = jnp.where(do_grow, grow_log_ratio, prune_full_log_ratio)
-    log_accept = log_ratio_struct + lml_proposed - lml_current
-
-    # MH accept/reject
+    log_ratio = jnp.where(do_grow, grow_lr, prune_lr)
+    allowed = jnp.where(do_grow, grow_ok, prune_ok)
     log_u = jnp.log(random.uniform(k_u))
-    accepted = move_allowed & (log_u < log_accept)
 
-    # Apply accepted move
-    final_var = jnp.where(accepted, prop_var, var_tree)
-    final_split = jnp.where(accepted, prop_split, split_tree)
-    final_leaf_indices = jnp.where(accepted, prop_leaf_indices, leaf_indices)
+    # Pre-traverse proposed tree to get leaf indices
+    prop_li = _traverse_forest(
+        X_binned, prop_var[jnp.newaxis], prop_split[jnp.newaxis],
+    )[0]
 
-    # --- Sample leaf parameters from conjugate posteriors ---
-
-    all_true = jnp.ones(n, dtype=bool)
-
-    # Alpha (conversion): all visitors, known variance = 1.0
-    ss_conv = _hurdle_sufficient_stats(
-        final_leaf_indices, resid_conv, all_true, basis, tree_size,
-    )
-    sum_hr_c, sum_h2_c, _, count_c = ss_conv
-    prec_alpha = sum_h2_c + 1.0 / tau_conv
-    mean_alpha = sum_hr_c / prec_alpha
-    std_alpha = jnp.sqrt(1.0 / prec_alpha)
-    alpha_leaves = mean_alpha + std_alpha * random.normal(k_alpha, shape=(tree_size,))
-    # Zero out non-leaf positions (not strictly necessary but cleaner)
-    alpha_leaves = jnp.where(count_c > 0, alpha_leaves, 0.0)
-
-    # Beta (severity): converters only, known variance = sigma2_sev
-    ss_sev = _hurdle_sufficient_stats(
-        final_leaf_indices, resid_sev, conv_mask, basis, tree_size,
-    )
-    sum_hr_s, sum_h2_s, _, count_s = ss_sev
-    prec_beta = sum_h2_s / sigma2_sev + 1.0 / tau_sev
-    mean_beta = (sum_hr_s / sigma2_sev) / prec_beta
-    std_beta = jnp.sqrt(1.0 / prec_beta)
-    beta_leaves = mean_beta + std_beta * random.normal(k_beta, shape=(tree_size,))
-    beta_leaves = jnp.where(count_c > 0, beta_leaves, 0.0)
-
-    return final_var, final_split, alpha_leaves, beta_leaves, final_leaf_indices
+    return prop_var, prop_split, prop_li, log_ratio, allowed, log_u
 
 
 # ---------------------------------------------------------------------------
-# Joint hurdle: forest-level backfitting sweep
+# Joint hurdle: forest-level backfitting sweep (3-stage)
 # ---------------------------------------------------------------------------
 
 
@@ -1186,71 +1075,120 @@ def _hurdle_step_forest(
     p_nonterminal: jax.Array,
     n: int,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """One backfitting sweep over all trees in a hurdle forest.
+    """One backfitting sweep via 3-stage parallel/sequential pattern.
 
-    For each tree (sequentially via lax.scan):
-      1. Add back tree t's old contribution to residuals
-      2. Run MH step (grow/prune with joint likelihood)
-      3. Sample new leaf parameters
-      4. Subtract tree t's new contribution from residuals
+    Stage 1 (vmap over trees): Propose grow/prune, pre-traverse proposed
+        structures, pre-sample noise for leaf posteriors.
+    Stage 2 (lax.scan over trees): For each tree — add back old contribution,
+        compute joint lml for current & proposed, accept/reject, sample
+        leaves from posterior, backfit residuals.
+    Stage 3 (vmap over trees): Apply accepted structural moves to var_tree
+        and split_tree arrays.
 
     Returns updated (var_trees, split_trees, alpha_trees, beta_trees,
     leaf_indices_all).
     """
     num_trees = var_trees.shape[0]
     tree_size = alpha_trees.shape[1]
-    keys = random.split(key, num_trees)
+    k_propose, k_noise = random.split(key)
 
-    def backfit_one(carry, tree_idx):
-        r_conv, r_sev, vts, sts, ats, bts, lis = carry
+    # === Stage 1: Parallel proposals (vmap across trees) ===
+    propose_keys = random.split(k_propose, num_trees)
+    (prop_var_trees, prop_split_trees, prop_leaf_indices,
+     log_ratios, allowed_all, log_u_all) = jax.vmap(
+        _propose_single_tree,
+        in_axes=(0, 0, 0, None, None, None),
+    )(propose_keys, var_trees, split_trees, X_binned, max_split, p_nonterminal)
 
-        # 1. Add back old tree's contribution
-        old_alpha = ats[tree_idx]
-        old_beta = bts[tree_idx]
-        old_li = lis[tree_idx]
-        old_conv_pred = old_alpha[old_li]
-        old_sev_pred = old_beta[old_li]
-        r_conv = r_conv + old_conv_pred * basis
-        r_sev = r_sev + old_sev_pred * basis
+    # Pre-sample noise for leaf posteriors (one draw per tree per node)
+    k_a, k_b = random.split(k_noise)
+    noise_alpha = random.normal(k_a, (num_trees, tree_size))
+    noise_beta = random.normal(k_b, (num_trees, tree_size))
 
-        # Current residuals for this tree (without basis scaling —
-        # basis weighting is handled inside sufficient stats)
-        # For mu forest (basis=1): r_conv IS the raw residual
-        # For tau forest (basis=b0/b1): sufficient stats use h_i weighting
+    # === Stage 2: Sequential accept + leaf sample + backfit ===
+    all_true = jnp.ones(n, dtype=bool)
 
-        # 2. MH step with joint likelihood
-        new_vt, new_st, new_al, new_bl, new_li = _hurdle_step_tree(
-            keys[tree_idx],
-            vts[tree_idx], sts[tree_idx],
-            ats[tree_idx], bts[tree_idx],
-            X_binned, max_split, old_li,
-            r_conv, r_sev,
-            conv_mask, basis,
-            sigma2_sev, tau_conv, tau_sev,
-            p_nonterminal, n,
+    def sequential_body(carry, per_tree):
+        r_conv, r_sev, a_trees, b_trees, li_all = carry
+        (tree_idx, prop_li, log_ratio_struct,
+         allow, lu, noise_a, noise_b) = per_tree
+
+        old_alpha = a_trees[tree_idx]
+        old_beta = b_trees[tree_idx]
+        old_li = li_all[tree_idx]
+
+        # Add back old tree contribution
+        r_conv = r_conv + old_alpha[old_li] * basis
+        r_sev = r_sev + old_beta[old_li] * basis
+
+        # Current joint lml
+        lml_current = _log_marginal_hurdle_tree(
+            old_li, r_conv, r_sev, conv_mask, basis,
+            sigma2_sev, tau_conv, tau_sev, tree_size, n,
         )
 
-        # 3. Update arrays
-        vts = vts.at[tree_idx].set(new_vt)
-        sts = sts.at[tree_idx].set(new_st)
-        ats = ats.at[tree_idx].set(new_al)
-        bts = bts.at[tree_idx].set(new_bl)
-        lis = lis.at[tree_idx].set(new_li)
+        # Proposed joint lml
+        lml_proposed = _log_marginal_hurdle_tree(
+            prop_li, r_conv, r_sev, conv_mask, basis,
+            sigma2_sev, tau_conv, tau_sev, tree_size, n,
+        )
 
-        # 4. Subtract new tree's contribution
-        new_conv_pred = new_al[new_li]
-        new_sev_pred = new_bl[new_li]
-        r_conv = r_conv - new_conv_pred * basis
-        r_sev = r_sev - new_sev_pred * basis
+        # Accept/reject
+        log_accept = log_ratio_struct + lml_proposed - lml_current
+        accepted = allow & (lu < log_accept)
 
-        return (r_conv, r_sev, vts, sts, ats, bts, lis), None
+        # Select winning leaf indices
+        final_li = jnp.where(accepted, prop_li, old_li)
 
-    init_carry = (
-        resid_conv, resid_sev,
-        var_trees, split_trees, alpha_trees, beta_trees, leaf_indices_all,
+        # Sample alpha leaves (conversion: all visitors, sigma²=1)
+        ss_conv = _hurdle_sufficient_stats(
+            final_li, r_conv, all_true, basis, tree_size,
+        )
+        sum_hr_c, sum_h2_c, _, count_c = ss_conv
+        prec_alpha = sum_h2_c + 1.0 / tau_conv
+        mean_alpha = sum_hr_c / prec_alpha
+        std_alpha = jnp.sqrt(1.0 / prec_alpha)
+        new_alpha = mean_alpha + std_alpha * noise_a
+        new_alpha = jnp.where(count_c > 0, new_alpha, 0.0)
+
+        # Sample beta leaves (severity: converters only)
+        ss_sev = _hurdle_sufficient_stats(
+            final_li, r_sev, conv_mask, basis, tree_size,
+        )
+        sum_hr_s, sum_h2_s, _, _ = ss_sev
+        prec_beta = sum_h2_s / sigma2_sev + 1.0 / tau_sev
+        mean_beta = (sum_hr_s / sigma2_sev) / prec_beta
+        std_beta = jnp.sqrt(1.0 / prec_beta)
+        new_beta = mean_beta + std_beta * noise_b
+        new_beta = jnp.where(count_c > 0, new_beta, 0.0)
+
+        # Backfit: subtract new contribution
+        r_conv = r_conv - new_alpha[final_li] * basis
+        r_sev = r_sev - new_beta[final_li] * basis
+
+        # Update arrays
+        a_trees = a_trees.at[tree_idx].set(new_alpha)
+        b_trees = b_trees.at[tree_idx].set(new_beta)
+        li_all = li_all.at[tree_idx].set(final_li)
+
+        return (r_conv, r_sev, a_trees, b_trees, li_all), accepted
+
+    tree_indices = jnp.arange(num_trees)
+    scan_inputs = (
+        tree_indices, prop_leaf_indices, log_ratios,
+        allowed_all, log_u_all, noise_alpha, noise_beta,
     )
-    (_, _, new_vts, new_sts, new_ats, new_bts, new_lis), _ = lax.scan(
-        backfit_one, init_carry, jnp.arange(num_trees),
+    init_carry = (resid_conv, resid_sev, alpha_trees, beta_trees, leaf_indices_all)
+    (_, _, new_ats, new_bts, new_lis), accepted_all = lax.scan(
+        sequential_body, init_carry, scan_inputs,
+    )
+
+    # === Stage 3: Parallel structural updates (vmap across trees) ===
+    new_vts = jnp.where(
+        accepted_all[:, jnp.newaxis], prop_var_trees, var_trees,
+    )
+    new_sts = jnp.where(
+        accepted_all[:, jnp.newaxis], prop_split_trees, split_trees,
     )
 
     return new_vts, new_sts, new_ats, new_bts, new_lis
@@ -1275,6 +1213,9 @@ def fit_joint_hurdle_bcf_gpu(
     Grow/prune proposals are accepted/rejected using the joint hurdle
     log-marginal likelihood (lml_conv + lml_sev).
 
+    Supports multi-chain via jax.vmap and chunked execution with live
+    diagnostics between chunks. Set config.num_chains > 1 for multi-chain.
+
     Parameters
     ----------
     X : (n, p) covariate matrix
@@ -1285,6 +1226,7 @@ def fit_joint_hurdle_bcf_gpu(
     """
     start = time.time()
     n = X.shape[0]
+    num_chains = config.num_chains
     basis = _compute_basis(Z)
     converter_mask = (Y_rev > 0)
     Y_log = np.zeros(n, dtype=np.float32)
@@ -1333,28 +1275,129 @@ def fit_joint_hurdle_bcf_gpu(
     y_log_jax = jnp.asarray(Y_log, dtype=jnp.float32)
     basis_jax = jnp.asarray(basis, dtype=jnp.float32)
     conv_mask_jax = jnp.asarray(converter_mask, dtype=bool)
-    key = random.key(config.random_seed)
 
-    results = _joint_hurdle_bcf_scan(
-        mu_var_trees, mu_split_trees, mu_alpha_trees, mu_beta_trees,
-        mu_leaf_indices, mu_p_nt,
-        tau_var_trees, tau_split_trees, tau_alpha_trees, tau_beta_trees,
-        tau_leaf_indices, tau_p_nt,
-        X_binned, max_split,
-        z_jax, y_log_jax, basis_jax, conv_mask_jax,
-        key,
-        config.num_burnin, config.num_mcmc,
+    # Replicate per-chain state with distinct PRNG keys
+    key = random.key(config.random_seed)
+    chain_keys = random.split(key, num_chains)
+
+    def replicate(arr):
+        return jnp.broadcast_to(arr, (num_chains,) + arr.shape).copy()
+
+    carry = (
+        replicate(mu_var_trees), replicate(mu_split_trees),
+        replicate(mu_alpha_trees), replicate(mu_beta_trees),
+        replicate(mu_leaf_indices),
+        replicate(tau_var_trees), replicate(tau_split_trees),
+        replicate(tau_alpha_trees), replicate(tau_beta_trees),
+        replicate(tau_leaf_indices),
+        replicate(z_jax), replicate(jnp.float32(1.0)),
+        chain_keys,
     )
 
-    mu_b, tau_b, mu_c, tau_c, sigma2 = results
+    shared = (
+        X_binned, max_split,
+        y_log_jax, basis_jax, conv_mask_jax,
+        mu_p_nt, tau_p_nt,
+    )
+
+    # Chunk parameters
+    chunk_len = config.diagnostic_interval
+    n_burnin_chunks = config.num_burnin // chunk_len
+    n_mcmc_chunks = config.num_mcmc // chunk_len
+    # Handle remainder if num_burnin/num_mcmc not divisible by chunk_len
+    burnin_remainder = config.num_burnin % chunk_len
+    mcmc_remainder = config.num_mcmc % chunk_len
+
+    thin = config.thin_factor
+    total_chunks = n_burnin_chunks + (1 if burnin_remainder else 0) + \
+        n_mcmc_chunks + (1 if mcmc_remainder else 0)
+    diag_log = []
+
+    # --- Burn-in phase (discard samples) ---
+    chunk_idx = 0
+    for i in range(n_burnin_chunks):
+        chunk_idx += 1
+        carry, sigma2_trace = _run_chunk(carry, shared, chunk_len, n)
+        s2_np = np.array(sigma2_trace)  # (chunk_len, num_chains)
+        diag_entry = _between_chunk_diagnostics(
+            s2_np, chunk_idx, total_chunks, "burnin", diag_log,
+        )
+        diag_log.append(diag_entry)
+
+    if burnin_remainder > 0:
+        chunk_idx += 1
+        carry, sigma2_trace = _run_chunk(carry, shared, burnin_remainder, n)
+        s2_np = np.array(sigma2_trace)
+        diag_entry = _between_chunk_diagnostics(
+            s2_np, chunk_idx, total_chunks, "burnin", diag_log,
+        )
+        diag_log.append(diag_entry)
+
+    # --- MCMC sampling phase (keep thinned samples) ---
+    all_mu_b, all_tau_b, all_mu_c, all_tau_c, all_sigma2 = [], [], [], [], []
+
+    for i in range(n_mcmc_chunks):
+        chunk_idx += 1
+        carry, sigma2_trace, mu_b, tau_b, mu_c, tau_c, s2_kept = \
+            _run_sampling_chunk(carry, shared, chunk_len, thin, n)
+        all_mu_b.append(np.array(mu_b))
+        all_tau_b.append(np.array(tau_b))
+        all_mu_c.append(np.array(mu_c))
+        all_tau_c.append(np.array(tau_c))
+        all_sigma2.append(np.array(s2_kept))
+        s2_np = np.array(sigma2_trace)
+        diag_entry = _between_chunk_diagnostics(
+            s2_np, chunk_idx, total_chunks, "mcmc", diag_log,
+        )
+        diag_log.append(diag_entry)
+
+    if mcmc_remainder > 0:
+        chunk_idx += 1
+        carry, sigma2_trace, mu_b, tau_b, mu_c, tau_c, s2_kept = \
+            _run_sampling_chunk(carry, shared, mcmc_remainder, thin, n)
+        all_mu_b.append(np.array(mu_b))
+        all_tau_b.append(np.array(tau_b))
+        all_mu_c.append(np.array(mu_c))
+        all_tau_c.append(np.array(tau_c))
+        all_sigma2.append(np.array(s2_kept))
+        s2_np = np.array(sigma2_trace)
+        diag_entry = _between_chunk_diagnostics(
+            s2_np, chunk_idx, total_chunks, "mcmc", diag_log,
+        )
+        diag_log.append(diag_entry)
+
+    # Assemble results: concatenate across chunks, then across chains
+    # Shapes after chunk concat: (S_per_chain, num_chains, n) for predictions
+    #                            (S_per_chain, num_chains) for sigma2
+    mu_b_all = np.concatenate(all_mu_b, axis=0)   # (S_per_chain, C, n)
+    tau_b_all = np.concatenate(all_tau_b, axis=0)
+    mu_c_all = np.concatenate(all_mu_c, axis=0)
+    tau_c_all = np.concatenate(all_tau_c, axis=0)
+    s2_all = np.concatenate(all_sigma2, axis=0)    # (S_per_chain, C)
+
+    # Reshape to (n, S_total) by interleaving chains
+    # (S, C, n) -> (n, S*C) via transpose then reshape
+    S_per = mu_b_all.shape[0]
+    mu_b_out = mu_b_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
+    tau_b_out = tau_b_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
+    mu_c_out = mu_c_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
+    tau_c_out = tau_c_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
+    s2_out = s2_all.reshape(S_per * num_chains)
+
     elapsed = time.time() - start
+
+    # Compile final diagnostics
+    diagnostics = _compile_diagnostics(diag_log, s2_all) if diag_log else None
+
     return JointGPUBCFResult(
-        mu_binary_samples=np.array(mu_b).T,
-        tau_binary_samples=np.array(tau_b).T,
-        mu_cont_samples=np.array(mu_c).T,
-        tau_cont_samples=np.array(tau_c).T,
-        sigma2_samples=np.array(sigma2),
+        mu_binary_samples=mu_b_out,
+        tau_binary_samples=tau_b_out,
+        mu_cont_samples=mu_c_out,
+        tau_cont_samples=tau_c_out,
+        sigma2_samples=s2_out,
         wall_clock_seconds=elapsed,
+        num_chains=num_chains,
+        diagnostics=diagnostics,
     )
 
 
@@ -1388,26 +1431,24 @@ def _init_hurdle_forest(
 
 
 # ---------------------------------------------------------------------------
-# Joint hurdle: JIT'd MCMC scan
+# Joint hurdle: chunked MCMC scan with multi-chain vmap
 # ---------------------------------------------------------------------------
 
 
-@partial(jax.jit, static_argnums=(19, 20))
-def _joint_hurdle_bcf_scan(
-    mu_vt, mu_st, mu_at, mu_bt, mu_li, mu_pnt,
-    tau_vt, tau_st, tau_at, tau_bt, tau_li, tau_pnt,
-    X_binned, max_split,
-    z, y_log, basis, conv_mask,
-    key, n_burnin, n_mcmc,
+def _single_chain_step(
+    mu_vt, mu_st, mu_at, mu_bt, mu_li,
+    tau_vt, tau_st, tau_at, tau_bt, tau_li,
+    z, sigma2_sev, key,
+    X_binned, max_split, y_log, basis, conv_mask,
+    mu_pnt, tau_pnt,
 ):
-    """JIT'd joint hurdle BCF via lax.scan.
+    """One MCMC iteration for a single chain.
 
-    Uses custom MCMC with joint hurdle likelihood for grow/prune decisions.
-    Each tree simultaneously estimates conversion (alpha) and severity (beta)
-    parameters — splits are accepted only when they improve the JOINT model.
+    Returns (carry_fields..., mu_conv, tau_conv, mu_sev, tau_sev, sigma2).
+    Separated from JIT so it can be vmapped across chains.
     """
     n = X_binned.shape[1]
-    sigma2_sev = jnp.float32(1.0)
+    key, k_mu, k_tau, k_z, k_sig = random.split(key, 5)
 
     # Prior variances for leaf parameters (matching hurdle_proto defaults)
     tau_conv_mu = jnp.float32(0.005)
@@ -1416,120 +1457,319 @@ def _joint_hurdle_bcf_scan(
     tau_sev_tau = jnp.float32(0.01)
 
     conv_float = conv_mask.astype(jnp.float32)
-    mu_basis = jnp.ones(n, jnp.float32)  # mu forest uses unit basis
+    mu_basis = jnp.ones(n, jnp.float32)
 
-    def step(mu_vt, mu_st, mu_at, mu_bt, mu_li,
-             tau_vt, tau_st, tau_at, tau_bt, tau_li,
-             z, sigma2_sev, key):
-        key, k_mu, k_tau, k_z, k_sig = random.split(key, 5)
+    # Current forest predictions
+    mu_conv, mu_sev = _hurdle_evaluate_dual_forest(mu_li, mu_at, mu_bt)
+    tau_conv, tau_sev = _hurdle_evaluate_dual_forest(tau_li, tau_at, tau_bt)
 
-        # Current forest predictions
-        mu_conv, mu_sev = _hurdle_evaluate_dual_forest(mu_li, mu_at, mu_bt)
-        tau_conv, tau_sev = _hurdle_evaluate_dual_forest(tau_li, tau_at, tau_bt)
+    # === Mu forest sweep ===
+    r_conv_mu = z - tau_conv * basis - mu_conv
+    r_sev_mu = y_log - tau_sev * basis - mu_sev
 
-        # === Mu forest sweep ===
-        # Residuals: subtract tau AND mu forest contributions. Backfitting
-        # inside _hurdle_step_forest adds back each tree's contribution
-        # before stepping it (giving the partial residual for that tree).
-        r_conv_mu = z - tau_conv * basis - mu_conv
-        r_sev_mu = y_log - tau_sev * basis - mu_sev
-
-        mu_vt, mu_st, mu_at, mu_bt, mu_li = _hurdle_step_forest(
-            k_mu,
-            mu_vt, mu_st, mu_at, mu_bt, mu_li,
-            X_binned, max_split,
-            r_conv_mu, r_sev_mu,
-            conv_mask, mu_basis,
-            sigma2_sev, tau_conv_mu, tau_sev_mu,
-            mu_pnt, n,
-        )
-
-        # New mu predictions
-        mu_conv_new, mu_sev_new = _hurdle_evaluate_dual_forest(
-            mu_li, mu_at, mu_bt,
-        )
-
-        # === Tau forest sweep ===
-        # Residuals: subtract mu AND tau forest contributions
-        r_conv_tau = z - mu_conv_new - tau_conv * basis
-        r_sev_tau = y_log - mu_sev_new - tau_sev * basis
-
-        tau_vt, tau_st, tau_at, tau_bt, tau_li = _hurdle_step_forest(
-            k_tau,
-            tau_vt, tau_st, tau_at, tau_bt, tau_li,
-            X_binned, max_split,
-            r_conv_tau, r_sev_tau,
-            conv_mask, basis,
-            sigma2_sev, tau_conv_tau, tau_sev_tau,
-            tau_pnt, n,
-        )
-
-        # New tau predictions
-        tau_conv_new, tau_sev_new = _hurdle_evaluate_dual_forest(
-            tau_li, tau_at, tau_bt,
-        )
-
-        # === Sample sigma² (severity, converters only) ===
-        sev_combined = y_log - mu_sev_new - tau_sev_new * basis
-        sev_sse = jnp.sum(jnp.where(conv_mask, sev_combined ** 2, 0.0))
-        n_conv = jnp.sum(conv_float)
-        a_post = 3.0 + n_conv / 2.0
-        b_post = 1.0 + sev_sse / 2.0
-        sigma2_sev = b_post / random.gamma(k_sig, a_post, shape=())
-
-        # === Albert-Chib: sample latent probit z ===
-        combined_conv = mu_conv_new + tau_conv_new * basis
-        resid_z = truncated_normal_onesided(k_z, (), ~conv_mask, -combined_conv)
-        z = combined_conv + resid_z
-
-        return (mu_vt, mu_st, mu_at, mu_bt, mu_li,
-                tau_vt, tau_st, tau_at, tau_bt, tau_li,
-                z, sigma2_sev, key,
-                mu_conv_new, tau_conv_new, mu_sev_new, tau_sev_new, sigma2_sev)
-
-    # Burnin
-    def burnin_body(carry, _):
-        (mvt, mst, mat, mbt, mli,
-         tvt, tst, tat, tbt, tli,
-         z_, s2, k) = carry
-        (mvt, mst, mat, mbt, mli,
-         tvt, tst, tat, tbt, tli,
-         z_, s2, k, _, _, _, _, _) = step(
-            mvt, mst, mat, mbt, mli,
-            tvt, tst, tat, tbt, tli,
-            z_, s2, k,
-        )
-        return (mvt, mst, mat, mbt, mli,
-                tvt, tst, tat, tbt, tli,
-                z_, s2, k), None
-
-    carry = (mu_vt, mu_st, mu_at, mu_bt, mu_li,
-             tau_vt, tau_st, tau_at, tau_bt, tau_li,
-             z, sigma2_sev, key)
-    carry, _ = lax.scan(burnin_body, carry, None, length=n_burnin)
-
-    # MCMC sampling
-    def mcmc_body(carry, _):
-        (mvt, mst, mat, mbt, mli,
-         tvt, tst, tat, tbt, tli,
-         z_, s2, k) = carry
-        (mvt, mst, mat, mbt, mli,
-         tvt, tst, tat, tbt, tli,
-         z_, s2, k,
-         mu_conv, tau_conv, mu_sev, tau_sev, sigma2_out) = step(
-            mvt, mst, mat, mbt, mli,
-            tvt, tst, tat, tbt, tli,
-            z_, s2, k,
-        )
-        return (
-            (mvt, mst, mat, mbt, mli,
-             tvt, tst, tat, tbt, tli,
-             z_, s2, k),
-            (mu_conv, tau_conv, mu_sev, tau_sev, sigma2_out),
-        )
-
-    carry, (mu_b_s, tau_b_s, mu_c_s, tau_c_s, sigma2_s) = (
-        lax.scan(mcmc_body, carry, None, length=n_mcmc)
+    mu_vt, mu_st, mu_at, mu_bt, mu_li = _hurdle_step_forest(
+        k_mu,
+        mu_vt, mu_st, mu_at, mu_bt, mu_li,
+        X_binned, max_split,
+        r_conv_mu, r_sev_mu,
+        conv_mask, mu_basis,
+        sigma2_sev, tau_conv_mu, tau_sev_mu,
+        mu_pnt, n,
     )
 
-    return mu_b_s, tau_b_s, mu_c_s, tau_c_s, sigma2_s
+    mu_conv_new, mu_sev_new = _hurdle_evaluate_dual_forest(
+        mu_li, mu_at, mu_bt,
+    )
+
+    # === Tau forest sweep ===
+    r_conv_tau = z - mu_conv_new - tau_conv * basis
+    r_sev_tau = y_log - mu_sev_new - tau_sev * basis
+
+    tau_vt, tau_st, tau_at, tau_bt, tau_li = _hurdle_step_forest(
+        k_tau,
+        tau_vt, tau_st, tau_at, tau_bt, tau_li,
+        X_binned, max_split,
+        r_conv_tau, r_sev_tau,
+        conv_mask, basis,
+        sigma2_sev, tau_conv_tau, tau_sev_tau,
+        tau_pnt, n,
+    )
+
+    tau_conv_new, tau_sev_new = _hurdle_evaluate_dual_forest(
+        tau_li, tau_at, tau_bt,
+    )
+
+    # === Sample sigma² (severity, converters only) ===
+    sev_combined = y_log - mu_sev_new - tau_sev_new * basis
+    sev_sse = jnp.sum(jnp.where(conv_mask, sev_combined ** 2, 0.0))
+    n_conv = jnp.sum(conv_float)
+    a_post = 3.0 + n_conv / 2.0
+    b_post = 1.0 + sev_sse / 2.0
+    sigma2_sev = b_post / random.gamma(k_sig, a_post, shape=())
+
+    # === Albert-Chib: sample latent probit z ===
+    combined_conv = mu_conv_new + tau_conv_new * basis
+    resid_z = truncated_normal_onesided(k_z, (), ~conv_mask, -combined_conv)
+    z = combined_conv + resid_z
+
+    return (mu_vt, mu_st, mu_at, mu_bt, mu_li,
+            tau_vt, tau_st, tau_at, tau_bt, tau_li,
+            z, sigma2_sev, key,
+            mu_conv_new, tau_conv_new, mu_sev_new, tau_sev_new, sigma2_sev)
+
+
+def _make_chunk_fn(n: int):
+    """Build JIT-compiled chunk functions for burnin and sampling.
+
+    Returns (run_burnin_chunk, run_sampling_chunk) — both JIT'd with
+    static chunk_length so they're compiled once per unique length.
+
+    The inner vmap maps across chains (axis 0 of carry), while shared
+    data (X_binned, priors, etc.) is broadcast.
+    """
+
+    @partial(jax.jit, static_argnums=(2,))
+    def run_burnin_chunk(carry, shared, chunk_length):
+        """Run chunk_length burnin iterations, return carry + sigma2 trace."""
+        (X_binned, max_split, y_log, basis, conv_mask,
+         mu_pnt, tau_pnt) = shared
+
+        def one_iter(carry, _):
+            (mvt, mst, mat, mbt, mli,
+             tvt, tst, tat, tbt, tli,
+             z_, s2, k) = carry
+            (mvt, mst, mat, mbt, mli,
+             tvt, tst, tat, tbt, tli,
+             z_, s2, k, _, _, _, _, _) = _single_chain_step(
+                mvt, mst, mat, mbt, mli,
+                tvt, tst, tat, tbt, tli,
+                z_, s2, k,
+                X_binned, max_split, y_log, basis, conv_mask,
+                mu_pnt, tau_pnt,
+            )
+            return (mvt, mst, mat, mbt, mli,
+                    tvt, tst, tat, tbt, tli,
+                    z_, s2, k), s2
+
+        # vmap across chains: carry elements have chain axis 0, shared None
+        def chain_scan(chain_carry, _dummy):
+            return lax.scan(one_iter, chain_carry, None, length=chunk_length)
+
+        vmapped_scan = jax.vmap(chain_scan, in_axes=(0, None))
+        new_carry, sigma2_trace = vmapped_scan(carry, None)
+        # sigma2_trace: (num_chains, chunk_length)
+        return new_carry, sigma2_trace.T  # -> (chunk_length, num_chains)
+
+    @partial(jax.jit, static_argnums=(2, 3))
+    def run_sampling_chunk(carry, shared, chunk_length, thin_factor):
+        """Run chunk_length sampling iterations, return carry + thinned samples."""
+        (X_binned, max_split, y_log, basis, conv_mask,
+         mu_pnt, tau_pnt) = shared
+
+        def one_iter(carry, iter_idx):
+            (mvt, mst, mat, mbt, mli,
+             tvt, tst, tat, tbt, tli,
+             z_, s2, k) = carry
+            (mvt, mst, mat, mbt, mli,
+             tvt, tst, tat, tbt, tli,
+             z_, s2, k,
+             mu_conv, tau_conv, mu_sev, tau_sev, sigma2_out) = \
+                _single_chain_step(
+                    mvt, mst, mat, mbt, mli,
+                    tvt, tst, tat, tbt, tli,
+                    z_, s2, k,
+                    X_binned, max_split, y_log, basis, conv_mask,
+                    mu_pnt, tau_pnt,
+                )
+            return (
+                (mvt, mst, mat, mbt, mli,
+                 tvt, tst, tat, tbt, tli,
+                 z_, s2, k),
+                (mu_conv, tau_conv, mu_sev, tau_sev, sigma2_out),
+            )
+
+        def chain_scan(chain_carry, _dummy):
+            return lax.scan(
+                one_iter, chain_carry,
+                jnp.arange(chunk_length), length=chunk_length,
+            )
+
+        vmapped_scan = jax.vmap(chain_scan, in_axes=(0, None))
+        new_carry, (mu_b, tau_b, mu_c, tau_c, s2) = vmapped_scan(carry, None)
+        # Shapes: mu_b etc. = (num_chains, chunk_length, n)
+        #         s2 = (num_chains, chunk_length)
+
+        # Thin: keep every thin_factor-th sample
+        keep_idx = jnp.arange(0, chunk_length, thin_factor)
+        mu_b = mu_b[:, keep_idx, :]
+        tau_b = tau_b[:, keep_idx, :]
+        mu_c = mu_c[:, keep_idx, :]
+        tau_c = tau_c[:, keep_idx, :]
+        s2_kept = s2[:, keep_idx]
+
+        # Transpose to (S_kept, num_chains, n) and (S_kept, num_chains)
+        mu_b = jnp.transpose(mu_b, (1, 0, 2))
+        tau_b = jnp.transpose(tau_b, (1, 0, 2))
+        mu_c = jnp.transpose(mu_c, (1, 0, 2))
+        tau_c = jnp.transpose(tau_c, (1, 0, 2))
+        s2_kept = s2_kept.T
+
+        sigma2_trace = s2.T  # (chunk_length, num_chains)
+        return new_carry, sigma2_trace, mu_b, tau_b, mu_c, tau_c, s2_kept
+
+    return run_burnin_chunk, run_sampling_chunk
+
+
+# Module-level cache for chunk functions keyed by n
+_chunk_fn_cache: dict[int, tuple] = {}
+
+
+def _get_chunk_fns(n: int):
+    """Get or create cached chunk functions for given n."""
+    if n not in _chunk_fn_cache:
+        _chunk_fn_cache[n] = _make_chunk_fn(n)
+    return _chunk_fn_cache[n]
+
+
+def _run_chunk(carry, shared, chunk_length, n):
+    """Run a burnin chunk, return (new_carry, sigma2_trace)."""
+    burnin_fn, _ = _get_chunk_fns(n)
+    return burnin_fn(carry, shared, chunk_length)
+
+
+def _run_sampling_chunk(carry, shared, chunk_length, thin, n):
+    """Run a sampling chunk, return (carry, sigma2_trace, samples...)."""
+    _, sampling_fn = _get_chunk_fns(n)
+    return sampling_fn(carry, shared, chunk_length, thin)
+
+
+# ---------------------------------------------------------------------------
+# Between-chunk diagnostics (CPU-side)
+# ---------------------------------------------------------------------------
+
+
+def _split_rhat(chains: np.ndarray) -> float:
+    """Compute split-R-hat for a (num_samples, num_chains) array.
+
+    Uses the rank-normalized split-R-hat from Vehtari et al. (2021).
+    For simplicity, uses the basic split-R-hat (split each chain in half).
+    """
+    S, C = chains.shape
+    if S < 4 or C < 2:
+        return float("nan")
+
+    # Split each chain in half
+    half = S // 2
+    split_chains = np.concatenate(
+        [chains[:half, :], chains[half:2*half, :]], axis=1,
+    )  # (half, 2*C)
+
+    M = 2 * C
+    N = half
+    chain_means = split_chains.mean(axis=0)  # (M,)
+    grand_mean = chain_means.mean()
+    B = N * np.var(chain_means, ddof=1)
+    W = np.mean(np.var(split_chains, axis=0, ddof=1))
+
+    if W < 1e-15:
+        return 1.0
+
+    var_hat = (N - 1) / N * W + B / N
+    return float(np.sqrt(var_hat / W))
+
+
+def _bulk_ess(chains: np.ndarray) -> np.ndarray:
+    """Compute bulk ESS per chain using the initial positive autocorrelation.
+
+    Returns array of shape (num_chains,).
+    """
+    S, C = chains.shape
+    ess = np.zeros(C)
+    for c in range(C):
+        x = chains[:, c]
+        x = x - x.mean()
+        var = np.var(x, ddof=0)
+        if var < 1e-15:
+            ess[c] = float(S)
+            continue
+        # Compute autocorrelations up to lag S//2
+        max_lag = S // 2
+        rho = np.zeros(max_lag)
+        for lag in range(1, max_lag):
+            rho[lag] = np.mean(x[:-lag] * x[lag:]) / var
+        # Sum positive pairs of autocorrelations
+        tau = 1.0
+        for lag in range(1, max_lag - 1, 2):
+            pair = rho[lag] + rho[lag + 1]
+            if pair < 0:
+                break
+            tau += 2 * pair
+        ess[c] = S / tau
+    return ess
+
+
+def _between_chunk_diagnostics(
+    sigma2_trace: np.ndarray,
+    chunk_idx: int,
+    total_chunks: int,
+    phase: str,
+    history: list,
+) -> dict:
+    """Compute and print between-chunk diagnostics.
+
+    sigma2_trace: (chunk_length, num_chains)
+    """
+    num_chains = sigma2_trace.shape[1]
+    entry = {
+        "chunk": chunk_idx,
+        "phase": phase,
+        "sigma2_mean": float(sigma2_trace.mean()),
+    }
+
+    if num_chains >= 2:
+        # Accumulate all sigma2 so far for R-hat
+        all_s2 = np.concatenate(
+            [h.get("_sigma2_raw", np.empty((0, num_chains)))
+             for h in history] + [sigma2_trace],
+            axis=0,
+        )
+        entry["_sigma2_raw"] = sigma2_trace  # store for accumulation
+        rhat = _split_rhat(all_s2)
+        ess = _bulk_ess(all_s2)
+        entry["rhat_sigma2"] = rhat
+        entry["ess_per_chain"] = ess.tolist()
+
+        converged = rhat < 1.05
+        mark = "  converged" if converged else ""
+        ess_str = "[" + ", ".join(f"{e:.0f}" for e in ess) + "]"
+        print(
+            f"  [{chunk_idx}/{total_chunks}] "
+            f"R-hat(sigma2)={rhat:.3f}  "
+            f"ESS={ess_str}"
+            f"{mark}",
+            flush=True,
+        )
+    else:
+        entry["_sigma2_raw"] = sigma2_trace
+        s2_mean = float(sigma2_trace.mean())
+        print(f"  [{chunk_idx}/{total_chunks}] sigma2={s2_mean:.4f}", flush=True)
+
+    return entry
+
+
+def _compile_diagnostics(diag_log: list, s2_all: np.ndarray) -> dict:
+    """Compile final diagnostics dict from chunk log.
+
+    s2_all: (S_per_chain, num_chains) — the full MCMC sigma2 trace.
+    """
+    result = {}
+    C = s2_all.shape[1]
+
+    if C >= 2:
+        result["rhat_sigma2"] = _split_rhat(s2_all)
+        result["ess_per_chain"] = _bulk_ess(s2_all).tolist()
+    result["sigma2_mean"] = float(s2_all.mean())
+    result["sigma2_std"] = float(s2_all.std())
+    result["num_chunks"] = len(diag_log)
+
+    return result

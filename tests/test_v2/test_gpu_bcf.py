@@ -230,7 +230,7 @@ class TestJointHurdleGPUBCF:
     """Phase 4: Joint shared-tree hurdle BCF validation."""
 
     def test_result_shapes(self):
-        """Verify JointGPUBCFResult has correct shapes."""
+        """Verify JointGPUBCFResult has correct shapes (single chain)."""
         X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
         config = GPUBCFConfig(
             num_burnin=20,
@@ -238,6 +238,7 @@ class TestJointHurdleGPUBCF:
             num_trees_mu=20,
             num_trees_tau=10,
             random_seed=42,
+            diagnostic_interval=10,
         )
         result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
 
@@ -250,6 +251,7 @@ class TestJointHurdleGPUBCF:
         assert result.tau_cont_samples.shape == (n, S)
         assert result.sigma2_samples.shape == (S,)
         assert result.wall_clock_seconds > 0
+        assert result.num_chains == 1
 
     def test_finite_outputs(self):
         """All posterior samples should be finite."""
@@ -294,3 +296,96 @@ class TestJointHurdleGPUBCF:
         from scipy.stats import spearmanr
         rho, _ = spearmanr(rpv_hat, rpv_cate_true)
         assert rho > 0.10, f"Joint hurdle RPV rank correlation too low: {rho:.3f}"
+
+
+@pytest.mark.statistical
+class TestMultiChainGPUBCF:
+    """Multi-chain GPU BCF validation."""
+
+    def test_multi_chain_shapes(self):
+        """Verify output shapes scale with num_chains."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        num_chains = 2
+        num_mcmc = 20
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=num_mcmc,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            num_chains=num_chains,
+            diagnostic_interval=10,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        n = len(X)
+        S_total = num_mcmc * num_chains
+        assert result.mu_binary_samples.shape == (n, S_total)
+        assert result.tau_binary_samples.shape == (n, S_total)
+        assert result.mu_cont_samples.shape == (n, S_total)
+        assert result.tau_cont_samples.shape == (n, S_total)
+        assert result.sigma2_samples.shape == (S_total,)
+        assert result.num_chains == num_chains
+
+    def test_multi_chain_finite(self):
+        """All samples finite across chains."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            num_chains=2,
+            diagnostic_interval=10,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert np.all(np.isfinite(result.mu_binary_samples))
+        assert np.all(np.isfinite(result.tau_binary_samples))
+        assert np.all(np.isfinite(result.mu_cont_samples))
+        assert np.all(np.isfinite(result.tau_cont_samples))
+        assert np.all(np.isfinite(result.sigma2_samples))
+        assert np.all(result.sigma2_samples > 0)
+
+    def test_multi_chain_diagnostics(self):
+        """Multi-chain result includes diagnostics with R-hat."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            num_chains=2,
+            diagnostic_interval=10,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert result.diagnostics is not None
+        assert "rhat_sigma2" in result.diagnostics
+        assert "ess_per_chain" in result.diagnostics
+        rhat = result.diagnostics["rhat_sigma2"]
+        assert np.isfinite(rhat)
+        assert rhat > 0
+
+    def test_thinning(self):
+        """Thinning reduces sample count correctly."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        thin = 2
+        num_mcmc = 20
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=num_mcmc,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            num_chains=1,
+            diagnostic_interval=10,
+            thin_factor=thin,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        S_expected = num_mcmc // thin
+        assert result.sigma2_samples.shape == (S_expected,)
+        assert result.mu_binary_samples.shape == (500, S_expected)

@@ -428,6 +428,7 @@ def generate_and_fit(
     num_mcmc: int,
     seed: int,
     console: Console,
+    num_chains: int = 1,
 ) -> BCFDiagnosticData:
     """Generate data, fit model, extract diagnostics."""
     from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
@@ -565,6 +566,7 @@ def generate_and_fit(
             num_trees_mu=num_trees_mu,
             num_trees_tau=num_trees_tau,
             random_seed=seed,
+            num_chains=num_chains,
         )
         gpu_result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, gpu_config)
         fit_time = time.perf_counter() - t_fit
@@ -731,6 +733,10 @@ def main() -> None:
         help="Random seed (default: 42)",
     )
     parser.add_argument(
+        "--num-chains", type=int, default=1,
+        help="Number of parallel MCMC chains for GPU estimator (default: 1)",
+    )
+    parser.add_argument(
         "--compare", action="store_true",
         help="Run both estimators side-by-side",
     )
@@ -757,6 +763,7 @@ def main() -> None:
         num_mcmc=args.num_mcmc,
         seed=args.seed,
         console=console,
+        num_chains=args.num_chains,
     )
 
     if args.compare:
