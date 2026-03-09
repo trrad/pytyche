@@ -13,6 +13,7 @@ from pytyche.v2.gpu_bcf import (
     BinaryGPUBCFResult,
     GPUBCFConfig,
     JointGPUBCFResult,
+    _batched_scatter_add,
     fit_binary_bcf_gpu,
     fit_continuous_bcf_gpu,
     fit_hurdle_bcf_gpu,
@@ -389,3 +390,133 @@ class TestMultiChainGPUBCF:
         S_expected = num_mcmc // thin
         assert result.sigma2_samples.shape == (S_expected,)
         assert result.mu_binary_samples.shape == (500, S_expected)
+
+
+@pytest.mark.statistical
+class TestGFRWarmStart:
+    """GFR warm-start validation for joint hurdle BCF."""
+
+    def test_gfr_warmstart_shapes(self):
+        """GFR with num_gfr_sweeps=2 produces correct output shapes."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=10,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            diagnostic_interval=10,
+            num_gfr_sweeps=2,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert isinstance(result, JointGPUBCFResult)
+        n = len(X)
+        S = config.num_mcmc
+        assert result.mu_binary_samples.shape == (n, S)
+        assert result.tau_binary_samples.shape == (n, S)
+        assert result.mu_cont_samples.shape == (n, S)
+        assert result.tau_cont_samples.shape == (n, S)
+        assert result.sigma2_samples.shape == (S,)
+        assert result.num_gfr_sweeps == 2
+
+    def test_gfr_finite_outputs(self):
+        """All posterior samples should be finite with GFR warm-start."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=10,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            diagnostic_interval=10,
+            num_gfr_sweeps=3,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert np.all(np.isfinite(result.mu_binary_samples))
+        assert np.all(np.isfinite(result.tau_binary_samples))
+        assert np.all(np.isfinite(result.mu_cont_samples))
+        assert np.all(np.isfinite(result.tau_cont_samples))
+        assert np.all(np.isfinite(result.sigma2_samples))
+        assert np.all(result.sigma2_samples > 0)
+
+    def test_gfr_backward_compat(self):
+        """num_gfr_sweeps=0 matches default behavior (no GFR)."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config_no_gfr = GPUBCFConfig(
+            num_burnin=20,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            diagnostic_interval=10,
+            num_gfr_sweeps=0,
+        )
+        config_default = GPUBCFConfig(
+            num_burnin=20,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            diagnostic_interval=10,
+        )
+        result_no_gfr = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config_no_gfr)
+        result_default = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config_default)
+
+        # Same seed, same config → numerically identical (up to JIT tolerance)
+        np.testing.assert_allclose(
+            result_no_gfr.sigma2_samples, result_default.sigma2_samples,
+            rtol=1e-5, atol=1e-7,
+        )
+        assert result_no_gfr.num_gfr_sweeps == 0
+        assert result_default.num_gfr_sweeps == 0
+
+
+class TestBatchedScatterAdd:
+    """Unit tests for _batched_scatter_add helper."""
+
+    def test_matches_unbatched(self):
+        """Batched scatter-add matches naive scatter-add at n=50k."""
+        import jax.numpy as jnp
+
+        rng = np.random.default_rng(123)
+        n = 50_000
+        size = 64
+        indices = jnp.array(rng.integers(0, size, n), dtype=jnp.int32)
+        values = jnp.array(rng.standard_normal(n), dtype=jnp.float32)
+
+        # Naive unbatched scatter
+        expected = jnp.zeros(size, jnp.float32).at[indices].add(values)
+
+        # Batched scatter
+        result = _batched_scatter_add(indices, values, size, num_batches=1024)
+
+        np.testing.assert_allclose(
+            np.array(result), np.array(expected), atol=1e-4, rtol=1e-4,
+        )
+
+    def test_zero_values_no_effect(self):
+        """Zero-valued scatter-adds produce zero output."""
+        import jax.numpy as jnp
+
+        n = 1000
+        size = 32
+        indices = jnp.zeros(n, dtype=jnp.int32)
+        values = jnp.zeros(n, dtype=jnp.float32)
+
+        result = _batched_scatter_add(indices, values, size)
+        np.testing.assert_array_equal(np.array(result), np.zeros(size))
+
+    def test_output_shape(self):
+        """Output shape matches (size,) regardless of num_batches."""
+        import jax.numpy as jnp
+
+        n = 500
+        size = 16
+        indices = jnp.zeros(n, dtype=jnp.int32)
+        values = jnp.ones(n, dtype=jnp.float32)
+
+        for nb in [1, 64, 1024, 2048]:
+            result = _batched_scatter_add(indices, values, size, num_batches=nb)
+            assert result.shape == (size,), f"Wrong shape with num_batches={nb}"

@@ -722,6 +722,35 @@ class JointGPUBCFResult:
 
 
 # ---------------------------------------------------------------------------
+# Batched scatter-add (reduce GPU atomic contention)
+# ---------------------------------------------------------------------------
+
+_DEFAULT_NUM_BATCHES = 1024  # matches bartz GPU default
+
+
+def _batched_scatter_add(
+    indices: jax.Array,
+    values: jax.Array,
+    size: int,
+    num_batches: int = _DEFAULT_NUM_BATCHES,
+) -> jax.Array:
+    """Scatter-add with batching to reduce atomic contention on GPU.
+
+    Instead of scattering n values into (size,), scatters into (size, num_batches)
+    using modular batch assignment, then sums along the batch axis.
+    Follows bartz's ``_scatter_add_impl`` pattern.
+    """
+    n = indices.shape[0]
+    batch_idx = jnp.arange(n) % num_batches
+    return (
+        jnp.zeros((size, num_batches), jnp.float32)
+        .at[indices, batch_idx]
+        .add(values)
+        .sum(axis=1)
+    )
+
+
+# ---------------------------------------------------------------------------
 # Joint hurdle: sufficient statistics (scatter-add into leaf-indexed arrays)
 # ---------------------------------------------------------------------------
 
@@ -757,11 +786,11 @@ def _hurdle_sufficient_stats(
     mask_f = mask.astype(jnp.float32)
     r_masked = resid * mask_f
     h_masked = basis * mask_f
-    zeros = jnp.zeros(tree_size, jnp.float32)
-    sum_hr = zeros.at[leaf_indices].add(h_masked * resid)
-    sum_h2 = zeros.at[leaf_indices].add(h_masked * basis)
-    sum_r2 = zeros.at[leaf_indices].add(r_masked * resid)
-    count = zeros.at[leaf_indices].add(mask_f)
+    _s = partial(_batched_scatter_add, leaf_indices, size=tree_size)
+    sum_hr = _s(h_masked * resid)
+    sum_h2 = _s(h_masked * basis)
+    sum_r2 = _s(r_masked * resid)
+    count = _s(mask_f)
     return sum_hr, sum_h2, sum_r2, count
 
 
@@ -934,23 +963,23 @@ def _gfr_level_split_logps(
         x_f = X_binned[f]  # (n,) bin indices
 
         # Compound index: local_node * max_cuts + bin_index
-        # For out-of-level obs, local_node is garbage but weight is 0
-        cidx = local_node * max_cuts + x_f
+        # Clip local_node to avoid negative OOB (out-of-level obs have zero weight)
+        cidx = jnp.clip(local_node, 0) * max_cuts + x_f
 
-        # Scatter-add 8 quantities into compound array
-        zeros = jnp.zeros(compound_size, jnp.float32)
+        # Batched scatter-add 8 quantities into compound array
+        _s = partial(_batched_scatter_add, cidx, size=compound_size)
 
         # Conversion channel (all obs at level)
-        hr_c = zeros.at[cidx].add(h * resid_conv)
-        h2_c = zeros.at[cidx].add(h * basis * in_level_f)
-        r2_c = zeros.at[cidx].add(r_conv_masked * resid_conv)
-        cnt_c = zeros.at[cidx].add(in_level_f)
+        hr_c = _s(h * resid_conv)
+        h2_c = _s(h * basis * in_level_f)
+        r2_c = _s(r_conv_masked * resid_conv)
+        cnt_c = _s(in_level_f)
 
         # Severity channel (converters at level)
-        hr_s = zeros.at[cidx].add(h_conv * resid_sev)
-        h2_s = zeros.at[cidx].add(h_conv * basis * conv_in_level_f)
-        r2_s = zeros.at[cidx].add(r_sev_masked * resid_sev)
-        cnt_s = zeros.at[cidx].add(conv_in_level_f)
+        hr_s = _s(h_conv * resid_sev)
+        h2_s = _s(h_conv * basis * conv_in_level_f)
+        r2_s = _s(r_sev_masked * resid_sev)
+        cnt_s = _s(conv_in_level_f)
 
         # Reshape to (num_nodes, max_cuts) and cumsum along cuts axis
         hr_c = jnp.cumsum(hr_c.reshape(num_nodes, max_cuts), axis=1)
@@ -1009,18 +1038,19 @@ def _gfr_level_split_logps(
     split_logps = jnp.transpose(per_feature, (1, 0, 2)).reshape(num_nodes, p * max_cuts)
 
     # --- No-split log-probs per node ---
-    # Node totals via scatter-add (simpler — just sum per node)
-    node_zeros = jnp.zeros(num_nodes, jnp.float32)
-    ln = local_node  # alias
+    # Node totals via batched scatter-add
+    # Clip local_node to avoid negative OOB (out-of-level obs have zero weight)
+    ln = jnp.clip(local_node, 0)
+    _ns = partial(_batched_scatter_add, ln, size=num_nodes)
 
-    ns_hr_c = node_zeros.at[ln].add(h * resid_conv)
-    ns_h2_c = node_zeros.at[ln].add(h * basis * in_level_f)
-    ns_r2_c = node_zeros.at[ln].add(r_conv_masked * resid_conv)
-    ns_cnt_c = node_zeros.at[ln].add(in_level_f)
-    ns_hr_s = node_zeros.at[ln].add(h_conv * resid_sev)
-    ns_h2_s = node_zeros.at[ln].add(h_conv * basis * conv_in_level_f)
-    ns_r2_s = node_zeros.at[ln].add(r_sev_masked * resid_sev)
-    ns_cnt_s = node_zeros.at[ln].add(conv_in_level_f)
+    ns_hr_c = _ns(h * resid_conv)
+    ns_h2_c = _ns(h * basis * in_level_f)
+    ns_r2_c = _ns(r_conv_masked * resid_conv)
+    ns_cnt_c = _ns(in_level_f)
+    ns_hr_s = _ns(h_conv * resid_sev)
+    ns_h2_s = _ns(h_conv * basis * conv_in_level_f)
+    ns_r2_s = _ns(r_sev_masked * resid_sev)
+    ns_cnt_s = _ns(conv_in_level_f)
 
     no_split_lml = (
         _log_marginal_leaves(ns_hr_c, ns_h2_c, ns_r2_c, ns_cnt_c,
@@ -2075,11 +2105,13 @@ def _single_chain_step(
     n = X_binned.shape[1]
     key, k_mu, k_tau, k_z, k_sig = random.split(key, 5)
 
-    # Prior variances for leaf parameters (matching hurdle_proto defaults)
-    tau_conv_mu = jnp.float32(0.005)
-    tau_sev_mu = jnp.float32(0.005)
-    tau_conv_tau = jnp.float32(0.01)
-    tau_sev_tau = jnp.float32(0.01)
+    # Prior variances for leaf parameters — 1/num_trees scaling (matches GFR phase)
+    num_mu = mu_at.shape[0]
+    num_tau = tau_at.shape[0]
+    tau_conv_mu = jnp.float32(1.0 / num_mu)
+    tau_sev_mu = jnp.float32(1.0 / num_mu)
+    tau_conv_tau = jnp.float32(1.0 / num_tau)
+    tau_sev_tau = jnp.float32(1.0 / num_tau)
 
     conv_float = conv_mask.astype(jnp.float32)
     mu_basis = jnp.ones(n, jnp.float32)
@@ -2352,12 +2384,14 @@ def _between_chunk_diagnostics(
     }
 
     if num_chains >= 2:
-        # Accumulate all sigma2 so far for R-hat
-        all_s2 = np.concatenate(
-            [h.get("_sigma2_raw", np.empty((0, num_chains)))
-             for h in history] + [sigma2_trace],
-            axis=0,
-        )
+        # Accumulate sigma2 within current phase for R-hat
+        # (reset at burnin→MCMC boundary so burnin non-stationarity
+        # doesn't inflate MCMC-phase R-hat)
+        same_phase = [
+            h.get("_sigma2_raw", np.empty((0, num_chains)))
+            for h in history if h.get("phase") == phase
+        ]
+        all_s2 = np.concatenate(same_phase + [sigma2_trace], axis=0)
         entry["_sigma2_raw"] = sigma2_trace  # store for accumulation
         rhat = _split_rhat(all_s2)
         ess = _bulk_ess(all_s2)
