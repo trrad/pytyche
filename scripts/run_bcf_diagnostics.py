@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import json
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,7 @@ from rich.text import Text
 from pytyche.v2.bcf_diagnostics import (
     BCFDiagnosticData,
     compute_calibration_curve,
+    compute_chain_diagnostics,
     compute_channel_attribution,
     compute_channel_calibration,
     compute_coverage,
@@ -567,6 +569,7 @@ def generate_and_fit(
             num_trees_tau=num_trees_tau,
             random_seed=seed,
             num_chains=num_chains,
+            num_gfr_sweeps=num_gfr,
         )
         gpu_result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, gpu_config)
         fit_time = time.perf_counter() - t_fit
@@ -581,12 +584,24 @@ def generate_and_fit(
             true_m1=truth.m1_values,
             cluster_id=cluster_id,
         )
+        # Attach GPU-specific diagnostics (trajectory, etc.)
+        diag._gpu_diagnostics = gpu_result.diagnostics
 
     else:
         raise ValueError(f"Unknown estimator: {estimator!r}")
 
     total = time.perf_counter() - t0
     console.print(f"  Total: {total:.1f}s")
+    diag._timing = {"fit_seconds": round(fit_time, 2), "total_seconds": round(total, 2)}
+    diag._config = {
+        "estimator": estimator, "n_visitors": n_visitors,
+        "template": template_name, "num_trees_mu": num_trees_mu,
+        "num_trees_tau": num_trees_tau, "num_gfr": num_gfr,
+        "num_burnin": num_burnin, "num_mcmc": num_mcmc,
+        "num_chains": num_chains, "seed": seed,
+        "effect_scale": effect_scale, "baseline_rate": baseline_rate,
+        "hte_scale": hte_scale,
+    }
     return diag
 
 
@@ -665,6 +680,46 @@ def render_report(
     index_path = run_dir / f"{prefix}_index.txt" if prefix else run_dir / "_index.txt"
     index_path.write_text("\n".join(index_lines) + "\n")
 
+    # Write machine-readable summary JSON
+    scorecard = compute_scorecard(diag)
+    chain_diag = compute_chain_diagnostics(diag)
+    attrib = compute_channel_attribution(diag)
+    quintiles = compute_quintile_calibration(diag)
+    cov = compute_coverage(diag.rpv_cate_samples, diag.true_rpv_cate) if diag.true_rpv_cate is not None else None
+
+    summary: dict = {
+        "config": getattr(diag, "_config", {}),
+        "timing": getattr(diag, "_timing", {}),
+        "scorecard": {
+            k: {"value": v["value"], "grade": v["grade"]}
+            for k, v in scorecard.items()
+        },
+        "chain_diagnostics": {
+            k: round(v, 6) if isinstance(v, float) else v
+            for k, v in chain_diag.items()
+        },
+    }
+    if cov is not None:
+        summary["coverage"] = {
+            k: round(v, 6) if isinstance(v, float) else v
+            for k, v in cov.items()
+        }
+    if attrib is not None:
+        summary["channel_attribution"] = {
+            k: round(v, 6) if isinstance(v, float) else v
+            for k, v in attrib.items()
+        }
+    if quintiles is not None:
+        summary["quintiles"] = quintiles
+
+    # GPU trajectory (ESS/R-hat over chunks — for burn-in/chain-length decisions)
+    gpu_diag = getattr(diag, "_gpu_diagnostics", None)
+    if gpu_diag and "trajectory" in gpu_diag:
+        summary["trajectory"] = gpu_diag["trajectory"]
+
+    json_path = run_dir / f"{prefix}summary.json" if prefix else run_dir / "summary.json"
+    json_path.write_text(json.dumps(summary, indent=2, default=str) + "\n")
+
 
 # ---------------------------------------------------------------------------
 # Main
@@ -738,7 +793,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--compare", action="store_true",
-        help="Run both estimators side-by-side",
+        help="Run estimators side-by-side (default: joint,gpu,proto)",
+    )
+    parser.add_argument(
+        "--estimators", type=str, default="joint,gpu,proto",
+        help="Comma-separated estimators for --compare (default: joint,gpu,proto)",
     )
     args = parser.parse_args()
 
@@ -767,20 +826,15 @@ def main() -> None:
     )
 
     if args.compare:
+        estimators = [e.strip() for e in args.estimators.split(",")]
         console.print("[bold]BCF Diagnostic: Comparison Mode[/]")
+        console.print(f"  Estimators: {', '.join(estimators)}")
         console.print(f"  Output: {run_dir}/\n")
 
-        console.print("[bold]── Joint ──[/]")
-        diag_joint = generate_and_fit(estimator="joint", **common_kwargs)
-        render_report(diag_joint, run_dir, console, label="joint")
-
-        console.print("\n[bold]── GPU ──[/]")
-        diag_gpu = generate_and_fit(estimator="gpu", **common_kwargs)
-        render_report(diag_gpu, run_dir, console, label="gpu")
-
-        console.print("\n[bold]── Proto ──[/]")
-        diag_proto = generate_and_fit(estimator="proto", **common_kwargs)
-        render_report(diag_proto, run_dir, console, label="proto")
+        for est in estimators:
+            console.print(f"[bold]── {est.upper()} ──[/]")
+            diag = generate_and_fit(estimator=est, **common_kwargs)
+            render_report(diag, run_dir, console, label=est)
 
     else:
         est = args.estimator

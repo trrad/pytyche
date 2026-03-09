@@ -67,7 +67,8 @@ class BCFDiagnosticData:
 
     # Metadata
     n_burn: int                        # burn-in iterations already discarded
-    estimator: str                     # "joint" | "proto"
+    estimator: str                     # "joint" | "proto" | "gpu"
+    num_chains: int = 1                # chain count (samples are interleaved)
 
     # Per-visitor propensity (optional — needed for conformal calibration)
     propensity: np.ndarray | None = None  # (n,) P(Z=1|X)
@@ -308,6 +309,7 @@ def extract_diagnostics_gpu(
         converter_mask=(Y_obs > 0),
         n_burn=0,  # burn-in already discarded by the scan
         estimator="gpu",
+        num_chains=result.num_chains,
         true_rpv_cate=true_rpv_cate,
         true_p0=true_p0,
         true_p1=true_p1,
@@ -810,13 +812,68 @@ def compute_selection_bias(diag: BCFDiagnosticData) -> dict[str, float] | None:
 # ---------------------------------------------------------------------------
 
 
+def _split_chains(trace: np.ndarray, num_chains: int) -> list[np.ndarray]:
+    """Split a concatenated trace into per-chain arrays.
+
+    Samples are stored as chain-0-all, chain-1-all, ... (not interleaved).
+    """
+    if num_chains <= 1:
+        return [trace]
+    s_per_chain = len(trace) // num_chains
+    return [trace[i * s_per_chain:(i + 1) * s_per_chain] for i in range(num_chains)]
+
+
+def compute_chain_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
+    """Per-chain convergence diagnostics for multi-chain runs.
+
+    Returns per-chain ESS, R-hat, autocorrelation at lag-1, and
+    per-chain σ² means for visual comparison.
+    """
+    nc = diag.num_chains
+    chains = _split_chains(diag.sigma2_samples, nc)
+
+    per_chain_ess = [compute_ess(c) for c in chains]
+    per_chain_mean = [float(c.mean()) for c in chains]
+    per_chain_std = [float(c.std()) for c in chains]
+
+    # Autocorrelation at lag-1 per chain
+    per_chain_acf1 = []
+    for c in chains:
+        x = c - c.mean()
+        var = float(np.var(x))
+        if var < 1e-15 or len(c) < 2:
+            per_chain_acf1.append(0.0)
+        else:
+            acf1 = float(np.sum(x[:-1] * x[1:]) / (var * len(c)))
+            per_chain_acf1.append(acf1)
+
+    rhat = compute_rhat(chains) if nc >= 2 else float("nan")
+
+    return {
+        "num_chains": nc,
+        "rhat_sigma2": rhat,
+        "per_chain_ess": per_chain_ess,
+        "per_chain_mean": per_chain_mean,
+        "per_chain_std": per_chain_std,
+        "per_chain_acf1": per_chain_acf1,
+        "pooled_ess": compute_ess(diag.sigma2_samples),
+        "samples_per_chain": len(chains[0]),
+    }
+
+
 def compute_scorecard(diag: BCFDiagnosticData) -> dict[str, dict[str, Any]]:
     """Compute the summary scorecard with traffic-light grading.
 
     Returns a dict of metric_name → {value, grade, threshold_info}.
     Grade is "green", "yellow", or "red".
+
+    Tier 1 (computational faithfulness) gates tier 2+ diagnostics.
+    Multi-chain metrics (R-hat, per-chain ESS) are included when available.
     """
     scorecard: dict[str, dict[str, Any]] = {}
+
+    chain_diag = compute_chain_diagnostics(diag)
+    nc = chain_diag["num_chains"]
 
     # σ² convergence
     s2_trace = compute_sigma2_trace(diag)
@@ -831,18 +888,52 @@ def compute_scorecard(diag: BCFDiagnosticData) -> dict[str, dict[str, Any]]:
         "value": ratio, "grade": grade, "label": "σ² split-half ratio",
     }
 
-    # ESS for sigma2
-    ess = compute_ess(diag.sigma2_samples)
-    ess_frac = ess / len(diag.sigma2_samples)
-    if ess_frac > 0.3:
+    # R-hat (multi-chain only)
+    if nc >= 2:
+        rhat = chain_diag["rhat_sigma2"]
+        if rhat < 1.05:
+            grade = "green"
+        elif rhat < 1.10:
+            grade = "yellow"
+        else:
+            grade = "red"
+        scorecard["rhat_sigma2"] = {
+            "value": rhat, "grade": grade, "label": "σ² R-hat",
+            "detail": f"{nc} chains",
+        }
+
+    # Per-chain ESS — report the minimum across chains (weakest link)
+    per_ess = chain_diag["per_chain_ess"]
+    s_per_chain = chain_diag["samples_per_chain"]
+    min_ess = min(per_ess)
+    min_ess_frac = min_ess / s_per_chain if s_per_chain > 0 else 0.0
+    if min_ess_frac > 0.3:
         grade = "green"
-    elif ess_frac > 0.1:
+    elif min_ess_frac > 0.1:
         grade = "yellow"
     else:
         grade = "red"
+    ess_detail = (
+        f"min of {nc} chains, {min_ess_frac:.0%} of {s_per_chain}"
+        if nc > 1
+        else f"{min_ess_frac:.0%} of {s_per_chain} samples"
+    )
     scorecard["sigma2_ess"] = {
-        "value": ess, "grade": grade, "label": "σ² ESS",
-        "detail": f"{ess_frac:.0%} of {len(diag.sigma2_samples)} samples",
+        "value": min_ess, "grade": grade, "label": "σ² ESS (min chain)",
+        "detail": ess_detail,
+    }
+
+    # Autocorrelation lag-1 — report max across chains (worst mixing)
+    max_acf1 = max(chain_diag["per_chain_acf1"])
+    if max_acf1 < 0.5:
+        grade = "green"
+    elif max_acf1 < 0.8:
+        grade = "yellow"
+    else:
+        grade = "red"
+    scorecard["sigma2_acf1"] = {
+        "value": max_acf1, "grade": grade, "label": "σ² lag-1 autocorr",
+        "detail": "max across chains" if nc > 1 else "",
     }
 
     # Calibration metrics (only with ground truth)
