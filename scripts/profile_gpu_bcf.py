@@ -53,7 +53,7 @@ def profile_fit(n, num_chains, num_gfr=5, num_burnin=20, num_mcmc=20, seed=42):
     t0 = time.perf_counter()
     result = fit_joint_hurdle_bcf_gpu(X, Z, Y, pi, config=cfg)
     # Ensure all GPU work is done
-    jax.block_until_ready(result.mu_binary_samples)
+    jax.block_until_ready(result.rpv_cate_samples)
     elapsed = time.perf_counter() - t0
 
     mem_after = device.memory_stats()["peak_bytes_in_use"]
@@ -136,7 +136,7 @@ cfg2 = GPUBCFConfig(
 )
 with jax.profiler.trace("/tmp/jax-trace/"):
     result = fit_joint_hurdle_bcf_gpu(X, Z, Y, pi, config=cfg2)
-    jax.block_until_ready(result.mu_binary_samples)
+    jax.block_until_ready(result.rpv_cate_samples)
 
 print("Trace written. View with: tensorboard --logdir /tmp/jax-trace/")
 print("Done.")

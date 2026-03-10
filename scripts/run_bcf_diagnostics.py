@@ -49,6 +49,7 @@ from pytyche.v2.bcf_diagnostics import (
     extract_diagnostics_joint,
     extract_diagnostics_gpu,
     extract_diagnostics_proto,
+    presort_samples,
 )
 
 
@@ -125,12 +126,16 @@ def chart_sigma2_trace(diag: BCFDiagnosticData) -> str:
     )
 
 
-def chart_coverage(diag: BCFDiagnosticData) -> str | None:
+def chart_coverage(
+    diag: BCFDiagnosticData,
+    *,
+    coverage: dict[str, float] | None = None,
+) -> str | None:
     """02: Coverage plot — nominal vs actual at 50/80/90/95%."""
     if diag.true_rpv_cate is None:
         return None
 
-    cov = compute_coverage(diag.rpv_cate_samples, diag.true_rpv_cate)
+    cov = coverage or compute_coverage(diag.rpv_cate_samples, diag.true_rpv_cate)
     nominals = [50, 80, 90, 95]
     actual_vals = [cov[f"coverage_{n}"] for n in nominals]
     nominal_vals = [n / 100 for n in nominals]
@@ -176,10 +181,16 @@ def chart_calibration_curve(diag: BCFDiagnosticData) -> str | None:
 
 def chart_channel_scatter_binary(diag: BCFDiagnosticData) -> str | None:
     """04: Binary channel — estimated vs true conversion CATE."""
-    if diag.true_p0 is None or diag.estimator != "joint":
+    if diag.true_p0 is None or diag.estimator not in ("joint", "gpu"):
         return None
 
-    est_conv = (diag.p1_samples - diag.p0_samples).mean(axis=1)
+    # Need full samples or pre-computed means
+    if diag.p0_samples is not None and diag.p1_samples is not None:
+        est_conv = (diag.p1_samples - diag.p0_samples).mean(axis=1)
+    elif diag.p0_mean is not None and diag.p1_mean is not None:
+        est_conv = diag.p1_mean - diag.p0_mean
+    else:
+        return None
     true_conv = diag.true_p1 - diag.true_p0
 
     # Subsample for plotting
@@ -252,9 +263,12 @@ def chart_rpv_scatter(diag: BCFDiagnosticData) -> str | None:
     )
 
 
-def chart_ppc_conversion(diag: BCFDiagnosticData) -> str:
+def chart_ppc_conversion(diag: BCFDiagnosticData) -> str | None:
     """07: PPC conversion rate by decile."""
     ppc = compute_ppc_binary(diag, n_bins=10)
+
+    if ppc is None:
+        return None
 
     if not ppc["predicted_rates"]:
         return "[no PPC data]"
@@ -274,9 +288,12 @@ def chart_ppc_conversion(diag: BCFDiagnosticData) -> str:
     return capture_plotext()
 
 
-def chart_ppc_log_revenue(diag: BCFDiagnosticData) -> str:
+def chart_ppc_log_revenue(diag: BCFDiagnosticData) -> str | None:
     """08: PPC log-revenue distribution for converters."""
     ppc = compute_ppc_continuous(diag)
+
+    if ppc is None:
+        return None
 
     if not ppc["observed_log_y"]:
         return "[no converters for PPC]"
@@ -293,9 +310,14 @@ def chart_ppc_log_revenue(diag: BCFDiagnosticData) -> str:
     return capture_plotext()
 
 
-def chart_quintile_table(diag: BCFDiagnosticData) -> str | None:
+def chart_quintile_table(
+    diag: BCFDiagnosticData,
+    *,
+    quintiles: list[dict] | None = None,
+) -> str | None:
     """09: Quintile calibration table."""
-    quintiles = compute_quintile_calibration(diag)
+    if quintiles is None:
+        quintiles = compute_quintile_calibration(diag)
     if quintiles is None:
         return None
 
@@ -336,9 +358,14 @@ def chart_quintile_table(diag: BCFDiagnosticData) -> str | None:
     return capture_rich(render)
 
 
-def chart_decile_table(diag: BCFDiagnosticData) -> str | None:
+def chart_decile_table(
+    diag: BCFDiagnosticData,
+    *,
+    deciles: list[dict] | None = None,
+) -> str | None:
     """10: Decile bucket analysis."""
-    deciles = compute_decile_calibration(diag)
+    if deciles is None:
+        deciles = compute_decile_calibration(diag)
     if deciles is None:
         return None
 
@@ -372,9 +399,14 @@ def chart_decile_table(diag: BCFDiagnosticData) -> str | None:
     return capture_rich(render)
 
 
-def chart_scorecard(diag: BCFDiagnosticData) -> str:
+def chart_scorecard(
+    diag: BCFDiagnosticData,
+    *,
+    scorecard: dict | None = None,
+) -> str:
     """11: Summary scorecard with traffic-light coloring."""
-    scorecard = compute_scorecard(diag)
+    if scorecard is None:
+        scorecard = compute_scorecard(diag)
 
     def render(c: Console) -> None:
         t = Table(
@@ -431,6 +463,8 @@ def generate_and_fit(
     seed: int,
     console: Console,
     num_chains: int = 1,
+    gfr_backend: str = "gpu",
+    severity_sigma: float = 0.5,
 ) -> BCFDiagnosticData:
     """Generate data, fit model, extract diagnostics."""
     from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
@@ -446,6 +480,7 @@ def generate_and_fit(
         effect_scale=effect_scale,
         baseline_rate=baseline_rate,
         hte_scale=hte_scale,
+        severity_sigma=severity_sigma,
         seed=seed,
         n_visitors=n_visitors,
         n_nuisance=n_nuisance,
@@ -583,6 +618,7 @@ def generate_and_fit(
             random_seed=seed,
             num_chains=num_chains,
             num_gfr_sweeps=num_gfr,
+            gfr_backend=gfr_backend,
         )
         gpu_result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, gpu_config)
         fit_time = time.perf_counter() - t_fit
@@ -597,8 +633,7 @@ def generate_and_fit(
             true_m1=truth.m1_values,
             cluster_id=cluster_id,
         )
-        # Attach GPU-specific diagnostics (trajectory, etc.)
-        diag._gpu_diagnostics = gpu_result.diagnostics
+        # gpu_diagnostics is now a proper field, populated by extract_diagnostics_gpu
 
     else:
         raise ValueError(f"Unknown estimator: {estimator!r}")
@@ -629,23 +664,55 @@ def render_report(
     console: Console,
     label: str = "",
 ) -> None:
-    """Render all diagnostic charts and save to run_dir."""
+    """Render all diagnostic charts and save to run_dir.
+
+    Computes all expensive results ONCE upfront, then threads them through
+    chart functions and JSON emission. This eliminates the redundant
+    np.quantile calls that previously dominated diagnostic time.
+    """
     prefix = f"{label}_" if label else ""
     chart_num = 0
     index_lines: list[str] = []
 
+    # --- Pre-compute all expensive results ONCE ---
+    has_truth = diag.true_rpv_cate is not None
+    sorted_rpv = presort_samples(diag.rpv_cate_samples) if has_truth else None
+    est_mean = diag.rpv_cate_samples.mean(axis=1) if has_truth else None
+    cov = (
+        compute_coverage(diag.rpv_cate_samples, diag.true_rpv_cate, sorted_samples=sorted_rpv)
+        if has_truth else None
+    )
+    miscal = (
+        compute_miscalibration_area(diag.rpv_cate_samples, diag.true_rpv_cate, sorted_samples=sorted_rpv)
+        if has_truth else None
+    )
+    chain_diag = compute_chain_diagnostics(diag)
+    attrib = compute_channel_attribution(diag)
+    quintiles = compute_quintile_calibration(
+        diag, sorted_samples=sorted_rpv, est_mean=est_mean,
+    )
+    deciles = compute_quintile_calibration(
+        diag, n_quantiles=10, sorted_samples=sorted_rpv, est_mean=est_mean,
+    )
+    scorecard = compute_scorecard(
+        diag, coverage=cov, miscalibration_area=miscal,
+        chain_diagnostics=chain_diag, est_mean=est_mean,
+        sorted_rpv=sorted_rpv,
+    )
+
+    # --- Generate charts using pre-computed data ---
     charts: list[tuple[str, str | None]] = [
         ("sigma2_trace", chart_sigma2_trace(diag)),
-        ("coverage", chart_coverage(diag)),
+        ("coverage", chart_coverage(diag, coverage=cov)),
         ("calibration_curve", chart_calibration_curve(diag)),
         ("channel_binary", chart_channel_scatter_binary(diag)),
         ("channel_continuous", chart_channel_scatter_continuous(diag)),
         ("rpv_scatter", chart_rpv_scatter(diag)),
         ("ppc_conversion", chart_ppc_conversion(diag)),
         ("ppc_log_revenue", chart_ppc_log_revenue(diag)),
-        ("quintile_table", chart_quintile_table(diag)),
-        ("decile_table", chart_decile_table(diag)),
-        ("scorecard", chart_scorecard(diag)),
+        ("quintile_table", chart_quintile_table(diag, quintiles=quintiles)),
+        ("decile_table", chart_decile_table(diag, deciles=deciles)),
+        ("scorecard", chart_scorecard(diag, scorecard=scorecard)),
     ]
 
     for name, content in charts:
@@ -656,8 +723,7 @@ def render_report(
         index_lines.append(f"{path.name:50s} {name}")
         console.print(content)
 
-    # Channel attribution summary (text)
-    attrib = compute_channel_attribution(diag)
+    # Channel attribution summary (text) — already computed above
     if attrib is not None:
         chart_num += 1
         lines = [
@@ -693,13 +759,7 @@ def render_report(
     index_path = run_dir / f"{prefix}_index.txt" if prefix else run_dir / "_index.txt"
     index_path.write_text("\n".join(index_lines) + "\n")
 
-    # Write machine-readable summary JSON
-    scorecard = compute_scorecard(diag)
-    chain_diag = compute_chain_diagnostics(diag)
-    attrib = compute_channel_attribution(diag)
-    quintiles = compute_quintile_calibration(diag)
-    cov = compute_coverage(diag.rpv_cate_samples, diag.true_rpv_cate) if diag.true_rpv_cate is not None else None
-
+    # --- Write machine-readable summary JSON (all pre-computed) ---
     summary: dict = {
         "config": getattr(diag, "_config", {}),
         "timing": getattr(diag, "_timing", {}),
@@ -725,10 +785,12 @@ def render_report(
     if quintiles is not None:
         summary["quintiles"] = quintiles
 
-    # GPU trajectory (ESS/R-hat over chunks — for burn-in/chain-length decisions)
-    gpu_diag = getattr(diag, "_gpu_diagnostics", None)
+    # GPU diagnostics (trajectory, PPC)
+    gpu_diag = diag.gpu_diagnostics
     if gpu_diag and "trajectory" in gpu_diag:
         summary["trajectory"] = gpu_diag["trajectory"]
+    if gpu_diag and "ppc" in gpu_diag:
+        summary["ppc"] = gpu_diag["ppc"]
 
     json_path = run_dir / f"{prefix}summary.json" if prefix else run_dir / "summary.json"
     json_path.write_text(json.dumps(summary, indent=2, default=str) + "\n")
@@ -805,6 +867,11 @@ def main() -> None:
         help="Number of parallel MCMC chains for GPU estimator (default: 1)",
     )
     parser.add_argument(
+        "--gfr-backend", type=str, default="gpu",
+        choices=["gpu", "cpu"],
+        help="GFR backend for gpu estimator: gpu (JAX) or cpu (StochTree) (default: gpu)",
+    )
+    parser.add_argument(
         "--compare", action="store_true",
         help="Run estimators side-by-side (default: joint,gpu,proto)",
     )
@@ -836,6 +903,7 @@ def main() -> None:
         seed=args.seed,
         console=console,
         num_chains=args.num_chains,
+        gfr_backend=args.gfr_backend,
     )
 
     if args.compare:

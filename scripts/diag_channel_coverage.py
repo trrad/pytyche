@@ -54,6 +54,11 @@ def rho(est: np.ndarray, truth: np.ndarray) -> float:
 def analyze(diag: BCFDiagnosticData) -> None:
     b0, b1 = -0.5, 0.5
 
+    if diag.p0_samples is None or diag.p1_samples is None:
+        print("Channel coverage analysis requires full posterior samples "
+              "(not available in GPU summary mode).")
+        return
+
     mu_b = diag.mu_binary_samples
     tau_b = diag.tau_binary_samples
     mu_c = diag.mu_cont_samples

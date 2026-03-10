@@ -346,7 +346,6 @@ def fit_gpu(
         cluster_id=data["cluster_id"],
     )
     diag._timing = {"fit_seconds": round(elapsed, 2)}
-    diag._gpu_diagnostics = gpu_result.diagnostics
     return diag
 
 
@@ -368,23 +367,35 @@ def extract_metrics(diag: BCFDiagnosticData) -> dict:
     cov = compute_coverage(diag.rpv_cate_samples, truth)
     attrib = compute_channel_attribution(diag)
 
-    # Channel-level metrics
+    # Channel-level metrics — use means if available, else full samples
+    if diag.p0_mean is not None:
+        p0_hat = diag.p0_mean
+        p1_hat = diag.p1_mean
+    elif diag.p0_samples is not None:
+        p0_hat = diag.p0_samples.mean(axis=1)
+        p1_hat = diag.p1_samples.mean(axis=1)
+    else:
+        p0_hat = p1_hat = None
+
+    if p0_hat is not None:
+        conv_cate_est = p1_hat - p0_hat
+        conv_cate_true = diag.true_p1 - diag.true_p0
+        conv_rmse = float(np.sqrt(np.mean((conv_cate_est - conv_cate_true) ** 2)))
+        conv_rank = float(spearmanr(conv_cate_est, conv_cate_true).statistic)
+    else:
+        conv_rmse = float("nan")
+        conv_rank = float("nan")
+
+    # Continuous channel (log-severity CATE) — needs full samples
     b0, b1 = -0.5, 0.5
-    from scipy.stats import norm as sp_norm
-
-    # Binary channel
-    p0_hat = diag.p0_samples.mean(axis=1)
-    p1_hat = diag.p1_samples.mean(axis=1)
-    conv_cate_est = p1_hat - p0_hat
-    conv_cate_true = diag.true_p1 - diag.true_p0
-    conv_rmse = float(np.sqrt(np.mean((conv_cate_est - conv_cate_true) ** 2)))
-    conv_rank = float(spearmanr(conv_cate_est, conv_cate_true).statistic)
-
-    # Continuous channel (log-severity CATE)
-    tau_c_hat = diag.tau_cont_samples.mean(axis=1) * (b1 - b0)
-    tau_c_true = np.log(diag.true_m1) - np.log(diag.true_m0)
-    sev_rmse = float(np.sqrt(np.mean((tau_c_hat - tau_c_true) ** 2)))
-    sev_rank = float(spearmanr(tau_c_hat, tau_c_true).statistic)
+    if diag.tau_cont_samples.shape[1] > 0:
+        tau_c_hat = diag.tau_cont_samples.mean(axis=1) * (b1 - b0)
+        tau_c_true = np.log(diag.true_m1) - np.log(diag.true_m0)
+        sev_rmse = float(np.sqrt(np.mean((tau_c_hat - tau_c_true) ** 2)))
+        sev_rank = float(spearmanr(tau_c_hat, tau_c_true).statistic)
+    else:
+        sev_rmse = float("nan")
+        sev_rank = float("nan")
 
     return {
         "rpv_rmse": rmse,
