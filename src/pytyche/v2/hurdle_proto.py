@@ -668,6 +668,12 @@ class HurdleProtoResult:
     severity_cates: np.ndarray
     # Composed RPV CATEs
     rpv_cates: np.ndarray
+    # Per-MCMC-sample RPV CATEs: (n, num_mcmc) for Thompson sampling
+    rpv_cate_samples: np.ndarray
+    # Revenue-scale channel decomposition: (p1-p0)*m0 in $/visitor
+    conv_revenue_cates: np.ndarray
+    # Revenue-scale channel decomposition: p1*(m1-m0) in $/visitor
+    aov_revenue_cates: np.ndarray
 
 
 def fit_hurdle_bcf_proto(
@@ -874,6 +880,17 @@ def fit_hurdle_bcf_proto(
     rpv_samples = p_treat * sev_treat - p_ctrl * sev_ctrl
     rpv_cates = rpv_samples.mean(axis=1)
 
+    # Revenue-scale channel decomposition (per MCMC draw)
+    conv_revenue_samples = (p_treat - p_ctrl) * sev_ctrl     # (p1-p0)*m0
+    aov_revenue_samples = p_treat * (sev_treat - sev_ctrl)   # p1*(m1-m0)
+
+    # Identity assertion: RPV = conv_revenue + aov_revenue per draw
+    identity_err = np.abs(rpv_samples - (conv_revenue_samples + aov_revenue_samples))
+    assert identity_err.max() < 1e-10, "RPV decomposition identity violated"
+
+    conv_revenue_cates = conv_revenue_samples.mean(axis=1)
+    aov_revenue_cates = aov_revenue_samples.mean(axis=1)
+
     return HurdleProtoResult(
         f_conv_samples=f_conv_mcmc,
         f_sev_samples=f_sev_mcmc,
@@ -881,4 +898,7 @@ def fit_hurdle_bcf_proto(
         conversion_cates=conversion_cates,
         severity_cates=severity_cates,
         rpv_cates=rpv_cates,
+        rpv_cate_samples=rpv_samples,
+        conv_revenue_cates=conv_revenue_cates,
+        aov_revenue_cates=aov_revenue_cates,
     )

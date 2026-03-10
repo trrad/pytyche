@@ -27,10 +27,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from scipy.stats import norm as sp_norm, spearmanr
-from sklearn.tree import DecisionTreeRegressor
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 from stochtree.hurdle_bcf import HurdleBCFModel
 
+from pytyche.v2.hurdle_proto import (
+    HurdleProtoConfig,
+    fit_hurdle_bcf_proto,
+)
 from pytyche.v2.generate_core import (
     MetricMode,
     V2GeneratorConfig,
@@ -56,19 +60,23 @@ class TargetingSimConfig:
     baseline_rate: float = 0.05
     hte_scale: float = 1.0
     epsilon: float = 0.10
-    tree_depth: int = 2
+    tree_depth: int = 3
     seed: int = 42
     # Feature space control
     n_nuisance: int = 5
     n_correlated: int = 0
     # Scheduling: "fixed" or "geometric" (visitors double each round)
     visitor_schedule: str = "fixed"
+    # Estimator: "joint" (C++ HurdleBCFModel) or "proto" (Python hurdle)
+    estimator: str = "joint"
     # BCF params (joint hurdle defaults)
     num_trees_mu: int = 200
     num_trees_tau: int = 50
     num_gfr: int = 10
     num_burnin: int = 100
     num_mcmc: int = 200
+    # Diagnostics: retain fitted model objects for posterior inspection
+    return_models: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -96,6 +104,7 @@ class RoundData:
     rpv0: np.ndarray          # (n,) true control expected RPV
     rpv1: np.ndarray          # (n,) true treatment expected RPV
     true_tau: np.ndarray      # (n,) true CATE = rpv1 - rpv0
+    cluster_ids: np.ndarray | None = None  # (n,) cluster membership (if available)
 
 
 @dataclasses.dataclass
@@ -124,6 +133,8 @@ class RoundMetrics:
     # Propensity diagnostics
     propensity_min: float
     propensity_max: float
+    # BCF CATE recovery diagnostics (None if not computed)
+    bcf_diagnostics: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass
@@ -134,6 +145,7 @@ class RoundResult:
     segments: SegmentRule
     round_data: RoundData
     tau_hat: np.ndarray       # (n,) estimated CATEs for this round's visitors
+    model_data: dict[str, Any] | None = None  # raw model for diagnostics
 
 
 @dataclasses.dataclass
@@ -230,13 +242,40 @@ def _fit_bcf(
     Y_rev: np.ndarray,
     pi_train: np.ndarray,
     config: TargetingSimConfig,
-) -> dict[str, np.ndarray]:
-    """Fit joint hurdle BCF with per-visitor propensities.
+    *,
+    return_model: bool = False,
+) -> dict[str, Any]:
+    """Fit hurdle BCF with per-visitor propensities.
+
+    Branches on config.estimator:
+        "joint" — C++ HurdleBCFModel (shared tree structure, Z-weighted tau)
+        "proto" — Python prototype (adaptive coding, basis-weighted suff stats)
 
     Returns dict with:
         rpv_cates: (n,) posterior mean CATE
         rpv_cate_samples: (n, S) full posterior samples for Thompson rule
+        model: (optional) fitted model object, only if return_model=True
     """
+    if config.estimator == "proto":
+        return _fit_bcf_proto(X, Z, Y_rev, config, return_model=return_model)
+    elif config.estimator == "joint":
+        return _fit_bcf_joint(X, Z, Y_rev, pi_train, config, return_model=return_model)
+    elif config.estimator == "gpu":
+        return _fit_bcf_gpu(X, Z, Y_rev, pi_train, config, return_model=return_model)
+    else:
+        raise ValueError(f"Unknown estimator: {config.estimator!r}")
+
+
+def _fit_bcf_joint(
+    X: np.ndarray,
+    Z: np.ndarray,
+    Y_rev: np.ndarray,
+    pi_train: np.ndarray,
+    config: TargetingSimConfig,
+    *,
+    return_model: bool = False,
+) -> dict[str, Any]:
+    """Fit joint hurdle BCF (C++ HurdleBCFModel)."""
     total_mcmc = config.num_burnin + config.num_mcmc
 
     model = HurdleBCFModel()
@@ -264,21 +303,99 @@ def _fit_bcf(
     tau_c = model.tau_cont_samples[:, burn_in:]    # (n, S)
     s2 = model.sigma2_samples[burn_in:]            # (S,)
 
-    # Conversion probabilities — raw probit scale
-    p0 = sp_norm.cdf(mu_b)
-    p1 = sp_norm.cdf(mu_b + tau_b)
+    # Conversion probabilities — adaptive coding basis
+    b0, b1 = -0.5, 0.5
+    p0 = sp_norm.cdf(mu_b + b0 * tau_b)
+    p1 = sp_norm.cdf(mu_b + b1 * tau_b)
 
     # Expected severity — lognormal E[Y] = exp(mu + sigma²/2)
-    sev0 = np.exp(mu_c + s2[np.newaxis, :] / 2.0)
-    sev1 = np.exp(mu_c + tau_c + s2[np.newaxis, :] / 2.0)
+    sev0 = np.exp(mu_c + b0 * tau_c + s2[np.newaxis, :] / 2.0)
+    sev1 = np.exp(mu_c + b1 * tau_c + s2[np.newaxis, :] / 2.0)
 
     # Per-sample RPV CATEs
     rpv_cate_samples = p1 * sev1 - p0 * sev0  # (n, S)
 
-    return {
+    result: dict[str, Any] = {
         "rpv_cates": rpv_cate_samples.mean(axis=1),
         "rpv_cate_samples": rpv_cate_samples,
     }
+    if return_model:
+        result["model"] = model
+    return result
+
+
+def _fit_bcf_proto(
+    X: np.ndarray,
+    Z: np.ndarray,
+    Y_rev: np.ndarray,
+    config: TargetingSimConfig,
+    *,
+    return_model: bool = False,
+) -> dict[str, Any]:
+    """Fit proto hurdle BCF (Python, adaptive coding, basis-weighted).
+
+    Uses fewer trees + shorter chains than the joint model since the proto
+    is ~20-50x slower in Python. Tree counts are scaled down proportionally.
+    """
+    Y_conv = (Y_rev > 0).astype(float)
+
+    proto_config = HurdleProtoConfig(
+        num_trees_mu=min(config.num_trees_mu, 50),
+        num_trees_tau=min(config.num_trees_tau, 25),
+        num_gfr=min(config.num_gfr, 5),
+        num_mcmc=min(config.num_burnin + config.num_mcmc, 50),
+        random_seed=config.seed,
+    )
+
+    result = fit_hurdle_bcf_proto(X, Z, Y_conv, Y_rev, proto_config)
+
+    out: dict[str, Any] = {
+        "rpv_cates": result.rpv_cates,
+        "rpv_cate_samples": result.rpv_cate_samples,
+    }
+    if return_model:
+        out["proto_result"] = result
+        out["proto_config"] = proto_config
+    return out
+
+
+def _fit_bcf_gpu(
+    X: np.ndarray,
+    Z: np.ndarray,
+    Y_rev: np.ndarray,
+    pi_train: np.ndarray,
+    config: TargetingSimConfig,
+    *,
+    return_model: bool = False,
+) -> dict[str, Any]:
+    """Fit GPU joint shared-tree hurdle BCF (JAX)."""
+    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+
+    gpu_config = GPUBCFConfig(
+        num_burnin=config.num_burnin,
+        num_mcmc=config.num_mcmc,
+        num_trees_mu=config.num_trees_mu,
+        num_trees_tau=config.num_trees_tau,
+        random_seed=config.seed,
+    )
+    result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi_train, gpu_config)
+
+    # Compose RPV CATEs from channel-level posteriors
+    b0, b1 = -0.5, 0.5
+    p0 = sp_norm.cdf(result.mu_binary_samples + b0 * result.tau_binary_samples)
+    p1 = sp_norm.cdf(result.mu_binary_samples + b1 * result.tau_binary_samples)
+    s2 = result.sigma2_samples
+    sev0 = np.exp(result.mu_cont_samples + b0 * result.tau_cont_samples + s2[np.newaxis, :] / 2.0)
+    sev1 = np.exp(result.mu_cont_samples + b1 * result.tau_cont_samples + s2[np.newaxis, :] / 2.0)
+    rpv_cate_samples = p1 * sev1 - p0 * sev0
+
+    out: dict[str, Any] = {
+        "rpv_cates": rpv_cate_samples.mean(axis=1),
+        "rpv_cate_samples": rpv_cate_samples,
+    }
+    if return_model:
+        out["gpu_result"] = result
+    return out
 
 
 def _fit_policy_tree(
@@ -289,13 +406,15 @@ def _fit_policy_tree(
     epsilon: float,
     feature_names: list[str],
 ) -> SegmentRule:
-    """Fit a shallow decision tree on estimated CATEs, derive Thompson probs.
+    """Fit a classification tree on sign(τ̂) to discover treat/hold segments.
 
-    The tree partitions visitors into segments. For each segment (leaf),
-    we compute P(τ>0) from the full posterior samples and clip to [ε/2, 1-ε/2].
+    Splits optimize for the binary treat/hold decision (sign boundary),
+    not CATE magnitude. For each segment (leaf), we compute P(τ>0) from
+    the full posterior samples and clip to [ε/2, 1-ε/2].
     """
-    tree = DecisionTreeRegressor(max_depth=depth, min_samples_leaf=50)
-    tree.fit(X, tau_hat)
+    labels = (tau_hat > 0).astype(int)
+    tree = DecisionTreeClassifier(max_depth=depth, min_samples_leaf=50)
+    tree.fit(X, labels)
 
     leaf_ids = tree.apply(X)
     unique_leaves = np.unique(leaf_ids)
@@ -305,9 +424,8 @@ def _fit_policy_tree(
     leaf_treat_prob: dict[int, float] = {}
     for lid in unique_leaves:
         mask = leaf_ids == lid
-        # Mean CATE per posterior sample within this segment
-        seg_means_per_sample = rpv_cate_samples[mask].mean(axis=0)  # (S,)
-        p_benefit = float((seg_means_per_sample > 0).mean())
+        # Individual-fraction: expected share of segment with positive CATE
+        p_benefit = float((rpv_cate_samples[mask] > 0).mean())
         leaf_treat_prob[lid] = float(np.clip(p_benefit, clip_lo, clip_hi))
 
     return SegmentRule(
@@ -377,6 +495,101 @@ def _compute_gate(
         gate_rank_corr = float("nan")
 
     return gate_rmse, gate_rank_corr
+
+
+def _compute_bcf_diagnostics(
+    tau_hat: np.ndarray,
+    true_tau: np.ndarray,
+    n_quantiles: int = 10,
+    cluster_ids: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Per-quantile CATE recovery diagnostics.
+
+    Buckets visitors by estimated CATE rank (deciles by default) and computes
+    sign accuracy, rank correlation, and fraction-negative stats — both
+    overall and per-bucket.
+
+    Parameters
+    ----------
+    tau_hat : array (n,)
+        Estimated CATEs.
+    true_tau : array (n,)
+        True CATEs.
+    n_quantiles : int
+        Number of quantile buckets.
+    cluster_ids : array (n,) or None
+        Cluster membership for per-cluster diagnostics.
+
+    Returns
+    -------
+    dict with keys: rank_corr, sign_acc, frac_neg_true, frac_neg_est,
+    quantiles (list of dicts), and optionally clusters (list of dicts).
+    """
+    n = len(tau_hat)
+    # Overall metrics
+    if np.std(true_tau) > 1e-12:
+        corr, _ = spearmanr(tau_hat, true_tau)
+        rank_corr = float(corr) if np.isfinite(corr) else float("nan")
+    else:
+        rank_corr = float("nan")
+
+    sign_match = np.sign(tau_hat) == np.sign(true_tau)
+    sign_acc = float(sign_match.mean())
+    frac_neg_true = float((true_tau < 0).mean())
+    frac_neg_est = float((tau_hat < 0).mean())
+
+    # Per-quantile buckets (by estimated CATE rank)
+    ranks = np.argsort(np.argsort(tau_hat))
+    bucket_ids = np.minimum(ranks * n_quantiles // n, n_quantiles - 1)
+
+    quantiles: list[dict[str, Any]] = []
+    for q in range(n_quantiles):
+        mask = bucket_ids == q
+        size = int(mask.sum())
+        if size == 0:
+            continue
+        quantiles.append({
+            "q": q + 1,
+            "n": size,
+            "est_mean": float(tau_hat[mask].mean()),
+            "true_mean": float(true_tau[mask].mean()),
+            "frac_neg_true": float((true_tau[mask] < 0).mean()),
+            "frac_neg_est": float((tau_hat[mask] < 0).mean()),
+        })
+
+    result: dict[str, Any] = {
+        "rank_corr": rank_corr,
+        "sign_acc": sign_acc,
+        "frac_neg_true": frac_neg_true,
+        "frac_neg_est": frac_neg_est,
+        "quantiles": quantiles,
+    }
+
+    # Per-cluster diagnostics (when cluster_ids available)
+    if cluster_ids is not None:
+        clusters: list[dict[str, Any]] = []
+        for cid in np.unique(cluster_ids):
+            mask = cluster_ids == cid
+            size = int(mask.sum())
+            if size < 2:
+                continue
+            if np.std(true_tau[mask]) > 1e-12:
+                c_corr, _ = spearmanr(tau_hat[mask], true_tau[mask])
+                c_rank = float(c_corr) if np.isfinite(c_corr) else float("nan")
+            else:
+                c_rank = float("nan")
+            clusters.append({
+                "cluster_id": int(cid),
+                "n": size,
+                "true_mean": float(true_tau[mask].mean()),
+                "est_mean": float(tau_hat[mask].mean()),
+                "rank_corr": c_rank,
+                "frac_neg_true": float((true_tau[mask] < 0).mean()),
+                "frac_neg_est": float((tau_hat[mask] < 0).mean()),
+            })
+        result["clusters"] = clusters
+
+    return result
 
 
 def _compute_round_metrics(
@@ -496,6 +709,13 @@ def run_sequential_targeting(
             features_df, gen_config.metric_mode, gen_config.revenue_model
         )
 
+        # Capture cluster_ids before dropping (for diagnostics)
+        cluster_ids = (
+            features_df["cluster_id"].values.astype(int)
+            if "cluster_id" in features_df.columns
+            else None
+        )
+
         # Drop cluster_id AFTER truth computation (surfaces may reference it)
         features_df = features_df.drop(columns=["cluster_id"], errors="ignore")
 
@@ -537,7 +757,10 @@ def run_sequential_targeting(
         pi_all = np.concatenate(all_pi)
 
         t0 = time.perf_counter()
-        estimates = _fit_bcf(X_all, Z_all, Y_all, pi_all, config)
+        estimates = _fit_bcf(
+            X_all, Z_all, Y_all, pi_all, config,
+            return_model=config.return_models,
+        )
         fit_time = time.perf_counter() - t0
 
         # 6. Policy tree on CURRENT round's visitors
@@ -552,17 +775,36 @@ def run_sequential_targeting(
         )
 
         # 7. Metrics
-        round_data = RoundData(X, Z, Y_rev, pi, rpv0, rpv1, true_tau)
+        round_data = RoundData(
+            X, Z, Y_rev, pi, rpv0, rpv1, true_tau,
+            cluster_ids=cluster_ids,
+        )
         m = _compute_round_metrics(
             round_idx, round_data, tau_hat_this,
             current_segments, prev_segments, fit_time,
             n_visitors=n_this_round, tree_depth=config.tree_depth,
         )
+        m.bcf_diagnostics = _compute_bcf_diagnostics(
+            tau_hat_this, true_tau,
+            cluster_ids=cluster_ids,
+        )
+
+        # Retain model data for posterior diagnostics if requested
+        model_data = None
+        if config.return_models:
+            model_data = {
+                k: v for k, v in estimates.items()
+                if k not in ("rpv_cates", "rpv_cate_samples")
+            }
+            model_data["Z_all"] = Z_all
+            model_data["Y_all"] = Y_all
+
         round_results.append(RoundResult(
             metrics=m,
             segments=current_segments,
             round_data=round_data,
             tau_hat=tau_hat_this,
+            model_data=model_data,
         ))
 
         if log_fn:

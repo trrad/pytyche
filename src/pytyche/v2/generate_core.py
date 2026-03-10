@@ -468,7 +468,9 @@ def sample_features(
     pd.DataFrame
         Shape ``(n, len(config.features))``.  Column names and dtypes follow
         the feature specs in ``config.features``.  For ``MixtureConfig`` an
-        additional ``cluster_id`` column is included.
+        additional ``cluster_id`` column is included (used internally for
+        per-cluster surface dispatch; stripped before output by
+        ``generate_v2_core``).
 
     Raises
     ------
@@ -1429,6 +1431,9 @@ def generate_v2_core(config: V2GeneratorConfig) -> CalibrationBundle:
     truth_result = compute_potential_outcomes(
         features, config.metric_mode, revenue_model=config.revenue_model
     )
+    # Strip cluster_id before output — surfaces used it for per-cluster dispatch,
+    # but it must not be visible to estimators (latent structure, not observed).
+    features = features.drop(columns=["cluster_id"], errors="ignore")
     control, treatment = assign_and_observe(
         features,
         truth_result,
