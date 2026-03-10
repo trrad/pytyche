@@ -95,6 +95,7 @@ class GPUBCFConfig:
     diagnostic_interval: int = 50
     thin_factor: int = 1
     num_gfr_sweeps: int = 0
+    min_samples_leaf: int = 5
 
 
 # ---------------------------------------------------------------------------
@@ -1058,7 +1059,13 @@ def _gfr_level_split_logps(
         + _log_marginal_leaves(ns_hr_s, ns_h2_s, ns_r2_s, ns_cnt_s,
                                sigma2_sev, tau_sev)
     )
-    no_split_logps = no_split_lml + log_no_split  # (num_nodes,)
+    # XBART cutpoint-count adjustment (He & Hahn 2021): the no-split option
+    # competes against num_valid_splits alternatives in the Gumbel-max.
+    # Without this correction, splits are over-represented by a factor of
+    # num_valid_splits, producing excessively deep trees.
+    num_valid_splits = jnp.sum(split_logps > -jnp.inf, axis=1)  # (num_nodes,)
+    cutpoint_adj = jnp.log(jnp.maximum(num_valid_splits, 1).astype(jnp.float32))
+    no_split_logps = no_split_lml + log_no_split + cutpoint_adj  # (num_nodes,)
 
     return split_logps, no_split_logps, ns_cnt_c
 
@@ -1446,7 +1453,7 @@ def _gfr_warmstart(carry, shared, num_sweeps, n,
     max_depth : maximum tree depth
     """
     (X_binned, max_split, y_log, basis, conv_mask,
-     mu_pnt, tau_pnt) = shared
+     mu_pnt, tau_pnt, _msl) = shared
 
     # Compute max_cuts as a Python int BEFORE JIT tracing
     max_cuts = int(max_split.max()) + 1
@@ -1640,6 +1647,7 @@ def _propose_single_tree(
     X_binned: jax.Array,
     max_split: jax.Array,
     p_nonterminal: jax.Array,
+    min_samples_leaf: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Propose a grow/prune move for one tree and pre-traverse.
 
@@ -1668,6 +1676,14 @@ def _propose_single_tree(
     prop_li = _traverse_forest(
         X_binned, prop_var[jnp.newaxis], prop_split[jnp.newaxis],
     )[0]
+
+    # Enforce min_samples_leaf: reject proposals where any leaf has too few obs
+    n = X_binned.shape[1]
+    tree_size = 2 * split_tree.shape[0]
+    leaf_counts = jnp.zeros(tree_size, dtype=jnp.int32).at[prop_li].add(1)
+    occupied = leaf_counts > 0
+    min_count = jnp.min(jnp.where(occupied, leaf_counts, n))
+    allowed = allowed & (min_count >= min_samples_leaf)
 
     return prop_var, prop_split, prop_li, log_ratio, allowed, log_u
 
@@ -1717,6 +1733,7 @@ def _hurdle_step_forest(
     tau_sev: jax.Array,
     p_nonterminal: jax.Array,
     n: int,
+    min_samples_leaf: jax.Array = jnp.int32(5),
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """One backfitting sweep via 3-stage parallel/sequential pattern.
 
@@ -1740,8 +1757,9 @@ def _hurdle_step_forest(
     (prop_var_trees, prop_split_trees, prop_leaf_indices,
      log_ratios, allowed_all, log_u_all) = jax.vmap(
         _propose_single_tree,
-        in_axes=(0, 0, 0, None, None, None),
-    )(propose_keys, var_trees, split_trees, X_binned, max_split, p_nonterminal)
+        in_axes=(0, 0, 0, None, None, None, None),
+    )(propose_keys, var_trees, split_trees, X_binned, max_split, p_nonterminal,
+      min_samples_leaf)
 
     # Pre-sample noise for leaf posteriors (one draw per tree per node)
     k_a, k_b = random.split(k_noise)
@@ -1941,6 +1959,7 @@ def fit_joint_hurdle_bcf_gpu(
         X_binned, max_split,
         y_log_jax, basis_jax, conv_mask_jax,
         mu_p_nt, tau_p_nt,
+        jnp.int32(config.min_samples_leaf),
     )
 
     # --- GFR warm-start phase (before MCMC) ---
@@ -2095,7 +2114,7 @@ def _single_chain_step(
     tau_vt, tau_st, tau_at, tau_bt, tau_li,
     z, sigma2_sev, key,
     X_binned, max_split, y_log, basis, conv_mask,
-    mu_pnt, tau_pnt,
+    mu_pnt, tau_pnt, min_samples_leaf,
 ):
     """One MCMC iteration for a single chain.
 
@@ -2131,7 +2150,7 @@ def _single_chain_step(
         r_conv_mu, r_sev_mu,
         conv_mask, mu_basis,
         sigma2_sev, tau_conv_mu, tau_sev_mu,
-        mu_pnt, n,
+        mu_pnt, n, min_samples_leaf,
     )
 
     mu_conv_new, mu_sev_new = _hurdle_evaluate_dual_forest(
@@ -2149,7 +2168,7 @@ def _single_chain_step(
         r_conv_tau, r_sev_tau,
         conv_mask, basis,
         sigma2_sev, tau_conv_tau, tau_sev_tau,
-        tau_pnt, n,
+        tau_pnt, n, min_samples_leaf,
     )
 
     tau_conv_new, tau_sev_new = _hurdle_evaluate_dual_forest(
@@ -2189,7 +2208,7 @@ def _make_chunk_fn(n: int):
     def run_burnin_chunk(carry, shared, chunk_length):
         """Run chunk_length burnin iterations, return carry + sigma2 trace."""
         (X_binned, max_split, y_log, basis, conv_mask,
-         mu_pnt, tau_pnt) = shared
+         mu_pnt, tau_pnt, msl) = shared
 
         def one_iter(carry, _):
             (mvt, mst, mat, mbt, mli,
@@ -2202,7 +2221,7 @@ def _make_chunk_fn(n: int):
                 tvt, tst, tat, tbt, tli,
                 z_, s2, k,
                 X_binned, max_split, y_log, basis, conv_mask,
-                mu_pnt, tau_pnt,
+                mu_pnt, tau_pnt, msl,
             )
             return (mvt, mst, mat, mbt, mli,
                     tvt, tst, tat, tbt, tli,
@@ -2221,7 +2240,7 @@ def _make_chunk_fn(n: int):
     def run_sampling_chunk(carry, shared, chunk_length, thin_factor):
         """Run chunk_length sampling iterations, return carry + thinned samples."""
         (X_binned, max_split, y_log, basis, conv_mask,
-         mu_pnt, tau_pnt) = shared
+         mu_pnt, tau_pnt, msl) = shared
 
         def one_iter(carry, iter_idx):
             (mvt, mst, mat, mbt, mli,
@@ -2236,7 +2255,7 @@ def _make_chunk_fn(n: int):
                     tvt, tst, tat, tbt, tli,
                     z_, s2, k,
                     X_binned, max_split, y_log, basis, conv_mask,
-                    mu_pnt, tau_pnt,
+                    mu_pnt, tau_pnt, msl,
                 )
             return (
                 (mvt, mst, mat, mbt, mli,
