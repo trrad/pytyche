@@ -502,7 +502,17 @@ def generate_and_fit(
     if estimator == "joint":
         from stochtree.hurdle_bcf import HurdleBCFModel
 
-        total_mcmc = num_burnin + num_mcmc
+        total_iters = num_gfr + num_burnin + num_mcmc
+        def _joint_progress(i: int, phase_total: int, s2: float) -> None:
+            phase = "burnin" if phase_total == num_burnin else "mcmc"
+            elapsed = time.perf_counter() - t_fit
+            s_per_iter = elapsed / max(i, 1) if phase == "burnin" else None
+            extra = f"  {s_per_iter:.2f}s/iter" if s_per_iter else ""
+            console.print(
+                f"  [{phase} {i}/{phase_total}] "
+                f"sigma2={s2:.4f}  elapsed={elapsed:.0f}s{extra}"
+            )
+
         model = HurdleBCFModel()
         model.sample(
             X_train=X,
@@ -513,11 +523,14 @@ def generate_and_fit(
             num_trees_tau=num_trees_tau,
             alpha_mu=0.95,
             beta_mu=2.0,
-            alpha_tau=0.25,
+            alpha_tau=0.75,
             beta_tau=3.0,
             num_gfr=num_gfr,
-            num_mcmc=total_mcmc,
+            num_burnin=num_burnin,
+            num_mcmc=num_mcmc,
             random_seed=seed,
+            on_progress=_joint_progress,
+            progress_every=50,
         )
         fit_time = time.perf_counter() - t_fit
         console.print(f"  Fit complete in {fit_time:.1f}s")
@@ -525,7 +538,7 @@ def generate_and_fit(
         diag = extract_diagnostics_joint(
             model, Z, Y_rev,
             num_gfr=num_gfr,
-            num_burnin=num_burnin,
+            num_burnin=0,  # burnin already discarded by model
             true_rpv_cate=true_tau,
             true_p0=truth.p0_values,
             true_p1=truth.p1_values,

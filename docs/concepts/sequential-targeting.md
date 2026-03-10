@@ -319,8 +319,20 @@ directional heterogeneity (38% negative-τ visitors) across all effect scales.
 **Open design issue:** `effect_scale` conflates main effect and heterogeneity
 amplitude. A two-knob parameterization (separate `main_delta` and `hte_scale`)
 would allow independent control. The clustered template naturally provides
-this via its cluster structure, but the logit-additive templates (reversal,
-monotone_gradient, interaction_only) need the fix.
+some of this via its cluster structure, but the logit-additive templates
+(reversal, monotone_gradient, interaction_only) need the fix.
+
+**Scenario catalog next step:** extend `MixtureConfig` to support richer
+cluster structures for realistic targeting simulation:
+- 4-6 clusters with distinct treatment response profiles (benefit, neutral,
+  harmed — not just 2 groups)
+- Per-cluster effect vectors (different conversion and severity responses)
+- Separate `main_delta` (average treatment effect) and `hte_scale`
+  (heterogeneity amplitude) knobs
+- Effect magnitudes calibrated in probability space, not logit scale
+The existing `interaction_only` and `nonlinear` templates already cover
+multi-feature effect surfaces — the gap is in group structure complexity
+and independent effect parameterization, not interaction patterns.
 
 ### Flywheel convergence (clustered, es=0.20, baseline_rate=0.03)
 

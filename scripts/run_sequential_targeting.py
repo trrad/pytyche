@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import io
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -199,6 +201,7 @@ def make_segment_detail(
     segments: SegmentRule,
     X: np.ndarray,
     true_tau: np.ndarray,
+    tau_hat: np.ndarray,
 ) -> str:
     """Per-segment detail: rules, sizes, treat prob, mean true τ."""
 
@@ -216,7 +219,6 @@ def make_segment_detail(
         t.add_column("Mean τ_hat", justify="right")
 
         leaf_ids = segments.tree.apply(X)
-        tau_hat = segments.tree.predict(X)
 
         for lid in sorted(segments.leaf_treat_prob.keys()):
             mask = leaf_ids == lid
@@ -245,6 +247,74 @@ def make_segment_detail(
     return capture_rich(render)
 
 
+def make_diagnostics_table(round_idx: int, diag: dict) -> str:
+    """Per-round quantile CATE recovery diagnostics."""
+
+    def render(c: Console) -> None:
+        # Quantile table
+        t = Table(
+            title=f"Round {round_idx + 1} CATE Recovery (deciles by est rank)",
+            show_header=True,
+            header_style="bold",
+            border_style="dim",
+        )
+        t.add_column("Q", style="bold", justify="right")
+        t.add_column("n", justify="right")
+        t.add_column("est_mean", justify="right")
+        t.add_column("true_mean", justify="right")
+        t.add_column("neg_true", justify="right")
+        t.add_column("neg_est", justify="right")
+
+        for q in diag["quantiles"]:
+            t.add_row(
+                str(q["q"]),
+                f"{q['n']:,d}",
+                f"{q['est_mean']:+.4f}",
+                f"{q['true_mean']:+.4f}",
+                f"{q['frac_neg_true']:.0%}",
+                f"{q['frac_neg_est']:.0%}",
+            )
+        c.print(t)
+
+        # Summary line
+        c.print(
+            f"  Sign acc: {diag['sign_acc']:.3f}"
+            f"  |  Rank corr: {fmt(diag['rank_corr'])}"
+            f"  |  Neg true: {diag['frac_neg_true']:.1%}"
+            f"  |  Neg est: {diag['frac_neg_est']:.1%}"
+        )
+
+        # Cluster table (if present)
+        if "clusters" in diag and diag["clusters"]:
+            ct = Table(
+                title=f"Round {round_idx + 1} Per-Cluster CATE Recovery",
+                show_header=True,
+                header_style="bold",
+                border_style="dim",
+            )
+            ct.add_column("Cluster", style="bold", justify="right")
+            ct.add_column("n", justify="right")
+            ct.add_column("true_mean", justify="right")
+            ct.add_column("est_mean", justify="right")
+            ct.add_column("rank_corr", justify="right")
+            ct.add_column("neg_true", justify="right")
+            ct.add_column("neg_est", justify="right")
+
+            for cl in diag["clusters"]:
+                ct.add_row(
+                    str(cl["cluster_id"]),
+                    f"{cl['n']:,d}",
+                    f"{cl['true_mean']:+.4f}",
+                    f"{cl['est_mean']:+.4f}",
+                    fmt(cl["rank_corr"]),
+                    f"{cl['frac_neg_true']:.0%}",
+                    f"{cl['frac_neg_est']:.0%}",
+                )
+            c.print(ct)
+
+    return capture_rich(render)
+
+
 # --- Main ---
 
 
@@ -269,8 +339,8 @@ def main() -> None:
         help="Exploration floor (default: 0.10)",
     )
     parser.add_argument(
-        "--tree-depth", type=int, default=2,
-        help="Policy tree depth (default: 2)",
+        "--tree-depth", type=int, default=3,
+        help="Policy tree depth (default: 3)",
     )
     parser.add_argument(
         "--effect-scale", type=float, default=1.0,
@@ -293,12 +363,25 @@ def main() -> None:
         help="Number of cluster-correlated nuisance features (default: 0)",
     )
     parser.add_argument(
+        "--estimator", type=str, default="joint",
+        choices=["joint", "proto"],
+        help="BCF estimator: 'joint' (C++ HurdleBCFModel) or 'proto' (Python hurdle) (default: joint)",
+    )
+    parser.add_argument(
         "--geometric", action="store_true",
         help="Double visitors each round (geometric schedule)",
     )
     parser.add_argument(
         "--seed", type=int, default=42,
         help="Random seed (default: 42)",
+    )
+    parser.add_argument(
+        "--save-arrays", action="store_true",
+        help="Save per-round .npz arrays (tau_hat, true_tau, X, etc.) for post-hoc analysis",
+    )
+    parser.add_argument(
+        "--diagnostics", action="store_true",
+        help="Run full posterior diagnostics per round (slower — extracts σ² trace, coverage, scorecard)",
     )
     args = parser.parse_args()
 
@@ -315,8 +398,10 @@ def main() -> None:
         tree_depth=args.tree_depth,
         n_nuisance=args.n_nuisance,
         n_correlated=args.n_correlated,
+        estimator=args.estimator,
         visitor_schedule="geometric" if args.geometric else "fixed",
         seed=args.seed,
+        return_models=args.diagnostics,
     )
 
     # Output directory
@@ -330,6 +415,7 @@ def main() -> None:
         else f"fixed {config.n_visitors_per_round:,d}"
     )
     console.print(f"[bold]Sequential Targeting Simulation[/]")
+    console.print(f"  Estimator: {config.estimator}")
     console.print(f"  Template: {config.template_name}")
     console.print(f"  Rounds: {config.n_rounds}")
     console.print(f"  Visitors: {schedule_label}")
@@ -348,6 +434,32 @@ def main() -> None:
     # Run simulation
     result = run_sequential_targeting(config, log_fn=log_fn)
     metrics = result.metrics
+
+    # --- Save config ---
+    config_dict = dataclasses.asdict(config)
+    (run_dir / "config.json").write_text(
+        json.dumps(config_dict, indent=2) + "\n"
+    )
+
+    # --- Save arrays (if requested) ---
+    if args.save_arrays:
+        for rr in result.rounds:
+            rd = rr.round_data
+            arrays = {
+                "tau_hat": rr.tau_hat,
+                "true_tau": rd.true_tau,
+                "X": rd.X,
+                "Z": rd.Z,
+                "Y_rev": rd.Y_rev,
+                "propensities": rd.propensities,
+                "rpv0": rd.rpv0,
+                "rpv1": rd.rpv1,
+            }
+            if rd.cluster_ids is not None:
+                arrays["cluster_ids"] = rd.cluster_ids
+            npz_path = run_dir / f"round_{rr.metrics.round_idx}_arrays.npz"
+            np.savez_compressed(npz_path, **arrays)
+            console.print(f"  Saved {npz_path.name} ({npz_path.stat().st_size / 1e6:.1f} MB)")
 
     # --- Generate charts ---
     chart_num = 0
@@ -389,6 +501,7 @@ def main() -> None:
             rr.segments,
             rr.round_data.X,
             rr.round_data.true_tau,
+            rr.tau_hat,
         )
         path = write_chart(
             run_dir, chart_num,
@@ -401,7 +514,102 @@ def main() -> None:
         )
         console.print(content)
 
-    # 6. Summary table
+    # 6. CATE recovery diagnostics per round
+    for rr in result.rounds:
+        diag = rr.metrics.bcf_diagnostics
+        if diag is not None:
+            chart_num += 1
+            content = make_diagnostics_table(rr.metrics.round_idx, diag)
+            path = write_chart(
+                run_dir, chart_num,
+                f"diagnostics_round{rr.metrics.round_idx + 1}",
+                content,
+            )
+            index_lines.append(
+                f"{path.name:45s} "
+                f"CATE recovery diagnostics round {rr.metrics.round_idx + 1}"
+            )
+            console.print(content)
+
+    # 6b. Posterior diagnostics per round (when --diagnostics is set)
+    if args.diagnostics:
+        from pytyche.v2.bcf_diagnostics import (
+            compute_coverage,
+            compute_scorecard,
+            compute_sigma2_trace,
+            extract_diagnostics_joint,
+            extract_diagnostics_proto,
+        )
+
+        for rr in result.rounds:
+            if rr.model_data is None:
+                continue
+            rd = rr.round_data
+            Z_all = rr.model_data["Z_all"]
+            Y_all = rr.model_data["Y_all"]
+            true_tau = rd.true_tau
+
+            # Extract diagnostic data from the retained model
+            if config.estimator == "joint" and "model" in rr.model_data:
+                diag = extract_diagnostics_joint(
+                    rr.model_data["model"], Z_all, Y_all,
+                    num_gfr=config.num_gfr,
+                    num_burnin=config.num_burnin,
+                    true_rpv_cate=np.concatenate(
+                        [r.round_data.true_tau for r in result.rounds[:rr.metrics.round_idx + 1]]
+                    ) if len(result.rounds) > 0 else None,
+                )
+            elif "proto_result" in rr.model_data:
+                diag = extract_diagnostics_proto(
+                    rr.model_data["proto_result"],
+                    np.vstack([r.round_data.X for r in result.rounds[:rr.metrics.round_idx + 1]]),
+                    Z_all, Y_all,
+                    rr.model_data["proto_config"],
+                    true_rpv_cate=np.concatenate(
+                        [r.round_data.true_tau for r in result.rounds[:rr.metrics.round_idx + 1]]
+                    ) if len(result.rounds) > 0 else None,
+                )
+            else:
+                continue
+
+            # σ² trace summary
+            s2_info = compute_sigma2_trace(diag)
+            scorecard = compute_scorecard(diag)
+
+            chart_num += 1
+
+            def _render_mini_diag(c, ri=rr.metrics.round_idx, s2=s2_info, sc=scorecard):
+                from rich.table import Table as RTable
+                t = RTable(
+                    title=f"Round {ri + 1} Posterior Diagnostics",
+                    show_header=True, header_style="bold", border_style="dim",
+                )
+                t.add_column("Metric", style="bold")
+                t.add_column("Value", justify="right")
+                t.add_column("Grade", justify="center")
+
+                t.add_row("σ² mean", f"{s2['mean']:.4f}", "")
+                t.add_row("σ² split-half", f"{s2['split_half_ratio']:.3f}",
+                          sc.get("sigma2_split_half", {}).get("grade", "").upper())
+                for key in ("coverage_95", "rank_corr", "sign_accuracy", "miscalibration_area"):
+                    if key in sc:
+                        v = sc[key]
+                        t.add_row(v["label"], f"{v['value']:.4f}", v["grade"].upper())
+                c.print(t)
+
+            content = capture_rich(_render_mini_diag)
+            path = write_chart(
+                run_dir, chart_num,
+                f"posterior_diag_round{rr.metrics.round_idx + 1}",
+                content,
+            )
+            index_lines.append(
+                f"{path.name:45s} "
+                f"Posterior diagnostics round {rr.metrics.round_idx + 1}"
+            )
+            console.print(content)
+
+    # 7. Summary table
     chart_num += 1
     content = make_summary_table(metrics, config)
     path = write_chart(run_dir, chart_num, "summary", content)
