@@ -380,18 +380,10 @@ def _fit_bcf_gpu(
     )
     result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi_train, gpu_config)
 
-    # Compose RPV CATEs from channel-level posteriors
-    b0, b1 = -0.5, 0.5
-    p0 = sp_norm.cdf(result.mu_binary_samples + b0 * result.tau_binary_samples)
-    p1 = sp_norm.cdf(result.mu_binary_samples + b1 * result.tau_binary_samples)
-    s2 = result.sigma2_samples
-    sev0 = np.exp(result.mu_cont_samples + b0 * result.tau_cont_samples + s2[np.newaxis, :] / 2.0)
-    sev1 = np.exp(result.mu_cont_samples + b1 * result.tau_cont_samples + s2[np.newaxis, :] / 2.0)
-    rpv_cate_samples = p1 * sev1 - p0 * sev0
-
+    # RPV CATEs already composed on GPU
     out: dict[str, Any] = {
-        "rpv_cates": rpv_cate_samples.mean(axis=1),
-        "rpv_cate_samples": rpv_cate_samples,
+        "rpv_cates": result.rpv_cate_samples.mean(axis=1),
+        "rpv_cate_samples": result.rpv_cate_samples,
     }
     if return_model:
         out["gpu_result"] = result

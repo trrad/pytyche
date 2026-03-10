@@ -246,16 +246,17 @@ class TestJointHurdleGPUBCF:
         assert isinstance(result, JointGPUBCFResult)
         n = len(X)
         S = config.num_mcmc
-        assert result.mu_binary_samples.shape == (n, S)
-        assert result.tau_binary_samples.shape == (n, S)
-        assert result.mu_cont_samples.shape == (n, S)
-        assert result.tau_cont_samples.shape == (n, S)
+        assert result.rpv_cate_samples.shape == (n, S)
+        assert result.p0_mean.shape == (n,)
+        assert result.p1_mean.shape == (n,)
+        assert result.sev0_mean.shape == (n,)
+        assert result.sev1_mean.shape == (n,)
         assert result.sigma2_samples.shape == (S,)
         assert result.wall_clock_seconds > 0
         assert result.num_chains == 1
 
     def test_finite_outputs(self):
-        """All posterior samples should be finite."""
+        """All posterior samples and means should be finite."""
         X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
         config = GPUBCFConfig(
             num_burnin=20,
@@ -266,10 +267,11 @@ class TestJointHurdleGPUBCF:
         )
         result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
 
-        assert np.all(np.isfinite(result.mu_binary_samples))
-        assert np.all(np.isfinite(result.tau_binary_samples))
-        assert np.all(np.isfinite(result.mu_cont_samples))
-        assert np.all(np.isfinite(result.tau_cont_samples))
+        assert np.all(np.isfinite(result.rpv_cate_samples))
+        assert np.all(np.isfinite(result.p0_mean))
+        assert np.all(np.isfinite(result.p1_mean))
+        assert np.all(np.isfinite(result.sev0_mean))
+        assert np.all(np.isfinite(result.sev1_mean))
         assert np.all(np.isfinite(result.sigma2_samples))
         assert np.all(result.sigma2_samples > 0)
 
@@ -285,14 +287,8 @@ class TestJointHurdleGPUBCF:
         )
         result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
 
-        # Compose RPV CATEs from channel posteriors
-        b0, b1 = -0.5, 0.5
-        p0 = norm.cdf(result.mu_binary_samples + b0 * result.tau_binary_samples)
-        p1 = norm.cdf(result.mu_binary_samples + b1 * result.tau_binary_samples)
-        s2 = result.sigma2_samples
-        sev0 = np.exp(result.mu_cont_samples + b0 * result.tau_cont_samples + s2[np.newaxis, :] / 2)
-        sev1 = np.exp(result.mu_cont_samples + b1 * result.tau_cont_samples + s2[np.newaxis, :] / 2)
-        rpv_hat = (p1 * sev1 - p0 * sev0).mean(axis=1)
+        # RPV CATEs already composed on GPU
+        rpv_hat = result.rpv_cate_samples.mean(axis=1)
 
         from scipy.stats import spearmanr
         rho, _ = spearmanr(rpv_hat, rpv_cate_true)
@@ -321,10 +317,9 @@ class TestMultiChainGPUBCF:
 
         n = len(X)
         S_total = num_mcmc * num_chains
-        assert result.mu_binary_samples.shape == (n, S_total)
-        assert result.tau_binary_samples.shape == (n, S_total)
-        assert result.mu_cont_samples.shape == (n, S_total)
-        assert result.tau_cont_samples.shape == (n, S_total)
+        assert result.rpv_cate_samples.shape == (n, S_total)
+        assert result.p0_mean.shape == (n,)
+        assert result.sev0_mean.shape == (n,)
         assert result.sigma2_samples.shape == (S_total,)
         assert result.num_chains == num_chains
 
@@ -342,10 +337,11 @@ class TestMultiChainGPUBCF:
         )
         result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
 
-        assert np.all(np.isfinite(result.mu_binary_samples))
-        assert np.all(np.isfinite(result.tau_binary_samples))
-        assert np.all(np.isfinite(result.mu_cont_samples))
-        assert np.all(np.isfinite(result.tau_cont_samples))
+        assert np.all(np.isfinite(result.rpv_cate_samples))
+        assert np.all(np.isfinite(result.p0_mean))
+        assert np.all(np.isfinite(result.p1_mean))
+        assert np.all(np.isfinite(result.sev0_mean))
+        assert np.all(np.isfinite(result.sev1_mean))
         assert np.all(np.isfinite(result.sigma2_samples))
         assert np.all(result.sigma2_samples > 0)
 
@@ -389,7 +385,7 @@ class TestMultiChainGPUBCF:
 
         S_expected = num_mcmc // thin
         assert result.sigma2_samples.shape == (S_expected,)
-        assert result.mu_binary_samples.shape == (500, S_expected)
+        assert result.rpv_cate_samples.shape == (500, S_expected)
 
 
 @pytest.mark.statistical
@@ -413,10 +409,8 @@ class TestGFRWarmStart:
         assert isinstance(result, JointGPUBCFResult)
         n = len(X)
         S = config.num_mcmc
-        assert result.mu_binary_samples.shape == (n, S)
-        assert result.tau_binary_samples.shape == (n, S)
-        assert result.mu_cont_samples.shape == (n, S)
-        assert result.tau_cont_samples.shape == (n, S)
+        assert result.rpv_cate_samples.shape == (n, S)
+        assert result.p0_mean.shape == (n,)
         assert result.sigma2_samples.shape == (S,)
         assert result.num_gfr_sweeps == 2
 
@@ -434,10 +428,9 @@ class TestGFRWarmStart:
         )
         result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
 
-        assert np.all(np.isfinite(result.mu_binary_samples))
-        assert np.all(np.isfinite(result.tau_binary_samples))
-        assert np.all(np.isfinite(result.mu_cont_samples))
-        assert np.all(np.isfinite(result.tau_cont_samples))
+        assert np.all(np.isfinite(result.rpv_cate_samples))
+        assert np.all(np.isfinite(result.p0_mean))
+        assert np.all(np.isfinite(result.sev0_mean))
         assert np.all(np.isfinite(result.sigma2_samples))
         assert np.all(result.sigma2_samples > 0)
 

@@ -26,7 +26,10 @@ from __future__ import annotations
 
 import dataclasses
 import time
+import warnings
+from collections import deque
 from functools import partial
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -40,6 +43,12 @@ from bartz.grove import evaluate_forest
 from bartz.mcmcstep import init, make_p_nonterminal
 from bartz.mcmcstep._step import step_error_cov_inv, step_trees
 from bartz.jaxext import truncated_normal_onesided
+
+try:
+    from stochtree.hurdle_bcf import HurdleBCFModel
+    _HAS_STOCHTREE = True
+except ImportError:
+    _HAS_STOCHTREE = False
 
 
 # ---------------------------------------------------------------------------
@@ -96,6 +105,8 @@ class GPUBCFConfig:
     thin_factor: int = 1
     num_gfr_sweeps: int = 0
     min_samples_leaf: int = 5
+    gfr_backend: str = "gpu"  # "gpu" = JAX GFR, "cpu" = StochTree GFR
+    trace_path: str | None = None  # If set, write raw channel .npz per chunk
 
 
 # ---------------------------------------------------------------------------
@@ -131,15 +142,16 @@ class BinaryGPUBCFResult:
 
 def _preprocess_covariates(
     X: np.ndarray, num_cuts: int = 100
-) -> tuple[jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Quantilize and bin covariates for bartz.
 
-    Returns (X_binned, max_split) with X_binned shape (p, n).
+    Returns (X_binned, max_split, splits) with X_binned shape (p, n).
+    The splits array is needed for CPU GFR → GPU threshold mapping.
     """
     X_t = jnp.asarray(X.T, dtype=jnp.float32)  # bartz wants (p, n)
     splits, max_split = prepcovars.quantilized_splits_from_matrix(X_t, num_cuts)
     X_binned = prepcovars.bin_predictors(X_t, splits)
-    return X_binned, max_split
+    return X_binned, max_split, splits
 
 
 def _compute_basis(Z: np.ndarray) -> np.ndarray:
@@ -183,7 +195,7 @@ def fit_continuous_bcf_gpu(
     y_scaled = ((y - y_bar) / y_std).astype(np.float32)
 
     # Preprocess covariates
-    X_binned, max_split = _preprocess_covariates(X, config.num_cuts)
+    X_binned, max_split, _splits = _preprocess_covariates(X, config.num_cuts)
 
     # Initialize mu and tau forests (copy inputs — init() donates buffers)
     X_mu, ms_mu = jnp.array(X_binned), jnp.array(max_split)
@@ -233,7 +245,7 @@ def fit_binary_bcf_gpu(
     n = X.shape[0]
     basis = _compute_basis(Z)
 
-    X_binned, max_split = _preprocess_covariates(X, config.num_cuts)
+    X_binned, max_split, _splits = _preprocess_covariates(X, config.num_cuts)
     y_bool = np.asarray(y_binary, dtype=bool)
 
     # Initialize latent z for probit: +0.5 for y=True, -0.5 for y=False
@@ -699,6 +711,49 @@ from bartz.grove import (
 )
 
 
+# ---------------------------------------------------------------------------
+# On-GPU RPV CATE composition (avoids 4x (n,S) CPU transfer)
+# ---------------------------------------------------------------------------
+
+
+def _compose_rpv_cate_jax(
+    mu_b: jax.Array,
+    tau_b: jax.Array,
+    mu_c: jax.Array,
+    tau_c: jax.Array,
+    s2: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compose RPV CATE on GPU from channel-level posteriors.
+
+    Inputs: mu_b, tau_b, mu_c, tau_c have shape (S, C, n) float32.
+            s2 has shape (S, C) float32.
+
+    Returns:
+        rpv_cate: (S, C, n) float32 — per-sample composed RPV CATE
+        p0_sum:   (n,) float32 — sum of P(convert|control) across (S, C)
+        p1_sum:   (n,) float32 — sum of P(convert|treated) across (S, C)
+        sev0_sum: (n,) float32 — sum of E[sev|control] across (S, C)
+        sev1_sum: (n,) float32 — sum of E[sev|treated] across (S, C)
+    """
+    b0, b1 = -0.5, 0.5
+    s2_exp = s2[:, :, None]  # (S, C, 1) — broadcast over n
+
+    p0 = jax.scipy.special.ndtr(mu_b + b0 * tau_b)
+    p1 = jax.scipy.special.ndtr(mu_b + b1 * tau_b)
+    sev0 = jnp.exp(mu_c + b0 * tau_c + s2_exp / 2.0)
+    sev1 = jnp.exp(mu_c + b1 * tau_c + s2_exp / 2.0)
+
+    rpv_cate = p1 * sev1 - p0 * sev0
+
+    # Sum over (S, C) for running-mean accumulation on CPU
+    p0_sum = p0.sum(axis=(0, 1))
+    p1_sum = p1.sum(axis=(0, 1))
+    sev0_sum = sev0.sum(axis=(0, 1))
+    sev1_sum = sev1.sum(axis=(0, 1))
+
+    return rpv_cate, p0_sum, p1_sum, sev0_sum, sev1_sum
+
+
 @dataclasses.dataclass(frozen=True)
 class JointGPUBCFResult:
     """Result from joint shared-tree hurdle BCF on GPU.
@@ -707,15 +762,20 @@ class JointGPUBCFResult:
     (log-revenue) parameters via shared tree structure. This couples the
     two channels so splits are jointly informative.
 
+    RPV CATEs are composed on-GPU (float32) to avoid transferring 4 raw
+    channel matrices to CPU. Channel means are reduced on-GPU and transferred
+    as (n,) summaries.
+
     When num_chains > 1, samples are concatenated across chains:
     S_total = (num_mcmc / thin_factor) * num_chains.
     """
 
-    mu_binary_samples: np.ndarray   # (n, S_total) probit-scale prognostic
-    tau_binary_samples: np.ndarray  # (n, S_total) probit-scale treatment effect
-    mu_cont_samples: np.ndarray     # (n, S_total) log-scale prognostic
-    tau_cont_samples: np.ndarray    # (n, S_total) log-scale treatment effect
-    sigma2_samples: np.ndarray      # (S_total,) continuous channel variance
+    rpv_cate_samples: np.ndarray    # (n, S_total) float32 — composed on GPU
+    p0_mean: np.ndarray             # (n,) float32 — E[Φ(μ_b + b₀·τ_b)]
+    p1_mean: np.ndarray             # (n,) float32 — E[Φ(μ_b + b₁·τ_b)]
+    sev0_mean: np.ndarray           # (n,) float32 — E[exp(μ_c + b₀·τ_c + σ²/2)]
+    sev1_mean: np.ndarray           # (n,) float32 — E[exp(μ_c + b₁·τ_c + σ²/2)]
+    sigma2_samples: np.ndarray      # (S_total,) float32
     wall_clock_seconds: float
     num_chains: int = 1
     num_gfr_sweeps: int = 0
@@ -1436,6 +1496,222 @@ def _gfr_single_chain_sweep(
             z, sigma2_sev, key)
 
 
+# ---------------------------------------------------------------------------
+# CPU GFR via StochTree → bartz format conversion
+# ---------------------------------------------------------------------------
+
+
+def _convert_stochtree_forest_to_bartz(
+    container,
+    forest_num: int,
+    num_trees: int,
+    splits_np: np.ndarray,
+    max_split_np: np.ndarray,
+    half_size: int,
+    tree_size: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Convert a StochTree ForestContainer to bartz's heap-indexed arrays.
+
+    StochTree uses pointer-based indexing (cleft_[nid], cright_[nid]) with
+    float thresholds on the original feature scale. bartz uses 1-based binary
+    heap layout (root=1, left=2i, right=2i+1) with quantized bin indices.
+
+    Returns (var_trees, split_trees, alpha_trees, beta_trees).
+    """
+    var_trees = np.zeros((num_trees, half_size), dtype=np.int32)
+    split_trees = np.zeros((num_trees, half_size), dtype=np.int32)
+    alpha_trees = np.zeros((num_trees, tree_size), dtype=np.float32)
+    beta_trees = np.zeros((num_trees, tree_size), dtype=np.float32)
+
+    for t in range(num_trees):
+        # BFS walk: (stochtree_node_id, bartz_heap_index)
+        queue = deque([(0, 1)])  # root=0 in StochTree, root=1 in bartz heap
+
+        while queue:
+            st_node, bartz_idx = queue.popleft()
+
+            if container.is_leaf_node(forest_num, t, st_node):
+                # Leaf node: store dual hurdle values (alpha=binary, beta=continuous)
+                vals = container.node_leaf_values(forest_num, t, st_node)
+                if bartz_idx < tree_size:
+                    alpha_trees[t, bartz_idx] = vals[0]
+                    beta_trees[t, bartz_idx] = vals[1]
+                continue
+
+            if bartz_idx >= half_size:
+                # Tree is deeper than bartz max_depth — truncate to leaf
+                vals = container.node_leaf_values(forest_num, t, st_node)
+                if bartz_idx < tree_size:
+                    alpha_trees[t, bartz_idx] = vals[0]
+                    beta_trees[t, bartz_idx] = vals[1]
+                warnings.warn(
+                    f"Tree {t} node {st_node} at bartz index {bartz_idx} "
+                    f"exceeds half_size {half_size}; truncated to leaf.",
+                    stacklevel=2,
+                )
+                continue
+
+            # Internal node: map threshold to bartz bin index
+            feat = container.node_split_index(forest_num, t, st_node)
+            threshold = container.node_split_threshold(forest_num, t, st_node)
+
+            # Map float threshold → bartz bin index using bartz's cutpoint grid.
+            # bartz traversal: go left if X_binned[f, i] < split_tree[node].
+            # StochTree: go left if x <= threshold.
+            # Using side='right' in searchsorted: bin = #{cuts <= threshold},
+            # so X_binned < bin ⟺ x <= threshold (matching StochTree semantics).
+            n_valid = int(max_split_np[feat])
+            bin_idx = int(np.searchsorted(
+                splits_np[feat, :n_valid], threshold, side='right',
+            ))
+            bin_idx = max(1, min(bin_idx, n_valid))
+
+            var_trees[t, bartz_idx] = feat
+            split_trees[t, bartz_idx] = bin_idx
+
+            left_child = container.left_child_node(forest_num, t, st_node)
+            right_child = container.right_child_node(forest_num, t, st_node)
+            queue.append((left_child, 2 * bartz_idx))
+            queue.append((right_child, 2 * bartz_idx + 1))
+
+    return var_trees, split_trees, alpha_trees, beta_trees
+
+
+def _run_cpu_gfr(
+    X: np.ndarray,
+    Z: np.ndarray,
+    Y_rev: np.ndarray,
+    splits_np: np.ndarray,
+    max_split_np: np.ndarray,
+    config: GPUBCFConfig,
+) -> list[dict]:
+    """Run GFR warm-start on CPU via StochTree for all chains sequentially.
+
+    Each chain uses all CPU cores via OpenMP (StochTree's C++ backend).
+    Returns per-chain dicts with converted tree arrays and latent state.
+    """
+    if not _HAS_STOCHTREE:
+        raise ImportError(
+            "gfr_backend='cpu' requires the stochtree package "
+            "(feat/hurdle-bcf-two-phase branch). Install from "
+            "stochtree-src or set gfr_backend='gpu'."
+        )
+
+    half_size = 2 ** (config.max_depth - 1)
+    tree_size = 2 ** config.max_depth
+
+    # Reproducible per-chain seeds
+    seq = np.random.SeedSequence(config.random_seed)
+    chain_seeds = seq.spawn(config.num_chains)
+
+    chain_results = []
+    for c in range(config.num_chains):
+        seed = int(chain_seeds[c].generate_state(1)[0]) % (2**31)
+        print(f"  CPU GFR chain {c + 1}/{config.num_chains}...", flush=True)
+
+        model = HurdleBCFModel()
+        model.sample_gfr(
+            X_train=X,
+            Z_train=Z,
+            y_train=Y_rev,
+            pi_train=None,  # No propensity — keeps feature space aligned with bartz
+            num_trees_mu=config.num_trees_mu,
+            num_trees_tau=config.num_trees_tau,
+            alpha_mu=config.alpha_mu,
+            beta_mu=config.beta_mu,
+            alpha_tau=config.alpha_tau,
+            beta_tau=config.beta_tau,
+            min_samples_leaf=config.min_samples_leaf,
+            max_depth=config.max_depth - 1,  # StochTree counts splits, bartz counts levels
+            cutpoint_grid_size=config.num_cuts,
+            num_gfr=config.num_gfr_sweeps,
+            expected_mcmc=0,  # We only want GFR, MCMC runs on GPU
+            random_seed=seed,
+        )
+
+        # Convert last GFR forest to bartz format
+        last_forest = model._container_mu.num_samples() - 1
+        mu_var, mu_split, mu_alpha, mu_beta = _convert_stochtree_forest_to_bartz(
+            model._container_mu, last_forest, config.num_trees_mu,
+            splits_np, max_split_np, half_size, tree_size,
+        )
+        tau_var, tau_split, tau_alpha, tau_beta = _convert_stochtree_forest_to_bartz(
+            model._container_tau, last_forest, config.num_trees_tau,
+            splits_np, max_split_np, half_size, tree_size,
+        )
+
+        chain_results.append({
+            "mu_var": mu_var,
+            "mu_split": mu_split,
+            "mu_alpha": mu_alpha,
+            "mu_beta": mu_beta,
+            "tau_var": tau_var,
+            "tau_split": tau_split,
+            "tau_alpha": tau_alpha,
+            "tau_beta": tau_beta,
+            "z_star": np.asarray(model._z_star, dtype=np.float32),
+            "sigma2_cont": np.float32(model._sigma2_cont),
+        })
+
+        # Print GFR diagnostic
+        print(f"    sigma2={model._sigma2_cont:.4f}", flush=True)
+
+    return chain_results
+
+
+def _assemble_carry_from_cpu_gfr(
+    chain_results: list[dict],
+    X_binned: jax.Array,
+    config: GPUBCFConfig,
+    n: int,
+) -> tuple:
+    """Construct the 13-element carry tuple from per-chain CPU GFR results.
+
+    Stacks per-chain tree arrays, computes leaf_indices by traversing the
+    converted trees on GPU via bartz's traverse_forest, and assembles the
+    carry in identical format to the GPU GFR path.
+    """
+    num_chains = config.num_chains
+
+    # Stack per-chain arrays → (num_chains, num_trees, ...)
+    mu_var_trees = jnp.array(np.stack([r["mu_var"] for r in chain_results]))
+    mu_split_trees = jnp.array(np.stack([r["mu_split"] for r in chain_results]))
+    mu_alpha_trees = jnp.array(np.stack([r["mu_alpha"] for r in chain_results]))
+    mu_beta_trees = jnp.array(np.stack([r["mu_beta"] for r in chain_results]))
+
+    tau_var_trees = jnp.array(np.stack([r["tau_var"] for r in chain_results]))
+    tau_split_trees = jnp.array(np.stack([r["tau_split"] for r in chain_results]))
+    tau_alpha_trees = jnp.array(np.stack([r["tau_alpha"] for r in chain_results]))
+    tau_beta_trees = jnp.array(np.stack([r["tau_beta"] for r in chain_results]))
+
+    # Compute leaf_indices on GPU by traversing the converted trees.
+    # _traverse_forest expects (num_trees, half_size) and returns (num_trees, n).
+    # We vmap over chains.
+    @jax.jit
+    @jax.vmap
+    def traverse_all_chains(var_trees, split_trees):
+        return _traverse_forest(X_binned, var_trees, split_trees)
+
+    mu_leaf_indices = traverse_all_chains(mu_var_trees, mu_split_trees)
+    tau_leaf_indices = traverse_all_chains(tau_var_trees, tau_split_trees)
+
+    # Transfer latent state
+    z_all = jnp.array(np.stack([r["z_star"] for r in chain_results]))
+    sigma2_all = jnp.array(np.array([r["sigma2_cont"] for r in chain_results]))
+
+    # Generate chain PRNG keys (offset from GFR seeds to avoid collision)
+    key = random.key(config.random_seed + 1_000_000)
+    chain_keys = random.split(key, num_chains)
+
+    return (
+        mu_var_trees, mu_split_trees, mu_alpha_trees, mu_beta_trees,
+        mu_leaf_indices,
+        tau_var_trees, tau_split_trees, tau_alpha_trees, tau_beta_trees,
+        tau_leaf_indices,
+        z_all, sigma2_all, chain_keys,
+    )
+
+
 def _gfr_warmstart(carry, shared, num_sweeps, n,
                     alpha_mu, beta_mu, alpha_tau, beta_tau, max_depth):
     """Run GFR warm-start sweeps across all chains.
@@ -1896,7 +2172,7 @@ def fit_joint_hurdle_bcf_gpu(
     ).astype(np.float32)
 
     # Preprocess covariates
-    X_binned, max_split = _preprocess_covariates(X, config.num_cuts)
+    X_binned, max_split, splits = _preprocess_covariates(X, config.num_cuts)
 
     # Initialize latent z for probit
     z_init = np.where(converter_mask, 0.5, -0.5).astype(np.float32)
@@ -1964,14 +2240,31 @@ def fit_joint_hurdle_bcf_gpu(
 
     # --- GFR warm-start phase (before MCMC) ---
     if config.num_gfr_sweeps > 0:
-        print(f"  GFR warm-start: {config.num_gfr_sweeps} sweeps...", flush=True)
-        carry = _gfr_warmstart(
-            carry, shared, config.num_gfr_sweeps, n,
-            config.alpha_mu, config.beta_mu,
-            config.alpha_tau, config.beta_tau,
-            config.max_depth,
-        )
-        print(f"  GFR warm-start complete", flush=True)
+        if config.gfr_backend == "cpu":
+            # CPU GFR via StochTree (fast C++ OpenMP)
+            splits_np = np.asarray(splits)
+            max_split_np = np.asarray(max_split, dtype=np.int32)
+            print(f"  CPU GFR warm-start: {config.num_gfr_sweeps} sweeps, "
+                  f"{config.num_chains} chain(s)...", flush=True)
+            t_gfr = time.time()
+            chain_results = _run_cpu_gfr(
+                X, Z, Y_rev, splits_np, max_split_np, config,
+            )
+            carry = _assemble_carry_from_cpu_gfr(
+                chain_results, X_binned, config, n,
+            )
+            print(f"  CPU GFR complete ({time.time() - t_gfr:.1f}s)", flush=True)
+        else:
+            # Existing GPU GFR (JAX)
+            print(f"  GFR warm-start: {config.num_gfr_sweeps} sweeps...",
+                  flush=True)
+            carry = _gfr_warmstart(
+                carry, shared, config.num_gfr_sweeps, n,
+                config.alpha_mu, config.beta_mu,
+                config.alpha_tau, config.beta_tau,
+                config.max_depth,
+            )
+            print(f"  GFR warm-start complete", flush=True)
 
     # Chunk parameters
     chunk_len = config.diagnostic_interval
@@ -2006,73 +2299,211 @@ def fit_joint_hurdle_bcf_gpu(
         )
         diag_log.append(diag_entry)
 
-    # --- MCMC sampling phase (keep thinned samples) ---
-    all_mu_b, all_tau_b, all_mu_c, all_tau_c, all_sigma2 = [], [], [], [], []
+    # --- MCMC sampling phase (compose RPV CATE on GPU, transfer only result) ---
+    all_rpv, all_sigma2 = [], []
+    # Accumulate channel mean sums for running average
+    p0_sum = np.zeros(n, dtype=np.float32)
+    p1_sum = np.zeros(n, dtype=np.float32)
+    sev0_sum = np.zeros(n, dtype=np.float32)
+    sev1_sum = np.zeros(n, dtype=np.float32)
+    total_sc_samples = 0  # count of (S_chunk * C) for mean normalization
 
-    for i in range(n_mcmc_chunks):
-        chunk_idx += 1
+    # Optional trace persistence for full posterior analysis
+    trace_dir: Path | None = None
+    if config.trace_path is not None:
+        trace_dir = Path(config.trace_path)
+        trace_dir.mkdir(parents=True, exist_ok=True)
+
+    def _process_sampling_chunk(
+        carry, chunk_length, chunk_idx, trace_chunk_idx,
+    ):
+        """Run one sampling chunk, compose on GPU, transfer composed result."""
+        nonlocal total_sc_samples
         carry, sigma2_trace, mu_b, tau_b, mu_c, tau_c, s2_kept = \
-            _run_sampling_chunk(carry, shared, chunk_len, thin, n)
-        all_mu_b.append(np.array(mu_b))
-        all_tau_b.append(np.array(tau_b))
-        all_mu_c.append(np.array(mu_c))
-        all_tau_c.append(np.array(tau_c))
-        all_sigma2.append(np.array(s2_kept))
+            _run_sampling_chunk(carry, shared, chunk_length, thin, n)
+
+        # Compose RPV CATE on GPU — mu_b etc. are (S_chunk, C, n) JAX arrays
+        rpv_chunk, p0_s, p1_s, sev0_s, sev1_s = _compose_rpv_cate_jax(
+            mu_b, tau_b, mu_c, tau_c, s2_kept,
+        )
+
+        # Transfer only composed result + sums to CPU (float32)
+        all_rpv.append(np.array(rpv_chunk, dtype=np.float32))
+        all_sigma2.append(np.array(s2_kept, dtype=np.float32))
+        p0_sum[:] += np.array(p0_s, dtype=np.float32)
+        p1_sum[:] += np.array(p1_s, dtype=np.float32)
+        sev0_sum[:] += np.array(sev0_s, dtype=np.float32)
+        sev1_sum[:] += np.array(sev1_s, dtype=np.float32)
+        s_chunk = rpv_chunk.shape[0]
+        c_chunk = rpv_chunk.shape[1]
+        total_sc_samples += s_chunk * c_chunk
+
+        # Optional: write raw channel arrays to disk for offline analysis
+        if trace_dir is not None:
+            np.savez(
+                trace_dir / f"chunk_{trace_chunk_idx:03d}.npz",
+                mu_b=np.array(mu_b, dtype=np.float32),
+                tau_b=np.array(tau_b, dtype=np.float32),
+                mu_c=np.array(mu_c, dtype=np.float32),
+                tau_c=np.array(tau_c, dtype=np.float32),
+                sigma2=np.array(s2_kept, dtype=np.float32),
+            )
+
+        # Between-chunk diagnostics (CPU-side, uses sigma2 trace)
         s2_np = np.array(sigma2_trace)
         diag_entry = _between_chunk_diagnostics(
             s2_np, chunk_idx, total_chunks, "mcmc", diag_log,
         )
         diag_log.append(diag_entry)
+        return carry
+
+    trace_chunk_idx = 0
+    for i in range(n_mcmc_chunks):
+        chunk_idx += 1
+        carry = _process_sampling_chunk(
+            carry, chunk_len, chunk_idx, trace_chunk_idx,
+        )
+        trace_chunk_idx += 1
 
     if mcmc_remainder > 0:
         chunk_idx += 1
-        carry, sigma2_trace, mu_b, tau_b, mu_c, tau_c, s2_kept = \
-            _run_sampling_chunk(carry, shared, mcmc_remainder, thin, n)
-        all_mu_b.append(np.array(mu_b))
-        all_tau_b.append(np.array(tau_b))
-        all_mu_c.append(np.array(mu_c))
-        all_tau_c.append(np.array(tau_c))
-        all_sigma2.append(np.array(s2_kept))
-        s2_np = np.array(sigma2_trace)
-        diag_entry = _between_chunk_diagnostics(
-            s2_np, chunk_idx, total_chunks, "mcmc", diag_log,
+        carry = _process_sampling_chunk(
+            carry, mcmc_remainder, chunk_idx, trace_chunk_idx,
         )
-        diag_log.append(diag_entry)
 
-    # Assemble results: concatenate across chunks, then across chains
-    # Shapes after chunk concat: (S_per_chain, num_chains, n) for predictions
-    #                            (S_per_chain, num_chains) for sigma2
-    mu_b_all = np.concatenate(all_mu_b, axis=0)   # (S_per_chain, C, n)
-    tau_b_all = np.concatenate(all_tau_b, axis=0)
-    mu_c_all = np.concatenate(all_mu_c, axis=0)
-    tau_c_all = np.concatenate(all_tau_c, axis=0)
-    s2_all = np.concatenate(all_sigma2, axis=0)    # (S_per_chain, C)
+    # Assemble results: concatenate across chunks, then reshape across chains
+    # rpv chunks: (S_chunk, C, n) → concatenated (S_per_chain, C, n)
+    rpv_all = np.concatenate(all_rpv, axis=0)    # (S_per_chain, C, n)
+    s2_all = np.concatenate(all_sigma2, axis=0)  # (S_per_chain, C)
 
-    # Reshape to (n, S_total) by interleaving chains
-    # (S, C, n) -> (n, S*C) via transpose then reshape
-    S_per = mu_b_all.shape[0]
-    mu_b_out = mu_b_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
-    tau_b_out = tau_b_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
-    mu_c_out = mu_c_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
-    tau_c_out = tau_c_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
+    # Reshape to (n, S_total): (S, C, n) -> (n, S*C)
+    S_per = rpv_all.shape[0]
+    rpv_out = rpv_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
     s2_out = s2_all.reshape(S_per * num_chains)
+
+    # Normalize channel mean sums → means
+    p0_mean = p0_sum / total_sc_samples
+    p1_mean = p1_sum / total_sc_samples
+    sev0_mean = sev0_sum / total_sc_samples
+    sev1_mean = sev1_sum / total_sc_samples
 
     elapsed = time.time() - start
 
+    # PPC summary — vectorized binned comparison of posterior means vs observed
+    ppc = _compute_ppc_summary(
+        p0_mean=p0_mean, p1_mean=p1_mean,
+        sev0_mean=sev0_mean, sev1_mean=sev1_mean,
+        Z=Z, Y_rev=Y_rev, converter_mask=converter_mask,
+    )
+
     # Compile final diagnostics
     diagnostics = _compile_diagnostics(diag_log, s2_all) if diag_log else None
+    if diagnostics is None:
+        diagnostics = {}
+    diagnostics["ppc"] = ppc
 
     return JointGPUBCFResult(
-        mu_binary_samples=mu_b_out,
-        tau_binary_samples=tau_b_out,
-        mu_cont_samples=mu_c_out,
-        tau_cont_samples=tau_c_out,
+        rpv_cate_samples=rpv_out,
+        p0_mean=p0_mean,
+        p1_mean=p1_mean,
+        sev0_mean=sev0_mean,
+        sev1_mean=sev1_mean,
         sigma2_samples=s2_out,
         wall_clock_seconds=elapsed,
         num_chains=num_chains,
         num_gfr_sweeps=config.num_gfr_sweeps,
         diagnostics=diagnostics,
     )
+
+
+def _compute_ppc_summary(
+    p0_mean: np.ndarray,
+    p1_mean: np.ndarray,
+    sev0_mean: np.ndarray,
+    sev1_mean: np.ndarray,
+    Z: np.ndarray,
+    Y_rev: np.ndarray,
+    converter_mask: np.ndarray,
+    n_bins: int = 10,
+) -> dict:
+    """Vectorized mean-level posterior predictive check.
+
+    Compares posterior mean predictions against observed data using binned
+    summaries. Computed on CPU from (n,) channel means — no GPU transfer.
+
+    Binary PPC: bin visitors by predicted conversion probability, compare
+    predicted vs observed conversion rate per bin.
+
+    Continuous PPC: bin converters by predicted log-severity, compare
+    predicted vs observed mean log-revenue per bin.
+    """
+    # --- Binary PPC ---
+    p_pred = np.where(Z > 0.5, p1_mean, p0_mean)
+    bin_edges = np.quantile(p_pred, np.linspace(0, 1, n_bins + 1))
+    bin_edges[-1] += 1e-10  # include max
+    bin_idx = np.clip(np.digitize(p_pred, bin_edges) - 1, 0, n_bins - 1)
+
+    observed_conv = converter_mask.astype(np.float64)
+    bin_counts = np.bincount(bin_idx, minlength=n_bins)
+    bin_pred_sum = np.bincount(bin_idx, weights=p_pred, minlength=n_bins)
+    bin_obs_sum = np.bincount(bin_idx, weights=observed_conv, minlength=n_bins)
+
+    # Mask out empty bins
+    nonempty = bin_counts > 0
+    bin_pred_rate = np.where(nonempty, bin_pred_sum / bin_counts, 0.0)
+    bin_obs_rate = np.where(nonempty, bin_obs_sum / bin_counts, 0.0)
+
+    binary_mae = float(np.abs(bin_pred_rate[nonempty] - bin_obs_rate[nonempty]).mean())
+
+    # --- Continuous PPC (converters only) ---
+    n_converters = int(converter_mask.sum())
+    continuous_result: dict = {
+        "continuous_mae": float("nan"),
+        "continuous_log_pred": [],
+        "continuous_log_obs": [],
+        "continuous_bin_sizes": [],
+        "n_converters": n_converters,
+    }
+
+    if n_converters >= n_bins:
+        sev_pred = np.where(
+            Z[converter_mask] > 0.5,
+            sev1_mean[converter_mask],
+            sev0_mean[converter_mask],
+        )
+        log_pred = np.log(np.clip(sev_pred, 1e-10, None))
+        log_obs = np.log(np.clip(Y_rev[converter_mask], 1e-10, None))
+
+        c_edges = np.quantile(log_pred, np.linspace(0, 1, n_bins + 1))
+        c_edges[-1] += 1e-10
+        c_idx = np.clip(np.digitize(log_pred, c_edges) - 1, 0, n_bins - 1)
+
+        c_counts = np.bincount(c_idx, minlength=n_bins)
+        c_pred_sum = np.bincount(c_idx, weights=log_pred, minlength=n_bins)
+        c_obs_sum = np.bincount(c_idx, weights=log_obs, minlength=n_bins)
+
+        c_nonempty = c_counts > 0
+        c_pred_mean = np.where(c_nonempty, c_pred_sum / c_counts, 0.0)
+        c_obs_mean = np.where(c_nonempty, c_obs_sum / c_counts, 0.0)
+
+        continuous_mae = float(
+            np.abs(c_pred_mean[c_nonempty] - c_obs_mean[c_nonempty]).mean()
+        )
+        continuous_result = {
+            "continuous_mae": continuous_mae,
+            "continuous_log_pred": c_pred_mean[c_nonempty].tolist(),
+            "continuous_log_obs": c_obs_mean[c_nonempty].tolist(),
+            "continuous_bin_sizes": c_counts[c_nonempty].tolist(),
+            "n_converters": n_converters,
+        }
+
+    return {
+        "binary_mae": binary_mae,
+        "binary_predicted": bin_pred_rate[nonempty].tolist(),
+        "binary_observed": bin_obs_rate[nonempty].tolist(),
+        "binary_bin_sizes": bin_counts[nonempty].tolist(),
+        **continuous_result,
+    }
 
 
 def _init_hurdle_forest(

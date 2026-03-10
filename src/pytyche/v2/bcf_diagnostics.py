@@ -19,10 +19,40 @@ Public API
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 from scipy.stats import norm as sp_norm, spearmanr
+
+
+# ---------------------------------------------------------------------------
+# Pre-sort helpers for fast quantile computation
+# ---------------------------------------------------------------------------
+
+
+def presort_samples(samples: np.ndarray) -> np.ndarray:
+    """Sort posterior samples along axis=1 for O(1) quantile lookup.
+
+    Pre-sorting once allows all subsequent quantile operations to use
+    simple index lookup instead of re-sorting the full (n, S) array.
+    """
+    return np.sort(samples, axis=1)
+
+
+def quantiles_from_sorted(
+    sorted_samples: np.ndarray,
+    alphas: Sequence[float],
+) -> dict[float, np.ndarray]:
+    """Compute all quantiles in one fancy-index op from pre-sorted (n, S).
+
+    Uses floor indexing (equivalent to numpy method='lower'). For boolean
+    coverage checks the interpolation method is immaterial.
+    """
+    S = sorted_samples.shape[1]
+    indices = [min(int(a * S), S - 1) for a in alphas]
+    all_q = sorted_samples[:, indices]  # (n, len(alphas))
+    return {a: all_q[:, i] for i, a in enumerate(alphas)}
 
 
 # ---------------------------------------------------------------------------
@@ -34,7 +64,7 @@ from scipy.stats import norm as sp_norm, spearmanr
 class BCFDiagnosticData:
     """Structured container for all posterior samples from a BCF fit.
 
-    Normalizes both estimator APIs (joint, proto) into a common format
+    Normalizes both estimator APIs (joint, proto, gpu) into a common format
     for downstream diagnostic functions.
 
     Per-visitor posterior samples have shape (n, S) where n is the number
@@ -53,9 +83,9 @@ class BCFDiagnosticData:
     mu_binary_samples: np.ndarray      # probit-scale prognostic
     mu_cont_samples: np.ndarray        # log-scale prognostic
 
-    # Per-visitor derived conversion probabilities (n, S)
-    p0_samples: np.ndarray             # P(convert | control) per sample
-    p1_samples: np.ndarray             # P(convert | treated) per sample
+    # Per-visitor derived conversion probabilities (n, S) — None in summary mode
+    p0_samples: np.ndarray | None      # P(convert | control) per sample
+    p1_samples: np.ndarray | None      # P(convert | treated) per sample
 
     # Scalar traces (S,)
     sigma2_samples: np.ndarray         # global variance trace
@@ -72,6 +102,15 @@ class BCFDiagnosticData:
 
     # Per-visitor propensity (optional — needed for conformal calibration)
     propensity: np.ndarray | None = None  # (n,) P(Z=1|X)
+
+    # Channel-level posterior means (n,) — populated by GPU path (summary mode)
+    p0_mean: np.ndarray | None = None     # E[Φ(μ_b + b₀·τ_b)]
+    p1_mean: np.ndarray | None = None     # E[Φ(μ_b + b₁·τ_b)]
+    sev0_mean: np.ndarray | None = None   # E[exp(μ_c + b₀·τ_c + σ²/2)]
+    sev1_mean: np.ndarray | None = None   # E[exp(μ_c + b₁·τ_c + σ²/2)]
+
+    # GPU-path diagnostics (PPC, per-chain stats computed during scan)
+    gpu_diagnostics: dict | None = None
 
     # Ground truth (optional — available in simulation)
     true_rpv_cate: np.ndarray | None = None
@@ -268,8 +307,9 @@ def extract_diagnostics_gpu(
 ) -> BCFDiagnosticData:
     """Extract BCFDiagnosticData from a JointGPUBCFResult.
 
-    Direct mapping — the result already stores per-channel mu/tau samples.
-    Composition follows the same formula as the joint C++ model.
+    The result stores pre-composed RPV CATE samples and channel-level
+    posterior means (composed on GPU, float32). No CPU-side recomposition
+    of full (n, S) channel matrices is needed.
 
     Parameters
     ----------
@@ -280,36 +320,32 @@ def extract_diagnostics_gpu(
     Y_obs : (n,)
         Observed revenue.
     """
-    mu_b = result.mu_binary_samples   # (n, S)
-    mu_c = result.mu_cont_samples     # (n, S)
-    tau_b = result.tau_binary_samples  # (n, S)
-    tau_c = result.tau_cont_samples    # (n, S)
-    s2 = result.sigma2_samples        # (S,)
-
-    b0, b1 = -0.5, 0.5
-    p0 = sp_norm.cdf(mu_b + b0 * tau_b)
-    p1 = sp_norm.cdf(mu_b + b1 * tau_b)
-
-    sev0 = np.exp(mu_c + b0 * tau_c + s2[np.newaxis, :] / 2.0)
-    sev1 = np.exp(mu_c + b1 * tau_c + s2[np.newaxis, :] / 2.0)
-
-    rpv_cate_samples = p1 * sev1 - p0 * sev0
+    n = len(Z)
+    S = result.sigma2_samples.shape[0]
+    # Placeholder zero arrays for channel-level sample fields not available
+    # in summary mode. Downstream functions guard on p0_samples is None.
+    zeros_ns = np.zeros((n, 0), dtype=np.float32)
 
     return BCFDiagnosticData(
-        tau_binary_samples=tau_b,
-        tau_cont_samples=tau_c,
-        rpv_cate_samples=rpv_cate_samples,
-        mu_binary_samples=mu_b,
-        mu_cont_samples=mu_c,
-        p0_samples=p0,
-        p1_samples=p1,
-        sigma2_samples=s2,
+        tau_binary_samples=zeros_ns,
+        tau_cont_samples=zeros_ns,
+        rpv_cate_samples=result.rpv_cate_samples,
+        mu_binary_samples=zeros_ns,
+        mu_cont_samples=zeros_ns,
+        p0_samples=None,
+        p1_samples=None,
+        sigma2_samples=result.sigma2_samples,
         Z=Z,
         Y_obs=Y_obs,
         converter_mask=(Y_obs > 0),
         n_burn=0,  # burn-in already discarded by the scan
         estimator="gpu",
         num_chains=result.num_chains,
+        gpu_diagnostics=result.diagnostics,
+        p0_mean=result.p0_mean,
+        p1_mean=result.p1_mean,
+        sev0_mean=result.sev0_mean,
+        sev1_mean=result.sev1_mean,
         true_rpv_cate=true_rpv_cate,
         true_p0=true_p0,
         true_p1=true_p1,
@@ -458,12 +494,17 @@ def compute_posterior_stability(
 # ---------------------------------------------------------------------------
 
 
-def compute_ppc_binary(diag: BCFDiagnosticData, n_bins: int = 10) -> dict[str, Any]:
+def compute_ppc_binary(diag: BCFDiagnosticData, n_bins: int = 10) -> dict[str, Any] | None:
     """Posterior predicted vs observed conversion by decile of predicted prob.
 
     Bins visitors by posterior mean P(convert), computes observed conversion
     rate in each bin, and compares to the predicted rate.
+
+    Returns None when sample-level p0/p1 are unavailable (GPU summary mode).
     """
+    if diag.p0_samples is None or diag.p1_samples is None:
+        return None
+
     # Posterior mean conversion probability per visitor
     p_mean = np.where(
         diag.Z[:, np.newaxis],
@@ -498,11 +539,18 @@ def compute_ppc_binary(diag: BCFDiagnosticData, n_bins: int = 10) -> dict[str, A
     }
 
 
-def compute_ppc_continuous(diag: BCFDiagnosticData) -> dict[str, Any]:
-    """Posterior predicted vs observed log-revenue for converters."""
+def compute_ppc_continuous(diag: BCFDiagnosticData) -> dict[str, Any] | None:
+    """Posterior predicted vs observed log-revenue for converters.
+
+    Returns None when channel-level samples are unavailable (GPU summary mode).
+    """
     mask = diag.converter_mask
     if mask.sum() == 0:
         return {"observed_log_y": [], "predicted_log_y_mean": np.nan}
+
+    # Need channel-level samples for PPC — not available in GPU summary mode
+    if diag.mu_cont_samples.shape[1] == 0:
+        return None
 
     observed_log_y = np.log(np.clip(diag.Y_obs[mask], 1e-10, None))
 
@@ -535,6 +583,8 @@ def compute_coverage(
     samples: np.ndarray,
     truth: np.ndarray,
     levels: tuple[float, ...] = (0.50, 0.80, 0.90, 0.95),
+    *,
+    sorted_samples: np.ndarray | None = None,
 ) -> dict[str, float]:
     """Actual vs nominal coverage at given credible interval levels.
 
@@ -546,7 +596,26 @@ def compute_coverage(
         True values.
     levels :
         Nominal coverage levels.
+    sorted_samples : (n, S), optional
+        Pre-sorted samples for fast quantile lookup. When provided,
+        ``samples`` is ignored for quantile computation.
     """
+    if sorted_samples is not None:
+        alphas = []
+        for level in levels:
+            alpha = (1 - level) / 2
+            alphas.extend([alpha, 1 - alpha])
+        q_map = quantiles_from_sorted(sorted_samples, alphas)
+        result = {}
+        for level in levels:
+            alpha = (1 - level) / 2
+            lo = q_map[alpha]
+            hi = q_map[1 - alpha]
+            covered = (truth >= lo) & (truth <= hi)
+            result[f"coverage_{int(level * 100)}"] = float(covered.mean())
+            result[f"nominal_{int(level * 100)}"] = level
+        return result
+
     result = {}
     for level in levels:
         alpha = (1 - level) / 2
@@ -596,12 +665,30 @@ def compute_miscalibration_area(
     samples: np.ndarray,
     truth: np.ndarray,
     n_levels: int = 20,
+    *,
+    sorted_samples: np.ndarray | None = None,
 ) -> float:
     """Integrated |actual - nominal| coverage across levels.
 
     Returns a scalar in [0, 1]: 0 = perfectly calibrated, 1 = maximally off.
     """
     levels = np.linspace(0.05, 0.95, n_levels)
+
+    if sorted_samples is not None:
+        alphas = []
+        for level in levels:
+            alpha = (1 - level) / 2
+            alphas.extend([alpha, 1 - alpha])
+        q_map = quantiles_from_sorted(sorted_samples, alphas)
+        deviations = []
+        for level in levels:
+            alpha = (1 - level) / 2
+            lo = q_map[alpha]
+            hi = q_map[1 - alpha]
+            actual = float(((truth >= lo) & (truth <= hi)).mean())
+            deviations.append(abs(actual - level))
+        return float(np.mean(deviations))
+
     deviations = []
     for level in levels:
         alpha = (1 - level) / 2
@@ -617,10 +704,14 @@ def compute_channel_calibration(
 ) -> dict[str, dict[str, float]] | None:
     """Separate coverage for binary, continuous, and composed channels.
 
-    Only available for joint estimator (proto doesn't expose channel-level
-    posterior samples).
+    Only available when full sample-level p0/p1 are present (joint estimator
+    or GPU with trace mode). Returns None in GPU summary mode.
     """
     if diag.estimator not in ("joint", "gpu") or diag.true_p0 is None:
+        return None
+
+    # Need full (n, S) p0/p1 samples for coverage computation
+    if diag.p0_samples is None or diag.p1_samples is None:
         return None
 
     levels = (0.50, 0.80, 0.90, 0.95)
@@ -652,7 +743,9 @@ def compute_channel_attribution(diag: BCFDiagnosticData) -> dict[str, float] | N
         - conversion channel: (p1-p0)*m0 contribution
         - AOV channel: p1*(m1-m0) contribution
 
-    Only meaningful with ground truth and joint estimator.
+    Only meaningful with ground truth and joint/gpu estimator.
+    Uses pre-computed means when available (GPU summary mode), otherwise
+    computes from full posterior samples.
     """
     if (
         diag.true_rpv_cate is None
@@ -661,15 +754,18 @@ def compute_channel_attribution(diag: BCFDiagnosticData) -> dict[str, float] | N
     ):
         return None
 
-    # Posterior means
-    p0_hat = diag.p0_samples.mean(axis=1)
-    p1_hat = diag.p1_samples.mean(axis=1)
+    # Use pre-computed channel means if available (GPU summary mode)
+    if diag.p0_mean is not None and diag.sev0_mean is not None:
+        p0_hat = diag.p0_mean
+        p1_hat = diag.p1_mean
+        m0_hat = diag.sev0_mean
+        m1_hat = diag.sev1_mean
+    elif diag.estimator in ("joint",) and diag.p0_samples is not None:
+        # Full posterior samples available (CPU joint estimator)
+        p0_hat = diag.p0_samples.mean(axis=1)
+        p1_hat = diag.p1_samples.mean(axis=1)
 
-    # For severity: use lognormal E[Y] from mu_c + basis*tau_c + sigma2/2
-    b0, b1 = -0.5, 0.5
-    s2_mean = diag.sigma2_samples.mean()
-
-    if diag.estimator in ("joint", "gpu"):
+        b0, b1 = -0.5, 0.5
         sev0_samples = np.exp(
             diag.mu_cont_samples + b0 * diag.tau_cont_samples
             + diag.sigma2_samples[np.newaxis, :] / 2.0
@@ -681,7 +777,7 @@ def compute_channel_attribution(diag: BCFDiagnosticData) -> dict[str, float] | N
         m0_hat = sev0_samples.mean(axis=1)
         m1_hat = sev1_samples.mean(axis=1)
     else:
-        # Proto: can't decompose severity
+        # Proto or insufficient data: can't decompose severity
         return None
 
     # Estimated channel contributions
@@ -717,16 +813,28 @@ def compute_channel_attribution(diag: BCFDiagnosticData) -> dict[str, float] | N
 def compute_quintile_calibration(
     diag: BCFDiagnosticData,
     n_quantiles: int = 5,
+    *,
+    sorted_samples: np.ndarray | None = None,
+    est_mean: np.ndarray | None = None,
 ) -> list[dict[str, Any]] | None:
     """Per-quintile calibration: posterior mean vs truth, sign accuracy, coverage.
 
     This is the primary diagnostic for our success criterion: accurate
     population-level quintile rank ordering and sign correctness.
+
+    Parameters
+    ----------
+    sorted_samples : (n, S), optional
+        Pre-sorted RPV CATE samples. Row-subsetting preserves sort order
+        so no re-sort is needed per quintile.
+    est_mean : (n,), optional
+        Pre-computed posterior mean to avoid recomputing O(nS).
     """
     if diag.true_rpv_cate is None:
         return None
 
-    est_mean = diag.rpv_cate_samples.mean(axis=1)
+    if est_mean is None:
+        est_mean = diag.rpv_cate_samples.mean(axis=1)
     truth = diag.true_rpv_cate
     n = len(est_mean)
 
@@ -743,11 +851,17 @@ def compute_quintile_calibration(
 
         est_q = est_mean[mask]
         truth_q = truth[mask]
-        samples_q = diag.rpv_cate_samples[mask]
 
         # Coverage at 90% for this quintile
-        lo = np.quantile(samples_q, 0.05, axis=1)
-        hi = np.quantile(samples_q, 0.95, axis=1)
+        if sorted_samples is not None:
+            sorted_q = sorted_samples[mask]
+            q_map = quantiles_from_sorted(sorted_q, [0.05, 0.95])
+            lo = q_map[0.05]
+            hi = q_map[0.95]
+        else:
+            samples_q = diag.rpv_cate_samples[mask]
+            lo = np.quantile(samples_q, 0.05, axis=1)
+            hi = np.quantile(samples_q, 0.95, axis=1)
         coverage_90 = float(((truth_q >= lo) & (truth_q <= hi)).mean())
 
         # Sign accuracy
@@ -861,18 +975,26 @@ def compute_chain_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
     }
 
 
-def compute_scorecard(diag: BCFDiagnosticData) -> dict[str, dict[str, Any]]:
+def compute_scorecard(
+    diag: BCFDiagnosticData,
+    *,
+    coverage: dict[str, float] | None = None,
+    miscalibration_area: float | None = None,
+    chain_diagnostics: dict[str, Any] | None = None,
+    est_mean: np.ndarray | None = None,
+    sorted_rpv: np.ndarray | None = None,
+) -> dict[str, dict[str, Any]]:
     """Compute the summary scorecard with traffic-light grading.
 
     Returns a dict of metric_name → {value, grade, threshold_info}.
     Grade is "green", "yellow", or "red".
 
-    Tier 1 (computational faithfulness) gates tier 2+ diagnostics.
-    Multi-chain metrics (R-hat, per-chain ESS) are included when available.
+    Accepts pre-computed values to avoid redundant computation when called
+    from render_report().
     """
     scorecard: dict[str, dict[str, Any]] = {}
 
-    chain_diag = compute_chain_diagnostics(diag)
+    chain_diag = chain_diagnostics or compute_chain_diagnostics(diag)
     nc = chain_diag["num_chains"]
 
     # σ² convergence
@@ -938,8 +1060,14 @@ def compute_scorecard(diag: BCFDiagnosticData) -> dict[str, dict[str, Any]]:
 
     # Calibration metrics (only with ground truth)
     if diag.true_rpv_cate is not None:
-        # 95% coverage
-        cov = compute_coverage(diag.rpv_cate_samples, diag.true_rpv_cate)
+        # 95% coverage — use pre-computed if available
+        if coverage is not None:
+            cov = coverage
+        else:
+            cov = compute_coverage(
+                diag.rpv_cate_samples, diag.true_rpv_cate,
+                sorted_samples=sorted_rpv,
+            )
         cov_95 = cov.get("coverage_95", np.nan)
         if 0.90 <= cov_95 <= 0.98:
             grade = "green"
@@ -951,9 +1079,9 @@ def compute_scorecard(diag: BCFDiagnosticData) -> dict[str, dict[str, Any]]:
             "value": cov_95, "grade": grade, "label": "95% coverage",
         }
 
-        # Rank correlation
-        est_mean = diag.rpv_cate_samples.mean(axis=1)
-        rho, _ = spearmanr(est_mean, diag.true_rpv_cate)
+        # Rank correlation — use pre-computed est_mean if available
+        _est_mean = est_mean if est_mean is not None else diag.rpv_cate_samples.mean(axis=1)
+        rho, _ = spearmanr(_est_mean, diag.true_rpv_cate)
         rho_val = float(rho) if not np.isnan(rho) else 0.0
         if rho_val > 0.80:
             grade = "green"
@@ -967,7 +1095,7 @@ def compute_scorecard(diag: BCFDiagnosticData) -> dict[str, dict[str, Any]]:
 
         # Sign accuracy
         sign_acc = float(
-            (np.sign(est_mean) == np.sign(diag.true_rpv_cate)).mean()
+            (np.sign(_est_mean) == np.sign(diag.true_rpv_cate)).mean()
         )
         if sign_acc > 0.80:
             grade = "green"
@@ -979,10 +1107,14 @@ def compute_scorecard(diag: BCFDiagnosticData) -> dict[str, dict[str, Any]]:
             "value": sign_acc, "grade": grade, "label": "Sign accuracy",
         }
 
-        # Miscalibration area
-        misc_area = compute_miscalibration_area(
-            diag.rpv_cate_samples, diag.true_rpv_cate,
-        )
+        # Miscalibration area — use pre-computed if available
+        if miscalibration_area is not None:
+            misc_area = miscalibration_area
+        else:
+            misc_area = compute_miscalibration_area(
+                diag.rpv_cate_samples, diag.true_rpv_cate,
+                sorted_samples=sorted_rpv,
+            )
         if misc_area < 0.05:
             grade = "green"
         elif misc_area < 0.15:
@@ -994,15 +1126,122 @@ def compute_scorecard(diag: BCFDiagnosticData) -> dict[str, dict[str, Any]]:
         }
 
         # RMSE
-        rmse = float(np.sqrt(np.mean((est_mean - diag.true_rpv_cate) ** 2)))
+        rmse = float(np.sqrt(np.mean((_est_mean - diag.true_rpv_cate) ** 2)))
         scorecard["rmse"] = {
             "value": rmse, "grade": "dim", "label": "CATE RMSE",
         }
 
         # Bias
-        bias = float((est_mean - diag.true_rpv_cate).mean())
+        bias = float((_est_mean - diag.true_rpv_cate).mean())
         scorecard["bias"] = {
             "value": bias, "grade": "dim", "label": "Mean bias",
         }
 
     return scorecard
+
+
+# ---------------------------------------------------------------------------
+# Slim diagnostics (fast path for sweep)
+# ---------------------------------------------------------------------------
+
+
+def compute_slim_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
+    """Fast diagnostic summary: pre-sort once, compute key metrics.
+
+    Returns a flat dict suitable for writing to summary.json in sweep mode.
+    Includes coverage at 7 levels, quintile breakdown, PPC scalars,
+    and channel calibration when available.
+    """
+    if diag.true_rpv_cate is None:
+        return {"error": "no ground truth available"}
+
+    sorted_rpv = presort_samples(diag.rpv_cate_samples)
+    est_mean = diag.rpv_cate_samples.mean(axis=1)
+    truth = diag.true_rpv_cate
+
+    # Coverage at expanded levels (presort fast-path makes this free)
+    cov = compute_coverage(
+        diag.rpv_cate_samples, truth,
+        levels=(0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95),
+        sorted_samples=sorted_rpv,
+    )
+
+    # Rank correlation
+    rho, _ = spearmanr(est_mean, truth)
+    rank_rho = float(rho) if not np.isnan(rho) else 0.0
+
+    # Sign accuracy
+    sign_acc = float((np.sign(est_mean) == np.sign(truth)).mean())
+
+    # RMSE + bias
+    rmse = float(np.sqrt(np.mean((est_mean - truth) ** 2)))
+    bias = float((est_mean - truth).mean())
+
+    # Miscalibration area
+    miscal = compute_miscalibration_area(
+        diag.rpv_cate_samples, truth, sorted_samples=sorted_rpv,
+    )
+
+    # σ² convergence
+    s2_trace = compute_sigma2_trace(diag)
+
+    # Heterogeneity detection: across-visitor spread vs per-visitor uncertainty
+    est_spread = float(est_mean.std())
+    post_width = float(diag.rpv_cate_samples.std(axis=1).mean())
+    hte_snr = est_spread / post_width if post_width > 1e-10 else 0.0
+    true_spread = float(truth.std())
+
+    result = {
+        **cov,
+        "rank_rho": rank_rho,
+        "sign_accuracy": sign_acc,
+        "rmse": rmse,
+        "bias": bias,
+        "miscalibration_area": miscal,
+        "sigma2_mean": s2_trace["mean"],
+        "sigma2_split_half_ratio": s2_trace["split_half_ratio"],
+        "est_spread": est_spread,
+        "post_width": post_width,
+        "hte_snr": hte_snr,
+        "true_spread": true_spread,
+    }
+
+    # Quintile breakdown — captures tail-vs-center miscalibration shape
+    quintiles = compute_quintile_calibration(
+        diag, sorted_samples=sorted_rpv, est_mean=est_mean,
+    )
+    if quintiles is not None:
+        # Pre-compute quintile assignments for per-quintile RMSE
+        ranks = np.argsort(np.argsort(est_mean))
+        n = len(est_mean)
+        q_ids = np.minimum(ranks * 5 // n, 4)
+
+        for qd in quintiles:
+            q = qd["quintile"]
+            mask = q_ids == (q - 1)
+            q_rmse = float(np.sqrt(np.mean((est_mean[mask] - truth[mask]) ** 2))) if mask.sum() > 0 else 0.0
+            result[f"q{q}_coverage_90"] = qd["coverage_90"]
+            result[f"q{q}_sign_accuracy"] = qd["sign_accuracy"]
+            result[f"q{q}_rmse"] = q_rmse
+            result[f"q{q}_bias"] = qd["est_mean"] - qd["true_mean"]
+            result[f"q{q}_est_mean"] = qd["est_mean"]
+            result[f"q{q}_true_mean"] = qd["true_mean"]
+
+    # PPC summary passthrough (GPU path stores PPC in gpu_diagnostics)
+    if diag.gpu_diagnostics is not None and "ppc" in diag.gpu_diagnostics:
+        ppc = diag.gpu_diagnostics["ppc"]
+        result["ppc_binary_mae"] = ppc.get("binary_mae", float("nan"))
+        result["ppc_continuous_mae"] = ppc.get("continuous_mae", float("nan"))
+        result["ppc_n_converters"] = ppc.get("n_converters", 0)
+
+    # Channel calibration (available when full sample-level p0/p1 exist)
+    chan_cal = compute_channel_calibration(diag)
+    if chan_cal is not None:
+        if "binary" in chan_cal:
+            result["binary_coverage_90"] = chan_cal["binary"].get("coverage_90", float("nan"))
+            result["binary_coverage_95"] = chan_cal["binary"].get("coverage_95", float("nan"))
+        if "composed" in chan_cal:
+            result["composed_coverage_90"] = chan_cal["composed"].get("coverage_90", float("nan"))
+            result["composed_coverage_95"] = chan_cal["composed"].get("coverage_95", float("nan"))
+
+    return result
