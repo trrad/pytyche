@@ -1,15 +1,38 @@
 # GPU runtime image for RunPod calibration sweeps.
-# Includes CUDA runtime, JAX[cuda12], bartz, and vendored stochtree wheel.
+# Multi-stage: builds stochtree from source in Ubuntu 22.04 (GLIBC 2.35)
+# so the wheel is compatible with the CUDA 12.4 runtime base.
 #
 # Build:
 #   cd pytyche
 #   podman build -f Containerfile.gpu -t pytyche-gpu:latest .
 #
-# Vendored wheel prep (before build):
-#   cd ~/projects/stochtree-src && git checkout feat/hurdle-bcf-two-phase
-#   pip wheel . --no-deps -w ~/projects/stoa-stack/pytyche/wheels/
+# Requires stochtree source at ../stochtree-src/ (feat/hurdle-bcf-two-phase branch)
 
-FROM docker.io/nvidia/cuda:12.6.3-runtime-ubuntu24.04
+# ---- Stage 1: Build stochtree wheel on Ubuntu 22.04 (GLIBC 2.35) ----
+FROM docker.io/ubuntu:22.04 AS wheel-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends \
+      ca-certificates curl gcc g++ gnupg && \
+    curl -fsSL https://keyserver.ubuntu.com/pks/lookup?op=get\&search=0xF23C5A6CF475977595C89F51BA6932366A755776 \
+      | gpg --dearmor -o /usr/share/keyrings/deadsnakes.gpg && \
+    echo "deb [signed-by=/usr/share/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main" \
+      > /etc/apt/sources.list.d/deadsnakes.list && \
+    apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends \
+      python3.13 python3.13-venv python3.13-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN curl -sS https://bootstrap.pypa.io/get-pip.py | python3.13
+RUN python3.13 -m pip install setuptools wheel cmake ninja
+
+COPY stochtree-src/ /tmp/stochtree-src/
+RUN cd /tmp/stochtree-src && rm -rf build/ *.egg-info && python3.13 -m pip wheel . --no-deps -w /tmp/wheels/
+
+# ---- Stage 2: Runtime image ----
+FROM docker.io/nvidia/cuda:12.4.1-runtime-ubuntu22.04
 
 LABEL description="Pytyche GPU runtime for RunPod calibration sweeps"
 
@@ -18,26 +41,28 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     DEBIAN_FRONTEND=noninteractive
 
-# System deps: Python 3.12 from deadsnakes PPA, native build tools, BLAS
+# System deps: Python 3.13 from deadsnakes PPA, native build tools, BLAS
 RUN apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
-      software-properties-common && \
-    add-apt-repository -y ppa:deadsnakes/ppa && \
+      ca-certificates curl gcc g++ libopenblas-dev gnupg && \
+    curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF23C5A6CF475977595C89F51BA6932366A755776" \
+      | gpg --dearmor -o /usr/share/keyrings/deadsnakes.gpg && \
+    echo "deb [signed-by=/usr/share/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main" \
+      > /etc/apt/sources.list.d/deadsnakes.list && \
     apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
-      python3.13 python3.13-venv python3.13-dev \
-      gcc g++ libopenblas-dev curl && \
+      python3.13 python3.13-venv python3.13-dev && \
     rm -rf /var/lib/apt/lists/*
 
-# Bootstrap pip for Python 3.12
+# Bootstrap pip for Python 3.13
 RUN curl -sS https://bootstrap.pypa.io/get-pip.py | python3.13
 
-# Make python3.12 the default python
+# Make python3.13 the default python
 RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.13 1 && \
     update-alternatives --install /usr/bin/python python /usr/bin/python3.13 1
 
-# Vendored stochtree wheel (two-phase API fork)
-COPY wheels/ /tmp/wheels/
+# Install stochtree wheel built in stage 1 (GLIBC 2.35 compatible)
+COPY --from=wheel-builder /tmp/wheels/ /tmp/wheels/
 RUN pip install /tmp/wheels/*.whl && rm -rf /tmp/wheels
 
 # Install pytyche with GPU extras
@@ -46,11 +71,12 @@ COPY pyproject.toml ./
 COPY src ./src
 RUN pip install ".[gpu]"
 
-# Runtime deps needed by sweep scripts (rich for console, plotext for terminal plots)
-RUN pip install rich plotext
+# Runtime deps needed by sweep scripts
+RUN pip install rich plotext uniplot
 
-# Install sweep scripts
-WORKDIR /workspace/pytyche
-COPY scripts/ ./scripts/
+# Install sweep scripts to /opt (outside /workspace which RunPod mounts as a volume)
+COPY scripts/ /opt/pytyche/scripts/
+
+WORKDIR /opt/pytyche
 
 CMD ["bash"]

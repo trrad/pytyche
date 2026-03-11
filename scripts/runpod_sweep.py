@@ -12,7 +12,6 @@ Usage:
   # Launch 4 RTX 4090 pods for a sweep
   python runpod_sweep.py launch \
     --n-workers 4 \
-    --image registry.gitlab.com/tradcliffe2/stoa-stack/pytyche-gpu:latest \
     --sweep-args "--n-configs 10 --scales 250000,500000 --seeds 42,123,456"
 
   # Check status
@@ -36,8 +35,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-RESULTS_DIR_ON_POD = "/workspace/pytyche/results"
-SCRIPT_ON_POD = "python scripts/calibration_sweep.py"
+RESULTS_DIR_ON_POD = "/workspace/results"
+SCRIPT_ON_POD = "python /opt/pytyche/scripts/calibration_sweep.py"
+DEFAULT_TEMPLATE_ID = "xe83aki3at"
 
 # GPU tier routing by max visitor count
 GPU_TIERS = [
@@ -100,11 +100,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
     """Launch N RunPod pods for a calibration sweep."""
     runpod = get_runpod_api(args.api_key)
 
-    image = args.image or os.environ.get("PYTYCHE_GPU_IMAGE")
-    if not image:
-        print("Error: --image or PYTYCHE_GPU_IMAGE env var required", file=sys.stderr)
-        sys.exit(1)
-
+    template_id = args.template_id or DEFAULT_TEMPLATE_ID
     sweep_args = args.sweep_args
     n_workers = args.n_workers
 
@@ -123,7 +119,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
     print(f"Sweep configuration:")
     print(f"  Workers: {n_workers}")
     print(f"  GPU type: {gpu_type}")
-    print(f"  Image: {image}")
+    print(f"  Template: {template_id}")
     print(f"  Sweep args: {sweep_args}")
     print(f"  Run dir: {run_dir}")
     print(f"  Cloud type: {'SPOT/COMMUNITY' if args.spot else 'ON-DEMAND'}")
@@ -132,7 +128,6 @@ def cmd_launch(args: argparse.Namespace) -> None:
     for worker_id in range(n_workers):
         # Build the startup command for this worker
         cmd = (
-            f"cd /workspace/pytyche && "
             f"{SCRIPT_ON_POD} "
             f"--worker-id {worker_id} --num-workers {n_workers} "
             f"{sweep_args} "
@@ -144,11 +139,9 @@ def cmd_launch(args: argparse.Namespace) -> None:
 
         create_kwargs = {
             "name": pod_name,
-            "image_name": image,
+            "template_id": template_id,
             "gpu_type_id": gpu_type,
             "gpu_count": 1,
-            "volume_in_gb": 20,
-            "container_disk_in_gb": 40,
             "docker_args": cmd,
             "cloud_type": "COMMUNITY" if args.spot else "ALL",
         }
@@ -181,7 +174,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
         "created_at": timestamp,
         "n_workers": n_workers,
         "gpu_type": gpu_type,
-        "image": image,
+        "template_id": template_id,
         "sweep_args": sweep_args,
         "pods": pods,
     }
@@ -350,7 +343,7 @@ def main() -> None:
     # launch
     p_launch = sub.add_parser("launch", help="Launch GPU pods for a sweep")
     p_launch.add_argument("--n-workers", type=int, default=4, help="Number of pods (default: 4)")
-    p_launch.add_argument("--image", type=str, default=None, help="Container image (or PYTYCHE_GPU_IMAGE env)")
+    p_launch.add_argument("--template-id", type=str, default=None, help=f"RunPod template ID (default: {DEFAULT_TEMPLATE_ID})")
     p_launch.add_argument(
         "--sweep-args", type=str, required=True,
         help='Sweep args passed to calibration_sweep.py (e.g. "--n-configs 10 --scales 250000")',
