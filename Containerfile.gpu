@@ -9,7 +9,7 @@
 #   cd ~/projects/stochtree-src && git checkout feat/hurdle-bcf-two-phase
 #   pip wheel . --no-deps -w ~/projects/stoa-stack/pytyche/wheels/
 
-FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
+FROM docker.io/nvidia/cuda:12.6.3-runtime-ubuntu24.04
 
 LABEL description="Pytyche GPU runtime for RunPod calibration sweeps"
 
@@ -25,16 +25,16 @@ RUN apt-get update -qq && \
     add-apt-repository -y ppa:deadsnakes/ppa && \
     apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
-      python3.12 python3.12-venv python3.12-dev \
+      python3.13 python3.13-venv python3.13-dev \
       gcc g++ libopenblas-dev curl && \
     rm -rf /var/lib/apt/lists/*
 
 # Bootstrap pip for Python 3.12
-RUN curl -sS https://bootstrap.pypa.io/get-pip.py | python3.12
+RUN curl -sS https://bootstrap.pypa.io/get-pip.py | python3.13
 
 # Make python3.12 the default python
-RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 1 && \
-    update-alternatives --install /usr/bin/python python /usr/bin/python3.12 1
+RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.13 1 && \
+    update-alternatives --install /usr/bin/python python /usr/bin/python3.13 1
 
 # Vendored stochtree wheel (two-phase API fork)
 COPY wheels/ /tmp/wheels/
