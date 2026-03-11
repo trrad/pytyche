@@ -480,9 +480,21 @@ def main() -> None:
         help="Treatment trees (default: 50)",
     )
     parser.add_argument(
-        "--gfr-backend", type=str, default="gpu",
+        "--gfr-backend", type=str, default="cpu",
         choices=["gpu", "cpu"],
-        help="GFR backend (default: gpu)",
+        help="GFR backend (default: cpu)",
+    )
+    parser.add_argument(
+        "--worker-id", type=int, default=0,
+        help="Worker index for manifest partitioning, 0-indexed (default: 0)",
+    )
+    parser.add_argument(
+        "--num-workers", type=int, default=1,
+        help="Total number of workers for manifest partitioning (default: 1)",
+    )
+    parser.add_argument(
+        "--aggregate-only", action="store_true",
+        help="Skip fitting; aggregate existing results in --output-dir",
     )
     parser.add_argument(
         "--output-dir", type=str, default="",
@@ -499,6 +511,15 @@ def main() -> None:
     args = parser.parse_args()
 
     console = Console(stderr=True)
+
+    # Aggregate-only mode: skip manifest generation and fitting
+    if args.aggregate_only:
+        if not args.output_dir:
+            parser.error("--aggregate-only requires --output-dir")
+        output_dir = Path(args.output_dir)
+        console.print(f"[bold]Aggregating results from {output_dir}/[/]")
+        aggregate_results(output_dir, console)
+        return
 
     # Parse list arguments
     templates = tuple(t.strip() for t in args.templates.split(","))
@@ -531,18 +552,25 @@ def main() -> None:
         n_configs_override=n_configs_override,
     )
 
-    # Write manifest
+    # Write full manifest (before partitioning)
     manifest_path = output_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 
-    # Summary
+    full_total = len(manifest)
+
+    # Worker partitioning: each worker takes every Nth entry
+    if args.num_workers > 1:
+        manifest = [e for i, e in enumerate(manifest) if i % args.num_workers == args.worker_id]
+
     total = len(manifest)
+
+    # Summary
     console.print(f"[bold]Calibration Sweep[/]")
     console.print(f"  Templates: {', '.join(templates)}")
     console.print(f"  LHS configs: constant={n_simple}, gradient={n_gradient}, clustered={args.n_configs}")
     console.print(f"  Seeds: {seeds}")
     console.print(f"  Scales: {[f'{s:,d}' for s in scales]}")
-    console.print(f"  Total fits: {total}")
+    console.print(f"  Total fits: {full_total} (this worker: {total}, worker {args.worker_id}/{args.num_workers})")
     console.print(f"  Output: {output_dir}/")
     console.print(f"  Manifest: {manifest_path}")
 
