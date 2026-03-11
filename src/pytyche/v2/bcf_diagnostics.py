@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
-from scipy.stats import norm as sp_norm, spearmanr
+from scipy.stats import kstest, norm as sp_norm, spearmanr
 
 
 # ---------------------------------------------------------------------------
@@ -1187,7 +1187,8 @@ def compute_slim_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
 
     # Heterogeneity detection: across-visitor spread vs per-visitor uncertainty
     est_spread = float(est_mean.std())
-    post_width = float(diag.rpv_cate_samples.std(axis=1).mean())
+    widths = diag.rpv_cate_samples.std(axis=1)  # (n,) — reused for width distribution below
+    post_width = float(widths.mean())
     hte_snr = est_spread / post_width if post_width > 1e-10 else 0.0
     true_spread = float(truth.std())
 
@@ -1226,6 +1227,65 @@ def compute_slim_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
             result[f"q{q}_bias"] = qd["est_mean"] - qd["true_mean"]
             result[f"q{q}_est_mean"] = qd["est_mean"]
             result[f"q{q}_true_mean"] = qd["true_mean"]
+
+    # --- SBC rank KS statistic ---
+    # Rank of truth within sorted posterior: if posteriors are calibrated,
+    # ranks should be Uniform(0, S). KS test detects systematic over/under-coverage.
+    n_samples = sorted_rpv.shape[1]
+    ranks = (sorted_rpv < truth[:, np.newaxis]).sum(axis=1)  # (n,)
+    ks_stat, ks_pval = kstest(ranks, "uniform", args=(0, n_samples))
+    result["rank_ks_stat"] = float(ks_stat)
+    result["rank_ks_pval"] = float(ks_pval)
+
+    # --- P(τ>0) calibration curve (binned shape) ---
+    p_positive = (diag.rpv_cate_samples > 0).mean(axis=1)
+    truly_positive = (truth > 0).astype(float)
+    ptau_cal = compute_calibration_curve(p_positive, truly_positive, n_bins=10)
+    # Emit per-bin metrics for the isotonic fitting step
+    for k in range(10):
+        if k < len(ptau_cal["predicted"]):
+            result[f"ptau_bin{k}_predicted"] = ptau_cal["predicted"][k]
+            result[f"ptau_bin{k}_actual"] = ptau_cal["actual"][k]
+            result[f"ptau_bin{k}_n"] = ptau_cal["sizes"][k]
+        else:
+            result[f"ptau_bin{k}_predicted"] = ""
+            result[f"ptau_bin{k}_actual"] = ""
+            result[f"ptau_bin{k}_n"] = ""
+    # Summary scalars
+    if ptau_cal["predicted"]:
+        pred_arr = np.array(ptau_cal["predicted"])
+        act_arr = np.array(ptau_cal["actual"])
+        result["ptau_calibration_mae"] = float(np.abs(pred_arr - act_arr).mean())
+        result["ptau_calibration_bias"] = float((act_arr - pred_arr).mean())
+    else:
+        result["ptau_calibration_mae"] = ""
+        result["ptau_calibration_bias"] = ""
+
+    # --- Sign boundary coverage ---
+    # Near-zero band: |true τ| < median(|true τ|) / 2 — adaptive to effect scale
+    abs_truth = np.abs(truth)
+    threshold = float(np.median(abs_truth)) / 2.0
+    near_zero_mask = abs_truth < threshold
+    sign_boundary_n = int(near_zero_mask.sum())
+    result["sign_boundary_n"] = sign_boundary_n
+    if sign_boundary_n >= 20:
+        sorted_boundary = sorted_rpv[near_zero_mask]
+        q_map = quantiles_from_sorted(sorted_boundary, [0.05, 0.95])
+        lo = q_map[0.05]
+        hi = q_map[0.95]
+        boundary_truth = truth[near_zero_mask]
+        result["sign_boundary_coverage_90"] = float(
+            ((boundary_truth >= lo) & (boundary_truth <= hi)).mean()
+        )
+    else:
+        result["sign_boundary_coverage_90"] = ""
+
+    # --- Interval width distribution ---
+    # widths already computed above for post_width/hte_snr
+    result["post_width_q25"] = float(np.quantile(widths, 0.25))
+    result["post_width_q75"] = float(np.quantile(widths, 0.75))
+    width_mean = widths.mean()
+    result["post_width_cv"] = float(widths.std() / width_mean) if width_mean > 1e-10 else 0.0
 
     # PPC summary passthrough (GPU path stores PPC in gpu_diagnostics)
     if diag.gpu_diagnostics is not None and "ppc" in diag.gpu_diagnostics:

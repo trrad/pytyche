@@ -22,6 +22,7 @@ Public API
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -77,6 +78,9 @@ class TargetingSimConfig:
     num_mcmc: int = 200
     # Diagnostics: retain fitted model objects for posterior inspection
     return_models: bool = False
+    # SBC correction: path to directory with coverage_correction.json and
+    # ptau_correction.json from fit_sbc_correction.py
+    sbc_correction_path: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +394,68 @@ def _fit_bcf_gpu(
     return out
 
 
+def _load_sbc_corrections(
+    correction_path: str,
+) -> dict[str, dict]:
+    """Load isotonic SBC corrections from a directory.
+
+    Returns dict with keys 'ptau' and/or 'coverage', each containing
+    x_thresholds and y_values for np.interp.
+
+    Raises FileNotFoundError if the directory doesn't exist.
+    Warns if expected correction files are missing.
+    """
+    import json
+    import warnings
+
+    path = Path(correction_path)
+    if not path.is_dir():
+        raise FileNotFoundError(
+            f"SBC correction directory does not exist: {path}"
+        )
+
+    corrections: dict[str, dict] = {}
+
+    ptau_path = path / "ptau_correction.json"
+    if ptau_path.exists():
+        with open(ptau_path) as f:
+            corrections["ptau"] = json.load(f)
+    else:
+        warnings.warn(
+            f"P(τ>0) correction file not found: {ptau_path}. "
+            "Thompson allocation will use uncorrected posteriors.",
+            stacklevel=2,
+        )
+
+    cov_path = path / "coverage_correction.json"
+    if cov_path.exists():
+        with open(cov_path) as f:
+            corrections["coverage"] = json.load(f)
+    else:
+        warnings.warn(
+            f"Coverage correction file not found: {cov_path}.",
+            stacklevel=2,
+        )
+
+    return corrections
+
+
+def _apply_ptau_correction(
+    p_benefit: float,
+    corrections: dict[str, dict] | None,
+) -> float:
+    """Apply P(τ>0) isotonic correction if available."""
+    if corrections is None or "ptau" not in corrections:
+        return p_benefit
+    ptau = corrections["ptau"]
+    corrected = np.interp(
+        p_benefit,
+        ptau["x_thresholds"],
+        ptau["y_values"],
+    )
+    return float(corrected)
+
+
 def _fit_policy_tree(
     X: np.ndarray,
     tau_hat: np.ndarray,
@@ -397,6 +463,7 @@ def _fit_policy_tree(
     depth: int,
     epsilon: float,
     feature_names: list[str],
+    sbc_corrections: dict[str, dict] | None = None,
 ) -> SegmentRule:
     """Fit a classification tree on sign(τ̂) to discover treat/hold segments.
 
@@ -418,6 +485,7 @@ def _fit_policy_tree(
         mask = leaf_ids == lid
         # Individual-fraction: expected share of segment with positive CATE
         p_benefit = float((rpv_cate_samples[mask] > 0).mean())
+        p_benefit = _apply_ptau_correction(p_benefit, sbc_corrections)
         leaf_treat_prob[lid] = float(np.clip(p_benefit, clip_lo, clip_hi))
 
     return SegmentRule(
@@ -678,6 +746,14 @@ def run_sequential_targeting(
 
     gen_config, _meta = _get_template_config(config)
 
+    # Load SBC corrections if configured
+    sbc_corrections: dict[str, dict] | None = None
+    if config.sbc_correction_path is not None:
+        sbc_corrections = _load_sbc_corrections(config.sbc_correction_path)
+        if log_fn:
+            keys = list(sbc_corrections.keys())
+            log_fn(-1, f"loaded SBC corrections: {keys}")
+
     all_X: list[np.ndarray] = []
     all_Z: list[np.ndarray] = []
     all_Y: list[np.ndarray] = []
@@ -764,6 +840,7 @@ def run_sequential_targeting(
         current_segments = _fit_policy_tree(
             X, tau_hat_this, cate_samples_this,
             config.tree_depth, config.epsilon, feature_names,
+            sbc_corrections=sbc_corrections,
         )
 
         # 7. Metrics

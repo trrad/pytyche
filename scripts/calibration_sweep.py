@@ -306,6 +306,16 @@ def aggregate_results(
         # Quintile breakdown (5 quintiles × 6 metrics)
         *[f"q{q}_{m}" for q in range(1, 6)
           for m in ("coverage_90", "sign_accuracy", "rmse", "bias", "est_mean", "true_mean")],
+        # SBC rank diagnostics
+        "rank_ks_stat", "rank_ks_pval",
+        # P(τ>0) calibration curve (10 bins)
+        *[f"ptau_bin{k}_{m}" for k in range(10)
+          for m in ("predicted", "actual", "n")],
+        "ptau_calibration_mae", "ptau_calibration_bias",
+        # Sign boundary coverage
+        "sign_boundary_n", "sign_boundary_coverage_90",
+        # Interval width distribution
+        "post_width_q25", "post_width_q75", "post_width_cv",
         # PPC scalars
         "ppc_binary_mae", "ppc_continuous_mae", "ppc_n_converters",
         # Channel calibration (empty for GPU-only)
@@ -338,6 +348,17 @@ def aggregate_results(
             **{f"q{q}_{m}": metrics.get(f"q{q}_{m}", "")
                for q in range(1, 6)
                for m in ("coverage_90", "sign_accuracy", "rmse", "bias", "est_mean", "true_mean")},
+            **{k: metrics.get(k, "") for k in [
+                "rank_ks_stat", "rank_ks_pval",
+            ]},
+            **{f"ptau_bin{k}_{m}": metrics.get(f"ptau_bin{k}_{m}", "")
+               for k in range(10)
+               for m in ("predicted", "actual", "n")},
+            **{k: metrics.get(k, "") for k in [
+                "ptau_calibration_mae", "ptau_calibration_bias",
+                "sign_boundary_n", "sign_boundary_coverage_90",
+                "post_width_q25", "post_width_q75", "post_width_cv",
+            ]},
             **{k: metrics.get(k, "") for k in [
                 "ppc_binary_mae", "ppc_continuous_mae", "ppc_n_converters",
                 "binary_coverage_90", "binary_coverage_95",

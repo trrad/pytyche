@@ -383,6 +383,10 @@ def main() -> None:
         "--diagnostics", action="store_true",
         help="Run full posterior diagnostics per round (slower — extracts σ² trace, coverage, scorecard)",
     )
+    parser.add_argument(
+        "--sbc-correction", type=str, default=None,
+        help="Path to SBC correction directory (from fit_sbc_correction.py)",
+    )
     args = parser.parse_args()
 
     console = Console(stderr=True)
@@ -402,6 +406,7 @@ def main() -> None:
         visitor_schedule="geometric" if args.geometric else "fixed",
         seed=args.seed,
         return_models=args.diagnostics,
+        sbc_correction_path=args.sbc_correction,
     )
 
     # Output directory
