@@ -529,6 +529,8 @@ def generate_and_fit(
         f"conv rate={converted.mean():.1%}"
     )
 
+    data_gen_seconds = time.perf_counter() - t0
+
     # 5. Fit model
     pi = np.full(len(X), 0.5)
     console.print(f"  Fitting {estimator} hurdle BCF...")
@@ -639,8 +641,16 @@ def generate_and_fit(
         raise ValueError(f"Unknown estimator: {estimator!r}")
 
     total = time.perf_counter() - t0
-    console.print(f"  Total: {total:.1f}s")
-    diag._timing = {"fit_seconds": round(fit_time, 2), "total_seconds": round(total, 2)}
+    console.print(f"  Total: {total:.1f}s (data gen: {data_gen_seconds:.1f}s, fit: {fit_time:.1f}s)")
+    timing: dict = {
+        "fit_seconds": round(fit_time, 2),
+        "total_seconds": round(total, 2),
+        "data_gen_seconds": round(data_gen_seconds, 2),
+    }
+    # Propagate phase timing from GPU result
+    if estimator == "gpu" and hasattr(gpu_result, "phase_timing") and gpu_result.phase_timing:
+        timing["phases"] = gpu_result.phase_timing
+    diag._timing = timing
     diag._config = {
         "estimator": estimator, "n_visitors": n_visitors,
         "template": template_name, "num_trees_mu": num_trees_mu,

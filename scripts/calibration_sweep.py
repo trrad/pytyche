@@ -66,6 +66,7 @@ def generate_manifest(
     templates: tuple[str, ...],
     seeds: list[int],
     scales: list[int],
+    chains_list: list[int] | None = None,
     rng_seed: int = 0,
     n_configs_override: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
@@ -73,12 +74,15 @@ def generate_manifest(
 
     Uses scipy.stats.qmc.LatinHypercube to sample per-template
     (different dimensionality for clustered vs universal templates).
-    Each sample is crossed with seeds and scales lists.
+    Each sample is crossed with seeds, scales, and chains lists.
 
     Parameters
     ----------
     n_configs :
         Default LHS points per template.
+    chains_list :
+        Chain counts to cross. If None or single-element, chains are not
+        included in the config_id (backwards compatible).
     n_configs_override :
         Per-template overrides, e.g. {"constant": 2, "monotone_gradient": 4}.
     """
@@ -87,6 +91,7 @@ def generate_manifest(
     overrides = n_configs_override or {}
     manifest: list[dict[str, Any]] = []
     rng_offset = 0
+    vary_chains = chains_list is not None and len(chains_list) > 1
 
     for template in templates:
         template_n = overrides.get(template, n_configs)
@@ -114,18 +119,21 @@ def generate_manifest(
                     val = int(round(val))
                 dgp_params[name] = val
 
-            # Cross with seeds and scales
+            # Cross with scales, seeds, and chains
             for n_visitors in scales:
                 scale_tag = f"n{n_visitors // 1000}k" if n_visitors >= 1000 else f"n{n_visitors}"
                 for seed in seeds:
-                    config_id = f"{template}_{config_idx:03d}_{scale_tag}_seed{seed}"
-                    manifest.append({
-                        "config_id": config_id,
-                        "template": template,
-                        "seed": seed,
-                        "n_visitors": n_visitors,
-                        "dgp_params": dgp_params,
-                    })
+                    for num_chains in (chains_list or [4]):
+                        chain_tag = f"_ch{num_chains}" if vary_chains else ""
+                        config_id = f"{template}_{config_idx:03d}_{scale_tag}_seed{seed}{chain_tag}"
+                        manifest.append({
+                            "config_id": config_id,
+                            "template": template,
+                            "seed": seed,
+                            "n_visitors": n_visitors,
+                            "num_chains": num_chains,
+                            "dgp_params": dgp_params,
+                        })
 
     return manifest
 
@@ -143,8 +151,13 @@ def fit_and_summarize(
     """Run one BCF fit and compute slim diagnostics.
 
     Returns summary dict with DGP params, diagnostics, and timing.
+    Writes hw_metrics.csv, cpu_metrics.csv, and run_log.jsonl alongside
+    summary.json for resource observability.
     """
     from pytyche.v2.bcf_diagnostics import compute_slim_diagnostics
+    from pytyche.v2.run_monitor import (
+        HWMonitor, RunLog, build_resource_summary, probe_jax_peak_memory_mb,
+    )
 
     # Import here to avoid JAX init overhead when just generating manifest
     from run_bcf_diagnostics import generate_and_fit
@@ -154,6 +167,8 @@ def fit_and_summarize(
 
     dgp = entry["dgp_params"]
     quiet_console = Console(file=io.StringIO(), stderr=True)
+    run_log = RunLog()
+    hw_monitor = HWMonitor()
 
     # Map DGP params → generate_and_fit kwargs
     fit_kwargs = {
@@ -173,36 +188,71 @@ def fit_and_summarize(
         "num_mcmc": bcf_hyperparams.get("num_mcmc", 200),
         "seed": entry["seed"],
         "console": quiet_console,
-        "num_chains": bcf_hyperparams.get("num_chains", 1),
+        "num_chains": entry.get("num_chains", bcf_hyperparams.get("num_chains", 4)),
         "gfr_backend": bcf_hyperparams.get("gfr_backend", "gpu"),
     }
+
+    run_log.log_event("fit_start", {"config_id": entry["config_id"]})
+    hw_monitor.start(config_dir)
 
     t0 = time.perf_counter()
     diag = generate_and_fit(**fit_kwargs)
     fit_time = time.perf_counter() - t0
 
+    # Probe JAX memory before clearing caches — reflects actual working set
+    # NOTE: peak_bytes_in_use is a lifetime high-water mark per XLA allocator.
+    # Only the first config per pod process gets an accurate reading;
+    # subsequent configs inherit the stale peak from earlier fits.
+    jax_peak_mb = probe_jax_peak_memory_mb()
+
+    gpu_csv, cpu_csv, dmon_csv = hw_monitor.stop()
+    run_log.log_phase("fit", fit_time)
+
     # Slim diagnostics
     metrics = compute_slim_diagnostics(diag)
 
-    summary = {
+    # Extract phase timing and data_gen from diagnostics result
+    diag_timing = getattr(diag, "_timing", {}) or {}
+    phase_timing = diag_timing.get("phases")
+    data_gen_seconds = diag_timing.get("data_gen_seconds")
+
+    # Build resource summary from hardware monitor output
+    resource_summary = build_resource_summary(gpu_csv, cpu_csv, dmon_csv)
+    resource_summary.jax_peak_bytes_mb = jax_peak_mb
+
+    timing: dict[str, Any] = {
+        "fit_seconds": round(fit_time, 2),
+        "total_seconds": round(fit_time, 2),
+    }
+    if phase_timing:
+        timing["phases"] = phase_timing
+    if data_gen_seconds is not None:
+        timing["data_gen_seconds"] = data_gen_seconds
+
+    summary: dict[str, Any] = {
         "config_id": entry["config_id"],
         "template": entry["template"],
         "seed": entry["seed"],
         "n_visitors": entry["n_visitors"],
+        "num_chains": entry.get("num_chains", 4),
         "dgp_params": dgp,
         "bcf_hyperparams": {
             k: v for k, v in bcf_hyperparams.items()
             if k != "estimator"
         },
         "metrics": metrics,
-        "timing": {
-            "fit_seconds": round(fit_time, 2),
-            "total_seconds": round(fit_time, 2),
-        },
+        "timing": timing,
+        "resources": resource_summary.to_dict(),
     }
+
+    run_log.log_event("fit_complete", {
+        "fit_seconds": round(fit_time, 2),
+        "peak_vram_mb": resource_summary.peak_vram_mb,
+    })
 
     json_path = config_dir / "summary.json"
     json_path.write_text(json.dumps(summary, indent=2, default=str) + "\n")
+    run_log.write(config_dir / "run_log.jsonl")
 
     return summary
 
@@ -456,8 +506,8 @@ def main() -> None:
         help="Comma-separated seeds (default: 42,123,456)",
     )
     parser.add_argument(
-        "--num-chains", type=int, default=4,
-        help="MCMC chains (default: 1)",
+        "--num-chains", type=str, default="4",
+        help="Comma-separated chain counts to sweep (default: 4)",
     )
     parser.add_argument(
         "--num-gfr", type=int, default=10,
@@ -525,6 +575,7 @@ def main() -> None:
     templates = tuple(t.strip() for t in args.templates.split(","))
     seeds = [int(s.strip()) for s in args.seeds.split(",")]
     scales = [int(s.strip()) for s in args.scales.split(",")]
+    chains_list = [int(c.strip()) for c in args.num_chains.split(",")]
 
     # Output directory
     if args.output_dir:
@@ -549,6 +600,7 @@ def main() -> None:
         templates=templates,
         seeds=seeds,
         scales=scales,
+        chains_list=chains_list,
         n_configs_override=n_configs_override,
     )
 
@@ -570,6 +622,7 @@ def main() -> None:
     console.print(f"  LHS configs: constant={n_simple}, gradient={n_gradient}, clustered={args.n_configs}")
     console.print(f"  Seeds: {seeds}")
     console.print(f"  Scales: {[f'{s:,d}' for s in scales]}")
+    console.print(f"  Chains: {chains_list}")
     console.print(f"  Total fits: {full_total} (this worker: {total}, worker {args.worker_id}/{args.num_workers})")
     console.print(f"  Output: {output_dir}/")
     console.print(f"  Manifest: {manifest_path}")
@@ -587,10 +640,9 @@ def main() -> None:
         console.print("[dim]Dry run — no fits executed.[/]")
         return
 
-    # BCF hyperparams
+    # BCF hyperparams (num_chains comes from manifest entries)
     bcf_hyperparams = {
         "estimator": "gpu",
-        "num_chains": args.num_chains,
         "num_gfr": args.num_gfr,
         "num_burnin": args.num_burnin,
         "num_mcmc": args.num_mcmc,

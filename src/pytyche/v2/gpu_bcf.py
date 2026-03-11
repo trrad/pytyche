@@ -31,6 +31,7 @@ import warnings
 from collections import deque
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -781,6 +782,7 @@ class JointGPUBCFResult:
     num_chains: int = 1
     num_gfr_sweeps: int = 0
     diagnostics: dict | None = None  # rhat_sigma2, per_chain_ess, etc.
+    phase_timing: dict | None = None  # per-phase wall-clock breakdown
 
 
 # ---------------------------------------------------------------------------
@@ -1765,14 +1767,19 @@ def _gfr_warmstart(carry, shared, num_sweeps, n,
             )
         return jax.vmap(per_chain)(carry)
 
+    sweep_times: list[dict[str, Any]] = []
     for sweep in range(num_sweeps):
+        t_sweep = time.time()
         carry = one_gfr_sweep(carry)
         # Quick sigma2 diagnostic
         sigma2_vals = carry[11]  # sigma2_sev per chain
+        sweep_sec = time.time() - t_sweep
+        sweep_times.append({"sweep": sweep + 1, "seconds": round(sweep_sec, 2)})
         print(f"  GFR sweep {sweep + 1}/{num_sweeps}: "
-              f"sigma2={float(jnp.mean(sigma2_vals)):.4f}", flush=True)
+              f"sigma2={float(jnp.mean(sigma2_vals)):.4f} ({sweep_sec:.1f}s)",
+              flush=True)
 
-    return carry
+    return carry, sweep_times
 
 
 # ---------------------------------------------------------------------------
@@ -2177,6 +2184,7 @@ def fit_joint_hurdle_bcf_gpu(
     config : GPUBCFConfig
     """
     start = time.time()
+    t_phase = time.time()  # phase boundary timer
     n = X.shape[0]
     num_chains = config.num_chains
     basis = _compute_basis(Z)
@@ -2253,7 +2261,11 @@ def fit_joint_hurdle_bcf_gpu(
         jnp.int32(config.min_samples_leaf),
     )
 
+    data_prep_seconds = time.time() - t_phase
+
     # --- GFR warm-start phase (before MCMC) ---
+    t_phase = time.time()
+    gfr_sweep_times: list[dict[str, Any]] = []
     if config.num_gfr_sweeps > 0:
         if config.gfr_backend == "cpu":
             # CPU GFR via StochTree (fast C++ OpenMP)
@@ -2273,15 +2285,20 @@ def fit_joint_hurdle_bcf_gpu(
             # Existing GPU GFR (JAX)
             print(f"  GFR warm-start: {config.num_gfr_sweeps} sweeps...",
                   flush=True)
-            carry = _gfr_warmstart(
+            carry, gpu_gfr_sweep_times = _gfr_warmstart(
                 carry, shared, config.num_gfr_sweeps, n,
                 config.alpha_mu, config.beta_mu,
                 config.alpha_tau, config.beta_tau,
                 config.max_depth,
             )
+            gfr_sweep_times = gpu_gfr_sweep_times
             print(f"  GFR warm-start complete", flush=True)
 
+    gfr_seconds = time.time() - t_phase
+
     # Chunk parameters
+    t_phase = time.time()
+    mcmc_chunk_times: list[dict[str, Any]] = []
     chunk_len = config.diagnostic_interval
     n_burnin_chunks = config.num_burnin // chunk_len
     n_mcmc_chunks = config.num_mcmc // chunk_len
@@ -2298,21 +2315,31 @@ def fit_joint_hurdle_bcf_gpu(
     chunk_idx = 0
     for i in range(n_burnin_chunks):
         chunk_idx += 1
+        t_chunk = time.time()
         carry, sigma2_trace = _run_chunk(carry, shared, chunk_len, n)
         s2_np = np.array(sigma2_trace)  # (chunk_len, num_chains)
         diag_entry = _between_chunk_diagnostics(
             s2_np, chunk_idx, total_chunks, "burnin", diag_log,
         )
         diag_log.append(diag_entry)
+        mcmc_chunk_times.append({
+            "chunk": chunk_idx, "seconds": round(time.time() - t_chunk, 2),
+            "phase": "burnin",
+        })
 
     if burnin_remainder > 0:
         chunk_idx += 1
+        t_chunk = time.time()
         carry, sigma2_trace = _run_chunk(carry, shared, burnin_remainder, n)
         s2_np = np.array(sigma2_trace)
         diag_entry = _between_chunk_diagnostics(
             s2_np, chunk_idx, total_chunks, "burnin", diag_log,
         )
         diag_log.append(diag_entry)
+        mcmc_chunk_times.append({
+            "chunk": chunk_idx, "seconds": round(time.time() - t_chunk, 2),
+            "phase": "burnin",
+        })
 
     # --- MCMC sampling phase (compose RPV CATE on GPU, transfer only result) ---
     all_rpv, all_sigma2 = [], []
@@ -2375,18 +2402,31 @@ def fit_joint_hurdle_bcf_gpu(
     trace_chunk_idx = 0
     for i in range(n_mcmc_chunks):
         chunk_idx += 1
+        t_chunk = time.time()
         carry = _process_sampling_chunk(
             carry, chunk_len, chunk_idx, trace_chunk_idx,
         )
+        mcmc_chunk_times.append({
+            "chunk": chunk_idx, "seconds": round(time.time() - t_chunk, 2),
+            "phase": "mcmc",
+        })
         trace_chunk_idx += 1
 
     if mcmc_remainder > 0:
         chunk_idx += 1
+        t_chunk = time.time()
         carry = _process_sampling_chunk(
             carry, mcmc_remainder, chunk_idx, trace_chunk_idx,
         )
+        mcmc_chunk_times.append({
+            "chunk": chunk_idx, "seconds": round(time.time() - t_chunk, 2),
+            "phase": "mcmc",
+        })
+
+    mcmc_seconds = time.time() - t_phase
 
     # Assemble results: concatenate across chunks, then reshape across chains
+    t_phase = time.time()
     # rpv chunks: (S_chunk, C, n) → concatenated (S_per_chain, C, n)
     rpv_all = np.concatenate(all_rpv, axis=0)    # (S_per_chain, C, n)
     s2_all = np.concatenate(all_sigma2, axis=0)  # (S_per_chain, C)
@@ -2402,9 +2442,12 @@ def fit_joint_hurdle_bcf_gpu(
     sev0_mean = sev0_sum / total_sc_samples
     sev1_mean = sev1_sum / total_sc_samples
 
+    compose_seconds = time.time() - t_phase
+
     elapsed = time.time() - start
 
     # PPC summary — vectorized binned comparison of posterior means vs observed
+    t_phase = time.time()
     ppc = _compute_ppc_summary(
         p0_mean=p0_mean, p1_mean=p1_mean,
         sev0_mean=sev0_mean, sev1_mean=sev1_mean,
@@ -2416,6 +2459,19 @@ def fit_joint_hurdle_bcf_gpu(
     if diagnostics is None:
         diagnostics = {}
     diagnostics["ppc"] = ppc
+    diagnostics_seconds = time.time() - t_phase
+
+    # Build phase timing breakdown
+    phase_timing = {
+        "data_prep_seconds": round(data_prep_seconds, 2),
+        "gfr_seconds": round(gfr_seconds, 2),
+        "gfr_sweeps": gfr_sweep_times,
+        "mcmc_seconds": round(mcmc_seconds, 2),
+        "mcmc_chunks": mcmc_chunk_times,
+        "compose_seconds": round(compose_seconds, 2),
+        "diagnostics_seconds": round(diagnostics_seconds, 2),
+        "total_seconds": round(elapsed, 2),
+    }
 
     return JointGPUBCFResult(
         rpv_cate_samples=rpv_out,
@@ -2428,6 +2484,7 @@ def fit_joint_hurdle_bcf_gpu(
         num_chains=num_chains,
         num_gfr_sweeps=config.num_gfr_sweeps,
         diagnostics=diagnostics,
+        phase_timing=phase_timing,
     )
 
 
