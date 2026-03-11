@@ -25,6 +25,7 @@ Public API
 from __future__ import annotations
 
 import dataclasses
+import json
 import time
 import warnings
 from collections import deque
@@ -1512,38 +1513,59 @@ def _convert_stochtree_forest_to_bartz(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Convert a StochTree ForestContainer to bartz's heap-indexed arrays.
 
-    StochTree uses pointer-based indexing (cleft_[nid], cright_[nid]) with
-    float thresholds on the original feature scale. bartz uses 1-based binary
-    heap layout (root=1, left=2i, right=2i+1) with quantized bin indices.
+    Uses ``container.dump_json_string()`` to bulk-export the entire forest in
+    one call (~50ms), then walks the JSON in pure Python. This replaces the
+    previous per-node C++ API approach (~30k calls, ~13s per chain).
+
+    StochTree JSON structure per tree:
+        internal_nodes, leaves: lists of node IDs
+        left[nid], right[nid]: child pointers (-1 for leaves)
+        split_index[nid]: feature index (-1 for leaves)
+        threshold[nid]: float threshold
+        leaf_vector[k]: flattened leaf values (stride = output_dim)
+
+    bartz heap layout: root=1, left=2i, right=2i+1.
+    StochTree layout: root=0, children via left[nid]/right[nid].
 
     Returns (var_trees, split_trees, alpha_trees, beta_trees).
     """
+    data = json.loads(container.dump_json_string())
+    forest = data[f"forest_{forest_num}"]
+
     var_trees = np.zeros((num_trees, half_size), dtype=np.int32)
     split_trees = np.zeros((num_trees, half_size), dtype=np.int32)
     alpha_trees = np.zeros((num_trees, tree_size), dtype=np.float32)
     beta_trees = np.zeros((num_trees, tree_size), dtype=np.float32)
 
     for t in range(num_trees):
+        tree = forest[f"tree_{t}"]
+        left = tree["left"]        # list[int], indexed by node ID
+        right = tree["right"]      # list[int]
+        split_idx = tree["split_index"]  # list[int]
+        thresh_arr = tree["threshold"]   # list[float]
+        leaf_vector = tree.get("leaf_vector")  # list[float], stride=output_dim
+        lv_begin = tree.get("leaf_vector_begin")  # list[int], per-node offsets
+        leaves_set = set(tree["leaves"])
+
         # BFS walk: (stochtree_node_id, bartz_heap_index)
-        queue = deque([(0, 1)])  # root=0 in StochTree, root=1 in bartz heap
+        queue = deque([(0, 1)])
 
         while queue:
             st_node, bartz_idx = queue.popleft()
 
-            if container.is_leaf_node(forest_num, t, st_node):
-                # Leaf node: store dual hurdle values (alpha=binary, beta=continuous)
-                vals = container.node_leaf_values(forest_num, t, st_node)
-                if bartz_idx < tree_size:
-                    alpha_trees[t, bartz_idx] = vals[0]
-                    beta_trees[t, bartz_idx] = vals[1]
+            if st_node in leaves_set:
+                if bartz_idx < tree_size and leaf_vector is not None:
+                    start = lv_begin[st_node]  # offset into leaf_vector
+                    alpha_trees[t, bartz_idx] = leaf_vector[start]
+                    beta_trees[t, bartz_idx] = leaf_vector[start + 1]
                 continue
 
             if bartz_idx >= half_size:
-                # Tree is deeper than bartz max_depth — truncate to leaf
-                vals = container.node_leaf_values(forest_num, t, st_node)
-                if bartz_idx < tree_size:
-                    alpha_trees[t, bartz_idx] = vals[0]
-                    beta_trees[t, bartz_idx] = vals[1]
+                # Tree deeper than bartz max_depth — truncate to leaf
+                if bartz_idx < tree_size and leaf_vector is not None and lv_begin is not None:
+                    start = lv_begin[st_node]
+                    alpha_trees[t, bartz_idx] = leaf_vector[start]
+                    beta_trees[t, bartz_idx] = leaf_vector[start + 1]
                 warnings.warn(
                     f"Tree {t} node {st_node} at bartz index {bartz_idx} "
                     f"exceeds half_size {half_size}; truncated to leaf.",
@@ -1552,27 +1574,20 @@ def _convert_stochtree_forest_to_bartz(
                 continue
 
             # Internal node: map threshold to bartz bin index
-            feat = container.node_split_index(forest_num, t, st_node)
-            threshold = container.node_split_threshold(forest_num, t, st_node)
+            feat = split_idx[st_node]
+            thresh = thresh_arr[st_node]
 
-            # Map float threshold → bartz bin index using bartz's cutpoint grid.
-            # bartz traversal: go left if X_binned[f, i] < split_tree[node].
-            # StochTree: go left if x <= threshold.
-            # Using side='right' in searchsorted: bin = #{cuts <= threshold},
-            # so X_binned < bin ⟺ x <= threshold (matching StochTree semantics).
             n_valid = int(max_split_np[feat])
             bin_idx = int(np.searchsorted(
-                splits_np[feat, :n_valid], threshold, side='right',
+                splits_np[feat, :n_valid], thresh, side='right',
             ))
             bin_idx = max(1, min(bin_idx, n_valid))
 
             var_trees[t, bartz_idx] = feat
             split_trees[t, bartz_idx] = bin_idx
 
-            left_child = container.left_child_node(forest_num, t, st_node)
-            right_child = container.right_child_node(forest_num, t, st_node)
-            queue.append((left_child, 2 * bartz_idx))
-            queue.append((right_child, 2 * bartz_idx + 1))
+            queue.append((left[st_node], 2 * bartz_idx))
+            queue.append((right[st_node], 2 * bartz_idx + 1))
 
     return var_trees, split_trees, alpha_trees, beta_trees
 
