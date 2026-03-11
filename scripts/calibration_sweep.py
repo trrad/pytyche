@@ -671,6 +671,25 @@ def main() -> None:
 
     console.print(f"\n[bold green]Results:[/] {output_dir}/")
 
+    # Auto-stop RunPod pod when sweep completes (avoids billing for idle time)
+    _runpod_auto_stop(console)
+
+
+def _runpod_auto_stop(console: Console) -> None:
+    """Stop the current RunPod pod if running on one."""
+    import os
+    import subprocess
+
+    pod_id = os.environ.get("RUNPOD_POD_ID")
+    if not pod_id:
+        return
+
+    console.print(f"\n[bold]Stopping RunPod pod {pod_id}...[/]")
+    try:
+        subprocess.run(["runpodctl", "stop", "pod", pod_id], check=True)
+    except (FileNotFoundError, subprocess.CalledProcessError) as e:
+        console.print(f"[yellow]Failed to stop pod: {e}[/]")
+
 
 if __name__ == "__main__":
     main()
