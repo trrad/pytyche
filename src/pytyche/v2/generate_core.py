@@ -403,7 +403,7 @@ def _sample_mixture(
             columns[feat.name] = values
 
         elif feat.kind == "categorical":
-            values_list: list[str] = [""] * n
+            values_arr = np.empty(n, dtype=object)
             for cluster_idx in range(n_clusters):
                 mask = cluster_assignments == cluster_idx
                 count = int(mask.sum())
@@ -415,16 +415,14 @@ def _sample_mixture(
                 probs = np.array(list(probs_dict.values()), dtype=float)
                 probs = probs / probs.sum()
                 chosen = rng.choice(labels, size=count, p=probs)
-                indices = np.where(mask)[0]
-                for i, label in zip(indices, chosen):
-                    values_list[i] = label
+                values_arr[mask] = chosen
             # Use pd.Categorical so the dtype is CategoricalDtype.
             all_labels: list[str] = []
             for params in config.cluster_params:
                 for label in params[f"{feat.name}_probs"].keys():
                     if label not in all_labels:
                         all_labels.append(label)
-            columns[feat.name] = pd.Categorical(values_list, categories=all_labels)
+            columns[feat.name] = pd.Categorical(values_arr, categories=all_labels)
 
         elif feat.kind == "binary":
             values_bool = np.empty(n, dtype=bool)

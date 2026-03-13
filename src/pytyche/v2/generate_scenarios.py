@@ -1673,6 +1673,16 @@ def _build_clustered_surfaces(
             total += _evaluate_signal(term, X, _di)
         return _hs * total
 
+    # Collect all driver column names used by any signal across all profiles,
+    # so surface functions can slice only the needed columns (not all 20+).
+    _driver_cols: set[str] = set()
+    for prof in profiles:
+        for sig in prof.conversion_signals + prof.severity_signals:
+            _driver_cols.update(sig.drivers)
+    # Always need cluster_id for masking.
+    _driver_cols.add("cluster_id")
+    _driver_col_list: list[str] = sorted(_driver_cols)
+
     def p1_surface_fn(es: float) -> SurfaceConfig:
         def _fn(
             X: "pd.DataFrame",
@@ -1682,14 +1692,16 @@ def _build_clustered_surfaces(
             _profs: tuple[ClusterEffectProfile, ...] = profiles,
             _lp0: float = _logit_p0,
             _di: dict[str, DriverInfo] = driver_info_map,
+            _cols: list[str] = _driver_col_list,
         ) -> "np.ndarray":
-            cid = X["cluster_id"].values
+            X_slim = X[_cols]
+            cid = X_slim["cluster_id"].values
             logit_p1 = np.full(len(X), _lp0, dtype=float)
             for k, (shift, prof) in enumerate(zip(_shifts, _profs)):
                 mask = cid == k
                 if not np.any(mask):
                     continue
-                X_k = X[mask]
+                X_k = X_slim[mask]
                 within = _eval_all_signals(X_k, prof.conversion_signals, _hs, _di)
                 logit_p1[mask] += _es * (shift + within)
             return expit(logit_p1)
@@ -1705,14 +1717,16 @@ def _build_clustered_surfaces(
             _profs: tuple[ClusterEffectProfile, ...] = profiles,
             _mb: float = _m0_base,
             _di: dict[str, DriverInfo] = driver_info_map,
+            _cols: list[str] = _driver_col_list,
         ) -> "np.ndarray":
-            cid = X["cluster_id"].values
+            X_slim = X[_cols]
+            cid = X_slim["cluster_id"].values
             m1 = np.full(len(X), _mb, dtype=float)
             for k, (factor, prof) in enumerate(zip(_factors, _profs)):
                 mask = cid == k
                 if not np.any(mask):
                     continue
-                X_k = X[mask]
+                X_k = X_slim[mask]
                 within = _eval_all_signals(X_k, prof.severity_signals, _hs, _di)
                 # within already includes hte_scale from _eval_all_signals.
                 cluster_delta = _es * ((factor - 1.0) + within)
