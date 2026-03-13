@@ -792,25 +792,39 @@ class JointGPUBCFResult:
 _DEFAULT_NUM_BATCHES = 1024  # matches bartz GPU default
 
 
-def _batched_scatter_add(
+def _fused_scatter_add(
     indices: jax.Array,
-    values: jax.Array,
+    values_stack: jax.Array,
     size: int,
     num_batches: int = _DEFAULT_NUM_BATCHES,
 ) -> jax.Array:
-    """Scatter-add with batching to reduce atomic contention on GPU.
+    """Scatter-add K value arrays sharing the same index in one operation.
 
-    Instead of scattering n values into (size,), scatters into (size, num_batches)
-    using modular batch assignment, then sums along the batch axis.
-    Follows bartz's ``_scatter_add_impl`` pattern.
+    Instead of K separate scatter-adds into K (size, num_batches) buffers,
+    scatters into a single (K, size, num_batches) buffer with one ``.at[].add()``
+    call, then sums along the batch axis.
+
+    Parameters
+    ----------
+    indices : (n,) int — destination bin for each observation
+    values_stack : (K, n) float32 — K value arrays to scatter
+    size : number of output bins
+    num_batches : contention-reduction batches
+
+    Returns
+    -------
+    (K, size) float32 — per-quantity scatter-add results
     """
+    k = values_stack.shape[0]
     n = indices.shape[0]
     batch_idx = jnp.arange(n) % num_batches
+    k_idx = jnp.arange(k)[:, jnp.newaxis]  # (K, 1) for broadcast
+    # indices and batch_idx broadcast to (K, n)
     return (
-        jnp.zeros((size, num_batches), jnp.float32)
-        .at[indices, batch_idx]
-        .add(values)
-        .sum(axis=1)
+        jnp.zeros((k, size, num_batches), jnp.float32)
+        .at[k_idx, indices, batch_idx]
+        .add(values_stack)
+        .sum(axis=2)
     )
 
 
@@ -850,12 +864,14 @@ def _hurdle_sufficient_stats(
     mask_f = mask.astype(jnp.float32)
     r_masked = resid * mask_f
     h_masked = basis * mask_f
-    _s = partial(_batched_scatter_add, leaf_indices, size=tree_size)
-    sum_hr = _s(h_masked * resid)
-    sum_h2 = _s(h_masked * basis)
-    sum_r2 = _s(r_masked * resid)
-    count = _s(mask_f)
-    return sum_hr, sum_h2, sum_r2, count
+    stack = jnp.stack([
+        h_masked * resid,   # sum_hr
+        h_masked * basis,   # sum_h2
+        r_masked * resid,   # sum_r2
+        mask_f,             # count
+    ])  # (4, n)
+    results = _fused_scatter_add(leaf_indices, stack, tree_size)  # (4, tree_size)
+    return results[0], results[1], results[2], results[3]
 
 
 # ---------------------------------------------------------------------------
@@ -1030,20 +1046,20 @@ def _gfr_level_split_logps(
         # Clip local_node to avoid negative OOB (out-of-level obs have zero weight)
         cidx = jnp.clip(local_node, 0) * max_cuts + x_f
 
-        # Batched scatter-add 8 quantities into compound array
-        _s = partial(_batched_scatter_add, cidx, size=compound_size)
-
-        # Conversion channel (all obs at level)
-        hr_c = _s(h * resid_conv)
-        h2_c = _s(h * basis * in_level_f)
-        r2_c = _s(r_conv_masked * resid_conv)
-        cnt_c = _s(in_level_f)
-
-        # Severity channel (converters at level)
-        hr_s = _s(h_conv * resid_sev)
-        h2_s = _s(h_conv * basis * conv_in_level_f)
-        r2_s = _s(r_sev_masked * resid_sev)
-        cnt_s = _s(conv_in_level_f)
+        # Fused scatter-add: 8 quantities in one operation
+        stack = jnp.stack([
+            h * resid_conv,                  # hr_c
+            h * basis * in_level_f,          # h2_c
+            r_conv_masked * resid_conv,      # r2_c
+            in_level_f,                      # cnt_c
+            h_conv * resid_sev,              # hr_s
+            h_conv * basis * conv_in_level_f,  # h2_s
+            r_sev_masked * resid_sev,        # r2_s
+            conv_in_level_f,                 # cnt_s
+        ])  # (8, n)
+        fused = _fused_scatter_add(cidx, stack, compound_size)  # (8, compound_size)
+        hr_c, h2_c, r2_c, cnt_c = fused[0], fused[1], fused[2], fused[3]
+        hr_s, h2_s, r2_s, cnt_s = fused[4], fused[5], fused[6], fused[7]
 
         # Reshape to (num_nodes, max_cuts) and cumsum along cuts axis
         hr_c = jnp.cumsum(hr_c.reshape(num_nodes, max_cuts), axis=1)
@@ -1102,19 +1118,22 @@ def _gfr_level_split_logps(
     split_logps = jnp.transpose(per_feature, (1, 0, 2)).reshape(num_nodes, p * max_cuts)
 
     # --- No-split log-probs per node ---
-    # Node totals via batched scatter-add
+    # Node totals via fused scatter-add
     # Clip local_node to avoid negative OOB (out-of-level obs have zero weight)
     ln = jnp.clip(local_node, 0)
-    _ns = partial(_batched_scatter_add, ln, size=num_nodes)
-
-    ns_hr_c = _ns(h * resid_conv)
-    ns_h2_c = _ns(h * basis * in_level_f)
-    ns_r2_c = _ns(r_conv_masked * resid_conv)
-    ns_cnt_c = _ns(in_level_f)
-    ns_hr_s = _ns(h_conv * resid_sev)
-    ns_h2_s = _ns(h_conv * basis * conv_in_level_f)
-    ns_r2_s = _ns(r_sev_masked * resid_sev)
-    ns_cnt_s = _ns(conv_in_level_f)
+    ns_stack = jnp.stack([
+        h * resid_conv,
+        h * basis * in_level_f,
+        r_conv_masked * resid_conv,
+        in_level_f,
+        h_conv * resid_sev,
+        h_conv * basis * conv_in_level_f,
+        r_sev_masked * resid_sev,
+        conv_in_level_f,
+    ])  # (8, n)
+    ns_fused = _fused_scatter_add(ln, ns_stack, num_nodes)  # (8, num_nodes)
+    ns_hr_c, ns_h2_c, ns_r2_c, ns_cnt_c = ns_fused[0], ns_fused[1], ns_fused[2], ns_fused[3]
+    ns_hr_s, ns_h2_s, ns_r2_s, ns_cnt_s = ns_fused[4], ns_fused[5], ns_fused[6], ns_fused[7]
 
     no_split_lml = (
         _log_marginal_leaves(ns_hr_c, ns_h2_c, ns_r2_c, ns_cnt_c,
@@ -1268,12 +1287,9 @@ def _gfr_grow_tree(
             node_assignments,
         )
 
-    # Traverse the final tree to get leaf indices (using bartz convention)
-    leaf_indices = _traverse_forest(
-        X_binned, var_tree[jnp.newaxis], split_tree[jnp.newaxis],
-    )[0]
-
-    return var_tree, split_tree, leaf_indices
+    # node_assignments already tracks leaf indices in bartz heap convention
+    # (root=1, left=2i, right=2i+1) — no need to re-traverse.
+    return var_tree, split_tree, node_assignments
 
 
 def _gfr_sample_leaves(

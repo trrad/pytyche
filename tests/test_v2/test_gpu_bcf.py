@@ -13,7 +13,7 @@ from pytyche.v2.gpu_bcf import (
     BinaryGPUBCFResult,
     GPUBCFConfig,
     JointGPUBCFResult,
-    _batched_scatter_add,
+    _fused_scatter_add,
     fit_binary_bcf_gpu,
     fit_continuous_bcf_gpu,
     fit_hurdle_bcf_gpu,
@@ -466,50 +466,74 @@ class TestGFRWarmStart:
         assert result_default.num_gfr_sweeps == 0
 
 
-class TestBatchedScatterAdd:
-    """Unit tests for _batched_scatter_add helper."""
+class TestFusedScatterAdd:
+    """Unit tests for _fused_scatter_add helper."""
 
-    def test_matches_unbatched(self):
-        """Batched scatter-add matches naive scatter-add at n=50k."""
+    def test_matches_naive_scatter(self):
+        """Fused scatter-add matches naive per-quantity scatter at n=50k."""
         import jax.numpy as jnp
 
         rng = np.random.default_rng(123)
         n = 50_000
         size = 64
+        k = 4
         indices = jnp.array(rng.integers(0, size, n), dtype=jnp.int32)
-        values = jnp.array(rng.standard_normal(n), dtype=jnp.float32)
+        values_stack = jnp.array(rng.standard_normal((k, n)), dtype=jnp.float32)
 
-        # Naive unbatched scatter
-        expected = jnp.zeros(size, jnp.float32).at[indices].add(values)
+        # Naive: scatter each row independently
+        expected = jnp.stack([
+            jnp.zeros(size, jnp.float32).at[indices].add(values_stack[i])
+            for i in range(k)
+        ])
 
-        # Batched scatter
-        result = _batched_scatter_add(indices, values, size, num_batches=1024)
+        result = _fused_scatter_add(indices, values_stack, size, num_batches=1024)
 
+        assert result.shape == (k, size)
         np.testing.assert_allclose(
             np.array(result), np.array(expected), atol=1e-4, rtol=1e-4,
         )
 
-    def test_zero_values_no_effect(self):
-        """Zero-valued scatter-adds produce zero output."""
+    def test_single_quantity_matches(self):
+        """K=1 fused scatter matches single naive scatter."""
+        import jax.numpy as jnp
+
+        rng = np.random.default_rng(456)
+        n = 10_000
+        size = 32
+        indices = jnp.array(rng.integers(0, size, n), dtype=jnp.int32)
+        values = jnp.array(rng.standard_normal(n), dtype=jnp.float32)
+
+        expected = jnp.zeros(size, jnp.float32).at[indices].add(values)
+        result = _fused_scatter_add(indices, values[jnp.newaxis], size)
+
+        np.testing.assert_allclose(
+            np.array(result[0]), np.array(expected), atol=1e-4, rtol=1e-4,
+        )
+
+    def test_zero_values(self):
+        """Zero-valued fused scatter produces zero output."""
         import jax.numpy as jnp
 
         n = 1000
         size = 32
+        k = 4
         indices = jnp.zeros(n, dtype=jnp.int32)
-        values = jnp.zeros(n, dtype=jnp.float32)
+        values_stack = jnp.zeros((k, n), dtype=jnp.float32)
 
-        result = _batched_scatter_add(indices, values, size)
-        np.testing.assert_array_equal(np.array(result), np.zeros(size))
+        result = _fused_scatter_add(indices, values_stack, size)
+        assert result.shape == (k, size)
+        np.testing.assert_array_equal(np.array(result), np.zeros((k, size)))
 
     def test_output_shape(self):
-        """Output shape matches (size,) regardless of num_batches."""
+        """Output shape is (K, size) regardless of num_batches."""
         import jax.numpy as jnp
 
         n = 500
         size = 16
+        k = 8
         indices = jnp.zeros(n, dtype=jnp.int32)
-        values = jnp.ones(n, dtype=jnp.float32)
+        values_stack = jnp.ones((k, n), dtype=jnp.float32)
 
         for nb in [1, 64, 1024, 2048]:
-            result = _batched_scatter_add(indices, values, size, num_batches=nb)
-            assert result.shape == (size,), f"Wrong shape with num_batches={nb}"
+            result = _fused_scatter_add(indices, values_stack, size, num_batches=nb)
+            assert result.shape == (k, size), f"Wrong shape with num_batches={nb}"
