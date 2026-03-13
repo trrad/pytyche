@@ -77,6 +77,10 @@ RUN pip install rich plotext uniplot
 # Install sweep scripts to /opt (outside /workspace which RunPod mounts as a volume)
 COPY scripts/ /opt/pytyche/scripts/
 
+# Entrypoint wrapper: prefers volume scripts over baked-in
+COPY scripts/entrypoint.sh /opt/pytyche/entrypoint.sh
+RUN chmod +x /opt/pytyche/entrypoint.sh
+
 WORKDIR /opt/pytyche
 
-CMD ["bash"]
+CMD ["bash", "/opt/pytyche/entrypoint.sh"]

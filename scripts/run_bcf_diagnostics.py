@@ -488,12 +488,15 @@ def generate_and_fit(
     )
 
     rng = np.random.default_rng(seed + 1)
+    t_sample = time.perf_counter()
     features_df = sample_features(gen_config.feature_sampler, rng, n_visitors)
+    t_sample_done = time.perf_counter()
 
     # 2. Compute truth
     truth = compute_potential_outcomes(
         features_df, gen_config.metric_mode, gen_config.revenue_model,
     )
+    t_truth_done = time.perf_counter()
     rpv0 = truth.p0_values * truth.m0_values
     rpv1 = truth.p1_values * truth.m1_values
     true_tau = rpv1 - rpv0
@@ -512,7 +515,13 @@ def generate_and_fit(
         sorted(features_encoded.columns), axis=1,
     )
     X = features_encoded.values.astype(float)
-    console.print(f"  Features: {X.shape[0]:,d} x {X.shape[1]} cols")
+    t_encode_done = time.perf_counter()
+    console.print(
+        f"  Features: {X.shape[0]:,d} x {X.shape[1]} cols  "
+        f"[dim](sample={t_sample_done - t_sample:.1f}s, "
+        f"truth={t_truth_done - t_sample_done:.1f}s, "
+        f"encode={t_encode_done - t_truth_done:.1f}s)[/]"
+    )
 
     # 4. 50/50 assignment + outcomes
     Z = rng.integers(0, 2, size=len(X)).astype(float)
