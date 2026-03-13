@@ -40,6 +40,9 @@ from dataclasses import replace
 from jax import lax, random
 from scipy.stats import norm as sp_norm
 
+from scipy.optimize import brentq
+from scipy.special import digamma, polygamma
+
 from bartz import prepcovars
 from bartz.grove import evaluate_forest
 from bartz.mcmcstep import init, make_p_nonterminal
@@ -109,6 +112,14 @@ class GPUBCFConfig:
     min_samples_leaf: int = 5
     gfr_backend: str = "gpu"  # "gpu" = JAX GFR, "cpu" = StochTree GFR
     trace_path: str | None = None  # If set, write raw channel .npz per chunk
+    block_size_mu: int = 1  # Blocked/Jacobi update size for mu forest (1=sequential)
+    block_size_tau: int = 1  # Blocked/Jacobi update size for tau forest (1=sequential)
+    # Heteroscedastic severity (per-leaf precision) hyperparameters
+    var_tau_sev: float = 0.5  # Signal-to-noise for gamma prior moment-matching (Linero default)
+    kappa_sev: float = 1.0  # Normal-Gamma prior precision scaling for beta
+    tau0_a_prior: float = 1.0  # Global precision shape prior
+    tau0_b_prior: float = 1.0  # Global precision rate prior
+    freeze_gamma: bool = False  # Debug: hold gamma at init, skip recentering
 
 
 # ---------------------------------------------------------------------------
@@ -777,12 +788,18 @@ class JointGPUBCFResult:
     p1_mean: np.ndarray             # (n,) float32 — E[Φ(μ_b + b₁·τ_b)]
     sev0_mean: np.ndarray           # (n,) float32 — E[exp(μ_c + b₀·τ_c + σ²/2)]
     sev1_mean: np.ndarray           # (n,) float32 — E[exp(μ_c + b₁·τ_c + σ²/2)]
-    sigma2_samples: np.ndarray      # (S_total,) float32
+    tau0_samples: np.ndarray        # (S_total,) float32 — global precision
+    tau_hat_quantiles: np.ndarray | None  # (S_total, 5) [q05,q25,q50,q75,q95] or None
     wall_clock_seconds: float
     num_chains: int = 1
     num_gfr_sweeps: int = 0
-    diagnostics: dict | None = None  # rhat_sigma2, per_chain_ess, etc.
+    diagnostics: dict | None = None  # rhat_tau0, per_chain_ess, etc.
     phase_timing: dict | None = None  # per-phase wall-clock breakdown
+
+    @property
+    def sigma2_samples(self) -> np.ndarray:
+        """Backward-compat shim: return 1/tau0 as sigma2 for downstream code."""
+        return 1.0 / self.tau0_samples
 
 
 # ---------------------------------------------------------------------------
@@ -875,8 +892,108 @@ def _hurdle_sufficient_stats(
 
 
 # ---------------------------------------------------------------------------
+# Gamma prior moment-matching (Linero et al. 2020)
+# ---------------------------------------------------------------------------
+
+
+def _solve_gamma_prior(
+    num_trees_total: int,
+    var_tau: float = 0.5,
+) -> tuple[float, float]:
+    """Solve for (a_gamma, b_gamma) via Linero's moment-matching.
+
+    Target: trigamma(a) = var_tau / num_trees_total
+    Then:   b = exp(digamma(a))  [ensures E[log(gamma)] = 0]
+
+    Uses brentq on f(a) = trigamma(a) - target (monotone decreasing, unique root).
+    """
+    target_var = var_tau / num_trees_total
+    def f(a):
+        return float(polygamma(1, a) - target_var)
+    a_gamma = float(brentq(f, 1e-4, 1e6))
+    b_gamma = float(np.exp(digamma(a_gamma)))
+    return a_gamma, b_gamma
+
+
+# ---------------------------------------------------------------------------
+# Joint hurdle: precision-weighted sufficient statistics (Normal-Gamma)
+# ---------------------------------------------------------------------------
+
+
+def _hurdle_sufficient_stats_ng(
+    leaf_indices: jax.Array,
+    resid: jax.Array,
+    mask: jax.Array,
+    basis: jax.Array,
+    precision: jax.Array,
+    tree_size: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Precision-weighted sufficient statistics per leaf for Normal-Gamma model.
+
+    For each leaf, accumulates:
+        sum_vr  = Σ(v_i * h_i * r_i)   — precision-weighted basis×residual
+        sum_vh2 = Σ(v_i * h_i²)        — precision-weighted basis²
+        sum_vr2 = Σ(v_i * r_i²)        — precision-weighted residual² (SSE)
+        sum_logv= Σ(log(v_i))          — log-precision (LogLT normalizer)
+        count   = Σ(mask_i)
+
+    Where v_i = tau_0 * tau_hat_i (per-observation precision).
+    """
+    mask_f = mask.astype(jnp.float32)
+    v = precision * mask_f
+    h = basis * mask_f
+    r = resid * mask_f
+    stack = jnp.stack([
+        v * h * resid,          # sum_vr
+        v * h * basis,          # sum_vh2 (note: h already has mask, so v*h*basis = v*mask*h²)
+        v * r * resid,          # sum_vr2
+        jnp.log(jnp.maximum(precision, 1e-30)) * mask_f,  # sum_logv
+        mask_f,                 # count
+    ])  # (5, n)
+    results = _fused_scatter_add(leaf_indices, stack, tree_size)  # (5, tree_size)
+    return results[0], results[1], results[2], results[3], results[4]
+
+
+# ---------------------------------------------------------------------------
 # Joint hurdle: log-marginal likelihood
 # ---------------------------------------------------------------------------
+
+
+def _log_marginal_leaves_ng(
+    sum_vr: jax.Array,
+    sum_vh2: jax.Array,
+    sum_vr2: jax.Array,
+    sum_logv: jax.Array,
+    count: jax.Array,
+    a_tau: jax.Array,
+    b_tau: jax.Array,
+    kappa: jax.Array,
+) -> jax.Array:
+    """Per-leaf log-marginal likelihood for Normal-Gamma conjugacy.
+
+    Model:  r_i | beta, gamma ~ N(h_i * beta, 1 / (tau_0 * tau_hat_i))
+    Prior:  beta | gamma ~ N(0, 1/(kappa * gamma))
+            gamma ~ Gamma(a_tau, b_tau)
+
+    Returns per-leaf scalar; sum over active leaves for tree total.
+    """
+    w = sum_vh2
+    Y_bar = sum_vr / jnp.maximum(w, 1e-10)
+    SSE = jnp.maximum(sum_vr2 - w * Y_bar ** 2, 0.0)
+
+    kappa_post = kappa + w
+    a_post = a_tau + 0.5 * count
+    b_post = b_tau + 0.5 * SSE + 0.5 * kappa * w * Y_bar ** 2 / jnp.maximum(kappa_post, 1e-10)
+    b_post = jnp.maximum(b_post, 1e-10)
+
+    lml = (0.5 * sum_logv
+           - count * 0.5 * jnp.log(2 * jnp.pi)
+           + 0.5 * jnp.log(kappa / jnp.maximum(kappa_post, 1e-10))
+           + jax.lax.lgamma(a_post)
+           - a_post * jnp.log(b_post)
+           + a_tau * jnp.log(b_tau) - jax.lax.lgamma(a_tau))
+
+    return jnp.where(count > 0, lml, 0.0)
 
 
 def _log_marginal_leaves(
@@ -941,6 +1058,42 @@ def _log_marginal_hurdle_tree(
         leaf_indices, resid_sev, conv_mask, basis, tree_size,
     )
     lml_sev = _log_marginal_leaves(*ss_sev, sigma2_sev, tau_sev)
+
+    return jnp.sum(lml_conv) + jnp.sum(lml_sev)
+
+
+def _log_marginal_hurdle_tree_ng(
+    leaf_indices: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    precision: jax.Array,
+    tau_conv: jax.Array,
+    a_tau: jax.Array,
+    b_tau: jax.Array,
+    kappa: jax.Array,
+    tree_size: int,
+    n: int,
+) -> jax.Array:
+    """Joint log-marginal for a hurdle tree with Normal-Gamma severity.
+
+    Conversion channel: unchanged (Normal-Normal, probit sigma²=1).
+    Severity channel: Normal-Gamma with per-observation precision.
+    """
+    all_true = jnp.ones(n, dtype=bool)
+
+    # Conversion: all visitors, known variance = 1.0 (probit)
+    ss_conv = _hurdle_sufficient_stats(
+        leaf_indices, resid_conv, all_true, basis, tree_size,
+    )
+    lml_conv = _log_marginal_leaves(*ss_conv, jnp.float32(1.0), tau_conv)
+
+    # Severity: Normal-Gamma, converters only, precision-weighted
+    ss_sev = _hurdle_sufficient_stats_ng(
+        leaf_indices, resid_sev, conv_mask, basis, precision, tree_size,
+    )
+    lml_sev = _log_marginal_leaves_ng(*ss_sev, a_tau, b_tau, kappa)
 
     return jnp.sum(lml_conv) + jnp.sum(lml_sev)
 
@@ -1438,9 +1591,9 @@ def _gfr_sweep_forest(
 
 
 def _gfr_single_chain_sweep(
-    mu_vt, mu_st, mu_at, mu_bt, mu_li,
-    tau_vt, tau_st, tau_at, tau_bt, tau_li,
-    z, sigma2_sev, key,
+    mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+    tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+    z, tau_0, tau_hat, key,
     X_binned, max_split, y_log, basis, conv_mask,
     mu_pnt, tau_pnt,
     alpha_mu, beta_mu, alpha_tau, beta_tau, max_depth, max_cuts,
@@ -1448,7 +1601,9 @@ def _gfr_single_chain_sweep(
     """One GFR sweep for a single chain (mu forest + tau forest + gibbs steps).
 
     Same structure as _single_chain_step but uses GFR instead of MCMC
-    grow/prune for tree structure updates.
+    grow/prune for tree structure updates. GFR uses Normal-Normal model
+    internally (tau_hat=ones, sigma2_sev=1/tau_0). Gamma arrays (mu_gt,
+    tau_gt) are threaded through unchanged — GFR does not update gamma.
     """
     n = X_binned.shape[1]
     key, k_mu, k_tau, k_z, k_sig = random.split(key, 5)
@@ -1461,6 +1616,9 @@ def _gfr_single_chain_sweep(
     tau_sev_tau = jnp.float32(1.0 / num_tau)
 
     mu_basis = jnp.ones(n, jnp.float32)
+
+    # GFR uses homoscedastic sigma2 (tau_hat=ones during GFR, sigma2=1/tau_0)
+    sigma2_sev = 1.0 / jnp.maximum(tau_0, 1e-10)
 
     # Current predictions
     mu_conv, mu_sev = _hurdle_evaluate_dual_forest(mu_li, mu_at, mu_bt)
@@ -1496,23 +1654,23 @@ def _gfr_single_chain_sweep(
 
     tau_conv_new, tau_sev_new = _hurdle_evaluate_dual_forest(tau_li, tau_at, tau_bt)
 
-    # === Sample sigma² (severity, converters only) ===
+    # === Sample tau_0 (global precision, conjugate Gamma; tau_hat=ones during GFR) ===
     conv_float = conv_mask.astype(jnp.float32)
     sev_combined = y_log - mu_sev_new - tau_sev_new * basis
     sev_sse = jnp.sum(jnp.where(conv_mask, sev_combined ** 2, 0.0))
     n_conv = jnp.sum(conv_float)
     a_post = 3.0 + n_conv / 2.0
-    b_post = 1.0 + sev_sse / 2.0
-    sigma2_sev = b_post / random.gamma(k_sig, a_post, shape=())
+    b_post = jnp.maximum(1.0 + sev_sse / 2.0, 1e-10)
+    tau_0 = random.gamma(k_sig, a_post) / b_post
 
     # === Albert-Chib: sample latent probit z ===
     combined_conv = mu_conv_new + tau_conv_new * basis
     resid_z = truncated_normal_onesided(k_z, (), ~conv_mask, -combined_conv)
     z = combined_conv + resid_z
 
-    return (mu_vt, mu_st, mu_at, mu_bt, mu_li,
-            tau_vt, tau_st, tau_at, tau_bt, tau_li,
-            z, sigma2_sev, key)
+    return (mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+            tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+            z, tau_0, tau_hat, key)
 
 
 # ---------------------------------------------------------------------------
@@ -1698,11 +1856,15 @@ def _assemble_carry_from_cpu_gfr(
     config: GPUBCFConfig,
     n: int,
 ) -> tuple:
-    """Construct the 13-element carry tuple from per-chain CPU GFR results.
+    """Construct the 16-element carry tuple from per-chain CPU GFR results.
 
     Stacks per-chain tree arrays, computes leaf_indices by traversing the
     converted trees on GPU via bartz's traverse_forest, and assembles the
     carry in identical format to the GPU GFR path.
+
+    Carry format: (mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+                   tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+                   z, tau_0, tau_hat, keys)
     """
     num_chains = config.num_chains
 
@@ -1728,9 +1890,19 @@ def _assemble_carry_from_cpu_gfr(
     mu_leaf_indices = traverse_all_chains(mu_var_trees, mu_split_trees)
     tau_leaf_indices = traverse_all_chains(tau_var_trees, tau_split_trees)
 
-    # Transfer latent state
+    # Transfer latent state; convert sigma2_cont → tau_0
     z_all = jnp.array(np.stack([r["z_star"] for r in chain_results]))
-    sigma2_all = jnp.array(np.array([r["sigma2_cont"] for r in chain_results]))
+    sigma2_cpu = np.array([r["sigma2_cont"] for r in chain_results])
+    tau0_all = jnp.array((1.0 / np.maximum(sigma2_cpu, 1e-10)).astype(np.float32))
+
+    # Initialize gamma trees at 1.0 (neutral) — CPU GFR doesn't run gamma sampling
+    mu_tree_size = mu_alpha_trees.shape[2]
+    tau_tree_size = tau_alpha_trees.shape[2]
+    mu_gamma_trees = jnp.ones((num_chains, config.num_trees_mu, mu_tree_size), jnp.float32)
+    tau_gamma_trees = jnp.ones((num_chains, config.num_trees_tau, tau_tree_size), jnp.float32)
+
+    # Initialize tau_hat at 1.0 (uniform precision) — CPU GFR is homoscedastic
+    tau_hat_all = jnp.ones((num_chains, n), jnp.float32)
 
     # Generate chain PRNG keys (offset from GFR seeds to avoid collision)
     key = random.key(config.random_seed + 1_000_000)
@@ -1738,10 +1910,10 @@ def _assemble_carry_from_cpu_gfr(
 
     return (
         mu_var_trees, mu_split_trees, mu_alpha_trees, mu_beta_trees,
-        mu_leaf_indices,
+        mu_gamma_trees, mu_leaf_indices,
         tau_var_trees, tau_split_trees, tau_alpha_trees, tau_beta_trees,
-        tau_leaf_indices,
-        z_all, sigma2_all, chain_keys,
+        tau_gamma_trees, tau_leaf_indices,
+        z_all, tau0_all, tau_hat_all, chain_keys,
     )
 
 
@@ -1770,13 +1942,13 @@ def _gfr_warmstart(carry, shared, num_sweeps, n,
     @jax.jit
     def one_gfr_sweep(carry):
         def per_chain(chain_carry):
-            (mvt, mst, mat, mbt, mli,
-             tvt, tst, tat, tbt, tli,
-             z_, s2, k) = chain_carry
+            (mvt, mst, mat, mbt, mgt, mli,
+             tvt, tst, tat, tbt, tgt, tli,
+             z_, tau0_, th_, k) = chain_carry
             return _gfr_single_chain_sweep(
-                mvt, mst, mat, mbt, mli,
-                tvt, tst, tat, tbt, tli,
-                z_, s2, k,
+                mvt, mst, mat, mbt, mgt, mli,
+                tvt, tst, tat, tbt, tgt, tli,
+                z_, tau0_, th_, k,
                 X_binned, max_split, y_log, basis, conv_mask,
                 mu_pnt, tau_pnt,
                 alpha_mu, beta_mu, alpha_tau, beta_tau, max_depth, max_cuts,
@@ -1787,12 +1959,12 @@ def _gfr_warmstart(carry, shared, num_sweeps, n,
     for sweep in range(num_sweeps):
         t_sweep = time.time()
         carry = one_gfr_sweep(carry)
-        # Quick sigma2 diagnostic
-        sigma2_vals = carry[11]  # sigma2_sev per chain
+        # Quick tau_0 diagnostic (index 13 in new carry)
+        tau0_vals = carry[13]  # tau_0 per chain
         sweep_sec = time.time() - t_sweep
         sweep_times.append({"sweep": sweep + 1, "seconds": round(sweep_sec, 2)})
         print(f"  GFR sweep {sweep + 1}/{num_sweeps}: "
-              f"sigma2={float(jnp.mean(sigma2_vals)):.4f} ({sweep_sec:.1f}s)",
+              f"sigma2={float(jnp.mean(1.0 / jnp.maximum(tau0_vals, 1e-10))):.4f} ({sweep_sec:.1f}s)",
               flush=True)
 
     return carry, sweep_times
@@ -2035,6 +2207,7 @@ def _hurdle_step_forest(
     split_trees: jax.Array,
     alpha_trees: jax.Array,
     beta_trees: jax.Array,
+    gamma_trees: jax.Array,
     leaf_indices_all: jax.Array,
     X_binned: jax.Array,
     max_split: jax.Array,
@@ -2042,26 +2215,48 @@ def _hurdle_step_forest(
     resid_sev: jax.Array,
     conv_mask: jax.Array,
     basis: jax.Array,
-    sigma2_sev: jax.Array,
+    tau_hat: jax.Array,
+    tau_0: jax.Array,
     tau_conv: jax.Array,
     tau_sev: jax.Array,
+    a_gamma: jax.Array,
+    b_gamma: jax.Array,
+    a_tau: jax.Array,
+    b_tau: jax.Array,
+    kappa: jax.Array,
     p_nonterminal: jax.Array,
     n: int,
     min_samples_leaf: jax.Array = jnp.int32(5),
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    block_size: int = 1,
+    freeze_gamma: bool = False,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """One backfitting sweep via 3-stage parallel/sequential pattern.
 
     Stage 1 (vmap over trees): Propose grow/prune, pre-traverse proposed
         structures, pre-sample noise for leaf posteriors.
     Stage 2 (lax.scan over trees): For each tree — add back old contribution,
         compute joint lml for current & proposed, accept/reject, sample
-        leaves from posterior, backfit residuals.
+        leaves from posterior, backfit residuals. Per-leaf gamma is updated
+        via Normal-Gamma conjugate sampling.
     Stage 3 (vmap over trees): Apply accepted structural moves to var_tree
         and split_tree arrays.
 
+    When block_size > 1, a warning is emitted and the sequential path is
+    used (blocked updates are not compatible with the Normal-Gamma gamma
+    sampling which requires sequential backfitting of tau_hat).
+
     Returns updated (var_trees, split_trees, alpha_trees, beta_trees,
-    leaf_indices_all).
+    gamma_trees, leaf_indices_all, tau_hat, accepted_all).
     """
+    if block_size > 1:
+        warnings.warn(
+            f"block_size={block_size} is not supported with Normal-Gamma "
+            "heteroscedastic precision model; falling back to sequential "
+            "(block_size=1). Set block_size_mu=1 and block_size_tau=1 "
+            "to suppress this warning.",
+            stacklevel=2,
+        )
+
     num_trees = var_trees.shape[0]
     tree_size = alpha_trees.shape[1]
     k_propose, k_noise = random.split(key)
@@ -2076,36 +2271,46 @@ def _hurdle_step_forest(
       min_samples_leaf)
 
     # Pre-sample noise for leaf posteriors (one draw per tree per node)
-    k_a, k_b = random.split(k_noise)
+    k_a, k_b, k_gamma_master = random.split(k_noise, 3)
     noise_alpha = random.normal(k_a, (num_trees, tree_size))
     noise_beta = random.normal(k_b, (num_trees, tree_size))
+    # Per-tree PRNG keys for gamma sampling (random.gamma needs explicit keys)
+    gamma_keys = random.split(k_gamma_master, num_trees)
 
-    # === Stage 2: Sequential accept + leaf sample + backfit ===
+    # === Stage 2: Accept + leaf sample + backfit ===
     all_true = jnp.ones(n, dtype=bool)
 
+    # --- Sequential path ---
     def sequential_body(carry, per_tree):
-        r_conv, r_sev, a_trees, b_trees, li_all = carry
+        r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry = carry
         (tree_idx, prop_li, log_ratio_struct,
-         allow, lu, noise_a, noise_b) = per_tree
+         allow, lu, noise_a, noise_b, key_gamma) = per_tree
 
         old_alpha = a_trees[tree_idx]
         old_beta = b_trees[tree_idx]
+        old_gamma = g_trees[tree_idx]  # (tree_size,) per-leaf precision multipliers
         old_li = li_all[tree_idx]
 
-        # Add back old tree contribution
+        # Multiplicative backfit: divide out this tree's old gamma contribution
+        tau_hat_carry = tau_hat_carry / jnp.maximum(old_gamma[old_li], 1e-10)
+
+        # Add back old tree contribution to residuals
         r_conv = r_conv + old_alpha[old_li] * basis
         r_sev = r_sev + old_beta[old_li] * basis
 
-        # Current joint lml
-        lml_current = _log_marginal_hurdle_tree(
+        # Per-observation precision (without this tree's gamma)
+        precision = tau_0 * tau_hat_carry
+
+        # Current joint lml (Normal-Gamma severity)
+        lml_current = _log_marginal_hurdle_tree_ng(
             old_li, r_conv, r_sev, conv_mask, basis,
-            sigma2_sev, tau_conv, tau_sev, tree_size, n,
+            precision, tau_conv, a_tau, b_tau, kappa, tree_size, n,
         )
 
         # Proposed joint lml
-        lml_proposed = _log_marginal_hurdle_tree(
+        lml_proposed = _log_marginal_hurdle_tree_ng(
             prop_li, r_conv, r_sev, conv_mask, basis,
-            sigma2_sev, tau_conv, tau_sev, tree_size, n,
+            precision, tau_conv, a_tau, b_tau, kappa, tree_size, n,
         )
 
         # Accept/reject
@@ -2115,7 +2320,7 @@ def _hurdle_step_forest(
         # Select winning leaf indices
         final_li = jnp.where(accepted, prop_li, old_li)
 
-        # Sample alpha leaves (conversion: all visitors, sigma²=1)
+        # Sample alpha leaves (conversion: all visitors, sigma²=1, unchanged)
         ss_conv = _hurdle_sufficient_stats(
             final_li, r_conv, all_true, basis, tree_size,
         )
@@ -2126,35 +2331,60 @@ def _hurdle_step_forest(
         new_alpha = mean_alpha + std_alpha * noise_a
         new_alpha = jnp.where(count_c > 0, new_alpha, 0.0)
 
-        # Sample beta leaves (severity: converters only)
-        ss_sev = _hurdle_sufficient_stats(
-            final_li, r_sev, conv_mask, basis, tree_size,
+        # Sample beta leaves (severity: Normal posterior, converters only)
+        # Using precision-weighted suff stats from Normal-Gamma model
+        ss_sev = _hurdle_sufficient_stats_ng(
+            final_li, r_sev, conv_mask, basis, precision, tree_size,
         )
-        sum_hr_s, sum_h2_s, _, _ = ss_sev
-        prec_beta = sum_h2_s / sigma2_sev + 1.0 / tau_sev
-        mean_beta = (sum_hr_s / sigma2_sev) / prec_beta
-        std_beta = jnp.sqrt(1.0 / prec_beta)
+        sum_vr_s, sum_vh2_s, sum_vr2_s, _, count_s = ss_sev
+
+        prec_beta = sum_vh2_s + kappa
+        mean_beta = sum_vr_s / jnp.maximum(prec_beta, 1e-10)
+        std_beta = jnp.sqrt(1.0 / jnp.maximum(prec_beta, 1e-10))
         new_beta = mean_beta + std_beta * noise_b
-        new_beta = jnp.where(count_c > 0, new_beta, 0.0)
+        new_beta = jnp.where(count_s > 0, new_beta, 0.0)
+
+        # Sample gamma leaves from Gamma posterior (Normal-Gamma conjugacy)
+        # After sampling beta, per-leaf SSE = sum_vr2 - 2*beta*sum_vr + beta^2*sum_vh2
+        leaf_sse = sum_vr2_s - 2.0 * new_beta * sum_vr_s + new_beta ** 2 * sum_vh2_s
+        leaf_sse = jnp.maximum(leaf_sse, 0.0)
+        a_gam_post = a_gamma + count_s / 2.0
+        b_gam_post = b_gamma + 0.5 * leaf_sse
+        b_gam_post = jnp.maximum(b_gam_post, 1e-10)
+        # Sample: gamma ~ Gamma(a_post, b_post) → JAX gives Gamma(a,1), scale by 1/b_post
+        raw_gamma = random.gamma(key_gamma, a_gam_post)  # (tree_size,)
+        new_gamma = raw_gamma / b_gam_post
+        new_gamma = jnp.clip(new_gamma, 1e-4, 1e4)
+        # Uninhabited leaves: neutral multiplicative identity = 1.0
+        new_gamma = jnp.where(count_s > 0, new_gamma, 1.0)
+
+        # If freeze_gamma, keep gamma at 1.0 (captured at trace time)
+        if freeze_gamma:
+            new_gamma = jnp.ones_like(new_gamma)
 
         # Backfit: subtract new contribution
         r_conv = r_conv - new_alpha[final_li] * basis
         r_sev = r_sev - new_beta[final_li] * basis
 
+        # Multiplicative backfit: multiply in this tree's new gamma
+        tau_hat_carry = tau_hat_carry * new_gamma[final_li]
+
         # Update arrays
         a_trees = a_trees.at[tree_idx].set(new_alpha)
         b_trees = b_trees.at[tree_idx].set(new_beta)
+        g_trees = g_trees.at[tree_idx].set(new_gamma)
         li_all = li_all.at[tree_idx].set(final_li)
 
-        return (r_conv, r_sev, a_trees, b_trees, li_all), accepted
+        return (r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry), accepted
 
     tree_indices = jnp.arange(num_trees)
     scan_inputs = (
         tree_indices, prop_leaf_indices, log_ratios,
-        allowed_all, log_u_all, noise_alpha, noise_beta,
+        allowed_all, log_u_all, noise_alpha, noise_beta, gamma_keys,
     )
-    init_carry = (resid_conv, resid_sev, alpha_trees, beta_trees, leaf_indices_all)
-    (_, _, new_ats, new_bts, new_lis), accepted_all = lax.scan(
+    init_carry = (resid_conv, resid_sev, alpha_trees, beta_trees,
+                  gamma_trees, leaf_indices_all, tau_hat)
+    (_, _, new_ats, new_bts, new_gts, new_lis, new_tau_hat), accepted_all = lax.scan(
         sequential_body, init_carry, scan_inputs,
     )
 
@@ -2166,7 +2396,7 @@ def _hurdle_step_forest(
         accepted_all[:, jnp.newaxis], prop_split_trees, split_trees,
     )
 
-    return new_vts, new_sts, new_ats, new_bts, new_lis
+    return new_vts, new_sts, new_ats, new_bts, new_gts, new_lis, new_tau_hat, accepted_all
 
 
 # ---------------------------------------------------------------------------
@@ -2246,6 +2476,13 @@ def fit_joint_hurdle_bcf_gpu(
     tau_leaf_indices = tau_state.forest.leaf_indices
     tau_p_nt = tau_state.forest.p_nonterminal
 
+    # Compute Normal-Gamma hyperparameters via Linero moment-matching
+    num_trees_total = config.num_trees_mu + config.num_trees_tau
+    a_gamma_py, b_gamma_py = _solve_gamma_prior(num_trees_total, config.var_tau_sev)
+    # a_tau / b_tau for Normal-Gamma leaf lml (same as gamma prior moments)
+    a_tau_ng_py = a_gamma_py
+    b_tau_ng_py = b_gamma_py
+
     # Convert to JAX
     z_jax = jnp.asarray(z_init, dtype=jnp.float32)
     y_log_jax = jnp.asarray(Y_log, dtype=jnp.float32)
@@ -2259,14 +2496,23 @@ def fit_joint_hurdle_bcf_gpu(
     def replicate(arr):
         return jnp.broadcast_to(arr, (num_chains,) + arr.shape).copy()
 
+    mu_tree_size = mu_alpha_trees.shape[1]
+    tau_tree_size = tau_alpha_trees.shape[1]
+    # Initialize gamma trees at 1.0 (neutral multiplicative identity)
+    mu_gamma_init = jnp.ones((config.num_trees_mu, mu_tree_size), jnp.float32)
+    tau_gamma_init = jnp.ones((config.num_trees_tau, tau_tree_size), jnp.float32)
+    # Initialize tau_hat at 1.0 and tau_0 at 1.0 (homoscedastic start)
+    tau_hat_init = jnp.ones(n, jnp.float32)
+    tau_0_init = jnp.float32(1.0)
+
     carry = (
         replicate(mu_var_trees), replicate(mu_split_trees),
         replicate(mu_alpha_trees), replicate(mu_beta_trees),
-        replicate(mu_leaf_indices),
+        replicate(mu_gamma_init), replicate(mu_leaf_indices),
         replicate(tau_var_trees), replicate(tau_split_trees),
         replicate(tau_alpha_trees), replicate(tau_beta_trees),
-        replicate(tau_leaf_indices),
-        replicate(z_jax), replicate(jnp.float32(1.0)),
+        replicate(tau_gamma_init), replicate(tau_leaf_indices),
+        replicate(z_jax), replicate(tau_0_init), replicate(tau_hat_init),
         chain_keys,
     )
 
@@ -2327,16 +2573,34 @@ def fit_joint_hurdle_bcf_gpu(
         n_mcmc_chunks + (1 if mcmc_remainder else 0)
     diag_log = []
 
+    # NG hyperparams as kwargs for _run_chunk/_run_sampling_chunk
+    _ng_kwargs = dict(
+        a_gamma=a_gamma_py, b_gamma=b_gamma_py,
+        a_tau_ng=a_tau_ng_py, b_tau_ng=b_tau_ng_py,
+        kappa_ng=float(config.kappa_sev),
+        tau0_a_prior=float(config.tau0_a_prior),
+        tau0_b_prior=float(config.tau0_b_prior),
+        freeze_gamma=bool(config.freeze_gamma),
+    )
+
     # --- Burn-in phase (discard samples) ---
     chunk_idx = 0
     for i in range(n_burnin_chunks):
         chunk_idx += 1
         t_chunk = time.time()
-        carry, sigma2_trace = _run_chunk(carry, shared, chunk_len, n)
-        s2_np = np.array(sigma2_trace)  # (chunk_len, num_chains)
-        diag_entry = _between_chunk_diagnostics(
-            s2_np, chunk_idx, total_chunks, "burnin", diag_log,
+        carry, tau0_trace, mu_ar_trace, tau_ar_trace = _run_chunk(
+            carry, shared, chunk_len, n,
+            config.block_size_mu, config.block_size_tau,
+            **_ng_kwargs,
         )
+        # Use tau0 trace as the diagnostic scalar (convert to sigma2 for display)
+        s2_np = 1.0 / np.maximum(np.array(tau0_trace), 1e-10)  # (chunk_len, num_chains)
+        th_qs = _tau_hat_quantiles_from_carry(carry)
+        diag_entry = _between_chunk_diagnostics(
+            s2_np, chunk_idx, total_chunks, "burnin", diag_log, th_qs,
+        )
+        diag_entry["mu_accept_rate"] = float(np.array(mu_ar_trace).mean())
+        diag_entry["tau_accept_rate"] = float(np.array(tau_ar_trace).mean())
         diag_log.append(diag_entry)
         mcmc_chunk_times.append({
             "chunk": chunk_idx, "seconds": round(time.time() - t_chunk, 2),
@@ -2346,11 +2610,18 @@ def fit_joint_hurdle_bcf_gpu(
     if burnin_remainder > 0:
         chunk_idx += 1
         t_chunk = time.time()
-        carry, sigma2_trace = _run_chunk(carry, shared, burnin_remainder, n)
-        s2_np = np.array(sigma2_trace)
-        diag_entry = _between_chunk_diagnostics(
-            s2_np, chunk_idx, total_chunks, "burnin", diag_log,
+        carry, tau0_trace, mu_ar_trace, tau_ar_trace = _run_chunk(
+            carry, shared, burnin_remainder, n,
+            config.block_size_mu, config.block_size_tau,
+            **_ng_kwargs,
         )
+        s2_np = 1.0 / np.maximum(np.array(tau0_trace), 1e-10)
+        th_qs = _tau_hat_quantiles_from_carry(carry)
+        diag_entry = _between_chunk_diagnostics(
+            s2_np, chunk_idx, total_chunks, "burnin", diag_log, th_qs,
+        )
+        diag_entry["mu_accept_rate"] = float(np.array(mu_ar_trace).mean())
+        diag_entry["tau_accept_rate"] = float(np.array(tau_ar_trace).mean())
         diag_log.append(diag_entry)
         mcmc_chunk_times.append({
             "chunk": chunk_idx, "seconds": round(time.time() - t_chunk, 2),
@@ -2377,17 +2648,23 @@ def fit_joint_hurdle_bcf_gpu(
     ):
         """Run one sampling chunk, compose on GPU, transfer composed result."""
         nonlocal total_sc_samples
-        carry, sigma2_trace, mu_b, tau_b, mu_c, tau_c, s2_kept = \
-            _run_sampling_chunk(carry, shared, chunk_length, thin, n)
+        (carry, tau0_trace, mu_b, tau_b, mu_c, tau_c, tau0_kept,
+         mu_ar_trace, tau_ar_trace) = _run_sampling_chunk(
+            carry, shared, chunk_length, thin, n,
+            config.block_size_mu, config.block_size_tau,
+            **_ng_kwargs,
+        )
 
         # Compose RPV CATE on GPU — mu_b etc. are (S_chunk, C, n) JAX arrays
+        # tau0_kept: (S_kept, num_chains) — use as sigma2=1/tau0 for compose
+        sigma2_for_compose = 1.0 / jnp.maximum(tau0_kept, 1e-10)
         rpv_chunk, p0_s, p1_s, sev0_s, sev1_s = _compose_rpv_cate_jax(
-            mu_b, tau_b, mu_c, tau_c, s2_kept,
+            mu_b, tau_b, mu_c, tau_c, sigma2_for_compose,
         )
 
         # Transfer only composed result + sums to CPU (float32)
         all_rpv.append(np.array(rpv_chunk, dtype=np.float32))
-        all_sigma2.append(np.array(s2_kept, dtype=np.float32))
+        all_sigma2.append(np.array(tau0_kept, dtype=np.float32))  # store tau_0
         p0_sum[:] += np.array(p0_s, dtype=np.float32)
         p1_sum[:] += np.array(p1_s, dtype=np.float32)
         sev0_sum[:] += np.array(sev0_s, dtype=np.float32)
@@ -2404,14 +2681,17 @@ def fit_joint_hurdle_bcf_gpu(
                 tau_b=np.array(tau_b, dtype=np.float32),
                 mu_c=np.array(mu_c, dtype=np.float32),
                 tau_c=np.array(tau_c, dtype=np.float32),
-                sigma2=np.array(s2_kept, dtype=np.float32),
+                tau0=np.array(tau0_kept, dtype=np.float32),
             )
 
-        # Between-chunk diagnostics (CPU-side, uses sigma2 trace)
-        s2_np = np.array(sigma2_trace)
+        # Between-chunk diagnostics (CPU-side, uses tau0 trace as sigma2)
+        s2_np = 1.0 / np.maximum(np.array(tau0_trace), 1e-10)
+        th_qs = _tau_hat_quantiles_from_carry(carry)
         diag_entry = _between_chunk_diagnostics(
-            s2_np, chunk_idx, total_chunks, "mcmc", diag_log,
+            s2_np, chunk_idx, total_chunks, "mcmc", diag_log, th_qs,
         )
+        diag_entry["mu_accept_rate"] = float(np.array(mu_ar_trace).mean())
+        diag_entry["tau_accept_rate"] = float(np.array(tau_ar_trace).mean())
         diag_log.append(diag_entry)
         return carry
 
@@ -2445,12 +2725,12 @@ def fit_joint_hurdle_bcf_gpu(
     t_phase = time.time()
     # rpv chunks: (S_chunk, C, n) → concatenated (S_per_chain, C, n)
     rpv_all = np.concatenate(all_rpv, axis=0)    # (S_per_chain, C, n)
-    s2_all = np.concatenate(all_sigma2, axis=0)  # (S_per_chain, C)
+    s2_all = np.concatenate(all_sigma2, axis=0)  # (S_per_chain, C) — tau_0 samples
 
     # Reshape to (n, S_total): (S, C, n) -> (n, S*C)
     S_per = rpv_all.shape[0]
     rpv_out = rpv_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
-    s2_out = s2_all.reshape(S_per * num_chains)
+    tau0_out = s2_all.reshape(S_per * num_chains)
 
     # Normalize channel mean sums → means
     p0_mean = p0_sum / total_sc_samples
@@ -2495,7 +2775,8 @@ def fit_joint_hurdle_bcf_gpu(
         p1_mean=p1_mean,
         sev0_mean=sev0_mean,
         sev1_mean=sev1_mean,
-        sigma2_samples=s2_out,
+        tau0_samples=tau0_out,
+        tau_hat_quantiles=_tau_hat_quantiles_from_carry(carry),
         wall_clock_seconds=elapsed,
         num_chains=num_chains,
         num_gfr_sweeps=config.num_gfr_sweeps,
@@ -2629,15 +2910,25 @@ def _init_hurdle_forest(
 
 
 def _single_chain_step(
-    mu_vt, mu_st, mu_at, mu_bt, mu_li,
-    tau_vt, tau_st, tau_at, tau_bt, tau_li,
-    z, sigma2_sev, key,
+    mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+    tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+    z, tau_0, tau_hat, key,
     X_binned, max_split, y_log, basis, conv_mask,
     mu_pnt, tau_pnt, min_samples_leaf,
+    a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
+    tau0_a_prior, tau0_b_prior,
+    block_size_mu: int = 1,
+    block_size_tau: int = 1,
+    freeze_gamma: bool = False,
 ):
-    """One MCMC iteration for a single chain.
+    """One MCMC iteration for a single chain (heteroscedastic Normal-Gamma model).
 
-    Returns (carry_fields..., mu_conv, tau_conv, mu_sev, tau_sev, sigma2).
+    Carry: (mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+            tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+            z, tau_0, tau_hat, key)
+
+    Returns (carry_fields..., mu_conv, tau_conv, mu_sev, tau_sev, tau_0,
+    tau_hat_quantiles, mu_accept_rate, tau_accept_rate).
     Separated from JIT so it can be vmapped across chains.
     """
     n = X_binned.shape[1]
@@ -2662,58 +2953,95 @@ def _single_chain_step(
     r_conv_mu = z - tau_conv * basis - mu_conv
     r_sev_mu = y_log - tau_sev * basis - mu_sev
 
-    mu_vt, mu_st, mu_at, mu_bt, mu_li = _hurdle_step_forest(
+    (mu_vt, mu_st, mu_at, mu_bt, mu_gt,
+     mu_li, tau_hat, mu_acc) = _hurdle_step_forest(
         k_mu,
-        mu_vt, mu_st, mu_at, mu_bt, mu_li,
+        mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
         X_binned, max_split,
         r_conv_mu, r_sev_mu,
         conv_mask, mu_basis,
-        sigma2_sev, tau_conv_mu, tau_sev_mu,
+        tau_hat, tau_0,
+        tau_conv_mu, tau_sev_mu,
+        a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         mu_pnt, n, min_samples_leaf,
+        block_size_mu, freeze_gamma,
     )
 
     mu_conv_new, mu_sev_new = _hurdle_evaluate_dual_forest(
         mu_li, mu_at, mu_bt,
     )
+    mu_accept_rate = mu_acc.astype(jnp.float32).mean()
 
     # === Tau forest sweep ===
     r_conv_tau = z - mu_conv_new - tau_conv * basis
     r_sev_tau = y_log - mu_sev_new - tau_sev * basis
 
-    tau_vt, tau_st, tau_at, tau_bt, tau_li = _hurdle_step_forest(
+    (tau_vt, tau_st, tau_at, tau_bt, tau_gt,
+     tau_li, tau_hat, tau_acc) = _hurdle_step_forest(
         k_tau,
-        tau_vt, tau_st, tau_at, tau_bt, tau_li,
+        tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
         X_binned, max_split,
         r_conv_tau, r_sev_tau,
         conv_mask, basis,
-        sigma2_sev, tau_conv_tau, tau_sev_tau,
+        tau_hat, tau_0,
+        tau_conv_tau, tau_sev_tau,
+        a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         tau_pnt, n, min_samples_leaf,
+        block_size_tau, freeze_gamma,
     )
 
     tau_conv_new, tau_sev_new = _hurdle_evaluate_dual_forest(
         tau_li, tau_at, tau_bt,
     )
+    tau_accept_rate = tau_acc.astype(jnp.float32).mean()
 
-    # === Sample sigma² (severity, converters only) ===
-    sev_combined = y_log - mu_sev_new - tau_sev_new * basis
-    sev_sse = jnp.sum(jnp.where(conv_mask, sev_combined ** 2, 0.0))
+    # === Geometric recentering of tau_hat (if not freeze_gamma) ===
+    # Absorb the geometric mean of tau_hat into tau_0 to keep tau_hat centered.
+    # freeze_gamma is a Python bool resolved at trace time.
     n_conv = jnp.sum(conv_float)
-    a_post = 3.0 + n_conv / 2.0
-    b_post = 1.0 + sev_sse / 2.0
-    sigma2_sev = b_post / random.gamma(k_sig, a_post, shape=())
+    if not freeze_gamma:
+        log_tau_hat = jnp.log(jnp.maximum(tau_hat, 1e-30))
+        log_mean = jnp.sum(jnp.where(conv_mask, log_tau_hat, 0.0)) / jnp.maximum(n_conv, 1.0)
+        scale = jnp.exp(log_mean)
+        tau_hat = tau_hat / scale
+        tau_0 = tau_0 * scale
+
+    # === Sample tau_0 (global precision, conjugate Gamma update) ===
+    sev_combined = y_log - mu_sev_new - tau_sev_new * basis
+    weighted_sse = jnp.sum(jnp.where(conv_mask, tau_hat * sev_combined ** 2, 0.0))
+    a_post = tau0_a_prior + n_conv / 2.0
+    b_post = tau0_b_prior + weighted_sse / 2.0
+    b_post = jnp.maximum(b_post, 1e-10)
+    tau_0 = random.gamma(k_sig, a_post) / b_post
 
     # === Albert-Chib: sample latent probit z ===
     combined_conv = mu_conv_new + tau_conv_new * basis
     resid_z = truncated_normal_onesided(k_z, (), ~conv_mask, -combined_conv)
     z = combined_conv + resid_z
 
-    return (mu_vt, mu_st, mu_at, mu_bt, mu_li,
-            tau_vt, tau_st, tau_at, tau_bt, tau_li,
-            z, sigma2_sev, key,
-            mu_conv_new, tau_conv_new, mu_sev_new, tau_sev_new, sigma2_sev)
+    # === tau_hat quantiles for diagnostics ===
+    th_q = jnp.quantile(tau_hat, jnp.array([0.05, 0.25, 0.5, 0.75, 0.95]))
+
+    return (mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+            tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+            z, tau_0, tau_hat, key,
+            mu_conv_new, tau_conv_new, mu_sev_new, tau_sev_new, tau_0,
+            th_q, mu_accept_rate, tau_accept_rate)
 
 
-def _make_chunk_fn(n: int):
+def _make_chunk_fn(
+    n: int,
+    block_size_mu: int = 1,
+    block_size_tau: int = 1,
+    a_gamma: float = 1.0,
+    b_gamma: float = 1.0,
+    a_tau_ng: float = 1.0,
+    b_tau_ng: float = 1.0,
+    kappa_ng: float = 1.0,
+    tau0_a_prior: float = 1.0,
+    tau0_b_prior: float = 1.0,
+    freeze_gamma: bool = False,
+):
     """Build JIT-compiled chunk functions for burnin and sampling.
 
     Returns (run_burnin_chunk, run_sampling_chunk) — both JIT'd with
@@ -2721,39 +3049,64 @@ def _make_chunk_fn(n: int):
 
     The inner vmap maps across chains (axis 0 of carry), while shared
     data (X_binned, priors, etc.) is broadcast.
+
+    block_size_mu/block_size_tau and NG hyperparams are captured in the
+    closure and used as Python constants at trace time.
+
+    Carry format (16 elements):
+        (mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+         tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+         z, tau_0, tau_hat, key)
     """
+    # Convert NG hyperparams to JAX scalars once (captured in closure)
+    _a_gamma = jnp.float32(a_gamma)
+    _b_gamma = jnp.float32(b_gamma)
+    _a_tau_ng = jnp.float32(a_tau_ng)
+    _b_tau_ng = jnp.float32(b_tau_ng)
+    _kappa_ng = jnp.float32(kappa_ng)
+    _tau0_a = jnp.float32(tau0_a_prior)
+    _tau0_b = jnp.float32(tau0_b_prior)
 
     @partial(jax.jit, static_argnums=(2,))
     def run_burnin_chunk(carry, shared, chunk_length):
-        """Run chunk_length burnin iterations, return carry + sigma2 trace."""
+        """Run chunk_length burnin iterations, return carry + traces."""
         (X_binned, max_split, y_log, basis, conv_mask,
          mu_pnt, tau_pnt, msl) = shared
 
         def one_iter(carry, _):
-            (mvt, mst, mat, mbt, mli,
-             tvt, tst, tat, tbt, tli,
-             z_, s2, k) = carry
-            (mvt, mst, mat, mbt, mli,
-             tvt, tst, tat, tbt, tli,
-             z_, s2, k, _, _, _, _, _) = _single_chain_step(
-                mvt, mst, mat, mbt, mli,
-                tvt, tst, tat, tbt, tli,
-                z_, s2, k,
+            (mvt, mst, mat, mbt, mgt, mli,
+             tvt, tst, tat, tbt, tgt, tli,
+             z_, tau0_, th_, k) = carry
+            (mvt, mst, mat, mbt, mgt, mli,
+             tvt, tst, tat, tbt, tgt, tli,
+             z_, tau0_, th_, k,
+             _, _, _, _, tau0_out,
+             _th_q, mu_ar, tau_ar) = _single_chain_step(
+                mvt, mst, mat, mbt, mgt, mli,
+                tvt, tst, tat, tbt, tgt, tli,
+                z_, tau0_, th_, k,
                 X_binned, max_split, y_log, basis, conv_mask,
                 mu_pnt, tau_pnt, msl,
+                _a_gamma, _b_gamma, _a_tau_ng, _b_tau_ng, _kappa_ng,
+                _tau0_a, _tau0_b,
+                block_size_mu, block_size_tau, freeze_gamma,
             )
-            return (mvt, mst, mat, mbt, mli,
-                    tvt, tst, tat, tbt, tli,
-                    z_, s2, k), s2
+            return (mvt, mst, mat, mbt, mgt, mli,
+                    tvt, tst, tat, tbt, tgt, tli,
+                    z_, tau0_, th_, k), (tau0_out, mu_ar, tau_ar)
 
         # vmap across chains: carry elements have chain axis 0, shared None
         def chain_scan(chain_carry, _dummy):
             return lax.scan(one_iter, chain_carry, None, length=chunk_length)
 
         vmapped_scan = jax.vmap(chain_scan, in_axes=(0, None))
-        new_carry, sigma2_trace = vmapped_scan(carry, None)
-        # sigma2_trace: (num_chains, chunk_length)
-        return new_carry, sigma2_trace.T  # -> (chunk_length, num_chains)
+        new_carry, (tau0_trace, mu_ar_trace, tau_ar_trace) = vmapped_scan(
+            carry, None,
+        )
+        # tau0_trace: (num_chains, chunk_length)
+        # mu_ar_trace/tau_ar_trace: (num_chains, chunk_length)
+        return (new_carry, tau0_trace.T,
+                mu_ar_trace.T, tau_ar_trace.T)
 
     @partial(jax.jit, static_argnums=(2, 3))
     def run_sampling_chunk(carry, shared, chunk_length, thin_factor):
@@ -2762,25 +3115,29 @@ def _make_chunk_fn(n: int):
          mu_pnt, tau_pnt, msl) = shared
 
         def one_iter(carry, iter_idx):
-            (mvt, mst, mat, mbt, mli,
-             tvt, tst, tat, tbt, tli,
-             z_, s2, k) = carry
-            (mvt, mst, mat, mbt, mli,
-             tvt, tst, tat, tbt, tli,
-             z_, s2, k,
-             mu_conv, tau_conv, mu_sev, tau_sev, sigma2_out) = \
-                _single_chain_step(
-                    mvt, mst, mat, mbt, mli,
-                    tvt, tst, tat, tbt, tli,
-                    z_, s2, k,
-                    X_binned, max_split, y_log, basis, conv_mask,
-                    mu_pnt, tau_pnt, msl,
-                )
+            (mvt, mst, mat, mbt, mgt, mli,
+             tvt, tst, tat, tbt, tgt, tli,
+             z_, tau0_, th_, k) = carry
+            (mvt, mst, mat, mbt, mgt, mli,
+             tvt, tst, tat, tbt, tgt, tli,
+             z_, tau0_, th_, k,
+             mu_conv, tau_conv, mu_sev, tau_sev, tau0_out,
+             th_q, mu_ar, tau_ar) = _single_chain_step(
+                mvt, mst, mat, mbt, mgt, mli,
+                tvt, tst, tat, tbt, tgt, tli,
+                z_, tau0_, th_, k,
+                X_binned, max_split, y_log, basis, conv_mask,
+                mu_pnt, tau_pnt, msl,
+                _a_gamma, _b_gamma, _a_tau_ng, _b_tau_ng, _kappa_ng,
+                _tau0_a, _tau0_b,
+                block_size_mu, block_size_tau, freeze_gamma,
+            )
             return (
-                (mvt, mst, mat, mbt, mli,
-                 tvt, tst, tat, tbt, tli,
-                 z_, s2, k),
-                (mu_conv, tau_conv, mu_sev, tau_sev, sigma2_out),
+                (mvt, mst, mat, mbt, mgt, mli,
+                 tvt, tst, tat, tbt, tgt, tli,
+                 z_, tau0_, th_, k),
+                (mu_conv, tau_conv, mu_sev, tau_sev, tau0_out,
+                 mu_ar, tau_ar),
             )
 
         def chain_scan(chain_carry, _dummy):
@@ -2790,9 +3147,11 @@ def _make_chunk_fn(n: int):
             )
 
         vmapped_scan = jax.vmap(chain_scan, in_axes=(0, None))
-        new_carry, (mu_b, tau_b, mu_c, tau_c, s2) = vmapped_scan(carry, None)
+        new_carry, (mu_b, tau_b, mu_c, tau_c, tau0,
+                    mu_ar, tau_ar) = vmapped_scan(carry, None)
         # Shapes: mu_b etc. = (num_chains, chunk_length, n)
-        #         s2 = (num_chains, chunk_length)
+        #         tau0 = (num_chains, chunk_length)
+        #         mu_ar/tau_ar = (num_chains, chunk_length)
 
         # Thin: keep every thin_factor-th sample
         keep_idx = jnp.arange(0, chunk_length, thin_factor)
@@ -2800,41 +3159,79 @@ def _make_chunk_fn(n: int):
         tau_b = tau_b[:, keep_idx, :]
         mu_c = mu_c[:, keep_idx, :]
         tau_c = tau_c[:, keep_idx, :]
-        s2_kept = s2[:, keep_idx]
+        tau0_kept = tau0[:, keep_idx]
 
         # Transpose to (S_kept, num_chains, n) and (S_kept, num_chains)
         mu_b = jnp.transpose(mu_b, (1, 0, 2))
         tau_b = jnp.transpose(tau_b, (1, 0, 2))
         mu_c = jnp.transpose(mu_c, (1, 0, 2))
         tau_c = jnp.transpose(tau_c, (1, 0, 2))
-        s2_kept = s2_kept.T
+        tau0_kept = tau0_kept.T
 
-        sigma2_trace = s2.T  # (chunk_length, num_chains)
-        return new_carry, sigma2_trace, mu_b, tau_b, mu_c, tau_c, s2_kept
+        tau0_trace = tau0.T  # (chunk_length, num_chains) for diagnostics
+        mu_ar_trace = mu_ar.T  # (chunk_length, num_chains)
+        tau_ar_trace = tau_ar.T
+        return (new_carry, tau0_trace, mu_b, tau_b, mu_c, tau_c, tau0_kept,
+                mu_ar_trace, tau_ar_trace)
 
     return run_burnin_chunk, run_sampling_chunk
 
 
-# Module-level cache for chunk functions keyed by n
-_chunk_fn_cache: dict[int, tuple] = {}
+# Module-level cache for chunk functions keyed by config hash
+_chunk_fn_cache: dict[tuple, tuple] = {}
 
 
-def _get_chunk_fns(n: int):
-    """Get or create cached chunk functions for given n."""
-    if n not in _chunk_fn_cache:
-        _chunk_fn_cache[n] = _make_chunk_fn(n)
-    return _chunk_fn_cache[n]
+def _get_chunk_fns(
+    n: int,
+    block_size_mu: int = 1,
+    block_size_tau: int = 1,
+    a_gamma: float = 1.0,
+    b_gamma: float = 1.0,
+    a_tau_ng: float = 1.0,
+    b_tau_ng: float = 1.0,
+    kappa_ng: float = 1.0,
+    tau0_a_prior: float = 1.0,
+    tau0_b_prior: float = 1.0,
+    freeze_gamma: bool = False,
+):
+    """Get or create cached chunk functions for given params."""
+    cache_key = (n, block_size_mu, block_size_tau, a_gamma, b_gamma,
+                 a_tau_ng, b_tau_ng, kappa_ng, tau0_a_prior, tau0_b_prior,
+                 freeze_gamma)
+    if cache_key not in _chunk_fn_cache:
+        _chunk_fn_cache[cache_key] = _make_chunk_fn(
+            n, block_size_mu, block_size_tau,
+            a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
+            tau0_a_prior, tau0_b_prior, freeze_gamma,
+        )
+    return _chunk_fn_cache[cache_key]
 
 
-def _run_chunk(carry, shared, chunk_length, n):
-    """Run a burnin chunk, return (new_carry, sigma2_trace)."""
-    burnin_fn, _ = _get_chunk_fns(n)
+def _run_chunk(carry, shared, chunk_length, n,
+               block_size_mu=1, block_size_tau=1,
+               a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
+               kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
+               freeze_gamma=False):
+    """Run a burnin chunk, return (new_carry, tau0_trace, accept_traces)."""
+    burnin_fn, _ = _get_chunk_fns(
+        n, block_size_mu, block_size_tau,
+        a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
+        tau0_a_prior, tau0_b_prior, freeze_gamma,
+    )
     return burnin_fn(carry, shared, chunk_length)
 
 
-def _run_sampling_chunk(carry, shared, chunk_length, thin, n):
-    """Run a sampling chunk, return (carry, sigma2_trace, samples...)."""
-    _, sampling_fn = _get_chunk_fns(n)
+def _run_sampling_chunk(carry, shared, chunk_length, thin, n,
+                        block_size_mu=1, block_size_tau=1,
+                        a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
+                        kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
+                        freeze_gamma=False):
+    """Run a sampling chunk, return (carry, tau0_trace, samples..., accept_traces)."""
+    _, sampling_fn = _get_chunk_fns(
+        n, block_size_mu, block_size_tau,
+        a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
+        tau0_a_prior, tau0_b_prior, freeze_gamma,
+    )
     return sampling_fn(carry, shared, chunk_length, thin)
 
 
@@ -2903,16 +3300,29 @@ def _bulk_ess(chains: np.ndarray) -> np.ndarray:
     return ess
 
 
+def _tau_hat_quantiles_from_carry(carry) -> np.ndarray:
+    """Extract tau_hat quantiles from carry tuple.
+
+    carry[14] is tau_hat with shape (num_chains, n).
+    Returns (5,) array: [q05, q25, q50, q75, q95] averaged across chains.
+    """
+    tau_hat_arr = np.array(carry[14])  # (num_chains, n)
+    qs = np.quantile(tau_hat_arr, [0.05, 0.25, 0.5, 0.75, 0.95], axis=1)  # (5, C)
+    return qs.mean(axis=1)  # (5,) averaged across chains
+
+
 def _between_chunk_diagnostics(
     sigma2_trace: np.ndarray,
     chunk_idx: int,
     total_chunks: int,
     phase: str,
     history: list,
+    tau_hat_quantiles: np.ndarray | None = None,
 ) -> dict:
     """Compute and print between-chunk diagnostics.
 
     sigma2_trace: (chunk_length, num_chains)
+    tau_hat_quantiles: (5,) — [q05, q25, q50, q75, q95] of tau_hat product
     """
     num_chains = sigma2_trace.shape[1]
     entry = {
@@ -2920,6 +3330,17 @@ def _between_chunk_diagnostics(
         "phase": phase,
         "sigma2_mean": float(sigma2_trace.mean()),
     }
+
+    # tau_hat quantile spread
+    th_suffix = ""
+    if tau_hat_quantiles is not None:
+        entry["tau_hat_q05"] = float(tau_hat_quantiles[0])
+        entry["tau_hat_q50"] = float(tau_hat_quantiles[2])
+        entry["tau_hat_q95"] = float(tau_hat_quantiles[4])
+        q05, q95 = tau_hat_quantiles[0], tau_hat_quantiles[4]
+        th_suffix = f"  th[{q05:.3f},{tau_hat_quantiles[2]:.3f},{q95:.3f}]"
+        if q05 > 0 and q95 / q05 > 1000:
+            th_suffix += " ⚠ DIVERGENT"
 
     if num_chains >= 2:
         # Accumulate sigma2 within current phase for R-hat
@@ -2943,13 +3364,17 @@ def _between_chunk_diagnostics(
             f"  [{chunk_idx}/{total_chunks}] "
             f"R-hat(sigma2)={rhat:.3f}  "
             f"ESS={ess_str}"
-            f"{mark}",
+            f"{th_suffix}{mark}",
             flush=True,
         )
     else:
         entry["_sigma2_raw"] = sigma2_trace
         s2_mean = float(sigma2_trace.mean())
-        print(f"  [{chunk_idx}/{total_chunks}] sigma2={s2_mean:.4f}", flush=True)
+        print(
+            f"  [{chunk_idx}/{total_chunks}] sigma2={s2_mean:.4f}"
+            f"{th_suffix}",
+            flush=True,
+        )
 
     return entry
 
@@ -2983,7 +3408,24 @@ def _compile_diagnostics(diag_log: list, s2_all: np.ndarray) -> dict:
             t["rhat_sigma2"] = entry["rhat_sigma2"]
         if "ess_per_chain" in entry:
             t["ess_per_chain"] = entry["ess_per_chain"]
+        if "mu_accept_rate" in entry:
+            t["mu_accept_rate"] = entry["mu_accept_rate"]
+        if "tau_accept_rate" in entry:
+            t["tau_accept_rate"] = entry["tau_accept_rate"]
+        for k in ("tau_hat_q05", "tau_hat_q50", "tau_hat_q95"):
+            if k in entry:
+                t[k] = entry[k]
         trajectory.append(t)
     result["trajectory"] = trajectory
+
+    # Acceptance rate summaries (mean over MCMC chunks only)
+    mcmc_entries = [e for e in diag_log if e["phase"] == "mcmc"]
+    if mcmc_entries and "mu_accept_rate" in mcmc_entries[0]:
+        result["mu_accept_rate"] = float(np.mean(
+            [e["mu_accept_rate"] for e in mcmc_entries],
+        ))
+        result["tau_accept_rate"] = float(np.mean(
+            [e["tau_accept_rate"] for e in mcmc_entries],
+        ))
 
     return result

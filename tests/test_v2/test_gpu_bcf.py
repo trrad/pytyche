@@ -537,3 +537,218 @@ class TestFusedScatterAdd:
         for nb in [1, 64, 1024, 2048]:
             result = _fused_scatter_add(indices, values_stack, size, num_batches=nb)
             assert result.shape == (k, size), f"Wrong shape with num_batches={nb}"
+
+
+@pytest.mark.statistical
+class TestBlockedGPUBCF:
+    """Blocked/Jacobi tree update validation."""
+
+    def test_blocked_shapes_and_finite(self):
+        """Block_size>1 produces correct shapes and finite outputs."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=20,
+            num_mcmc=20,
+            num_trees_mu=24,  # multiple of 8
+            num_trees_tau=8,   # multiple of 4
+            random_seed=42,
+            diagnostic_interval=10,
+            block_size_mu=8,
+            block_size_tau=4,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert isinstance(result, JointGPUBCFResult)
+        n = len(X)
+        S = config.num_mcmc
+        assert result.rpv_cate_samples.shape == (n, S)
+        assert result.sigma2_samples.shape == (S,)
+        assert np.all(np.isfinite(result.rpv_cate_samples))
+        assert np.all(np.isfinite(result.sigma2_samples))
+        assert np.all(result.sigma2_samples > 0)
+
+    def test_blocked_acceptance_telemetry(self):
+        """Diagnostics include per-forest acceptance rates."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=20,
+            num_trees_mu=16,
+            num_trees_tau=8,
+            random_seed=42,
+            diagnostic_interval=10,
+            block_size_mu=4,
+            block_size_tau=4,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert result.diagnostics is not None
+        assert "mu_accept_rate" in result.diagnostics
+        assert "tau_accept_rate" in result.diagnostics
+        mu_ar = result.diagnostics["mu_accept_rate"]
+        tau_ar = result.diagnostics["tau_accept_rate"]
+        assert 0 < mu_ar <= 1.0, f"mu accept rate out of range: {mu_ar}"
+        assert 0 < tau_ar <= 1.0, f"tau accept rate out of range: {tau_ar}"
+
+    def test_blocked_non_multiple_padding(self):
+        """Block size that doesn't evenly divide tree count (padding needed)."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=10,
+            num_trees_mu=20,   # not a multiple of 8
+            num_trees_tau=10,  # not a multiple of 4
+            random_seed=42,
+            diagnostic_interval=10,
+            block_size_mu=8,
+            block_size_tau=4,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert isinstance(result, JointGPUBCFResult)
+        assert np.all(np.isfinite(result.rpv_cate_samples))
+        assert np.all(np.isfinite(result.sigma2_samples))
+        assert np.all(result.sigma2_samples > 0)
+
+    def test_blocked_cate_recovery(self):
+        """Blocked mode CATE recovery comparable to sequential."""
+        X, Z, Y_rev, propensity, rpv_cate_true = _generate_hurdle_data(n=2000)
+        base = dict(
+            num_burnin=100,
+            num_mcmc=100,
+            num_trees_mu=100,
+            num_trees_tau=30,
+            random_seed=42,
+        )
+        seq_config = GPUBCFConfig(**base)
+        blk_config = GPUBCFConfig(**base, block_size_mu=10, block_size_tau=5)
+
+        seq_result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, seq_config)
+        blk_result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, blk_config)
+
+        from scipy.stats import spearmanr
+        rho_seq, _ = spearmanr(seq_result.rpv_cate_samples.mean(axis=1), rpv_cate_true)
+        rho_blk, _ = spearmanr(blk_result.rpv_cate_samples.mean(axis=1), rpv_cate_true)
+
+        # Blocked should be close to sequential (not dramatically worse)
+        assert rho_blk > rho_seq - 0.15, (
+            f"Blocked rank corr {rho_blk:.3f} much worse than sequential {rho_seq:.3f}"
+        )
+        # Both should recover signal
+        assert rho_blk > 0.05, f"Blocked rank correlation too low: {rho_blk:.3f}"
+
+    def test_sequential_acceptance_telemetry(self):
+        """Sequential mode (block_size=1) also reports acceptance rates."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            diagnostic_interval=10,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert result.diagnostics is not None
+        assert "mu_accept_rate" in result.diagnostics
+        assert "tau_accept_rate" in result.diagnostics
+
+
+@pytest.mark.statistical
+class TestHeteroscedasticPrecision:
+    """Normal-Gamma heteroscedastic precision model tests."""
+
+    def test_tau0_positive(self):
+        """tau_0 samples should all be positive."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=20,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert np.all(result.tau0_samples > 0), "tau_0 must be positive"
+        assert np.all(np.isfinite(result.tau0_samples))
+
+    def test_sigma2_compat_property(self):
+        """sigma2_samples @property returns 1/tau0_samples for backward compat."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=10,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        np.testing.assert_allclose(
+            result.sigma2_samples, 1.0 / result.tau0_samples,
+            rtol=1e-6,
+        )
+
+    def test_tau_hat_bounded(self):
+        """tau_hat quantiles should stay in reasonable range (no divergence)."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=20,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert result.tau_hat_quantiles is not None
+        q05, q50, q95 = (
+            result.tau_hat_quantiles[0],
+            result.tau_hat_quantiles[2],
+            result.tau_hat_quantiles[4],
+        )
+        # tau_hat should be centered near 1.0 (geometric recentering)
+        assert 0.01 < q50 < 100.0, f"tau_hat median {q50} out of range"
+        # No divergence: q95/q05 ratio should be < 1000
+        if q05 > 0:
+            ratio = q95 / q05
+            assert ratio < 1000, f"tau_hat q95/q05 ratio {ratio} suggests divergence"
+
+    def test_freeze_gamma_finite(self):
+        """freeze_gamma=True holds gamma at 1.0 — model should still produce finite output."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=20,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            freeze_gamma=True,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert np.all(np.isfinite(result.rpv_cate_samples))
+        assert np.all(np.isfinite(result.tau0_samples))
+        assert np.all(result.tau0_samples > 0)
+
+    def test_tau_hat_diagnostics_in_trajectory(self):
+        """Diagnostic trajectory should include tau_hat quantile entries."""
+        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+        config = GPUBCFConfig(
+            num_burnin=10,
+            num_mcmc=20,
+            num_trees_mu=20,
+            num_trees_tau=10,
+            random_seed=42,
+            diagnostic_interval=10,
+        )
+        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+        assert result.diagnostics is not None
+        trajectory = result.diagnostics.get("trajectory", [])
+        assert len(trajectory) > 0
+        # At least some entries should have tau_hat quantile data
+        has_th = any("tau_hat_q50" in t for t in trajectory)
+        assert has_th, "No tau_hat quantile data in diagnostic trajectory"
