@@ -867,9 +867,9 @@ def main() -> None:
         help="Treatment trees (default: 50)",
     )
     parser.add_argument(
-        "--gfr-backend", type=str, default="cpu",
+        "--gfr-backend", type=str, default="gpu",
         choices=["gpu", "cpu"],
-        help="GFR backend (default: cpu)",
+        help="GFR backend (default: gpu)",
     )
     # Worker partitioning
     parser.add_argument(
