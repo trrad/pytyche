@@ -283,3 +283,122 @@ Invest in C++ (`HurdleSuffStat` + `HurdleLeafModel` in StochTree) only if ALL:
 1. Production scenario sizes (n > 5K) where Python is too slow
 2. Publication path requires production-quality results on real e-commerce data
 3. The Python prototype (now validated) serves as the gold-standard reference
+
+## BCF Posterior Calibration (March 2026)
+
+### The coverage problem
+
+BCF/BART posteriors are structurally miscalibrated — credible intervals are
+systematically too narrow. This is not a sampler bug; it's a consequence of the
+regularization prior that makes BART effective for point estimation.
+
+**ACIC 2022 evidence:** Kokandakar, Kang & Deshpande (2022), "Bayesian Causal
+Forests & the 2022 ACIC Data Challenge" (arXiv:2211.02020):
+- BCF 90% credible intervals achieved only **49–53% median coverage** for
+  subgroup-average treatment effects at beneficiary-level data
+- At practice-level (aggregated) data, coverage improved to ~87.5%
+- Coverage degrades at large n as the posterior concentrates tightly around a
+  biased point estimate
+
+Competition-wide paper (Thal, Finucane et al. 2023, "Causal Methods Madness",
+Project MUSE) confirmed interval calibration challenged most top performers.
+
+**Our empirical confirmation** (250k×4ch, clustered_realistic, March 2026):
+- Homoscedastic: 70.2% coverage at 90% nominal, shrinkage ratio 0.86
+- Heteroscedastic: 71.8% coverage at 90% nominal, shrinkage ratio 0.86
+- Per-leaf gamma improves coverage +2.2% but doesn't fix the structural gap
+
+### Three causes of miscalibration
+
+**1. Regularization prior narrows the posterior by design.** BART's prior forces
+shallow trees with leaf parameters shrunk toward zero. Each tau tree contributes
+`tau_leaf / num_trees_tau`, with `N(0, sigma_leaf^2)` prior calibrated to keep
+total CATE modest. This is excellent for point estimation (prevents overfitting)
+but deliberately underdisperses the posterior.
+
+**2. Posterior concentration at large n.** Rockova & van der Pas (2020, "The Art
+of BART", JMLR) proved near-minimax-optimal contraction rates — but contraction
+rate guarantees say nothing about coverage. The posterior contracts correctly but
+can be centered off-target, so narrow intervals miss the truth.
+
+**3. MCMC mixing (less relevant for us).** EJS 2025 paper shows superpolynomial
+mixing times for deep isolated signals. However, our setup (stumps + GFR
+warm-start) shows R-hat ~1.0 and ESS 150–200+ per chain — we're well-mixed. The
+coverage gap is too large (~20%) to be MCMC sampling error. Longer chains would
+give more precise estimates of the wrong posterior, not wider intervals.
+
+### BCF degrades with increasing HTE
+
+Souto & Louzada Neto (2024), "K-Fold Causal BART for CATE Estimation"
+(arXiv:2409.05665): BCF performance "deteriorates significantly with increasing
+treatment effect heterogeneity."
+
+**Mechanism:** BCF's tau prior encodes "most variation is prognostic, not causal."
+With strong HTE, the prior fights the data in the tails. Each stump's leaf is
+pulled toward zero independently — to express a large CATE, many stumps must all
+agree on that region, but each is regularized separately.
+
+**Our decile evidence** (250k×4ch, clustered_realistic):
+
+| Decile | |CATE| | Homo RMSE | Hetero RMSE | Interpretation |
+|--------|--------|-----------|-------------|--------------|
+| D1–D3 | Small | 0.32–0.40 | 0.29–0.37 | Prior and truth agree; gamma helps |
+| D4–D5 | Moderate | 0.54–0.86 | 0.51–0.85 | Prior starting to resist data |
+| D6 | Transition | 1.00 | 1.02 | Prior pulling hard |
+| D7–D9 | Large | 0.59–0.71 | 0.59–0.72 | Enough signal to overcome prior |
+| D10 | Extreme | 1.54 | 1.50 | Prior can't express the tails |
+
+Per-leaf gamma fixes the likelihood precision (observation weighting) but not the
+prior on leaf values — the bottleneck for tail recovery.
+
+### Published fix approaches
+
+| Approach | Reference | Coverage | Trade-off |
+|----------|-----------|----------|-----------|
+| ps-BART (propensity covariate) | Dorie, Hill et al. 2019 | ~88–90% at 95% | Simple, moderate improvement |
+| BART + TMLE | Dorie et al. 2019 | ~95% nominal | 50% wider intervals |
+| stan4bart (Stan + BART hybrid) | Dorie et al. 2022 | Near-nominal | Best RMSE/coverage/width balance |
+| XBCF / warm-start BCF | Krantsevich, He & Hahn, AISTATS 2023 | Similar or better | 15–100× faster |
+| Conformal meta-learners | Alaa et al., NeurIPS 2023 | Marginal guaranteed | Fails on zero-inflated outcomes |
+| Causal isotonic calibration | Van der Laan et al., ICML 2023 | Calibrated points | Targets CATE, not intervals |
+
+**Conformal meta-learners fail on hurdle revenue:** DR pseudo-outcome variance is
+~39× CATE for zero-inflated revenue (vs ~1.4× for continuous). IPW noise
+dominates nonconformity scores → scale factors 20–60× → 100% overcoverage.
+Validated in our `conformal_calibration.py` spike.
+
+### Our approach: SBC interval recalibration
+
+No published work applies SBC to BCF for interval recalibration. Our approach:
+1. Pre-compute isotonic R(p) mapping nominal→empirical coverage from simulation
+2. Apply R(p) correction to BCF posterior intervals at inference time
+
+**4-chain SBC sweep results** (268 fits, EU-CZ-1, March 2026):
+- R(p) ratio ~0.89–1.02× for HTE templates — near-calibrated at low levels,
+  mild undercoverage at 80–95%
+- Coverage by template: `monotone_gradient` 0.88–0.95, `clustered_realistic`
+  0.75–0.84, `clustered_complex` 0.69–0.78 at cov90
+- `constant` (no HTE) overcalibrated ~1.04–1.40×
+
+Closest published analog: Van der Laan's causal isotonic calibration (ICML 2023),
+but that targets CATE point estimates, not posterior interval coverage. R package
+at `github.com/Larsvanderlaan/causalCalibration`.
+
+### Key references
+
+- Kokandakar, Kang & Deshpande (2022). Bayesian Causal Forests & the 2022 ACIC
+  Data Challenge. arXiv:2211.02020
+- Thal, Finucane et al. (2023). Causal Methods Madness. Project MUSE
+- Dorie, Hill et al. (2019). Contributions of Model Features to BART Causal
+  Inference Performance. Statistical Science 34(1)
+- Rockova & van der Pas (2020). The Art of BART. JMLR
+- Souto & Louzada Neto (2024). K-Fold Causal BART for CATE Estimation.
+  arXiv:2409.05665
+- Van der Laan, Carone & Luedtke (2023). Causal Isotonic Calibration for
+  Heterogeneous Treatment Effects. ICML 2023. arXiv:2302.14011
+- Krantsevich, He & Hahn (2023). Stochastic Tree Ensembles for Estimating
+  Heterogeneous Effects. AISTATS 2023
+- Alaa, Ahmad & van der Schaar (2023). Conformal Meta-learners for Predictive
+  Inference of ITE. NeurIPS 2023. arXiv:2308.14895
+- Dorie et al. (2022). stan4bart. MDPI Entropy 24(12)
+- EJS Vol. 19 (2025). On mixing rates for Bayesian CART

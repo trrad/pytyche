@@ -12,7 +12,7 @@ RUN apt-get update -qq && \
       gcc g++ python3-dev libpq-dev libopenblas-dev && \
     rm -rf /var/lib/apt/lists/*
 
-# GPU_EXTRAS: empty for CPU-only, "gpu" to install jax[cuda12] + numpyro.
+# GPU_EXTRAS: empty for CPU-only, "gpu" for jax[cuda12], "gpu13" for jax[cuda13].
 ARG GPU_EXTRAS=""
 
 WORKDIR /tmp/pytyche-build

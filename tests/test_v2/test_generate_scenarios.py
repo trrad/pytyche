@@ -30,6 +30,9 @@ import pytest
 from tests.conftest import BUSINESS, EXACT, NUMERICAL, RECOVERY
 
 from pytyche.v2.generate_core import (
+    CopulaConfig,
+    FeatureSpec,
+    MixtureConfig,
     SurfaceConfig,
     V2GeneratorConfig,
     generate_v2_core,
@@ -40,8 +43,14 @@ from pytyche.v2.generate_scenarios import (
     PROFILES,
     TEMPLATES,
     ScenarioSpec,
+    _HURDLE_METRICS,
+    _build_default_mixture_sampler,
     _build_scenario,
+    _resolve_driver,
+    _template_clustered,
+    _template_constant,
     build_catalog,
+    DriverInfo,
 )
 from pytyche.v2.runner import make_scenario_id
 
@@ -54,7 +63,7 @@ from pytyche.v2.runner import make_scenario_id
 #: interaction_only, clustered).
 TEMPLATE_NAMES_INITIAL = {"constant", "reversal", "sparse_benefit", "nonlinear"}
 
-#: All 7 templates from the full spec (for future tasks).
+#: All 9 templates from the full spec (7 original + clustered_realistic + clustered_complex).
 TEMPLATE_NAMES_ALL = {
     "constant",
     "reversal",
@@ -63,6 +72,8 @@ TEMPLATE_NAMES_ALL = {
     "monotone_gradient",
     "interaction_only",
     "clustered",
+    "clustered_realistic",
+    "clustered_complex",
 }
 
 
@@ -682,22 +693,22 @@ class TestMetadataCompleteness:
 
 
 class TestMonotoneGradientShape:
-    """monotone_gradient template produces smoothly increasing CATE with x1.
+    """monotone_gradient template produces smoothly increasing CATE with session_recency.
 
     Spec requirement: "Monotone gradient produces smoothly increasing CATE"
-    - Visitors with x1 in top quartile have higher mean CATE than bottom quartile
+    - Visitors with session_recency in top quartile have higher mean CATE than bottom quartile
     - Relationship is monotonically increasing across 4 quartiles
     - Population CATE is non-zero
 
     Implementation note: CATE is evaluated by applying p0/p1 surfaces to a
     shared feature matrix (via sample_features), which gives correctly-aligned
-    (x1, CATE) pairs. This avoids alignment issues between cate_per_visitor
+    (session_recency, CATE) pairs. This avoids alignment issues between cate_per_visitor
     (ordered by original feature draw) and observed visitor DataFrames (which
     interleave control/treatment indices differently).
     """
 
-    def test_top_quartile_x1_has_higher_mean_cate_than_bottom_quartile(self) -> None:
-        """Top x1 quartile visitors must have higher mean CATE than bottom x1 quartile."""
+    def test_top_quartile_session_recency_has_higher_mean_cate_than_bottom_quartile(self) -> None:
+        """Top session_recency quartile visitors must have higher mean CATE than bottom quartile."""
         config, _ = invoke_template(
             "monotone_gradient",
             metric_id="conversion_rate",
@@ -706,31 +717,31 @@ class TestMonotoneGradientShape:
             seed=42,
         )
 
-        # Evaluate p0/p1 surfaces on a fresh feature matrix for aligned (x1, CATE) pairs
+        # Evaluate p0/p1 surfaces on a fresh feature matrix
         rng = np.random.default_rng(42)
         X = sample_features(config.feature_sampler, rng, n=1000)
-        x1_values = X["x1"].values.astype(float)
+        sr_values = X["session_recency"].values.astype(float)
         p0_vals = config.metric_mode.p0_surface.fn(X)
         p1_vals = config.metric_mode.p1_surface.fn(X)
         cate_values = p1_vals - p0_vals
 
-        # Split by x1 quartile
-        q25 = float(np.percentile(x1_values, 25))
-        q75 = float(np.percentile(x1_values, 75))
+        # Split by session_recency quartile
+        q25 = float(np.percentile(sr_values, 25))
+        q75 = float(np.percentile(sr_values, 75))
 
-        bottom_mask = x1_values <= q25
-        top_mask = x1_values >= q75
+        bottom_mask = sr_values <= q25
+        top_mask = sr_values >= q75
 
         mean_cate_bottom = float(np.mean(cate_values[bottom_mask]))
         mean_cate_top = float(np.mean(cate_values[top_mask]))
 
         assert mean_cate_top > mean_cate_bottom, (
-            f"monotone_gradient: mean CATE in top x1 quartile ({mean_cate_top:.6f}) "
+            f"monotone_gradient: mean CATE in top session_recency quartile ({mean_cate_top:.6f}) "
             f"must be higher than bottom quartile ({mean_cate_bottom:.6f})"
         )
 
-    def test_cate_is_monotonically_increasing_across_four_x1_quartiles(self) -> None:
-        """Mean CATE must increase with each successive x1 quartile."""
+    def test_cate_is_monotonically_increasing_across_four_session_recency_quartiles(self) -> None:
+        """Mean CATE must increase with each successive session_recency quartile."""
         config, _ = invoke_template(
             "monotone_gradient",
             metric_id="conversion_rate",
@@ -739,23 +750,23 @@ class TestMonotoneGradientShape:
             seed=42,
         )
 
-        # Evaluate surfaces on a fresh feature matrix for aligned (x1, CATE) pairs
+        # Evaluate surfaces on a fresh feature matrix
         rng = np.random.default_rng(42)
         X = sample_features(config.feature_sampler, rng, n=1000)
-        x1_values = X["x1"].values.astype(float)
+        sr_values = X["session_recency"].values.astype(float)
         p0_vals = config.metric_mode.p0_surface.fn(X)
         p1_vals = config.metric_mode.p1_surface.fn(X)
         cate_values = p1_vals - p0_vals
 
         # Split into 4 quartiles
-        q25 = float(np.percentile(x1_values, 25))
-        q50 = float(np.percentile(x1_values, 50))
-        q75 = float(np.percentile(x1_values, 75))
+        q25 = float(np.percentile(sr_values, 25))
+        q50 = float(np.percentile(sr_values, 50))
+        q75 = float(np.percentile(sr_values, 75))
 
-        q1_mask = x1_values <= q25
-        q2_mask = (x1_values > q25) & (x1_values <= q50)
-        q3_mask = (x1_values > q50) & (x1_values <= q75)
-        q4_mask = x1_values > q75
+        q1_mask = sr_values <= q25
+        q2_mask = (sr_values > q25) & (sr_values <= q50)
+        q3_mask = (sr_values > q50) & (sr_values <= q75)
+        q4_mask = sr_values > q75
 
         mean_q1 = float(np.mean(cate_values[q1_mask]))
         mean_q2 = float(np.mean(cate_values[q2_mask]))
@@ -802,11 +813,11 @@ class TestHurdleSurfaceMirroring:
     - reversal template with revenue_per_visitor has severity surfaces that exhibit
       the same spatial reversal as conversion surfaces
     - CATE sign flips across the same feature boundary
-    - Conversion CATE sign and severity effect direction agree below x1 median and flip above
+    - Conversion CATE sign and severity effect direction agree below session_recency median and flip above
     """
 
     def test_reversal_hurdle_conversion_and_severity_agree_below_median(self) -> None:
-        """Below x1 median: conversion CATE sign and severity surface direction must agree."""
+        """Below session_recency median: conversion CATE sign and severity surface direction must agree."""
         config, _ = invoke_template(
             "reversal",
             metric_id="revenue_per_visitor",
@@ -821,8 +832,8 @@ class TestHurdleSurfaceMirroring:
         all_visitors = pd.concat(
             [v.visitors for v in bundle.observed.variants], ignore_index=True
         )
-        x1_values = all_visitors["x1"].values.astype(float)
-        median_x1 = float(np.median(x1_values))
+        sr_values = all_visitors["session_recency"].values.astype(float)
+        median_sr = float(np.median(sr_values))
 
         # Evaluate p0, p1 surfaces on the visitor features to get conversion CATE
         X = all_visitors
@@ -835,7 +846,7 @@ class TestHurdleSurfaceMirroring:
         m1_vals = config.metric_mode.m1_surface.fn(X)
         sev_effect = m1_vals - m0_vals  # severity delta per visitor
 
-        below_mask = x1_values < median_x1
+        below_mask = sr_values < median_sr
 
         mean_conv_cate_below = float(np.mean(conv_cate[below_mask]))
         mean_sev_effect_below = float(np.mean(sev_effect[below_mask]))
@@ -844,7 +855,7 @@ class TestHurdleSurfaceMirroring:
         # Severity surfaces must mirror — same sign direction (both negative or both related)
         assert mean_conv_cate_below < 0, (
             f"reversal template, below median: conversion CATE ({mean_conv_cate_below:.6f}) "
-            f"must be negative below x1 median"
+            f"must be negative below session_recency median"
         )
         assert mean_sev_effect_below < 0, (
             f"reversal template, below median: severity effect ({mean_sev_effect_below:.6f}) "
@@ -852,7 +863,7 @@ class TestHurdleSurfaceMirroring:
         )
 
     def test_reversal_hurdle_conversion_and_severity_agree_above_median(self) -> None:
-        """Above x1 median: conversion CATE and severity effect must both be positive."""
+        """Above session_recency median: conversion CATE and severity effect must both be positive."""
         config, _ = invoke_template(
             "reversal",
             metric_id="revenue_per_visitor",
@@ -866,8 +877,8 @@ class TestHurdleSurfaceMirroring:
         all_visitors = pd.concat(
             [v.visitors for v in bundle.observed.variants], ignore_index=True
         )
-        x1_values = all_visitors["x1"].values.astype(float)
-        median_x1 = float(np.median(x1_values))
+        sr_values = all_visitors["session_recency"].values.astype(float)
+        median_sr = float(np.median(sr_values))
 
         X = all_visitors
         p0_vals = config.metric_mode.p0_surface.fn(X)
@@ -878,14 +889,14 @@ class TestHurdleSurfaceMirroring:
         m1_vals = config.metric_mode.m1_surface.fn(X)
         sev_effect = m1_vals - m0_vals
 
-        above_mask = x1_values >= median_x1
+        above_mask = sr_values >= median_sr
 
         mean_conv_cate_above = float(np.mean(conv_cate[above_mask]))
         mean_sev_effect_above = float(np.mean(sev_effect[above_mask]))
 
         assert mean_conv_cate_above > 0, (
             f"reversal template, above median: conversion CATE ({mean_conv_cate_above:.6f}) "
-            f"must be positive above x1 median"
+            f"must be positive above session_recency median"
         )
         assert mean_sev_effect_above > 0, (
             f"reversal template, above median: severity effect ({mean_sev_effect_above:.6f}) "
@@ -893,7 +904,7 @@ class TestHurdleSurfaceMirroring:
         )
 
     def test_reversal_hurdle_cate_sign_flips_at_median(self) -> None:
-        """CATE sign must flip at the x1 median boundary: negative below, positive above."""
+        """CATE sign must flip at the session_recency median boundary: negative below, positive above."""
         config, _ = invoke_template(
             "reversal",
             metric_id="revenue_per_visitor",
@@ -907,16 +918,16 @@ class TestHurdleSurfaceMirroring:
         all_visitors = pd.concat(
             [v.visitors for v in bundle.observed.variants], ignore_index=True
         )
-        x1_values = all_visitors["x1"].values.astype(float)
-        median_x1 = float(np.median(x1_values))
+        sr_values = all_visitors["session_recency"].values.astype(float)
+        median_sr = float(np.median(sr_values))
 
         X = all_visitors
         p0_vals = config.metric_mode.p0_surface.fn(X)
         p1_vals = config.metric_mode.p1_surface.fn(X)
         conv_cate = p1_vals - p0_vals
 
-        below_mask = x1_values < median_x1
-        above_mask = x1_values >= median_x1
+        below_mask = sr_values < median_sr
+        above_mask = sr_values >= median_sr
 
         mean_conv_below = float(np.mean(conv_cate[below_mask]))
         mean_conv_above = float(np.mean(conv_cate[above_mask]))
@@ -938,12 +949,12 @@ class TestInteractionOnlyShape:
     """Interaction-only template has interaction-dominated effects.
 
     Spec requirement: "Interaction-only template has interaction-dominated effects"
-    - marginal effect of x1 (averaging over x2) is less than BUSINESS (0.2)
+    - marginal effect of session_recency (averaging over browse_depth) is less than BUSINESS (0.2)
       fraction of joint interaction effect variance
-    - marginal effect of x2 (averaging over x1) is less than BUSINESS (0.2)
+    - marginal effect of browse_depth (averaging over session_recency) is less than BUSINESS (0.2)
       fraction of joint interaction effect variance
     - per-visitor CATE variance exceeds NUMERICAL (1e-4) — heterogeneity IS present
-    - logit-additive: delta(x) = coeff * x1 * x2
+    - logit-additive: delta(x) = coeff * session_recency * browse_depth
     - NOTE: marginals are weak but not exactly zero (Jensen's inequality on sigmoid)
     """
 
@@ -970,15 +981,15 @@ class TestInteractionOnlyShape:
             f"expected > {NUMERICAL:.2e} (heterogeneity must be present)"
         )
 
-    def test_marginal_effect_x1_is_weak_relative_to_joint_variance(self) -> None:
-        """Marginal effect of x1 (averaging over x2) must be less than BUSINESS (0.2)
+    def test_marginal_effect_session_recency_is_weak_relative_to_joint_variance(self) -> None:
+        """Marginal effect of session_recency (averaging over browse_depth) must be less than BUSINESS (0.2)
         fraction of joint interaction effect variance.
 
         Method:
         1. Generate bundle and get CATE per visitor.
         2. Get feature matrix via sample_features(config, rng, n).
-        3. Split visitors into 2 bins by x1 (above/below median).
-        4. Compute mean CATE in each bin — this is the marginal effect of x1.
+        3. Split visitors into 2 bins by session_recency (above/below median).
+        4. Compute mean CATE in each bin — this is the marginal effect of session_recency.
         5. Compute marginal variance: weighted variance of the 2 bin means.
         6. Assert marginal variance < BUSINESS * joint variance.
         """
@@ -994,13 +1005,13 @@ class TestInteractionOnlyShape:
 
         rng = np.random.default_rng(42)
         X = sample_features(config.feature_sampler, rng, n=2000)
-        x1 = X["x1"].values.astype(float)
+        sr = X["session_recency"].values.astype(float)
 
         joint_variance = float(np.var(cate_values))
 
-        x1_median = float(np.median(x1))
-        below_mask = x1 <= x1_median
-        above_mask = x1 > x1_median
+        sr_median = float(np.median(sr))
+        below_mask = sr <= sr_median
+        above_mask = sr > sr_median
 
         mean_cate_below = float(np.mean(cate_values[below_mask]))
         mean_cate_above = float(np.mean(cate_values[above_mask]))
@@ -1016,17 +1027,17 @@ class TestInteractionOnlyShape:
         )
 
         assert marginal_var_x1 < BUSINESS * joint_variance, (
-            f"interaction_only: marginal variance of x1 ({marginal_var_x1:.6f}) "
+            f"interaction_only: marginal variance of session_recency ({marginal_var_x1:.6f}) "
             f"must be < BUSINESS ({BUSINESS}) * joint variance ({joint_variance:.6f}) "
             f"= {BUSINESS * joint_variance:.6f}. "
             f"Marginals should be weak relative to the interaction."
         )
 
-    def test_marginal_effect_x2_is_weak_relative_to_joint_variance(self) -> None:
-        """Marginal effect of x2 (averaging over x1) must be less than BUSINESS (0.2)
+    def test_marginal_effect_browse_depth_is_weak_relative_to_joint_variance(self) -> None:
+        """Marginal effect of browse_depth (averaging over session_recency) must be less than BUSINESS (0.2)
         fraction of joint interaction effect variance.
 
-        Same method as x1 test but split by x2.
+        Same method as session_recency test but split by browse_depth.
         """
         config, _ = invoke_template(
             "interaction_only",
@@ -1040,13 +1051,13 @@ class TestInteractionOnlyShape:
 
         rng = np.random.default_rng(42)
         X = sample_features(config.feature_sampler, rng, n=2000)
-        x2 = X["x2"].values.astype(float)
+        bd = X["browse_depth"].values.astype(float)
 
         joint_variance = float(np.var(cate_values))
 
-        x2_median = float(np.median(x2))
-        below_mask = x2 <= x2_median
-        above_mask = x2 > x2_median
+        bd_median = float(np.median(bd))
+        below_mask = bd <= bd_median
+        above_mask = bd > bd_median
 
         mean_cate_below = float(np.mean(cate_values[below_mask]))
         mean_cate_above = float(np.mean(cate_values[above_mask]))
@@ -1062,7 +1073,7 @@ class TestInteractionOnlyShape:
         )
 
         assert marginal_var_x2 < BUSINESS * joint_variance, (
-            f"interaction_only: marginal variance of x2 ({marginal_var_x2:.6f}) "
+            f"interaction_only: marginal variance of browse_depth ({marginal_var_x2:.6f}) "
             f"must be < BUSINESS ({BUSINESS}) * joint variance ({joint_variance:.6f}) "
             f"= {BUSINESS * joint_variance:.6f}. "
             f"Marginals should be weak relative to the interaction."
@@ -1200,6 +1211,101 @@ class TestClusteredTemplateStructure:
             f"expected {expected}"
         )
 
+    def test_cluster_params_include_all_feature_kinds(self) -> None:
+        """cluster_params must include per-cluster distributions for all feature kinds.
+
+        Task 6.1 — Clustered MixtureConfig includes all feature kinds.
+
+        Spec: "MixtureConfig cluster_params SHALL include per-cluster distributions for all
+        feature kinds (continuous: mean/std, categorical: level probabilities, binary: probability)."
+
+        Checks:
+        - Each cluster_params dict contains continuous entries: session_recency_mean,
+          session_recency_std, browse_depth_mean, browse_depth_std
+        - Each cluster_params dict contains categorical entries: device_type_probs (dict),
+          channel_probs (dict)
+        - Each cluster_params dict contains binary entry: is_returning_prob (float)
+        - Distributions are distinct across clusters (the whole point of clustering)
+        - The mixture has at least 2 clusters
+        """
+        from pytyche.v2.generate_core import MixtureConfig
+
+        config, _ = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig)
+        sampler = config.feature_sampler
+        assert len(sampler.cluster_params) >= 2, (
+            f"clustered: must have at least 2 cluster_params entries, got {len(sampler.cluster_params)}"
+        )
+
+        for c_idx, params in enumerate(sampler.cluster_params):
+            # Continuous features: session_recency and browse_depth
+            for feat_name in ("session_recency", "browse_depth"):
+                mean_key = f"{feat_name}_mean"
+                std_key = f"{feat_name}_std"
+                assert mean_key in params, (
+                    f"clustered cluster {c_idx}: missing '{mean_key}' in cluster_params; "
+                    f"got keys: {sorted(params.keys())}"
+                )
+                assert std_key in params, (
+                    f"clustered cluster {c_idx}: missing '{std_key}' in cluster_params; "
+                    f"got keys: {sorted(params.keys())}"
+                )
+                assert isinstance(params[mean_key], (int, float)), (
+                    f"clustered cluster {c_idx}: '{mean_key}' must be numeric, "
+                    f"got {type(params[mean_key]).__name__}"
+                )
+                assert isinstance(params[std_key], (int, float)), (
+                    f"clustered cluster {c_idx}: '{std_key}' must be numeric, "
+                    f"got {type(params[std_key]).__name__}"
+                )
+
+            # Categorical features: device_type and channel
+            for feat_name in ("device_type", "channel"):
+                probs_key = f"{feat_name}_probs"
+                assert probs_key in params, (
+                    f"clustered cluster {c_idx}: missing '{probs_key}' in cluster_params; "
+                    f"got keys: {sorted(params.keys())}"
+                )
+                assert isinstance(params[probs_key], dict), (
+                    f"clustered cluster {c_idx}: '{probs_key}' must be a dict, "
+                    f"got {type(params[probs_key]).__name__}"
+                )
+                assert len(params[probs_key]) > 0, (
+                    f"clustered cluster {c_idx}: '{probs_key}' dict must be non-empty"
+                )
+
+            # Binary feature: is_returning
+            prob_key = "is_returning_prob"
+            assert prob_key in params, (
+                f"clustered cluster {c_idx}: missing '{prob_key}' in cluster_params; "
+                f"got keys: {sorted(params.keys())}"
+            )
+            assert isinstance(params[prob_key], (int, float)), (
+                f"clustered cluster {c_idx}: '{prob_key}' must be numeric, "
+                f"got {type(params[prob_key]).__name__}"
+            )
+
+        # Distributions must be distinct across clusters (the whole point of clustering)
+        # Check that at least one parameter value differs between cluster 0 and cluster 1
+        params_0 = sampler.cluster_params[0]
+        params_1 = sampler.cluster_params[1]
+        any_distinct = any(
+            params_0.get(key) != params_1.get(key)
+            for key in ("session_recency_mean", "browse_depth_mean", "is_returning_prob")
+        )
+        assert any_distinct, (
+            "clustered: cluster_params must have DISTINCT distributions per cluster "
+            "(session_recency_mean, browse_depth_mean, or is_returning_prob must differ "
+            f"between cluster 0 and cluster 1). "
+            f"Cluster 0: {params_0}, Cluster 1: {params_1}"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Task 6.2 — Clustered template observability tests
@@ -1207,17 +1313,18 @@ class TestClusteredTemplateStructure:
 
 
 class TestClusteredTemplateObservability:
-    """cluster_id is observed and cluster-conditional feature means differ.
+    """cluster_id is latent — NOT visible to the estimator.
 
     Spec requirement: "Clustered template produces recoverable subpopulations"
-    - cluster_id is an observed feature visible to the estimator
+    - cluster_id is used internally for surface dispatch but stripped from output
+    - The estimator must discover the latent structure from observed features
     - cluster-conditional feature means differ by more than RECOVERY (0.1)
-      in at least one feature dimension
+      in at least one feature dimension (structure IS recoverable)
     - Metadata includes n_clusters key
     """
 
-    def test_cluster_id_is_in_observed_visitor_features(self) -> None:
-        """cluster_id must be a column in the observed visitor DataFrames."""
+    def test_cluster_id_is_not_in_observed_visitor_features(self) -> None:
+        """cluster_id must NOT be a column in the observed visitor DataFrames."""
         config, _ = invoke_template(
             "clustered",
             metric_id="conversion_rate",
@@ -1227,13 +1334,13 @@ class TestClusteredTemplateObservability:
         )
         bundle = generate_v2_core(config)
         for variant in bundle.observed.variants:
-            assert "cluster_id" in variant.visitors.columns, (
-                f"clustered: cluster_id must be in {variant.name} visitor columns, "
-                f"got columns: {list(variant.visitors.columns)}"
+            assert "cluster_id" not in variant.visitors.columns, (
+                f"clustered: cluster_id must NOT be in {variant.name} visitor columns "
+                f"(latent structure must be discovered, not handed to estimator)"
             )
 
-    def test_cluster_id_is_in_feature_list(self) -> None:
-        """cluster_id must be accessible from the generated bundle as an observed feature."""
+    def test_cluster_id_is_not_in_feature_list(self) -> None:
+        """cluster_id must NOT appear in the generated bundle's observed features."""
         import pandas as pd
 
         config, _ = invoke_template(
@@ -1248,22 +1355,19 @@ class TestClusteredTemplateObservability:
         all_visitors = pd.concat(
             [v.visitors for v in bundle.observed.variants], ignore_index=True
         )
-        assert "cluster_id" in all_visitors.columns, (
-            f"clustered: cluster_id must be in concatenated visitor columns"
+        assert "cluster_id" not in all_visitors.columns, (
+            f"clustered: cluster_id must NOT be in concatenated visitor columns "
+            f"(latent structure must be discovered, not handed to estimator)"
         )
 
     def test_cluster_conditional_feature_means_differ(self) -> None:
         """Feature means must differ across clusters by > RECOVERY in at least one dimension.
 
-        Method:
-        1. Generate data with clustered template.
-        2. Concatenate all visitors across variants.
-        3. Group by cluster_id.
-        4. For each feature column, compute per-cluster means.
-        5. Assert at least one feature has max inter-cluster difference > RECOVERY.
+        Uses sample_features directly (which still includes cluster_id) to verify
+        that the mixture structure creates recoverable separation in observed features.
+        The estimator won't see cluster_id, but the feature distributions ARE separable.
         """
-        import pandas as pd
-        from pytyche.v2.generate_core import MixtureConfig
+        from pytyche.v2.generate_core import MixtureConfig, sample_features
 
         config, _ = invoke_template(
             "clustered",
@@ -1273,22 +1377,24 @@ class TestClusteredTemplateObservability:
             seed=42,
         )
         assert isinstance(config.feature_sampler, MixtureConfig)
-        bundle = generate_v2_core(config)
 
-        all_visitors = pd.concat(
-            [v.visitors for v in bundle.observed.variants], ignore_index=True
-        )
-
-        cluster_ids = all_visitors["cluster_id"].values
+        # Use sample_features directly — it still has cluster_id for verification.
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        cluster_ids = X["cluster_id"].values
         unique_clusters = np.unique(cluster_ids)
 
-        # Check continuous feature columns (x1 through x5)
-        feature_cols = [c for c in all_visitors.columns if c.startswith("x")]
-        assert len(feature_cols) > 0, "clustered: must have feature columns starting with 'x'"
+        # Check continuous feature columns (semantic names: session_recency, browse_depth)
+        feature_cols = ["session_recency", "browse_depth"]
+        present_cols = [c for c in feature_cols if c in X.columns]
+        assert len(present_cols) > 0, (
+            f"clustered: must have continuous feature columns {feature_cols} in sampled data; "
+            f"got columns: {list(X.columns)}"
+        )
 
         found_separating_feature = False
-        for col in feature_cols:
-            col_values = all_visitors[col].values.astype(float)
+        for col in present_cols:
+            col_values = X[col].values.astype(float)
             cluster_means = [
                 float(np.mean(col_values[cluster_ids == c])) for c in unique_clusters
             ]
@@ -1303,7 +1409,7 @@ class TestClusteredTemplateObservability:
 
         assert found_separating_feature, (
             f"clustered: cluster-conditional feature means must differ by > RECOVERY ({RECOVERY}) "
-            f"in at least one feature dimension. Feature columns: {feature_cols}"
+            f"in at least one feature dimension. Feature columns: {present_cols}"
         )
 
 
@@ -1313,25 +1419,31 @@ class TestClusteredTemplateObservability:
 
 
 class TestSamplerOverride:
-    """reversal template can be called with sampler=MixtureConfig to override the default CopulaConfig.
+    """reversal template can be called with sampler=MixtureConfig to override the default MixtureConfig.
 
     Spec requirement: "Template sampler override"
     - reversal template called with sampler=MixtureConfig(...) produces config with
       feature_sampler as MixtureConfig
-    - Generated data includes cluster_id as an observed feature
+    - Generated data does NOT include cluster_id (latent, stripped by generate_v2_core)
+
+    The override MixtureConfig must include session_recency (continuous) since the
+    reversal template surface references that feature.
     """
 
     @staticmethod
     def _make_test_mixture_config():
-        """Create a minimal 2-cluster MixtureConfig for testing sampler override."""
+        """Create a minimal 2-cluster MixtureConfig for testing sampler override.
+
+        Must include session_recency since the reversal template surface references it.
+        """
         from pytyche.v2.generate_core import FeatureSpec, MixtureConfig
 
         features = (
-            FeatureSpec(name="x1", kind="continuous"),
-            FeatureSpec(name="x2", kind="continuous"),
-            FeatureSpec(name="x3", kind="continuous"),
-            FeatureSpec(name="x4", kind="continuous"),
-            FeatureSpec(name="x5", kind="continuous"),
+            FeatureSpec(name="session_recency", kind="continuous"),
+            FeatureSpec(name="browse_depth", kind="continuous"),
+            FeatureSpec(name="device_type", kind="categorical"),
+            FeatureSpec(name="is_returning", kind="binary"),
+            FeatureSpec(name="channel", kind="categorical"),
             FeatureSpec(name="z0", kind="continuous"),
             FeatureSpec(name="z1", kind="continuous"),
             FeatureSpec(name="z2", kind="continuous"),
@@ -1340,11 +1452,11 @@ class TestSamplerOverride:
         )
         cluster_params = (
             {
-                "x1_mean": 0.5, "x1_std": 1.0,
-                "x2_mean": 0.0, "x2_std": 1.0,
-                "x3_mean": 0.0, "x3_std": 1.0,
-                "x4_mean": 0.0, "x4_std": 1.0,
-                "x5_mean": 0.0, "x5_std": 1.0,
+                "session_recency_mean": 3.0, "session_recency_std": 1.5,
+                "browse_depth_mean": 4.0, "browse_depth_std": 2.0,
+                "device_type_probs": {"mobile": 0.6, "desktop": 0.3, "tablet": 0.1},
+                "is_returning_prob": 0.4,
+                "channel_probs": {"organic": 0.5, "paid": 0.3, "social": 0.2},
                 "z0_mean": 0.0, "z0_std": 1.0,
                 "z1_mean": 0.0, "z1_std": 1.0,
                 "z2_mean": 0.0, "z2_std": 1.0,
@@ -1352,11 +1464,11 @@ class TestSamplerOverride:
                 "z4_mean": 0.0, "z4_std": 1.0,
             },
             {
-                "x1_mean": -0.5, "x1_std": 1.0,
-                "x2_mean": 0.0, "x2_std": 1.0,
-                "x3_mean": 0.0, "x3_std": 1.0,
-                "x4_mean": 0.0, "x4_std": 1.0,
-                "x5_mean": 0.0, "x5_std": 1.0,
+                "session_recency_mean": 1.0, "session_recency_std": 1.5,
+                "browse_depth_mean": 2.0, "browse_depth_std": 2.0,
+                "device_type_probs": {"mobile": 0.5, "desktop": 0.4, "tablet": 0.1},
+                "is_returning_prob": 0.3,
+                "channel_probs": {"organic": 0.3, "paid": 0.4, "social": 0.3},
                 "z0_mean": 0.0, "z0_std": 1.0,
                 "z1_mean": 0.0, "z1_std": 1.0,
                 "z2_mean": 0.0, "z2_std": 1.0,
@@ -1388,8 +1500,8 @@ class TestSamplerOverride:
             f"got {type(config.feature_sampler).__name__}"
         )
 
-    def test_sampler_override_generated_data_has_cluster_id(self) -> None:
-        """reversal called with sampler=MixtureConfig must include cluster_id in observed features."""
+    def test_sampler_override_generated_data_hides_cluster_id(self) -> None:
+        """reversal with sampler=MixtureConfig must NOT expose cluster_id in observed features."""
         mixture = self._make_test_mixture_config()
         config, _ = invoke_template(
             "reversal",
@@ -1401,9 +1513,9 @@ class TestSamplerOverride:
         )
         bundle = generate_v2_core(config)
         for variant in bundle.observed.variants:
-            assert "cluster_id" in variant.visitors.columns, (
-                f"reversal with sampler override: cluster_id must be in {variant.name} "
-                f"visitor columns, got columns: {list(variant.visitors.columns)}"
+            assert "cluster_id" not in variant.visitors.columns, (
+                f"reversal with sampler override: cluster_id must NOT be in {variant.name} "
+                f"visitor columns (latent, not observed)"
             )
 
 
@@ -1947,12 +2059,12 @@ class TestChannelModeSeverityOnly:
 
 
 # ---------------------------------------------------------------------------
-# Task 8.5 — Orthogonal: conv uses x1, severity uses x2 (independent)
+# Task 8.5 — Orthogonal: conv uses session_recency, severity uses browse_depth (independent)
 # ---------------------------------------------------------------------------
 
 
 class TestChannelModeOrthogonal:
-    """channel_mode='orthogonal': conversion uses x1, severity uses x2.
+    """channel_mode='orthogonal': conversion uses session_recency, severity uses browse_depth.
 
     Spec: |Pearson corr| between conv and severity CATEs < RECOVERY (0.1).
     """
@@ -1977,7 +2089,7 @@ class TestChannelModeOrthogonal:
         corr = float(np.corrcoef(conv_cate, aov_cate)[0, 1])
         assert abs(corr) < RECOVERY, (
             f"channel_mode='orthogonal': |Pearson corr(conv_cate, aov_cate)| = {abs(corr):.4f}, "
-            f"expected < {RECOVERY} (x1 and x2 are independent features)"
+            f"expected < {RECOVERY} (session_recency and browse_depth are independent features)"
         )
 
     def test_orthogonal_both_channels_nonzero(self) -> None:
@@ -2020,62 +2132,63 @@ class TestPrognosticVsPrescriptiveFeatures:
     - Default (neither specified): all features shared (backward compatible)
 
     Uses _build_scenario() directly to construct scenarios with custom surfaces
-    where x1 drives the baseline (p0) and x2 drives the treatment delta (p1-p0).
-    This makes the separation testable: specifying prognostic_features=["x1"] and
-    prescriptive_features=["x2"] correctly partitions the signal.
+    where session_recency drives the baseline (p0) and browse_depth drives the
+    treatment delta (p1-p0). This makes the separation testable: specifying
+    prognostic_features=["session_recency"] and prescriptive_features=["browse_depth"]
+    correctly partitions the signal.
 
     The surfaces used:
-        p0 = sigmoid(0.5 * x1)   — varies with x1
-        p1 = sigmoid(0.5 * x1 + effect_scale * 2.0 * x2)  — varies with both
-        With feature separation, delta surface is projected to x2 only, so
-        CATE = sigmoid(intercept_from_p0 + es * 2.0 * x2) - p0(x1), where
-        the p1 function only receives x2.
+        p0 = sigmoid(0.5 * session_recency)   — varies with session_recency
+        p1 = sigmoid(0.5 * session_recency + effect_scale * 2.0 * browse_depth)  — varies with both
+        With feature separation, delta surface is projected to browse_depth only, so
+        CATE = sigmoid(intercept_from_p0 + es * 2.0 * browse_depth) - p0(session_recency), where
+        the p1 function only receives browse_depth.
     """
 
     # Shared surface construction for all tests in this class.
-    # Both p0 and p1 surfaces use BOTH x1 and x2 by default.
+    # Both p0 and p1 surfaces use BOTH session_recency and browse_depth by default.
     # Feature separation wrapping restricts which columns each surface receives.
-    _SLOPE_X1 = 0.5   # slope on x1 in both p0 and delta
-    _SLOPE_X2 = 2.0   # slope on x2 in both p0 and delta
+    _SLOPE_SR = 0.5   # slope on session_recency in both p0 and delta
+    _SLOPE_BD = 2.0   # slope on browse_depth in delta
 
     @staticmethod
     def _make_surfaces() -> tuple:
-        """Build (p0_surface, p1_surface_fn) where BOTH p0 and p1 use x1 and x2.
+        """Build (p0_surface, p1_surface_fn) where BOTH p0 and p1 use session_recency and browse_depth.
 
         Without feature separation:
-            p0 = sigmoid(slope_x1 * x1 + slope_x1 * x2)  — varies with both
-            p1 = sigmoid(slope_x1 * x1 + slope_x1 * x2 + es * slope_x2 * x2)
+            p0 = sigmoid(slope_sr * session_recency + slope_sr * browse_depth)  — varies with both
+            p1 = sigmoid(slope_sr * session_recency + slope_sr * browse_depth + es * slope_bd * browse_depth)
 
-        With prognostic_features=['x1'] applied to p0:
-            p0 receives only X[['x1']] → sigmoid(slope_x1 * x1)
+        With prognostic_features=['session_recency'] applied to p0:
+            p0 receives only X[['session_recency']] → sigmoid(slope_sr * session_recency)
 
-        With prescriptive_features=['x2'] applied to p1:
-            p1 receives only X[['x2']] → sigmoid(slope_x1 * x2 + es * slope_x2 * x2)
+        With prescriptive_features=['browse_depth'] applied to p1:
+            p1 receives only X[['browse_depth']] → sigmoid(slope_sr * browse_depth + es * slope_bd * browse_depth)
 
         This design ensures:
-        - Without separation: p0 varies with x2 (test 10.2 without separation would FAIL)
-        - Without separation: p1 varies with x1 (test 10.1 without separation would FAIL)
-        - With separation: p0 projection to x1 → only x1 drives p0
-        - With separation: p1 projection to x2 → only x2 drives p1
+        - Without separation: p0 varies with browse_depth (test 10.2 without separation would FAIL)
+        - Without separation: p1 varies with session_recency (test 10.1 without separation would FAIL)
+        - With separation: p0 projection to session_recency → only session_recency drives p0
+        - With separation: p1 projection to browse_depth → only browse_depth drives p1
         """
-        slope_x1 = TestPrognosticVsPrescriptiveFeatures._SLOPE_X1
-        slope_x2 = TestPrognosticVsPrescriptiveFeatures._SLOPE_X2
+        slope_sr = TestPrognosticVsPrescriptiveFeatures._SLOPE_SR
+        slope_bd = TestPrognosticVsPrescriptiveFeatures._SLOPE_BD
 
-        # p0: uses both x1 and x2 — WITHOUT separation p0 varies with x2
+        # p0: uses both session_recency and browse_depth — WITHOUT separation p0 varies with browse_depth
         p0_surface = sigmoid_surface(
-            SurfaceConfig(fn=lambda X, _sl=slope_x1: (
-                _sl * X["x1"].values.astype(float) + _sl * X["x2"].values.astype(float)
+            SurfaceConfig(fn=lambda X, _sl=slope_sr: (
+                _sl * X["session_recency"].values.astype(float) + _sl * X["browse_depth"].values.astype(float)
             ))
         )
 
-        # p1: uses both x1 and x2 — WITHOUT separation p1 varies with x1
+        # p1: uses both session_recency and browse_depth — WITHOUT separation p1 varies with session_recency
         def p1_surface_fn(es: float) -> SurfaceConfig:
             return sigmoid_surface(
                 SurfaceConfig(
-                    fn=lambda X, _sl1=slope_x1, _sl2=slope_x2, _es=es: (
-                        _sl1 * X["x1"].values.astype(float)
-                        + _sl1 * X["x2"].values.astype(float)
-                        + _es * _sl2 * X["x2"].values.astype(float)
+                    fn=lambda X, _sl1=slope_sr, _sl2=slope_bd, _es=es: (
+                        _sl1 * X["session_recency"].values.astype(float)
+                        + _sl1 * X["browse_depth"].values.astype(float)
+                        + _es * _sl2 * X["browse_depth"].values.astype(float)
                     )
                 )
             )
@@ -2104,20 +2217,20 @@ class TestPrognosticVsPrescriptiveFeatures:
         )
         return config
 
-    # ----- Task 10.1: p1 surface does not use x1 when x1 is prognostic-only -----
+    # ----- Task 10.1: p1 surface does not use session_recency when it is prognostic-only -----
 
-    def test_prognostic_x1_p1_surface_does_not_use_x1(self) -> None:
-        """The p1 surface must not vary with x1 when prescriptive_features=['x2'].
+    def test_prognostic_sr_p1_surface_does_not_use_session_recency(self) -> None:
+        """The p1 surface must not vary with session_recency when prescriptive_features=['browse_depth'].
 
-        With prescriptive_features=['x2'], the p1 surface is projected to x2
-        columns only. Holding x2 fixed and varying x1 must produce constant p1.
+        With prescriptive_features=['browse_depth'], the p1 surface is projected to browse_depth
+        columns only. Holding browse_depth fixed and varying session_recency must produce constant p1.
 
-        Without the implementation, p1 receives full X and varies with x1
-        (std > NUMERICAL). With implementation, p1 receives only x2 (std ≈ 0).
+        Without the implementation, p1 receives full X and varies with session_recency
+        (std > NUMERICAL). With implementation, p1 receives only browse_depth (std ≈ 0).
         """
         config = self._build_separated_scenario(
-            prognostic_features=["x1"],
-            prescriptive_features=["x2"],
+            prognostic_features=["session_recency"],
+            prescriptive_features=["browse_depth"],
             n_visitors=2000,
             seed=42,
         )
@@ -2125,127 +2238,127 @@ class TestPrognosticVsPrescriptiveFeatures:
         rng = np.random.default_rng(42)
         X = sample_features(config.feature_sampler, rng, n=2000)
 
-        # Hold x2 constant at median, vary x1 freely
-        x2_median = float(np.median(X["x2"].values.astype(float)))
+        # Hold browse_depth constant at median, vary session_recency freely
+        bd_median = float(np.median(X["browse_depth"].values.astype(float)))
         X_test = X.copy()
-        X_test = X_test.assign(x2=x2_median)
+        X_test = X_test.assign(browse_depth=bd_median)
 
         p1_vals = config.metric_mode.p1_surface.fn(X_test)
-        # If p1 doesn't use x1, all values are identical (x2 is constant)
+        # If p1 doesn't use session_recency, all values are identical (browse_depth is constant)
         p1_std = float(np.std(p1_vals))
         assert p1_std < NUMERICAL, (
-            f"With prescriptive_features=['x2']: p1 surface must not vary with x1. "
-            f"std(p1) when x2 is held constant = {p1_std:.2e} (expected < {NUMERICAL})"
+            f"With prescriptive_features=['browse_depth']: p1 surface must not vary with session_recency. "
+            f"std(p1) when browse_depth is held constant = {p1_std:.2e} (expected < {NUMERICAL})"
         )
 
-    def test_prognostic_x1_baseline_varies_with_x1(self) -> None:
-        """p0 must vary with x1 when x1 is prognostic.
+    def test_prognostic_sr_baseline_varies_with_session_recency(self) -> None:
+        """p0 must vary with session_recency when it is prognostic.
 
-        With prognostic_features=['x1']:
-        - p0 surface receives X projected to x1, so p0 varies with x1.
-        - Top x1 quartile must have different mean p0 than bottom quartile.
+        With prognostic_features=['session_recency']:
+        - p0 surface receives X projected to session_recency, so p0 varies with session_recency.
+        - Top session_recency quartile must have different mean p0 than bottom quartile.
         """
         config = self._build_separated_scenario(
-            prognostic_features=["x1"],
-            prescriptive_features=["x2"],
+            prognostic_features=["session_recency"],
+            prescriptive_features=["browse_depth"],
             n_visitors=2000,
             seed=42,
         )
 
         rng = np.random.default_rng(42)
         X = sample_features(config.feature_sampler, rng, n=2000)
-        x1 = X["x1"].values.astype(float)
+        sr = X["session_recency"].values.astype(float)
         p0_vals = config.metric_mode.p0_surface.fn(X)
 
-        q25 = float(np.percentile(x1, 25))
-        q75 = float(np.percentile(x1, 75))
-        bottom_mask = x1 <= q25
-        top_mask = x1 >= q75
+        q25 = float(np.percentile(sr, 25))
+        q75 = float(np.percentile(sr, 75))
+        bottom_mask = sr <= q25
+        top_mask = sr >= q75
 
         mean_p0_bottom = float(np.mean(p0_vals[bottom_mask]))
         mean_p0_top = float(np.mean(p0_vals[top_mask]))
 
-        # p0 MUST vary with x1 (x1 is prognostic, p0_surface uses x1)
+        # p0 MUST vary with session_recency (it is prognostic, p0_surface uses session_recency)
         diff = abs(mean_p0_top - mean_p0_bottom)
         assert diff > NUMERICAL, (
-            f"With prognostic_features=['x1']: p0 must vary with x1. "
+            f"With prognostic_features=['session_recency']: p0 must vary with session_recency. "
             f"Top quartile mean p0 = {mean_p0_top:.6f}, "
             f"bottom quartile mean p0 = {mean_p0_bottom:.6f}, "
             f"diff = {diff:.6f} (expected > {NUMERICAL})"
         )
 
-    # ----- Task 10.2: Purely prescriptive feature (x2) does not affect baseline -----
+    # ----- Task 10.2: Purely prescriptive feature (browse_depth) does not affect baseline -----
 
-    def test_prescriptive_x2_baseline_does_not_vary_with_x2(self) -> None:
-        """p0 must not vary with x2 when x2 is prescriptive-only.
+    def test_prescriptive_bd_baseline_does_not_vary_with_browse_depth(self) -> None:
+        """p0 must not vary with browse_depth when it is prescriptive-only.
 
-        With prognostic_features=['x1'], prescriptive_features=['x2']:
-        - p0 surface is wrapped to receive only x1 columns, so p0 is independent of x2.
-        - Top x2 quartile and bottom x2 quartile must have same mean p0
+        With prognostic_features=['session_recency'], prescriptive_features=['browse_depth']:
+        - p0 surface is wrapped to receive only session_recency columns, so p0 is independent of browse_depth.
+        - Top browse_depth quartile and bottom browse_depth quartile must have same mean p0
           (difference < RECOVERY tolerance).
         """
         config = self._build_separated_scenario(
-            prognostic_features=["x1"],
-            prescriptive_features=["x2"],
+            prognostic_features=["session_recency"],
+            prescriptive_features=["browse_depth"],
             n_visitors=2000,
             seed=42,
         )
 
         rng = np.random.default_rng(42)
         X = sample_features(config.feature_sampler, rng, n=2000)
-        x2 = X["x2"].values.astype(float)
+        bd = X["browse_depth"].values.astype(float)
         p0_vals = config.metric_mode.p0_surface.fn(X)
 
-        q25 = float(np.percentile(x2, 25))
-        q75 = float(np.percentile(x2, 75))
-        bottom_mask = x2 <= q25
-        top_mask = x2 >= q75
+        q25 = float(np.percentile(bd, 25))
+        q75 = float(np.percentile(bd, 75))
+        bottom_mask = bd <= q25
+        top_mask = bd >= q75
 
         mean_p0_bottom = float(np.mean(p0_vals[bottom_mask]))
         mean_p0_top = float(np.mean(p0_vals[top_mask]))
 
-        # p0 must NOT vary with x2 (only x1 columns passed to p0)
+        # p0 must NOT vary with browse_depth (only session_recency columns passed to p0)
         diff = abs(mean_p0_top - mean_p0_bottom)
         assert diff < RECOVERY, (
-            f"With prescriptive_features=['x2']: p0 must not vary with x2. "
+            f"With prescriptive_features=['browse_depth']: p0 must not vary with browse_depth. "
             f"Top quartile mean p0 = {mean_p0_top:.6f}, "
             f"bottom quartile mean p0 = {mean_p0_bottom:.6f}, "
             f"diff = {diff:.6f} (expected < {RECOVERY})"
         )
 
-    def test_prescriptive_x2_cate_varies_with_x2(self) -> None:
-        """CATE must vary with x2 when x2 is prescriptive.
+    def test_prescriptive_bd_cate_varies_with_browse_depth(self) -> None:
+        """CATE must vary with browse_depth when it is prescriptive.
 
-        With prescriptive_features=['x2']:
-        - The p1 surface is projected to x2 columns, so CATE is driven by x2.
-        - Top x2 quartile must have different mean CATE than bottom quartile.
+        With prescriptive_features=['browse_depth']:
+        - The p1 surface is projected to browse_depth columns, so CATE is driven by browse_depth.
+        - Top browse_depth quartile must have different mean CATE than bottom quartile.
         """
         config = self._build_separated_scenario(
-            prognostic_features=["x1"],
-            prescriptive_features=["x2"],
+            prognostic_features=["session_recency"],
+            prescriptive_features=["browse_depth"],
             n_visitors=2000,
             seed=42,
         )
 
         rng = np.random.default_rng(42)
         X = sample_features(config.feature_sampler, rng, n=2000)
-        x2 = X["x2"].values.astype(float)
+        bd = X["browse_depth"].values.astype(float)
         p0_vals = config.metric_mode.p0_surface.fn(X)
         p1_vals = config.metric_mode.p1_surface.fn(X)
         cate_values = p1_vals - p0_vals
 
-        q25 = float(np.percentile(x2, 25))
-        q75 = float(np.percentile(x2, 75))
-        bottom_mask = x2 <= q25
-        top_mask = x2 >= q75
+        q25 = float(np.percentile(bd, 25))
+        q75 = float(np.percentile(bd, 75))
+        bottom_mask = bd <= q25
+        top_mask = bd >= q75
 
         mean_cate_bottom = float(np.mean(cate_values[bottom_mask]))
         mean_cate_top = float(np.mean(cate_values[top_mask]))
 
-        # CATE MUST vary with x2 (x2 is prescriptive)
+        # CATE MUST vary with browse_depth (browse_depth is prescriptive)
         diff = abs(mean_cate_top - mean_cate_bottom)
         assert diff > NUMERICAL, (
-            f"With prescriptive_features=['x2']: CATE must vary with x2. "
+            f"With prescriptive_features=['browse_depth']: CATE must vary with browse_depth. "
             f"Top quartile mean CATE = {mean_cate_top:.6f}, "
             f"bottom quartile mean CATE = {mean_cate_bottom:.6f}, "
             f"diff = {diff:.6f} (expected > {NUMERICAL})"
@@ -2253,13 +2366,13 @@ class TestPrognosticVsPrescriptiveFeatures:
 
     # ----- Task 10.3: Default (no separation) — all features affect both -----
 
-    def test_default_shared_features_p1_varies_with_x1(self) -> None:
-        """Without feature separation, p1 varies with x1 (backward compat — full X passed).
+    def test_default_shared_features_p1_varies_with_session_recency(self) -> None:
+        """Without feature separation, p1 varies with session_recency (backward compat — full X passed).
 
         When neither prognostic_features nor prescriptive_features is given,
         _build_scenario passes the full X to all surfaces. The p1_surface_fn
-        (which reads both x1 and x2) therefore varies with x1.
-        Holding x2 constant and varying x1 must produce non-constant p1.
+        (which reads both session_recency and browse_depth) therefore varies with session_recency.
+        Holding browse_depth constant and varying session_recency must produce non-constant p1.
         """
         # No feature separation — full X available to all surfaces
         config = self._build_separated_scenario(
@@ -2272,17 +2385,17 @@ class TestPrognosticVsPrescriptiveFeatures:
         rng = np.random.default_rng(42)
         X = sample_features(config.feature_sampler, rng, n=2000)
 
-        # Hold x2 constant at median, vary x1 freely
-        x2_median = float(np.median(X["x2"].values.astype(float)))
+        # Hold browse_depth constant at median, vary session_recency freely
+        bd_median = float(np.median(X["browse_depth"].values.astype(float)))
         X_test = X.copy()
-        X_test = X_test.assign(x2=x2_median)
+        X_test = X_test.assign(browse_depth=bd_median)
 
         p1_vals = config.metric_mode.p1_surface.fn(X_test)
-        # Without separation, p1 uses x1 AND x2, so p1 varies with x1
-        # even when x2 is held constant
+        # Without separation, p1 uses session_recency AND browse_depth, so p1 varies with session_recency
+        # even when browse_depth is held constant
         p1_std = float(np.std(p1_vals))
         assert p1_std > NUMERICAL, (
-            f"Default (no separation): p1 must vary with x1 when x2 is held constant. "
+            f"Default (no separation): p1 must vary with session_recency when browse_depth is held constant. "
             f"std(p1) = {p1_std:.2e} (expected > {NUMERICAL})"
         )
 
@@ -2996,17 +3109,17 @@ class TestBuildCatalogBasic:
 
     def test_returns_list(self) -> None:
         """build_catalog() returns a list."""
-        result = build_catalog(effect_scale_grid=[1.0])
+        result = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         assert isinstance(result, list)
 
     def test_returns_nonempty_with_minimal_args(self) -> None:
         """build_catalog(effect_scale_grid=[1.0]) returns a non-empty list."""
-        result = build_catalog(effect_scale_grid=[1.0])
+        result = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         assert len(result) > 0
 
     def test_all_templates_and_metrics_represented_with_minimal_args(self) -> None:
         """All 7 templates and both metric IDs appear when using defaults."""
-        result = build_catalog(effect_scale_grid=[1.0])
+        result = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         templates_seen = set()
         metrics_seen = set()
         for fn, kwargs in result:
@@ -3020,9 +3133,10 @@ class TestBuildCatalogBasic:
     def test_tuples_invocable_with_seed(self) -> None:
         """Each (fn, kwargs) tuple can be invoked as fn(seed=42, **kwargs)."""
         result = build_catalog(
-            templates=["constant"],
+            templates=["constant", "reversal"],
             metric_ids=["conversion_rate"],
             effect_scale_grid=[1.0],
+            categorical_driver="is_returning",
         )
         assert len(result) >= 1
         fn, kwargs = result[0]
@@ -3037,6 +3151,7 @@ class TestBuildCatalogBasic:
             templates=["constant", "reversal"],
             metric_ids=["conversion_rate"],
             effect_scale_grid=[0.5, 1.0],
+            categorical_driver="is_returning",
         )
         for fn, kwargs in result:
             assert "seed" not in kwargs, f"kwargs contains 'seed': {kwargs}"
@@ -3050,6 +3165,7 @@ class TestBuildCatalogBasic:
             templates=templates,
             metric_ids=metrics,
             effect_scale_grid=effect_scales,
+            categorical_driver="is_returning",
         )
         # Collect (template, metric, effect_scale) triples from core grid entries.
         # We invoke each to inspect metadata.
@@ -3068,11 +3184,15 @@ class TestBuildCatalogBasic:
     def test_metadata_includes_required_keys(self) -> None:
         """Metadata from invoked tuple includes template, metric_id, n_visitors, effect_scale, seed."""
         result = build_catalog(
-            templates=["constant"],
+            templates=["constant", "reversal"],
             metric_ids=["conversion_rate"],
             effect_scale_grid=[1.0],
+            categorical_driver="is_returning",
         )
-        fn, kwargs = result[0]
+        # Use the first spec (constant template spec from core grid).
+        fn, kwargs = next(
+            (f, k) for f, k in result if k.get("metric_id") == "conversion_rate" and "driver" not in k
+        )
         config, meta = fn(seed=99, **kwargs)
         for key in ("template", "metric_id", "n_visitors", "effect_scale", "seed"):
             assert key in meta, f"Metadata missing required key: {key!r}"
@@ -3094,6 +3214,7 @@ class TestBuildCatalogStarSweep:
             metric_ids=metrics,
             effect_scale_grid=effect_scales,
             n_visitors_grid=n_visitors_grid,
+            categorical_driver="is_returning",
         )
 
         # Full Cartesian: templates × metrics × effect_scales × n_visitors
@@ -3118,6 +3239,7 @@ class TestBuildCatalogStarSweep:
             metric_ids=metrics,
             effect_scale_grid=effect_scales,
             n_visitors_grid=n_visitors_grid,
+            categorical_driver="is_returning",
         )
 
         seen = set()
@@ -3143,6 +3265,7 @@ class TestBuildCatalogStarSweep:
             metric_ids=metrics,
             effect_scale_grid=[1.0],
             n_visitors_grid=n_visitors_grid,
+            categorical_driver="is_returning",
         )
 
         # Collect marginal sweep entries: those with non-default n_visitors.
@@ -3173,6 +3296,7 @@ class TestBuildCatalogStarSweep:
             metric_ids=metrics,
             effect_scale_grid=[1.0],
             baseline_rate_grid=baseline_rate_grid,
+            categorical_driver="is_returning",
         )
 
         # Marginal entries have baseline_rate in {0.02, 0.10, 0.30} (non-default).
@@ -3202,7 +3326,7 @@ class TestBuildCatalogChannelModeGrid:
 
     def test_channel_mode_grid_crosses_hurdle_only(self) -> None:
         """channel_mode_grid adds entries for hurdle metrics but not binary."""
-        templates = ["constant"]
+        templates = ["constant", "reversal"]
         metrics = ["conversion_rate", "revenue_per_visitor"]
         effect_scales = [1.0]
         channel_modes = ["mirror", "opposing"]
@@ -3212,55 +3336,59 @@ class TestBuildCatalogChannelModeGrid:
             metric_ids=metrics,
             effect_scale_grid=effect_scales,
             channel_mode_grid=channel_modes,
+            categorical_driver="is_returning",
         )
 
-        binary_entries = []
-        hurdle_entries = []
+        # All binary (conversion_rate) entries should not have channel_mode crossing.
+        # All hurdle (revenue_per_visitor) entries should have channel_mode in kwargs.
+        hurdle_modes_seen: set[str] = set()
+        binary_has_channel_mode = False
         for fn, kwargs in result:
-            config, meta = fn(seed=42, **kwargs)
-            if meta["metric_id"] == "conversion_rate":
-                binary_entries.append(meta)
-            else:
-                hurdle_entries.append(meta)
+            if kwargs.get("metric_id") == "conversion_rate":
+                if "channel_mode" in kwargs:
+                    binary_has_channel_mode = True
+            elif kwargs.get("metric_id") == "revenue_per_visitor":
+                if "channel_mode" in kwargs:
+                    hurdle_modes_seen.add(kwargs["channel_mode"])
 
-        # Binary gets one entry (no channel_mode crossing).
-        assert len(binary_entries) == 1, (
-            f"Binary should have 1 entry (no channel_mode), got {len(binary_entries)}"
+        # Binary entries must not have channel_mode.
+        assert not binary_has_channel_mode, (
+            "Binary (conversion_rate) entries must not have channel_mode from the grid"
         )
 
-        # Hurdle gets one entry per channel mode.
-        assert len(hurdle_entries) == len(channel_modes), (
-            f"Hurdle should have {len(channel_modes)} entries (one per channel_mode), "
-            f"got {len(hurdle_entries)}"
+        # Hurdle entries must cover all requested channel_modes.
+        assert set(channel_modes).issubset(hurdle_modes_seen), (
+            f"Hurdle entries missing channel_modes; expected {channel_modes}, "
+            f"got {sorted(hurdle_modes_seen)}"
         )
 
     def test_channel_mode_default_is_mirror(self) -> None:
         """When channel_mode_grid not provided, hurdle defaults to ['mirror']."""
         result = build_catalog(
-            templates=["constant"],
+            templates=["constant", "reversal"],
             metric_ids=["revenue_per_visitor"],
             effect_scale_grid=[1.0],
+            categorical_driver="is_returning",
         )
-        assert len(result) == 1
-        fn, kwargs = result[0]
-        # Should be invocable without error (uses mirror mode).
-        config, meta = fn(seed=42, **kwargs)
-        assert isinstance(config, V2GeneratorConfig)
+        # All hurdle specs should be invocable with implicit mirror mode.
+        for fn, kwargs in result:
+            config, meta = fn(seed=42, **kwargs)
+            assert isinstance(config, V2GeneratorConfig)
 
     def test_channel_mode_in_kwargs(self) -> None:
         """channel_mode appears in kwargs for hurdle entries when channel_mode_grid provided."""
         result = build_catalog(
-            templates=["constant"],
+            templates=["constant", "reversal"],
             metric_ids=["revenue_per_visitor"],
             effect_scale_grid=[1.0],
             channel_mode_grid=["mirror", "conversion_only"],
+            categorical_driver="is_returning",
         )
-        assert len(result) == 2
         modes_seen = set()
         for fn, kwargs in result:
             assert "channel_mode" in kwargs, "channel_mode should be in kwargs for hurdle"
             modes_seen.add(kwargs["channel_mode"])
-        assert modes_seen == {"mirror", "conversion_only"}
+        assert {"mirror", "conversion_only"}.issubset(modes_seen)
 
 
 # ---------------------------------------------------------------------------
@@ -3274,9 +3402,10 @@ class TestCatalogTupleCompatibility:
     and kwargs must NOT contain a 'seed' key."""
 
     _SMALL_CATALOG_ARGS: dict = dict(
-        templates=["constant"],
+        templates=["constant", "reversal"],
         metric_ids=["conversion_rate"],
         effect_scale_grid=[1.0],
+        categorical_driver="is_returning",
     )
 
     def test_kwargs_does_not_contain_seed(self) -> None:
@@ -3321,26 +3450,34 @@ class TestCatalogMetadataSweepCoordinates:
     matches the template name."""
 
     _SMALL_CATALOG_ARGS: dict = dict(
-        templates=["constant"],
+        templates=["constant", "reversal"],
         metric_ids=["conversion_rate"],
         effect_scale_grid=[1.0],
+        categorical_driver="is_returning",
     )
+
+    def _constant_spec(self, catalog: list) -> tuple:
+        """Return the first constant-template spec (no driver key, constant fn)."""
+        return next(
+            (fn, kw) for fn, kw in catalog
+            if fn is _template_constant
+        )
 
     def test_metadata_contains_required_keys(self) -> None:
         """Metadata must contain template, metric_id, n_visitors, effect_scale, seed."""
         catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
         assert len(catalog) >= 1
-        fn, kwargs = catalog[0]
+        fn, kwargs = self._constant_spec(catalog)
         _config, metadata = fn(seed=42, **kwargs)
         required_keys = {"template", "metric_id", "n_visitors", "effect_scale", "seed"}
         missing = required_keys - set(metadata.keys())
         assert not missing, f"Metadata missing required keys: {missing}"
 
     def test_metadata_template_matches_template_name(self) -> None:
-        """metadata['template'] must equal the template name used to build the catalog."""
+        """metadata['template'] must equal the template name for the constant template."""
         catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
         assert len(catalog) >= 1
-        fn, kwargs = catalog[0]
+        fn, kwargs = self._constant_spec(catalog)
         _config, metadata = fn(seed=42, **kwargs)
         assert metadata["template"] == "constant", (
             f"Expected metadata['template']='constant', got {metadata['template']!r}"
@@ -3350,7 +3487,7 @@ class TestCatalogMetadataSweepCoordinates:
         """metadata['seed'] must equal the seed passed at invocation time."""
         catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
         assert len(catalog) >= 1
-        fn, kwargs = catalog[0]
+        fn, kwargs = self._constant_spec(catalog)
         _config, metadata = fn(seed=42, **kwargs)
         assert metadata["seed"] == 42, (
             f"Expected metadata['seed']=42, got {metadata['seed']!r}"
@@ -3360,7 +3497,7 @@ class TestCatalogMetadataSweepCoordinates:
         """metadata['effect_scale'] must equal the effect_scale in kwargs."""
         catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
         assert len(catalog) >= 1
-        fn, kwargs = catalog[0]
+        fn, kwargs = self._constant_spec(catalog)
         _config, metadata = fn(seed=42, **kwargs)
         assert metadata["effect_scale"] == kwargs["effect_scale"], (
             f"metadata['effect_scale']={metadata['effect_scale']!r} != "
@@ -3371,7 +3508,7 @@ class TestCatalogMetadataSweepCoordinates:
         """metadata['metric_id'] must equal the metric_id in kwargs."""
         catalog = build_catalog(**self._SMALL_CATALOG_ARGS)
         assert len(catalog) >= 1
-        fn, kwargs = catalog[0]
+        fn, kwargs = self._constant_spec(catalog)
         _config, metadata = fn(seed=42, **kwargs)
         assert metadata["metric_id"] == kwargs["metric_id"], (
             f"metadata['metric_id']={metadata['metric_id']!r} != "
@@ -3390,12 +3527,12 @@ class TestDefaultCatalogCoverage:
 
     def test_catalog_is_non_empty(self) -> None:
         """build_catalog with effect_scale_grid=[1.0] must return a non-empty list."""
-        catalog = build_catalog(effect_scale_grid=[1.0])
+        catalog = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         assert len(catalog) > 0, "build_catalog must return a non-empty list"
 
     def test_catalog_covers_all_seven_templates(self) -> None:
         """Catalog must contain entries for all 7 template names."""
-        catalog = build_catalog(effect_scale_grid=[1.0])
+        catalog = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         templates_seen: set[str] = set()
         for fn, kwargs in catalog:
             _config, metadata = fn(seed=42, **kwargs)
@@ -3408,7 +3545,7 @@ class TestDefaultCatalogCoverage:
     def test_catalog_covers_both_metric_ids(self) -> None:
         """Catalog must contain entries for both conversion_rate and revenue_per_visitor."""
         expected_metrics = {"conversion_rate", "revenue_per_visitor"}
-        catalog = build_catalog(effect_scale_grid=[1.0])
+        catalog = build_catalog(effect_scale_grid=[1.0], categorical_driver="is_returning")
         metrics_seen: set[str] = set()
         for _fn, kwargs in catalog:
             metrics_seen.add(kwargs["metric_id"])
@@ -3499,4 +3636,1522 @@ class TestProfiles:
         assert n_standard < n_thorough, (
             f"standard catalog size ({n_standard}) must be less than "
             f"thorough catalog size ({n_thorough})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 2.1 — Default features are mixed-type with semantic names
+# ---------------------------------------------------------------------------
+
+
+class TestDefaultFeaturesAreMixedType:
+    """Any template called with defaults produces a MixtureConfig with at least one
+    continuous, one categorical, and one binary FeatureSpec with e-commerce names;
+    categorical/binary marginals are imbalanced.
+
+    Spec requirement: "Default features are mixed-type with semantic names"
+    - feature_sampler is MixtureConfig (not CopulaConfig)
+    - features include at least one continuous, one categorical, one binary FeatureSpec
+    - feature names are semantic e-commerce terms (not x1, x2, etc.)
+    - categorical features have imbalanced level probabilities
+    - binary features have non-50/50 probability
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL - {"clustered"}))
+    def test_default_sampler_is_mixture_config(self, template_name: str) -> None:
+        """Template called with default settings must use MixtureConfig as feature_sampler."""
+        from pytyche.v2.generate_core import MixtureConfig
+
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig), (
+            f"Template '{template_name}': default feature_sampler must be MixtureConfig, "
+            f"got {type(config.feature_sampler).__name__}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL - {"clustered"}))
+    def test_default_features_include_continuous(self, template_name: str) -> None:
+        """Template called with defaults must have at least one continuous FeatureSpec."""
+        from pytyche.v2.generate_core import FeatureSpec
+
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        feature_kinds = {f.kind for f in config.feature_sampler.features}
+        assert "continuous" in feature_kinds, (
+            f"Template '{template_name}': default features must include at least one continuous FeatureSpec; "
+            f"found kinds: {feature_kinds}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL - {"clustered"}))
+    def test_default_features_include_categorical(self, template_name: str) -> None:
+        """Template called with defaults must have at least one categorical FeatureSpec."""
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        feature_kinds = {f.kind for f in config.feature_sampler.features}
+        assert "categorical" in feature_kinds, (
+            f"Template '{template_name}': default features must include at least one categorical FeatureSpec; "
+            f"found kinds: {feature_kinds}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL - {"clustered"}))
+    def test_default_features_include_binary(self, template_name: str) -> None:
+        """Template called with defaults must have at least one binary FeatureSpec."""
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        feature_kinds = {f.kind for f in config.feature_sampler.features}
+        assert "binary" in feature_kinds, (
+            f"Template '{template_name}': default features must include at least one binary FeatureSpec; "
+            f"found kinds: {feature_kinds}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL - {"clustered"}))
+    def test_default_feature_names_are_semantic(self, template_name: str) -> None:
+        """Template called with defaults must use semantic e-commerce feature names, not x1..x5."""
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        feature_names = {f.name for f in config.feature_sampler.features}
+        anonymous_names = {n for n in feature_names if n.startswith("x") and n[1:].isdigit()}
+        assert not anonymous_names, (
+            f"Template '{template_name}': default feature names must be semantic e-commerce terms; "
+            f"found anonymous names: {anonymous_names}"
+        )
+        # Must include at least one of the known semantic names
+        semantic_names = {"session_recency", "browse_depth", "device_type", "is_returning", "channel"}
+        found_semantic = feature_names & semantic_names
+        assert found_semantic, (
+            f"Template '{template_name}': default features must include at least one semantic name; "
+            f"expected one of {semantic_names}, got: {feature_names}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL - {"clustered"}))
+    def test_default_categorical_features_have_imbalanced_marginals(self, template_name: str) -> None:
+        """Categorical features in default MixtureConfig must have imbalanced level probabilities."""
+        from pytyche.v2.generate_core import MixtureConfig
+
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig)
+
+        # Find categorical features in default schema
+        cat_features = [f for f in config.feature_sampler.features if f.kind == "categorical"]
+        assert len(cat_features) > 0, f"Template '{template_name}': must have categorical features"
+
+        # Check that at least one cluster's categorical probs are imbalanced
+        # Imbalanced means: max_prob is more than 1/(n_levels) away from equal weight
+        for feat in cat_features:
+            for cluster_params in config.feature_sampler.cluster_params:
+                probs_dict = cluster_params.get(f"{feat.name}_probs", {})
+                if not probs_dict:
+                    continue
+                probs = list(probs_dict.values())
+                n_levels = len(probs)
+                equal_prob = 1.0 / n_levels
+                max_prob = max(probs)
+                # Imbalanced: max level probability differs from equal by more than 5%
+                assert abs(max_prob - equal_prob) > 0.05, (
+                    f"Template '{template_name}': categorical feature '{feat.name}' "
+                    f"must have imbalanced probabilities; max_prob={max_prob:.3f}, "
+                    f"equal_prob={equal_prob:.3f}"
+                )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL - {"clustered"}))
+    def test_default_binary_features_have_non_fifty_fifty_probability(self, template_name: str) -> None:
+        """Binary features in default MixtureConfig must have non-50/50 probability."""
+        from pytyche.v2.generate_core import MixtureConfig
+
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig)
+
+        # Find binary features
+        binary_features = [f for f in config.feature_sampler.features if f.kind == "binary"]
+        assert len(binary_features) > 0, f"Template '{template_name}': must have binary features"
+
+        for feat in binary_features:
+            for cluster_params in config.feature_sampler.cluster_params:
+                prob = cluster_params.get(f"{feat.name}_prob")
+                if prob is None:
+                    continue
+                # Non-50/50: must differ from 0.5 by more than 0.05
+                assert abs(prob - 0.5) > 0.05, (
+                    f"Template '{template_name}': binary feature '{feat.name}' "
+                    f"must have non-50/50 probability; got prob={prob:.3f}"
+                )
+
+
+# ---------------------------------------------------------------------------
+# Task 2.2 — Generated data includes all feature kinds
+# ---------------------------------------------------------------------------
+
+
+class TestGeneratedDataIncludesAllFeatureKinds:
+    """Calling generate_v2_core() with default-schema config produces a DataFrame
+    with continuous (float), categorical (pd.Categorical), and binary (bool) columns.
+
+    Spec requirement: "Default features are mixed-type with semantic names"
+    - generated visitor data has float columns for continuous features
+    - generated visitor data has pd.Categorical columns for categorical features
+    - generated visitor data has bool columns for binary features
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL - {"clustered"}))
+    def test_generated_data_has_continuous_float_columns(self, template_name: str) -> None:
+        """Generated visitor data must include float-dtype columns for continuous features."""
+        import pandas as pd
+
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=200,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        float_cols = [col for col in all_visitors.columns
+                      if all_visitors[col].dtype == float]
+        assert len(float_cols) > 0, (
+            f"Template '{template_name}': generated data must include float columns "
+            f"for continuous features; columns: {list(all_visitors.dtypes.to_dict().items())}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL - {"clustered"}))
+    def test_generated_data_has_categorical_columns(self, template_name: str) -> None:
+        """Generated visitor data must include pd.Categorical-dtype columns for categorical features."""
+        import pandas as pd
+
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=200,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        cat_cols = [col for col in all_visitors.columns
+                    if hasattr(all_visitors[col], "cat")]
+        assert len(cat_cols) > 0, (
+            f"Template '{template_name}': generated data must include pd.Categorical columns "
+            f"for categorical features; columns: {list(all_visitors.dtypes.to_dict().items())}"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(TEMPLATE_NAMES_ALL - {"clustered"}))
+    def test_generated_data_has_bool_columns(self, template_name: str) -> None:
+        """Generated visitor data must include bool-dtype columns for binary features."""
+        import pandas as pd
+
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=200,
+            seed=42,
+        )
+        bundle = generate_v2_core(config)
+        all_visitors = pd.concat(
+            [v.visitors for v in bundle.observed.variants], ignore_index=True
+        )
+        bool_cols = [col for col in all_visitors.columns
+                     if all_visitors[col].dtype == bool]
+        assert len(bool_cols) > 0, (
+            f"Template '{template_name}': generated data must include bool columns "
+            f"for binary features; columns: {list(all_visitors.dtypes.to_dict().items())}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Bug fixes (code review)
+# ---------------------------------------------------------------------------
+
+
+class TestSparseBenefitCutoffUsesActualDistribution:
+    """sparse_benefit cutoff must use the actual session_recency distribution N(2.0, 1.5).
+
+    Bug: cutoff was computed as stats.norm.ppf(1 - benefit_prevalence), which uses N(0,1).
+    Fix: must use stats.norm(loc=2.0, scale=1.5).ppf(1 - benefit_prevalence).
+
+    N(0,1) 85th percentile ≈ 1.036; N(2.0, 1.5) 85th percentile ≈ 3.554.
+    With session_recency ~ N(2.0, 1.5), ~83% of samples exceed 1.036 (wrong cutoff),
+    whereas only ~15% exceed 3.554 (correct cutoff).
+
+    We verify by checking that the fraction of visitors receiving elevated p1
+    (i.e. with session_recency above the implementation cutoff) matches benefit_prevalence.
+    We infer the fraction with elevated p1 by comparing individual p0 and p1 values
+    from the truth surfaces exposed on the generated bundle.
+    """
+
+    def test_sparse_benefit_elevated_cate_fraction_matches_benefit_prevalence(self) -> None:
+        """Fraction of visitors with positive CATE equals benefit_prevalence."""
+        benefit_prevalence = 0.15
+        effect_scale = 1.0
+        baseline_rate = 0.05
+
+        config, _ = invoke_template(
+            "sparse_benefit",
+            metric_id="conversion_rate",
+            effect_scale=effect_scale,
+            n_visitors=10_000,
+            seed=0,
+            benefit_prevalence=benefit_prevalence,
+            baseline_rate=baseline_rate,
+        )
+        bundle = generate_v2_core(config)
+        # For sparse_benefit, visitors above the cutoff have positive CATE (p1 > p0).
+        # cate_per_visitor holds per-visitor CATE = p1 - p0 for binary metrics.
+        cate_vals = bundle.truth.cate_per_visitor.values
+
+        # Visitors with positive CATE are those where p1 > p0 (above the threshold)
+        positive_cate_fraction = float((cate_vals > 0).mean())
+
+        assert abs(positive_cate_fraction - benefit_prevalence) < 0.02, (
+            f"Fraction with positive CATE ({positive_cate_fraction:.4f}) should be "
+            f"~{benefit_prevalence} (benefit_prevalence). "
+            f"If N(0,1) quantile is used the cutoff is ~1.04 (capturing ~83% of N(2.0,1.5) "
+            f"samples above it), instead of the correct ~3.55 (capturing ~15%)."
+        )
+
+
+class TestZeroNonDesignatedPreservesCategoricalDtype:
+    """_zero_non_designated must not convert pd.Categorical columns to float64.
+
+    Bug: the function iterated all columns and applied 0.0 unconditionally.
+    Assigning 0.0 to a Categorical column silently converts it to float64,
+    which breaks any downstream .cat accessor.
+    Fix: only zero columns whose dtype is float.
+
+    We verify by directly calling _zero_non_designated on a DataFrame that
+    contains Categorical and float columns, and asserting the Categorical
+    columns retain their dtype after the call.
+    """
+
+    def test_categorical_column_dtype_not_changed_by_zero_non_designated(self) -> None:
+        """_zero_non_designated must leave pd.Categorical columns as Categorical."""
+        import pandas as pd
+        import numpy as np
+
+        # Import the internal function under test
+        # _build_scenario exposes _zero_non_designated as a closure, so we
+        # reconstruct the same logic by importing _build_scenario and examining
+        # what it does — but it's simpler to extract the function directly.
+        # Since _zero_non_designated is defined inside _build_scenario, we
+        # test its behavior indirectly: call _build_scenario with
+        # prescriptive_features, then assert the masked X passed to the surface
+        # still has Categorical dtype. We do this by capturing X inside the fn.
+        from pytyche.v2.generate_scenarios import _build_scenario
+        from pytyche.v2.generate_core import SurfaceConfig, generate_v2_core, sigmoid_surface
+
+        captured_X: list[pd.DataFrame] = []
+
+        def p1_fn_builder(es: float) -> SurfaceConfig:
+            def _fn(X: pd.DataFrame) -> np.ndarray:
+                captured_X.append(X)
+                return np.full(len(X), 0.5)
+            return SurfaceConfig(fn=_fn)
+
+        config, _ = _build_scenario(
+            template_name="reversal",
+            p0_surface=sigmoid_surface(SurfaceConfig(fn=lambda X: np.zeros(len(X)))),
+            p1_surface_fn=p1_fn_builder,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=100,
+            seed=42,
+            prescriptive_features=["session_recency"],  # triggers _zero_non_designated
+        )
+        generate_v2_core(config)
+
+        assert len(captured_X) > 0, "p1 surface was never called — test setup broken"
+        X_masked = captured_X[0]
+
+        # device_type and channel are categorical features; they must still be Categorical
+        # even though they are NOT in prescriptive_features (i.e. they were zeroed)
+        cat_cols_in_masked = [
+            col for col in ["device_type", "channel"]
+            if col in X_masked.columns
+        ]
+        assert len(cat_cols_in_masked) > 0, (
+            "Expected categorical feature columns (device_type, channel) in masked X"
+        )
+        for col in cat_cols_in_masked:
+            assert hasattr(X_masked[col], "cat"), (
+                f"Column '{col}' should be pd.Categorical after _zero_non_designated, "
+                f"but dtype is {X_masked[col].dtype}. "
+                f"Fix: only zero columns with dtype==float."
+            )
+
+
+class TestReversalDocstringFlipPoint:
+    """_template_reversal docstring must describe flip at session_recency = 2.0, not 0.
+
+    The docstring previously said 'session_recency=0 for standard normal'.
+    After the feature distribution changed to N(2.0, 1.5), the flip point
+    is session_recency = 2.0 (the mean), and the formula is:
+        p1 = sigmoid(effect_scale * (session_recency - 2.0))
+    """
+
+    def test_reversal_docstring_does_not_mention_standard_normal(self) -> None:
+        """_template_reversal docstring must not describe the flip as 'session_recency=0'."""
+        from pytyche.v2.generate_scenarios import TEMPLATES
+
+        reversal_fn = TEMPLATES["reversal"]
+        doc = reversal_fn.__doc__ or ""
+        assert "session_recency=0" not in doc, (
+            "_template_reversal docstring still references 'session_recency=0 for standard normal'. "
+            "Update to reflect flip at session_recency = 2.0."
+        )
+
+    def test_reversal_docstring_mentions_actual_flip_point(self) -> None:
+        """_template_reversal docstring must mention the flip at session_recency = 2.0."""
+        from pytyche.v2.generate_scenarios import TEMPLATES
+
+        reversal_fn = TEMPLATES["reversal"]
+        doc = reversal_fn.__doc__ or ""
+        assert "2.0" in doc, (
+            "_template_reversal docstring must show the flip point at session_recency = 2.0."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.1 — Continuous driver produces gradient heterogeneity in reversal
+# ---------------------------------------------------------------------------
+
+
+class TestReversalContinuousDriverGradient:
+    """reversal template with default continuous driver (session_recency) produces
+    opposite-sign CATEs across the feature midpoint using logit-additive baseline.
+
+    Spec scenario: "Driver feature controls heterogeneity direction"
+    - reversal called with driver="session_recency" (continuous, the default)
+    - p0 surface uses baseline_rate (default 0.05), NOT sigmoid(0)=0.5
+    - visitors below the session_recency mean have negative mean CATE
+    - visitors above the session_recency mean have positive mean CATE
+    """
+
+    def test_reversal_continuous_driver_p0_uses_baseline_rate(self) -> None:
+        """p0 surface must equal baseline_rate (0.05), not sigmoid(0)=0.5."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            driver="session_recency",
+            baseline_rate=0.05,
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+
+        mean_p0 = float(np.mean(p0_vals))
+        assert abs(mean_p0 - 0.05) < 0.01, (
+            f"reversal p0 surface must use baseline_rate=0.05 (logit-additive model), "
+            f"but mean p0 = {mean_p0:.4f}. "
+            f"Got sigmoid(0)=0.5 — reversal is not using logit-additive model."
+        )
+
+    def test_reversal_continuous_driver_cate_negative_below_midpoint(self) -> None:
+        """Visitors with session_recency below the mean must have negative mean CATE."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            driver="session_recency",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        sr_values = X["session_recency"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        # session_recency population mean is 2.0 (from default MixtureConfig)
+        below_mask = sr_values < 2.0
+        mean_cate_below = float(np.mean(cate_values[below_mask]))
+
+        assert mean_cate_below < 0, (
+            f"reversal with driver='session_recency': mean CATE below midpoint "
+            f"({mean_cate_below:.6f}) must be negative"
+        )
+
+    def test_reversal_continuous_driver_cate_positive_above_midpoint(self) -> None:
+        """Visitors with session_recency above the mean must have positive mean CATE."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            driver="session_recency",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        sr_values = X["session_recency"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        # session_recency population mean is 2.0 (from default MixtureConfig)
+        above_mask = sr_values >= 2.0
+        mean_cate_above = float(np.mean(cate_values[above_mask]))
+
+        assert mean_cate_above > 0, (
+            f"reversal with driver='session_recency': mean CATE above midpoint "
+            f"({mean_cate_above:.6f}) must be positive"
+        )
+
+    def test_reversal_continuous_driver_sign_flip_across_midpoint(self) -> None:
+        """Mean CATE below midpoint must be negative and above midpoint must be positive."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="session_recency",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        sr_values = X["session_recency"].values.astype(float)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        below_mask = sr_values < 2.0
+        above_mask = sr_values >= 2.0
+        mean_cate_below = float(np.mean(cate_values[below_mask]))
+        mean_cate_above = float(np.mean(cate_values[above_mask]))
+
+        assert mean_cate_below < 0 < mean_cate_above, (
+            f"reversal with driver='session_recency': expected negative CATE below midpoint "
+            f"({mean_cate_below:.6f}) and positive above ({mean_cate_above:.6f})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.2 — Binary driver produces step heterogeneity in reversal
+# ---------------------------------------------------------------------------
+
+
+class TestReversalBinaryDriverStep:
+    """reversal template with driver="is_returning" (binary, treated as two-level categorical)
+    produces opposite-sign mean CATEs for True vs False groups with logit-additive baseline.
+
+    Spec scenario: "Driver feature controls heterogeneity direction"
+    - reversal called with driver="is_returning" (binary feature)
+    - p0 surface uses baseline_rate (default 0.05), NOT sigmoid(0)=0.5
+    - binary is dispatched as categorical (two-level contrast)
+    - is_returning=True visitors have opposite-sign mean CATE vs is_returning=False visitors
+    """
+
+    def test_reversal_binary_driver_p0_uses_baseline_rate(self) -> None:
+        """p0 surface must equal baseline_rate (0.05), not sigmoid(0)=0.5 for binary driver."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="is_returning",
+            baseline_rate=0.05,
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+
+        mean_p0 = float(np.mean(p0_vals))
+        assert abs(mean_p0 - 0.05) < 0.01, (
+            f"reversal p0 surface (binary driver) must use baseline_rate=0.05 (logit-additive model), "
+            f"but mean p0 = {mean_p0:.4f}. "
+            f"Got sigmoid(0)=0.5 — reversal is not using logit-additive model."
+        )
+
+    def test_reversal_binary_driver_produces_opposite_sign_cates(self) -> None:
+        """is_returning=True and is_returning=False visitors must have opposite-sign mean CATEs."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="is_returning",
+            driver_target_level=True,
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        is_ret = X["is_returning"].values.astype(bool)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        mean_cate_true = float(np.mean(cate_values[is_ret]))
+        mean_cate_false = float(np.mean(cate_values[~is_ret]))
+
+        assert mean_cate_true * mean_cate_false < 0, (
+            f"reversal with driver='is_returning': mean CATE for True ({mean_cate_true:.6f}) "
+            f"and False ({mean_cate_false:.6f}) must have opposite signs"
+        )
+
+    def test_reversal_binary_driver_nonzero_group_cates(self) -> None:
+        """Both is_returning=True and is_returning=False groups must have nonzero mean |CATE|."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="is_returning",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        is_ret = X["is_returning"].values.astype(bool)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        abs_mean_true = float(abs(np.mean(cate_values[is_ret])))
+        abs_mean_false = float(abs(np.mean(cate_values[~is_ret])))
+
+        assert abs_mean_true > NUMERICAL, (
+            f"reversal with driver='is_returning': |mean CATE| for True group "
+            f"({abs_mean_true:.6f}) must exceed {NUMERICAL:.2e}"
+        )
+        assert abs_mean_false > NUMERICAL, (
+            f"reversal with driver='is_returning': |mean CATE| for False group "
+            f"({abs_mean_false:.6f}) must exceed {NUMERICAL:.2e}"
+        )
+
+    def test_reversal_categorical_driver_produces_opposite_sign_cates(self) -> None:
+        """reversal with a multi-level categorical driver must produce opposite-sign mean CATEs.
+
+        Binary is a subset of categorical — the dispatch must handle both under the same code path.
+        Using driver="device_type" (categorical) with driver_target_level="mobile".
+        """
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        device = X["device_type"].values
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        mobile_mask = device == "mobile"
+        other_mask = ~mobile_mask
+
+        mean_cate_mobile = float(np.mean(cate_values[mobile_mask]))
+        mean_cate_other = float(np.mean(cate_values[other_mask]))
+
+        assert mean_cate_mobile * mean_cate_other < 0, (
+            f"reversal with driver='device_type', target='mobile': "
+            f"mean CATE for mobile ({mean_cate_mobile:.6f}) "
+            f"and other ({mean_cate_other:.6f}) must have opposite signs"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.3 — Categorical driver (multi-level) uses contrast coding in
+# monotone_gradient
+# ---------------------------------------------------------------------------
+
+
+class TestMonotoneGradientCategoricalDriver:
+    """monotone_gradient template with driver="device_type" produces distinct mean
+    CATEs per device_type level using contrast coding.
+
+    Spec scenario: "Driver feature with categorical kind uses contrast coding"
+    - monotone_gradient called with driver="device_type" (categorical feature)
+    - generated data has distinct mean CATEs per device_type level
+    - treatment surface maps categorical levels to numeric contrasts (target +1, others 0)
+    """
+
+    def test_monotone_gradient_categorical_driver_produces_distinct_cates_per_level(self) -> None:
+        """device_type levels must have distinct mean CATEs when used as categorical driver.
+
+        The target level (mobile) receives a positive contrast; all other levels receive 0.
+        So mean CATE for mobile must differ from mean CATE for non-mobile levels.
+        """
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        device = X["device_type"].values
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        mobile_mask = device == "mobile"
+        other_mask = ~mobile_mask
+
+        mean_cate_mobile = float(np.mean(cate_values[mobile_mask]))
+        mean_cate_other = float(np.mean(cate_values[other_mask]))
+
+        # Mobile (target level) gets positive contrast → higher CATE than non-target
+        assert mean_cate_mobile > mean_cate_other, (
+            f"monotone_gradient with driver='device_type', target='mobile': "
+            f"mean CATE for mobile ({mean_cate_mobile:.6f}) must exceed "
+            f"mean CATE for other levels ({mean_cate_other:.6f})"
+        )
+
+    def test_monotone_gradient_categorical_driver_target_has_nonzero_cate(self) -> None:
+        """Target device_type level must have nonzero mean |CATE| at effect_scale=1.0."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        device = X["device_type"].values
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        mobile_mask = device == "mobile"
+        abs_mean_cate_mobile = float(abs(np.mean(cate_values[mobile_mask])))
+
+        assert abs_mean_cate_mobile > NUMERICAL, (
+            f"monotone_gradient with driver='device_type', target='mobile': "
+            f"|mean CATE| for mobile = {abs_mean_cate_mobile:.6f}, "
+            f"expected > {NUMERICAL:.2e}"
+        )
+
+    def test_monotone_gradient_categorical_driver_zero_effect_scale_produces_zero_cate(self) -> None:
+        """effect_scale=0 must produce zero CATE regardless of categorical driver."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=0.0,
+            n_visitors=1000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"monotone_gradient with driver='device_type', effect_scale=0: "
+            f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A condition)"
+        )
+
+    def test_monotone_gradient_categorical_driver_metadata_includes_driver_target_level(self) -> None:
+        """Metadata must include driver_target_level when categorical driver is used."""
+        _, metadata = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=1000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+        assert "driver_target_level" in metadata, (
+            f"monotone_gradient with categorical driver: metadata must include 'driver_target_level', "
+            f"got keys: {list(metadata.keys())}"
+        )
+        assert metadata["driver_target_level"] == "mobile", (
+            f"monotone_gradient: metadata['driver_target_level'] = {metadata['driver_target_level']!r}, "
+            f"expected 'mobile'"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 5.2 — Template default drivers (all non-clustered templates)
+# ---------------------------------------------------------------------------
+
+
+class TestTemplateDefaultDrivers:
+    """All non-clustered templates bundle a default driver and pass it to _build_scenario.
+
+    Spec: each template has a sensible default driver from the schema. Templates
+    pass driver kwarg through to _build_scenario() for metadata inclusion.
+
+    Templates:
+        constant         — driver=None (homogeneous CATE, no feature dependence)
+        reversal         — driver="session_recency" (ALREADY DONE, regression)
+        sparse_benefit   — driver="session_recency"
+        nonlinear        — driver="session_recency" (continuous only)
+        monotone_gradient — driver="session_recency" (default)
+        interaction_only  — driver="session_recency" (continuous only)
+    """
+
+    def test_constant_template_passes_no_driver_to_metadata(self) -> None:
+        """constant template must not include 'driver' in metadata (homogeneous CATE)."""
+        _, metadata = invoke_template(
+            "constant",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        # constant has no driver — no feature dependence
+        assert "driver" not in metadata, (
+            f"constant template: metadata must NOT include 'driver' (homogeneous CATE), "
+            f"got metadata keys: {list(metadata.keys())}"
+        )
+
+    def test_reversal_template_default_driver_is_session_recency(self) -> None:
+        """reversal template default must have driver='session_recency' in metadata."""
+        _, metadata = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert metadata.get("driver") == "session_recency", (
+            f"reversal default driver must be 'session_recency', got {metadata.get('driver')!r}"
+        )
+
+    def test_sparse_benefit_template_default_driver_is_session_recency(self) -> None:
+        """sparse_benefit template default must have driver='session_recency' in metadata."""
+        _, metadata = invoke_template(
+            "sparse_benefit",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert metadata.get("driver") == "session_recency", (
+            f"sparse_benefit default driver must be 'session_recency', got {metadata.get('driver')!r}"
+        )
+
+    def test_nonlinear_template_default_driver_is_session_recency(self) -> None:
+        """nonlinear template default must have driver='session_recency' in metadata."""
+        _, metadata = invoke_template(
+            "nonlinear",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert metadata.get("driver") == "session_recency", (
+            f"nonlinear default driver must be 'session_recency', got {metadata.get('driver')!r}"
+        )
+
+    def test_monotone_gradient_template_default_driver_is_session_recency(self) -> None:
+        """monotone_gradient template default must have driver='session_recency' in metadata."""
+        _, metadata = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert metadata.get("driver") == "session_recency", (
+            f"monotone_gradient default driver must be 'session_recency', got {metadata.get('driver')!r}"
+        )
+
+    def test_interaction_only_template_default_driver_is_session_recency(self) -> None:
+        """interaction_only template default must have driver='session_recency' in metadata."""
+        _, metadata = invoke_template(
+            "interaction_only",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert metadata.get("driver") == "session_recency", (
+            f"interaction_only default driver must be 'session_recency', got {metadata.get('driver')!r}"
+        )
+
+    def test_nonlinear_template_rejects_categorical_driver(self) -> None:
+        """nonlinear template must raise ValueError when driver is categorical (device_type)."""
+        with pytest.raises(ValueError, match="nonlinear"):
+            invoke_template(
+                "nonlinear",
+                metric_id="conversion_rate",
+                effect_scale=1.0,
+                seed=42,
+                driver="device_type",
+            )
+
+    def test_interaction_only_template_rejects_categorical_driver(self) -> None:
+        """interaction_only template must raise ValueError when driver is categorical (device_type)."""
+        with pytest.raises(ValueError, match="interaction_only"):
+            invoke_template(
+                "interaction_only",
+                metric_id="conversion_rate",
+                effect_scale=1.0,
+                seed=42,
+                driver="device_type",
+            )
+
+    def test_nonlinear_template_rejects_binary_driver(self) -> None:
+        """nonlinear template must raise ValueError when driver is binary (is_returning)."""
+        with pytest.raises(ValueError, match="nonlinear"):
+            invoke_template(
+                "nonlinear",
+                metric_id="conversion_rate",
+                effect_scale=1.0,
+                seed=42,
+                driver="is_returning",
+            )
+
+    def test_interaction_only_template_rejects_binary_driver(self) -> None:
+        """interaction_only template must raise ValueError when driver is binary (is_returning)."""
+        with pytest.raises(ValueError, match="interaction_only"):
+            invoke_template(
+                "interaction_only",
+                metric_id="conversion_rate",
+                effect_scale=1.0,
+                seed=42,
+                driver="is_returning",
+            )
+
+
+# ---------------------------------------------------------------------------
+# Task 4.5 — effect_scale=0 produces zero CATE for all driver kinds
+# ---------------------------------------------------------------------------
+
+
+class TestZeroEffectScaleAllDriverKinds:
+    """effect_scale=0 produces zero CATEs regardless of driver kind.
+
+    Spec: "effect_scale=0 produces zero CATE regardless of driver kind"
+    - Any template with effect_scale=0.0 and any valid driver produces approximately zero CATEs.
+    Covers: reversal+continuous, reversal+binary, monotone_gradient+categorical
+    (monotone_gradient+categorical is also covered in TestMonotoneGradientCategoricalDriver,
+     but we include it here for co-location of the spec scenario coverage).
+    """
+
+    def test_reversal_continuous_driver_zero_effect_scale_produces_zero_cate(self) -> None:
+        """reversal with continuous driver (session_recency) and effect_scale=0 must produce zero CATE."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=0.0,
+            n_visitors=1000,
+            seed=42,
+            driver="session_recency",
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"reversal with driver='session_recency' (continuous), effect_scale=0: "
+            f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A condition)"
+        )
+
+    def test_reversal_binary_driver_zero_effect_scale_produces_zero_cate(self) -> None:
+        """reversal with binary driver (is_returning) and effect_scale=0 must produce zero CATE."""
+        config, _ = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=0.0,
+            n_visitors=1000,
+            seed=42,
+            driver="is_returning",
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"reversal with driver='is_returning' (binary), effect_scale=0: "
+            f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A condition)"
+        )
+
+    def test_monotone_gradient_categorical_driver_zero_effect_scale_produces_zero_cate(self) -> None:
+        """monotone_gradient with categorical driver (device_type) and effect_scale=0 must produce zero CATE."""
+        config, _ = invoke_template(
+            "monotone_gradient",
+            metric_id="conversion_rate",
+            effect_scale=0.0,
+            n_visitors=1000,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=1000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        cate_values = p1_vals - p0_vals
+
+        max_abs_cate = float(np.max(np.abs(cate_values)))
+        assert max_abs_cate < EXACT, (
+            f"monotone_gradient with driver='device_type' (categorical), effect_scale=0: "
+            f"max |CATE| = {max_abs_cate:.2e}, expected < {EXACT:.2e} (A/A condition)"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 5.3 — Driver metadata in scenario metadata (all templates)
+# ---------------------------------------------------------------------------
+
+#: Templates that must include 'driver' in metadata (all except constant).
+DRIVER_METADATA_TEMPLATES = {
+    "reversal",
+    "sparse_benefit",
+    "nonlinear",
+    "monotone_gradient",
+    "interaction_only",
+}
+
+#: Templates that must include 'driver_secondary' in metadata.
+DRIVER_SECONDARY_TEMPLATES = {"nonlinear", "interaction_only"}
+
+
+class TestDriverMetadataInScenarioMetadata:
+    """All non-constant templates include driver metadata in the returned metadata dict.
+
+    Spec: "Driver metadata included in scenario metadata"
+    - metadata["driver"] is a string naming the primary heterogeneity feature for all
+      non-constant templates (constant has no driver by design)
+    - metadata["driver_secondary"] is present for templates with secondary drivers
+      (nonlinear, interaction_only)
+    - metadata["driver_target_level"] is present when driver is categorical
+    - clustered template uses latent cluster structure (cluster_id is hidden from estimator)
+    """
+
+    @pytest.mark.parametrize("template_name", sorted(DRIVER_METADATA_TEMPLATES))
+    def test_non_constant_template_includes_driver_in_metadata(
+        self, template_name: str
+    ) -> None:
+        """Non-constant templates must include 'driver' as a string in metadata."""
+        _, metadata = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert "driver" in metadata, (
+            f"Template '{template_name}': metadata must include 'driver' key; "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+        assert isinstance(metadata["driver"], str), (
+            f"Template '{template_name}': metadata['driver'] must be a string, "
+            f"got {type(metadata['driver']).__name__}"
+        )
+        assert len(metadata["driver"]) > 0, (
+            f"Template '{template_name}': metadata['driver'] must be non-empty"
+        )
+
+    @pytest.mark.parametrize("template_name", sorted(DRIVER_SECONDARY_TEMPLATES))
+    def test_multi_driver_template_includes_driver_secondary_in_metadata(
+        self, template_name: str
+    ) -> None:
+        """Templates with secondary drivers must include 'driver_secondary' in metadata."""
+        _, metadata = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert "driver_secondary" in metadata, (
+            f"Template '{template_name}': metadata must include 'driver_secondary' key; "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+        assert isinstance(metadata["driver_secondary"], str), (
+            f"Template '{template_name}': metadata['driver_secondary'] must be a string, "
+            f"got {type(metadata['driver_secondary']).__name__}"
+        )
+
+    def test_constant_template_has_no_driver_in_metadata(self) -> None:
+        """constant template must not include 'driver' in metadata (homogeneous CATE, no driver)."""
+        _, metadata = invoke_template(
+            "constant",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert "driver" not in metadata, (
+            f"constant template: metadata must NOT include 'driver' (homogeneous CATE); "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+
+    def test_clustered_template_has_driver_in_metadata(self) -> None:
+        """clustered template must include 'driver' in metadata (defaults to session_recency)."""
+        _, metadata = invoke_template(
+            "clustered",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+        )
+        assert "driver" in metadata, (
+            f"clustered template: metadata must include 'driver'; "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+        assert metadata["driver"] == "session_recency", (
+            f"clustered template: metadata['driver'] = {metadata['driver']!r}, "
+            f"expected 'session_recency'"
+        )
+
+    def test_reversal_with_categorical_driver_includes_driver_target_level(self) -> None:
+        """reversal with categorical driver must include driver_target_level in metadata."""
+        _, metadata = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+            driver="device_type",
+            driver_target_level="mobile",
+        )
+        assert "driver_target_level" in metadata, (
+            f"reversal with categorical driver: metadata must include 'driver_target_level'; "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+        assert metadata["driver_target_level"] == "mobile", (
+            f"reversal: metadata['driver_target_level'] = {metadata['driver_target_level']!r}, "
+            f"expected 'mobile'"
+        )
+
+    def test_reversal_with_binary_driver_has_auto_driver_target_level(self) -> None:
+        """reversal with binary driver must auto-select driver_target_level (most frequent level)."""
+        _, metadata = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+            driver="is_returning",
+        )
+        assert "driver_target_level" in metadata, (
+            f"reversal with binary driver: metadata must include 'driver_target_level' "
+            f"(binary is unified with categorical path); "
+            f"got keys: {sorted(metadata.keys())}"
+        )
+        assert metadata["driver_target_level"] is False, (
+            f"reversal with binary driver: auto-selected target must be False "
+            f"(most frequent level at 65%); got {metadata['driver_target_level']!r}"
+        )
+        assert metadata["driver_target_source"] == "auto", (
+            f"reversal with binary driver: driver_target_source must be 'auto'; "
+            f"got {metadata.get('driver_target_source')!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 9.1 — build_catalog rejects insufficient driver coverage
+# ---------------------------------------------------------------------------
+
+# Default drivers for each template function — used to determine driver kind
+# when a spec's kwargs does not include an explicit "driver" key.
+_TEMPLATE_DEFAULT_DRIVERS: dict = {
+    _template_constant: None,       # constant has no driver
+    _template_clustered: "session_recency",  # uses session_recency internally → continuous
+}
+# All other templates default to "session_recency" (continuous).
+for _tmpl_name, _tmpl_fn in TEMPLATES.items():
+    if _tmpl_fn not in _TEMPLATE_DEFAULT_DRIVERS:
+        _TEMPLATE_DEFAULT_DRIVERS[_tmpl_fn] = "session_recency"
+
+# Module-level sampler for driver resolution in test helpers.
+_default_test_sampler = _build_default_mixture_sampler(5)
+
+
+def _spec_driver_kind(fn, kwargs: dict) -> str | None:
+    """Return the driver kind for a spec, or None if excluded from coverage check.
+
+    Returns None for specs that are excluded from the coverage check (i.e., constant
+    has no driver). For clustered: returns "continuous" (uses session_recency internally).
+    Uses _resolve_driver against the default test sampler.
+    """
+    explicit_driver = kwargs.get("driver")
+    if explicit_driver is not None:
+        kind = _resolve_driver(explicit_driver, _default_test_sampler).kind
+        return kind  # "continuous" or "categorical" (binary maps to categorical)
+
+    default_driver = _TEMPLATE_DEFAULT_DRIVERS.get(fn)
+    if default_driver is None:
+        # constant template: no driver, excluded from coverage
+        return None
+    kind = _resolve_driver(default_driver, _default_test_sampler).kind
+    return kind
+
+
+class TestBuildCatalogDriverCoverageGate:
+    """Task 9.1: build_catalog rejects insufficient driver coverage.
+
+    Spec requirement: "build_catalog rejects insufficient driver coverage"
+    - build_catalog() raises ValueError when all assembled specs have only
+      continuous-driver scenarios for some metric family.
+    - constant template has no driver and is excluded from the coverage check.
+    """
+
+    def test_continuous_only_templates_raise_value_error(self) -> None:
+        """build_catalog with only continuous-driver templates raises ValueError."""
+        # reversal defaults to session_recency (continuous)
+        # constant has no driver (excluded from coverage)
+        # Together: only continuous drivers for both metric families → should raise
+        with pytest.raises(ValueError, match="(?i)categorical|driver"):
+            build_catalog(
+                templates=["reversal", "constant"],
+                effect_scale_grid=[1.0],
+            )
+
+    def test_error_message_mentions_categorical(self) -> None:
+        """ValueError from insufficient coverage mentions categorical driver coverage."""
+        with pytest.raises(ValueError) as exc_info:
+            build_catalog(
+                templates=["reversal", "constant"],
+                effect_scale_grid=[1.0],
+            )
+        error_msg = str(exc_info.value).lower()
+        assert "categorical" in error_msg or "driver" in error_msg, (
+            f"ValueError message should mention categorical driver coverage; got: {exc_info.value!r}"
+        )
+
+    def test_single_continuous_template_raises_value_error(self) -> None:
+        """build_catalog with a single continuous-driver template raises ValueError."""
+        # reversal alone: only session_recency (continuous) → insufficient coverage
+        with pytest.raises(ValueError):
+            build_catalog(
+                templates=["reversal"],
+                metric_ids=["conversion_rate"],
+                effect_scale_grid=[1.0],
+            )
+
+    def test_constant_only_raises_value_error(self) -> None:
+        """build_catalog with only constant template raises ValueError (no drivers at all)."""
+        # constant has no driver — excluded from coverage, so no driver kinds present
+        with pytest.raises(ValueError):
+            build_catalog(
+                templates=["constant"],
+                metric_ids=["conversion_rate"],
+                effect_scale_grid=[1.0],
+            )
+
+
+# ---------------------------------------------------------------------------
+# Task 9.2 — Named profiles satisfy driver coverage gate
+# ---------------------------------------------------------------------------
+
+
+class TestNamedProfilesDriverCoverage:
+    """Task 9.2: Named profiles satisfy driver coverage gate.
+
+    Spec requirement: "Named profiles satisfy driver coverage gate"
+    - build_catalog(**PROFILES[name]) does not raise ValueError
+    - The returned specs include at least one continuous-driver AND one
+      categorical-driver (binary counts as categorical) scenario per metric family.
+
+    """
+
+    @pytest.mark.parametrize("profile_name", ["validate", "standard", "thorough"])
+    def test_profile_does_not_raise(self, profile_name: str) -> None:
+        """Named profile must not raise ValueError."""
+        # Will fail RED until task 10.1 adds categorical-driver coverage to profiles.
+        build_catalog(**PROFILES[profile_name])
+
+    @pytest.mark.parametrize("profile_name", ["validate", "standard", "thorough"])
+    def test_profile_has_continuous_driver_for_binary_metric_family(self, profile_name: str) -> None:
+        """Named profile must include at least one continuous-driver spec for binary metrics."""
+        specs = build_catalog(**PROFILES[profile_name])
+        has_continuous = any(
+            _spec_driver_kind(fn, kwargs) == "continuous"
+            and kwargs.get("metric_id") not in _HURDLE_METRICS
+            for fn, kwargs in specs
+        )
+        assert has_continuous, (
+            f"Profile '{profile_name}': no continuous-driver spec found for binary metric family"
+        )
+
+    @pytest.mark.parametrize("profile_name", ["validate", "standard", "thorough"])
+    def test_profile_has_categorical_driver_for_binary_metric_family(self, profile_name: str) -> None:
+        """Named profile must include at least one categorical-driver spec for binary metrics."""
+        # Will fail RED until task 10.1 adds categorical-driver scenarios.
+        specs = build_catalog(**PROFILES[profile_name])
+        has_categorical = any(
+            _spec_driver_kind(fn, kwargs) == "categorical"
+            and kwargs.get("metric_id") not in _HURDLE_METRICS
+            for fn, kwargs in specs
+        )
+        assert has_categorical, (
+            f"Profile '{profile_name}': no categorical-driver spec found for binary metric family"
+        )
+
+    @pytest.mark.parametrize("profile_name", ["validate", "standard", "thorough"])
+    def test_profile_has_continuous_driver_for_hurdle_metric_family(self, profile_name: str) -> None:
+        """Named profile must include at least one continuous-driver spec for hurdle metrics."""
+        specs = build_catalog(**PROFILES[profile_name])
+        has_continuous = any(
+            _spec_driver_kind(fn, kwargs) == "continuous"
+            and kwargs.get("metric_id") in _HURDLE_METRICS
+            for fn, kwargs in specs
+        )
+        assert has_continuous, (
+            f"Profile '{profile_name}': no continuous-driver spec found for hurdle metric family"
+        )
+
+    @pytest.mark.parametrize("profile_name", ["validate", "standard", "thorough"])
+    def test_profile_has_categorical_driver_for_hurdle_metric_family(self, profile_name: str) -> None:
+        """Named profile must include at least one categorical-driver spec for hurdle metrics."""
+        # Will fail RED until task 10.1 adds categorical-driver scenarios.
+        specs = build_catalog(**PROFILES[profile_name])
+        has_categorical = any(
+            _spec_driver_kind(fn, kwargs) == "categorical"
+            and kwargs.get("metric_id") in _HURDLE_METRICS
+            for fn, kwargs in specs
+        )
+        assert has_categorical, (
+            f"Profile '{profile_name}': no categorical-driver spec found for hurdle metric family"
+        )
+
+
+# ---------------------------------------------------------------------------
+# _resolve_driver unit tests
+# ---------------------------------------------------------------------------
+
+
+class TestResolveDriver:
+    """Unit tests for _resolve_driver: schema-agnostic driver resolution."""
+
+    def test_continuous_from_default_sampler(self) -> None:
+        """session_recency resolves as continuous with correct population stats."""
+        sampler = _build_default_mixture_sampler(5)
+        info = _resolve_driver("session_recency", sampler)
+        assert info.kind == "continuous"
+        assert info.name == "session_recency"
+        assert abs(info.mean - 2.0) < 1e-9, f"expected mean=2.0, got {info.mean}"
+        assert abs(info.std - 1.5) < 1e-9, f"expected std=1.5, got {info.std}"
+        assert info.levels is None
+
+    def test_binary_from_default_sampler(self) -> None:
+        """is_returning resolves as categorical with bool levels (False first — more frequent)."""
+        sampler = _build_default_mixture_sampler(5)
+        info = _resolve_driver("is_returning", sampler)
+        assert info.kind == "categorical"
+        assert info.levels is not None
+        assert set(info.levels) == {True, False}
+        # False is 65% (more frequent) → sorted first by (-prob, str)
+        assert info.levels[0] is False, (
+            f"Expected False as first level (65% > 35%); got {info.levels}"
+        )
+
+    def test_categorical_from_default_sampler(self) -> None:
+        """device_type resolves as categorical with levels sorted by descending frequency."""
+        sampler = _build_default_mixture_sampler(5)
+        info = _resolve_driver("device_type", sampler)
+        assert info.kind == "categorical"
+        assert info.levels is not None
+        # mobile 55%, desktop 35%, tablet 10%
+        assert info.levels[0] == "mobile", f"expected 'mobile' first; got {info.levels}"
+        assert set(info.levels) == {"mobile", "desktop", "tablet"}
+
+    def test_multi_cluster_weighted_stats(self) -> None:
+        """Two-cluster MixtureConfig computes population-weighted mean and std."""
+        features = (FeatureSpec(name="x", kind="continuous"),)
+        sampler = MixtureConfig(
+            features=features,
+            weights=(0.6, 0.4),
+            cluster_params=(
+                {"x_mean": 1.5, "x_std": 1.0},
+                {"x_mean": -1.5, "x_std": 1.0},
+            ),
+        )
+        info = _resolve_driver("x", sampler)
+        assert info.kind == "continuous"
+        # pop_mean = 0.6*1.5 + 0.4*(-1.5) = 0.3
+        assert abs(info.mean - 0.3) < 1e-9, f"expected mean=0.3, got {info.mean}"
+        # pop_var = E[X^2] - E[X]^2
+        #   = (0.6*(1.0 + 2.25) + 0.4*(1.0 + 2.25)) - 0.09
+        #   = 3.25 - 0.09 = 3.16
+        expected_std = float(np.sqrt(3.16))
+        assert abs(info.std - expected_std) < 1e-6, (
+            f"expected std={expected_std:.6f}, got {info.std:.6f}"
+        )
+
+    def test_unknown_driver_raises(self) -> None:
+        """_resolve_driver raises ValueError for unknown feature name."""
+        sampler = _build_default_mixture_sampler(5)
+        with pytest.raises(ValueError, match="not found"):
+            _resolve_driver("nonexistent_feature", sampler)
+
+    def test_copula_continuous(self) -> None:
+        """CopulaConfig resolves continuous driver with default mean=0, std=1."""
+        sampler = CopulaConfig(
+            features=(FeatureSpec(name="x", kind="continuous"),),
+            correlation=np.eye(1),
+        )
+        info = _resolve_driver("x", sampler)
+        assert info.kind == "continuous"
+        assert info.mean == 0.0
+        assert info.std == 1.0
+
+    def test_copula_binary(self) -> None:
+        """CopulaConfig resolves binary driver as categorical with (False, True) levels."""
+        sampler = CopulaConfig(
+            features=(FeatureSpec(name="b", kind="binary"),),
+            correlation=np.eye(1),
+        )
+        info = _resolve_driver("b", sampler)
+        assert info.kind == "categorical"
+        assert info.levels == (False, True)
+
+
+# ---------------------------------------------------------------------------
+# Saturation acceptance: sigmoid clipping should not dominate
+# ---------------------------------------------------------------------------
+
+
+class TestSaturationAcceptance:
+    """Templates with nonlinear surfaces must not produce excessive saturation.
+
+    At effect_scale=1.0, the majority of visitors should have p1 values in the
+    interior of [0, 1] — not clipped against the sigmoid boundaries.
+    """
+
+    @pytest.mark.parametrize("template_name", ["interaction_only", "nonlinear"])
+    def test_low_saturation_rate(self, template_name: str) -> None:
+        """<20% of visitors should be saturated (p1 < 0.01 or p1 > 0.99)."""
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        pct_saturated = float(np.mean((p1_vals < 0.01) | (p1_vals > 0.99)))
+        assert pct_saturated < 0.20, (
+            f"{template_name}: {pct_saturated:.1%} of visitors are saturated (p1<0.01 or p1>0.99), "
+            f"expected <20%"
+        )
+
+    @pytest.mark.parametrize("template_name", ["interaction_only", "nonlinear"])
+    def test_mean_abs_cate_bounded(self, template_name: str) -> None:
+        """Mean |CATE| should be in a reasonable bounded range (not collapsed or exploded)."""
+        config, _ = invoke_template(
+            template_name,
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=2000,
+            seed=42,
+        )
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        p0_vals = config.metric_mode.p0_surface.fn(X)
+        p1_vals = config.metric_mode.p1_surface.fn(X)
+        mean_abs_cate = float(np.mean(np.abs(p1_vals - p0_vals)))
+        assert 0.001 < mean_abs_cate < 0.5, (
+            f"{template_name}: mean |CATE| = {mean_abs_cate:.6f}, expected in (0.001, 0.5)"
+        )
+
+
+# ---------------------------------------------------------------------------
+# build_catalog categorical_driver validation
+# ---------------------------------------------------------------------------
+
+
+class TestCatalogCategoricalDriverValidation:
+    """build_catalog must reject continuous features passed as categorical_driver."""
+
+    def test_continuous_feature_as_categorical_driver_raises(self) -> None:
+        """categorical_driver='session_recency' must raise (it's continuous)."""
+        with pytest.raises(ValueError, match="continuous"):
+            build_catalog(
+                templates=["reversal"],
+                effect_scale_grid=[1.0],
+                categorical_driver="session_recency",
+            )
+
+    def test_categorical_feature_as_categorical_driver_succeeds(self) -> None:
+        """categorical_driver='device_type' must succeed (it's categorical)."""
+        specs = build_catalog(
+            templates=["reversal"],
+            effect_scale_grid=[1.0],
+            categorical_driver="device_type",
+        )
+        assert len(specs) > 0
+
+
+# ---------------------------------------------------------------------------
+# Custom sampler driver smoke test
+# ---------------------------------------------------------------------------
+
+
+class TestCustomSamplerDriverSmoke:
+    """reversal with categorical driver auto-selects target and produces valid output."""
+
+    def test_reversal_with_device_type_auto_target(self) -> None:
+        """reversal with driver='device_type' (no explicit target) auto-selects and runs."""
+        from pytyche.v2.contracts import CalibrationBundle
+
+        config, metadata = invoke_template(
+            "reversal",
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            seed=42,
+            driver="device_type",
+        )
+        bundle = generate_v2_core(config)
+        assert isinstance(bundle, CalibrationBundle)
+        assert metadata["driver"] == "device_type"
+        assert "driver_target_level" in metadata
+        assert metadata["driver_target_source"] == "auto"
+        # Auto-selected target should be 'mobile' (most frequent at 55%)
+        assert metadata["driver_target_level"] == "mobile", (
+            f"expected auto-selected target 'mobile'; got {metadata['driver_target_level']!r}"
         )

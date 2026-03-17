@@ -28,6 +28,7 @@ import pandas as pd
 from scipy.stats import norm
 
 from stochtree import BCFModel
+from stochtree.hurdle_bcf import HurdleBCFModel
 
 from pytyche.v2.contracts import ObservedExperimentData
 
@@ -147,6 +148,12 @@ class HurdleDecompositionST:
         Zero for non-converters.
     rpv_cates:
         Composed RPV CATEs on the revenue scale, shape (n_total,).
+    conv_revenue_cates:
+        Conversion-channel CATEs on the revenue scale: (p1-p0)*m0, in $/visitor.
+        Shape (n_total,).
+    aov_revenue_cates:
+        AOV-channel CATEs on the revenue scale: p1*(m1-m0), in $/visitor.
+        Shape (n_total,).
     converter_mask:
         Boolean mask indicating observed converters, shape (n_total,).
     binary_result:
@@ -160,6 +167,8 @@ class HurdleDecompositionST:
     conversion_cates: np.ndarray
     severity_cates: np.ndarray
     rpv_cates: np.ndarray
+    conv_revenue_cates: np.ndarray
+    aov_revenue_cates: np.ndarray
     converter_mask: np.ndarray
     binary_result: BinaryBCFResult
     continuous_result: ContinuousBCFResult
@@ -352,9 +361,16 @@ def extract_binary_cates_st(result: BinaryBCFResult) -> np.ndarray:
     """Extract per-visitor CATEs on the probability scale from probit BCF.
 
     Computes mean of [Phi(mu + tau) - Phi(mu)] across posterior samples.
+    StochTree standardizes the probit latent variable (y_bar = Phi^-1(base_rate),
+    y_std = 1.0), so mu_hat is on the standardized scale. We undo that here
+    before applying the normal CDF.
     """
-    # mu_hat, tau_hat: (n, num_samples) on probit scale
-    cate_samples = norm.cdf(result.mu_hat + result.tau_hat) - norm.cdf(result.mu_hat)
+    # mu_hat, tau_hat: (n, num_samples) on standardized probit scale
+    y_bar = result.model.y_bar
+    y_std = result.model.y_std
+    mu_probit = (result.mu_hat - y_bar) / y_std
+    tau_probit = result.tau_hat / y_std
+    cate_samples = norm.cdf(mu_probit + tau_probit) - norm.cdf(mu_probit)
     return cate_samples.mean(axis=1)
 
 
@@ -373,7 +389,11 @@ def extract_binary_cate_ci_st(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-visitor credible intervals for binary CATEs."""
     alpha = (1 - level) / 2
-    cate_samples = norm.cdf(result.mu_hat + result.tau_hat) - norm.cdf(result.mu_hat)
+    y_bar = result.model.y_bar
+    y_std = result.model.y_std
+    mu_probit = (result.mu_hat - y_bar) / y_std
+    tau_probit = result.tau_hat / y_std
+    cate_samples = norm.cdf(mu_probit + tau_probit) - norm.cdf(mu_probit)
     lower = np.quantile(cate_samples, alpha, axis=1)
     upper = np.quantile(cate_samples, 1 - alpha, axis=1)
     return lower, upper
@@ -431,13 +451,21 @@ def fit_hurdle_bcf_st(
 
     # Step 5: Compose RPV CATEs from posterior samples
     #
-    # Conversion probabilities from probit model:
-    #   p0[i,s] = Phi(mu_conv[i,s])
-    #   p1[i,s] = Phi(mu_conv[i,s] + tau_conv[i,s])
+    # Conversion probabilities from probit model.
+    # StochTree standardizes the probit latent variable:
+    #   y_bar = Phi^-1(base_rate), y_std = 1.0
+    #   mu_hat is returned on the standardized scale: mu_centered + y_bar
+    # To get correct probabilities we undo standardization:
+    #   p0[i,s] = Phi((mu_conv[i,s] - y_bar) / y_std)
+    #   p1[i,s] = Phi((mu_conv[i,s] - y_bar) / y_std + tau_conv[i,s] / y_std)
     mu_conv = binary_result.mu_hat       # (n_total, num_samples_conv)
     tau_conv = binary_result.tau_hat      # (n_total, num_samples_conv)
-    p0 = norm.cdf(mu_conv)               # (n_total, num_samples_conv)
-    p1 = norm.cdf(mu_conv + tau_conv)    # (n_total, num_samples_conv)
+    y_bar_conv = binary_result.model.y_bar
+    y_std_conv = binary_result.model.y_std
+    mu_probit = (mu_conv - y_bar_conv) / y_std_conv
+    tau_probit = tau_conv / y_std_conv
+    p0 = norm.cdf(mu_probit)                    # (n_total, num_samples_conv)
+    p1 = norm.cdf(mu_probit + tau_probit)       # (n_total, num_samples_conv)
 
     # Severity on revenue scale from continuous model.
     # StochTree de-standardizes mu_hat and tau_hat internally:
@@ -481,14 +509,192 @@ def fit_hurdle_bcf_st(
     rpv_cates[mask] = rpv_samples_conv.mean(axis=1)
     rpv_cates[non_mask] = rpv_samples_non.mean(axis=1)
 
+    # Revenue-scale channel decomposition ($/visitor)
+    # Conversion channel: (p1-p0)*m0 — revenue lift from converting more visitors
+    # AOV channel: p1*(m1-m0) — revenue lift from higher spend per converter
+    conv_rev_samples_conv = (p1_conv - p0_conv) * sev0_s
+    aov_rev_samples_conv = p1_conv * (sev1_s - sev0_s)
+
+    conv_rev_samples_non = (p1_non - p0_non) * mean_sev0
+    aov_rev_samples_non = p1_non * (mean_sev1 - mean_sev0)
+
+    conv_revenue_cates = np.zeros(n_total)
+    conv_revenue_cates[mask] = conv_rev_samples_conv.mean(axis=1)
+    conv_revenue_cates[non_mask] = conv_rev_samples_non.mean(axis=1)
+
+    aov_revenue_cates = np.zeros(n_total)
+    aov_revenue_cates[mask] = aov_rev_samples_conv.mean(axis=1)
+    aov_revenue_cates[non_mask] = aov_rev_samples_non.mean(axis=1)
+
     elapsed = time.time() - start
 
     return HurdleDecompositionST(
         conversion_cates=conversion_cates,
         severity_cates=severity_cates,
         rpv_cates=rpv_cates,
+        conv_revenue_cates=conv_revenue_cates,
+        aov_revenue_cates=aov_revenue_cates,
         converter_mask=mask,
         binary_result=binary_result,
         continuous_result=continuous_result,
+        wall_clock_seconds=elapsed,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Joint hurdle BCF result container
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class JointHurdleResult:
+    """Result from the joint hurdle BCF model (HurdleBCFModel).
+
+    Holds the fitted model and key metadata for downstream access.
+    Separate from ``BinaryBCFResult`` / ``ContinuousBCFResult`` because
+    the joint model produces interleaved binary + continuous samples from
+    a single sampler — there is no independent sub-model to reference.
+
+    Attributes
+    ----------
+    model:
+        Fitted HurdleBCFModel instance with posterior arrays attached.
+    n_obs:
+        Number of observations the model was fit on.
+    num_gfr:
+        Number of GFR iterations used (= burn-in boundary).
+    num_mcmc:
+        Number of retained MCMC samples.
+    """
+
+    model: HurdleBCFModel
+    n_obs: int
+    num_gfr: int
+    num_mcmc: int
+
+
+# ---------------------------------------------------------------------------
+# Joint hurdle BCF decomposition
+# ---------------------------------------------------------------------------
+
+
+def fit_hurdle_bcf_joint_st(
+    observed: ObservedExperimentData,
+    feature_cols: list[str],
+    config: StochTreeBCFConfig,
+) -> HurdleDecompositionST:
+    """Fit a joint hurdle BCF via HurdleBCFModel and return decomposed CATEs.
+
+    Uses a single two-forest model with shared hurdle vector leaves
+    [mu_binary, mu_continuous] rather than two independent BCF fits.
+    Both channels are sampled jointly, capturing cross-channel correlations
+    in tree structure.
+
+    The returned ``HurdleDecompositionST`` uses the same schema as
+    ``fit_hurdle_bcf_st`` so callers can treat both interchangeably.
+    ``binary_result`` and ``continuous_result`` are ``None`` because there
+    are no independent sub-model posteriors; the joint model is stored in
+    ``binary_result`` as a ``JointHurdleResult``.
+
+    Parameters
+    ----------
+    observed:
+        Validated experiment data with exactly 2 variants.
+    feature_cols:
+        Covariate column names present in the visitor DataFrames.
+    config:
+        StochTree sampling configuration.  ``num_burnin`` is ignored — the
+        joint model has no post-GFR burn-in phase; GFR samples serve as
+        warm-up and ``num_mcmc`` samples are retained.
+
+    Notes
+    -----
+    CATE extraction differs from the independent model in two ways:
+
+    1. No standardization to undo.  The joint model operates on raw
+       probit (binary channel) and raw log-revenue (continuous channel)
+       scales.  ``mu_binary_samples`` and ``tau_binary_samples`` are
+       directly on the probit scale; ``mu_cont_samples`` and
+       ``tau_cont_samples`` are on the log-revenue scale.
+
+    2. ``tau_binary_samples`` and ``tau_cont_samples`` are the RAW forest
+       predictions before Z-masking.  They represent the treatment effect
+       for ALL units.  The counterfactual treated probability for unit i
+       is therefore ``Phi(mu_b[i] + tau_b[i])`` regardless of Z[i].
+    """
+    start = time.time()
+
+    # Step 1: Prepare data (all visitors, both variants)
+    X, Z, Y_conv, Y_rev, propensity = _prepare_bcf_data(observed, feature_cols)
+    n_total = len(X)
+    mask = Y_conv.astype(bool)
+
+    # Step 2: Fit joint model
+    model = HurdleBCFModel()
+    model.sample(
+        X_train=X,
+        Z_train=Z,
+        y_train=Y_rev,
+        pi_train=propensity,
+        num_trees_mu=config.num_trees_mu,
+        num_trees_tau=config.num_trees_tau,
+        alpha_mu=0.95,
+        beta_mu=2.0,
+        alpha_tau=0.25,
+        beta_tau=3.0,
+        num_gfr=config.num_gfr,
+        num_mcmc=config.num_mcmc,
+        random_seed=config.random_seed,
+    )
+
+    # Step 3: Discard GFR warm-up — only retain MCMC samples
+    burn_in = model.num_gfr
+
+    mu_b = model.mu_binary_samples[:, burn_in:]   # (n, S)
+    mu_c = model.mu_cont_samples[:, burn_in:]      # (n, S)
+    tau_b = model.tau_binary_samples[:, burn_in:]  # (n, S) — raw tau, all units
+    tau_c = model.tau_cont_samples[:, burn_in:]    # (n, S) — raw tau, all units
+    s2 = model.sigma2_samples[burn_in:]            # (S,)
+
+    # Step 4: Derive conversion probabilities
+    # Adaptive coding: b0=-0.5 (control), b1=+0.5 (treated).
+    # mu_b is the midpoint; tau_b is the treatment effect parameter.
+    b0, b1 = -0.5, 0.5
+    p0 = norm.cdf(mu_b + b0 * tau_b)               # (n, S)
+    p1 = norm.cdf(mu_b + b1 * tau_b)               # (n, S)
+
+    # Step 5: Expected severity from lognormal identity E[Y] = exp(mu + sigma^2/2)
+    # mu_c and tau_c are on the log-revenue scale; s2 is the continuous channel
+    # variance (already on the original log-revenue scale — no de-standardization).
+    sev0 = np.exp(mu_c + b0 * tau_c + s2[np.newaxis, :] / 2.0)  # (n, S)
+    sev1 = np.exp(mu_c + b1 * tau_c + s2[np.newaxis, :] / 2.0)  # (n, S)
+
+    # Step 6: Compute per-visitor posterior mean CATEs
+    rpv_cates = (p1 * sev1 - p0 * sev0).mean(axis=1)
+
+    conversion_cates = (p1 - p0).mean(axis=1)
+    severity_cates = tau_c.mean(axis=1)                      # log scale
+
+    conv_revenue_cates = ((p1 - p0) * sev0).mean(axis=1)    # $/visitor
+    aov_revenue_cates = (p1 * (sev1 - sev0)).mean(axis=1)   # $/visitor
+
+    elapsed = time.time() - start
+
+    joint_result = JointHurdleResult(
+        model=model,
+        n_obs=n_total,
+        num_gfr=model.num_gfr,
+        num_mcmc=model.num_mcmc,
+    )
+
+    return HurdleDecompositionST(
+        conversion_cates=conversion_cates,
+        severity_cates=severity_cates,
+        rpv_cates=rpv_cates,
+        conv_revenue_cates=conv_revenue_cates,
+        aov_revenue_cates=aov_revenue_cates,
+        converter_mask=mask,
+        binary_result=joint_result,  # type: ignore[arg-type]
+        continuous_result=None,      # type: ignore[arg-type]
         wall_clock_seconds=elapsed,
     )

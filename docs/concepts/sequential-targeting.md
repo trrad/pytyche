@@ -1,0 +1,371 @@
+# Sequential Targeting via Segment-Based Enrichment
+
+Design rationale for the sequential targeting simulation: proving that the
+HTE estimation → segment discovery → targeted allocation → re-estimation
+flywheel compounds value over batched e-commerce experiments.
+
+## Problem Statement
+
+We have a validated HTE estimation pipeline: joint hurdle BCF recovers
+per-visitor CATEs decomposed into conversion and AOV channels. The
+8-scenario benchmark (March 2026, n=50k) shows Joint BCF wins GATE RMSE
+7/8 scenarios — meaning it correctly identifies *which groups* benefit vs.
+are harmed by treatment.
+
+The missing proof: **does acting on those estimates actually help?** If we
+target treatment to estimated benefiters and withhold from estimated
+non-benefiters, does realized lift exceed uniform allocation? Does the
+improvement compound over sequential experiments as estimates sharpen?
+
+Nobody has demonstrated this loop empirically for **batched** e-commerce
+experiments on **zero-inflated revenue**. The closest work operates in
+different settings (online bandits, single-shot policy evaluation,
+continuous outcomes).
+
+## Literature Positioning
+
+### What exists
+
+**Contextual bandits (Carranza, Athey, Imbens, Banerjee 2022):**
+"Adaptive Experimental Design for Policy Learning." Reduces the bandit
+problem to HTE estimation — showing that CATE oracles are more
+sample-efficient than full reward modeling. Proves O(log log T) regret
+achievable in batched settings. But: online/single-visitor updates, not
+batched experiments. Continuous outcomes, not zero-inflated.
+
+**R-learner / causal forests (Nie & Wager 2021, Wager & Athey 2018):**
+Foundation for CATE estimation with theoretical guarantees (asymptotic
+normality, honesty). The R-learner's residual-on-residual approach based
+on Frisch-Waugh-Lovell is elegant. But: single-experiment estimators, no
+sequential targeting loop. Continuous outcomes only.
+
+**Single-shot policy evaluation (Hitsch, Misra & Zhang 2024):**
+"Heterogeneous Treatment Effects and Optimal Targeting Policy Evaluation."
+Canonical marketing-science framing. Key finding: **5 discrete segments
+recover 99.5% of full personalization value** — the policy tree is a
+near-lossless compression of the CATE surface. But: single experiment,
+off-the-shelf methods on continuous outcomes, no sequential loop, no
+hurdle decomposition.
+
+**Adaptive enrichment (clinical trials):**
+BATTLE, I-SPY 2, and related designs progressively narrow trial
+populations to responsive subgroups. Closest to our loop conceptually:
+estimate → select → re-estimate. But: very different statistical setting
+(survival/binary outcomes, small samples, phase II/III drugs).
+
+### The gap
+
+| Setting | Prior work | Our contribution |
+|---|---|---|
+| Single-shot HTE + targeting | Hitsch 2024 | — |
+| Online sequential targeting | Carranza 2022 | — |
+| Batched sequential targeting | *Gap* | This work |
+| Zero-inflated revenue outcomes | *Gap* | This work |
+| Segment-based enrichment for e-commerce | *Gap* | This work |
+
+The contribution is compositional: batched sequential targeting + hurdle
+BCF + segment-based enrichment + e-commerce application. No individual
+component is novel, but the combination and empirical demonstration on
+zero-inflated revenue hasn't been done.
+
+## Approach: Segment-Based Enrichment
+
+### Why not per-visitor propensities?
+
+The straightforward approach is: estimate τ̂(x) per visitor → set
+treatment probability proportional to estimated benefit. This is
+theoretically optimal (maximizes expected welfare) but practically
+problematic:
+
+1. **Instability**: individual CATE estimates are noisy; small changes in
+   estimation produce large swings in per-visitor propensities across
+   rounds, making the system erratic.
+
+2. **Operational opacity**: a 50k-row propensity table is impossible for a
+   merchandising team to act on. You can't brief stakeholders on "visitor
+   #34,721 gets p=0.73."
+
+3. **Statistical complexity**: non-uniform propensities require inverse
+   probability weighting for valid estimation, introducing variance
+   inflation and coverage issues.
+
+4. **Scope limitation**: per-visitor propensities only work for real-time
+   storefront personalization. They can't drive cross-vertical business
+   decisions ("should we also change email targeting for this segment?").
+
+### Segment-based enrichment model
+
+Instead, we fit a **shallow decision tree** (depth 2-3) on the CATE
+estimates to produce **human-interpretable segments**. Each segment gets a
+binary decision: treat or control.
+
+```
+BCF ensemble (50 tau trees × 100+ MCMC draws)
+     │
+     │  posterior mean τ̂(x) per visitor
+     ▼
+Policy tree (single DecisionTreeRegressor, depth 2)
+     │
+     │  4-8 segments with feature-based rules
+     ▼
+Segment allocation:
+  "benefit" segments → 50/50 uniform (active experimentation)
+  "harm" segments    → 100% control (with ε exploration floor)
+```
+
+**Within active segments, assignment is uniform 50/50.** This preserves
+maximum statistical power per observation and avoids propensity correction.
+The "targeting" is in segment *selection*, not assignment *biasing*.
+
+This is essentially **adaptive enrichment** — the design pattern from
+oncology (BATTLE, I-SPY 2) adapted to e-commerce.
+
+### The information bottleneck
+
+Individual BCF tau trees are mostly **stumps** (α_tau=0.25, β_tau=3.0
+means only 25% chance of splitting at root, 3% at depth 1). But the
+ensemble of 50 trees × 100+ MCMC draws captures a complex CATE surface
+through additive composition.
+
+The policy tree is a deliberate compression layer: "given everything BCF
+learned, what are the 4-8 most important groups?" This is Hitsch's insight
+quantified — 5 segments recover 99.5% of full personalization value. The
+remaining 0.5% buys enormous operational simplicity.
+
+### Why this matters for practice
+
+The segment framing is how real experimentation teams operate:
+
+1. **Stability over time**: coarse groups (e.g., "mobile users with >3
+   prior purchases") are robust to population drift. Per-visitor
+   propensities shift with every new visitor.
+
+2. **Cross-vertical actionability**: segments can drive decisions beyond
+   the storefront — email campaigns, pricing changes, inventory allocation.
+   "High-engagement desktop users benefit from our premium layout" is
+   actionable across channels.
+
+3. **Progressive confidence**: early rounds use heavy control allocation
+   (discovery). As segment effects stabilize, control fraction decreases
+   (monitoring). The transition from discovery to exploitation is a
+   configurable schedule, not a binary switch.
+
+## Core Loop
+
+```
+Round 1: uniform 50/50 across all visitors
+         → fit BCF → τ̂(x) per visitor
+         → fit policy tree on τ̂(x) → initial segments
+
+Round k>1: classify new visitors into segments from round k-1
+           → "benefit" segments: 50/50 (active)
+           → "harm" segments: ε exploration (mostly control)
+           → observe outcomes
+           → fit BCF on ALL accumulated data → updated τ̂(x)
+           → refit policy tree → updated segments
+
+Final:   converged segments with stable treatment rules
+```
+
+### Key design decisions
+
+**Data accumulation**: BCF is refit on all data across rounds, not just the
+latest round. This gives maximum sample size for estimation but requires
+tracking per-visitor propensities (which vary by round and segment
+membership). Within active segments, propensity = 0.5. Within dropped
+segments, propensity = ε/2.
+
+**Bypass assign_and_observe**: `generate_v2_core` decomposes into
+`sample_features → compute_potential_outcomes → assign_and_observe →
+build_bundle`. The simulator calls stages 1-2 directly, replaces stage 3
+with segment-based assignment, then calls stage 4. No changes to existing
+generation code.
+
+**Epsilon exploration floor**: "dropped" segments still get a small ε
+fraction treated. This allows detecting if the treatment effect changed
+(e.g., the population shifted, or a product change made the treatment
+beneficial for a previously-harmed group). ε=0.10 as default, sweepable.
+
+## Metrics
+
+| Metric | Source | What it answers |
+|---|---|---|
+| Expected lift | True p0/p1/m0/m1 | "How good is the policy, ignoring noise?" |
+| Realized lift | Observed revenue | "What does a practitioner actually see?" |
+| Oracle lift | Treat iff true_tau > 0 | "Upper bound with perfect information" |
+| Uniform lift | ATE from 50/50 | "Baseline: what if we didn't target at all?" |
+| Targeting regret | Oracle − realized | "How far from optimal per round?" |
+| Cumulative regret | Sum across rounds | "Does learning converge?" (should flatten) |
+| CATE RMSE | Per-visitor estimates | "How accurate are individual CATEs?" |
+| GATE RMSE | Per-quartile group averages | "How accurate are group-level effects?" |
+| Segment stability | Jaccard similarity | "Are segment boundaries converging?" |
+| Segment count | Active segments per round | "How complex is the targeting rule?" |
+| Policy accuracy | Fraction matching oracle | "What % of visitors get correct assignment?" |
+
+**Expected vs. realized lift**: Expected lift isolates policy quality by
+using true potential outcomes. Realized lift includes sampling noise. Both
+should increase over rounds, with realized lift converging toward expected.
+
+**GATE RMSE is the leading indicator for targeting quality**: if the
+estimator correctly identifies which *segments* benefit vs. are harmed, the
+policy tree will make good decisions regardless of individual CATE noise.
+This is why Joint BCF's GATE RMSE superiority (7/8 scenarios in benchmark)
+matters more than Proto's individual ranking advantage.
+
+## Multi-Arm Extension
+
+The architecture naturally extends to multiple treatment variants:
+
+```
+Round 1: uniform allocation across arms (control, arm A, arm B, ...)
+         → fit BCF per arm → τ̂_A(x), τ̂_B(x)
+         → policy tree on argmax(τ̂_arm) → segment-to-arm matching
+
+Round k: each segment → matched to its best arm
+         control fraction decays: 50% → 30% → 10%
+```
+
+This matches real-world experimentation practice: "show high-priced items
+first" vs. "show low-priced items first" — different segments may respond
+to different strategies. The policy tree produces rules like:
+
+```
+IF recency > 30 days:
+  → Arm B ("show deals first")
+ELSE IF order_count > 5:
+  → Arm A ("show premium first")
+ELSE:
+  → Control (more data needed)
+```
+
+**Progressive control decay**: early rounds keep heavy control allocation
+for discovery. As estimates stabilize (measured by segment stability and
+GATE RMSE convergence), control fraction decreases. Control shifts from
+"discovery" to "monitoring" — a configurable schedule rather than a binary
+switch.
+
+Phase 1 implements binary (one treatment + control). Multi-arm is Phase 2.
+
+## Scenario Priority
+
+From the 8 validated templates, these best showcase sequential targeting:
+
+1. **reversal** — CATE flips sign across visitor features. 50/50
+   benefiters vs. harmed. Perfect targeting = 2x uniform lift. Best
+   showcase: the policy tree must correctly separate groups.
+
+2. **sparse_benefit** — only ~15% of visitors benefit. Targeting
+   concentrates resources on the minority. Tests selectivity.
+
+3. **monotone_gradient** — smooth CATE gradient across feature space.
+   Tests how policies sharpen segment boundaries over rounds.
+
+4. **constant** — homogeneous treatment effect. Targeting should NOT help.
+   Sanity check: cumulative regret ≈ 0, no spurious segment discovery.
+
+## Connection to v2-hte
+
+The `v2-hte` change (OpenSpec) defines the **public API**: `HteEstimator`
+protocol, `BcfEstimator` implementation, `HteDecomposition` contract,
+`run_hte()` pipeline, and HTE calibration metrics in the simulation
+framework.
+
+This concept doc covers the **core statistical approach**: why segment-based
+enrichment, how the sequential loop works, what metrics matter, and how to
+extend to multi-arm. The v2-hte API wraps this approach into a composable
+interface; this doc explains why the approach works.
+
+## Benchmark Foundation
+
+Results from the 8-scenario calibration run (March 2026, n=50k, Joint
+hurdle BCF vs. Proto vs. ST-independent):
+
+| Scenario | Joint GATE RMSE | Proto GATE RMSE | Winner |
+|---|---|---|---|
+| constant | 0.03 | 0.10 | Joint |
+| reversal | 0.32 | 0.52 | Joint |
+| sparse_benefit | 0.13 | 0.21 | Joint |
+| monotone_gradient | 0.04 | 0.47 | Joint |
+| nonlinear_interaction | 0.09 | 0.06 | Proto |
+| partial_null | 0.09 | 0.22 | Joint |
+| high_noise | 0.20 | 0.44 | Joint |
+| clustered | 0.36 | 0.37 | Joint |
+
+Joint BCF wins GATE RMSE 7/8 scenarios. ST-independent retired (loses 0/8).
+Proto retains advantage in per-visitor ranking for some scenarios.
+
+For sequential targeting, GATE RMSE is the relevant metric — it measures
+how accurately the estimator identifies group-level effects, which directly
+determines policy tree quality.
+
+## Phase 1 Empirical Findings
+
+Implementation: `sequential_targeting.py` (simulator), `run_sequential_targeting.py` (runner).
+
+### Effect scale regime
+
+`effect_scale` controls CATE magnitude in the scenario templates. At `es=1.0`
+(the stress-test regime designed for BCF benchmarking), the signal-to-noise
+ratio is unrealistically favorable — round 1→2 captures nearly all oracle
+lift with no room for the flywheel to demonstrate progressive improvement.
+
+At realistic e-commerce scales (`es=0.10–0.20`, `baseline_rate=0.03`), the
+reversal template's heterogeneity vanishes because `effect_scale` currently
+controls both the average treatment effect and heterogeneity amplitude via a
+single multiplier on logit-scale slopes. **The clustered template is the
+best base for targeting simulation** because its cluster structure preserves
+directional heterogeneity (38% negative-τ visitors) across all effect scales.
+
+**Open design issue:** `effect_scale` conflates main effect and heterogeneity
+amplitude. A two-knob parameterization (separate `main_delta` and `hte_scale`)
+would allow independent control. The clustered template naturally provides
+some of this via its cluster structure, but the logit-additive templates
+(reversal, monotone_gradient, interaction_only) need the fix.
+
+**Scenario catalog next step:** extend `MixtureConfig` to support richer
+cluster structures for realistic targeting simulation:
+- 4-6 clusters with distinct treatment response profiles (benefit, neutral,
+  harmed — not just 2 groups)
+- Per-cluster effect vectors (different conversion and severity responses)
+- Separate `main_delta` (average treatment effect) and `hte_scale`
+  (heterogeneity amplitude) knobs
+- Effect magnitudes calibrated in probability space, not logit scale
+The existing `interaction_only` and `nonlinear` templates already cover
+multi-feature effect surfaces — the gap is in group structure complexity
+and independent effect parameterization, not interaction patterns.
+
+### Flywheel convergence (clustered, es=0.20, baseline_rate=0.03)
+
+With fixed 10k visitors/round, depth 2:
+- **Round 1**: uniform allocation, GATE RMSE 0.53, oracle gap 0.14
+- **Round 3**: policy captures ~75% of oracle gap, GATE RMSE 0.09
+- **Rounds 4-5**: stabilize, GATE RMSE ~0.05
+
+The flywheel works: estimation improves → policy improves → data becomes
+more informative. But depth-2 can't fully close the oracle gap (treats ~90%
+when oracle says ~61% benefit) because 4 segments can't separate the
+underlying cluster structure finely enough.
+
+### Visitor scheduling
+
+Carranza et al. 2022 prove O(log log T) regret in batched settings with
+geometrically doubling batch sizes. In e-commerce, doubling visitors means
+doubling round duration — feasible for optimization programs spanning months.
+
+The simulator supports `--geometric` scheduling (round k gets
+`n_base × 2^k` visitors). The geometric schedule's theoretical advantage
+requires the base batch to be large enough for the BCF to produce
+informative posteriors. At 3% baseline conversion, `n_base < 5000` yields
+too few events (~30 treated conversions) for reliable CATE estimation.
+
+### Adaptive tree depth (open question)
+
+Deeper policy trees can capture finer heterogeneity but need more data to
+avoid overfitting noisy CATE estimates. Sample-size-based depth rules
+(`depth = log2(N / n_min_leaf)`) are too crude — they ignore estimation
+quality and can produce overfit deep trees on noisy early-round CATEs.
+
+The principled approach is **cross-validated policy value**: for each
+candidate depth, evaluate held-out expected RPV under that policy. This
+automatically adapts to signal strength rather than just data volume.
+Not yet implemented.

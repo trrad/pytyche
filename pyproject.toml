@@ -32,6 +32,12 @@ dev = [
 gpu = [
     "jax[cuda12]",
     "numpyro",
+    "bartz >=0.8.0",
+]
+gpu13 = [
+    "jax[cuda13]",
+    "numpyro",
+    "bartz >=0.8.0",
 ]
 causalml = ["causalml"]
 
