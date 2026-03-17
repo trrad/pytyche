@@ -132,8 +132,6 @@ def run_fit(
         num_gfr_sweeps=num_gfr,
         gfr_backend="gpu",
         diagnostic_interval=50,
-        block_size_mu=1,
-        block_size_tau=1,
         freeze_gamma=freeze_gamma,
     )
 
@@ -276,9 +274,9 @@ def main():
         r = run_fit(**common, label="Homoscedastic", freeze_gamma=True)
         results.append(r)
 
-    # 2. Heteroscedastic (freeze_gamma=False)
-    console.rule("Heteroscedastic (freeze_gamma=False)")
-    r = run_fit(**common, label="Heteroscedastic", freeze_gamma=False)
+    # 2. Sequential heteroscedastic (freeze_gamma=False, block=1)
+    console.rule("Sequential Heteroscedastic (freeze_gamma=False)")
+    r = run_fit(**common, label="Seq Hetero", freeze_gamma=False)
     results.append(r)
 
     # Summary table
@@ -319,43 +317,38 @@ def main():
 
     console.print(table)
 
-    # Decision gate
+    # Decision gate — check each non-baseline result
     if len(results) >= 2:
         base = results[0]
-        hetero = results[1]
-
         console.rule("Decision Gate")
-        stable = hetero["sigma2_finite"] and hetero["tau0_mean"] > 0
-        cate_ok = hetero["cate_finite"]
 
-        # tau_hat divergence check
-        th_ok = True
-        if "tau_hat_q05" in hetero and "tau_hat_q95" in hetero:
-            q05, q95 = hetero["tau_hat_q05"], hetero["tau_hat_q95"]
-            if q05 > 0:
-                ratio = q95 / q05
-                th_ok = ratio < 1000
-                if not th_ok:
-                    console.print(
-                        f"[red]tau_hat divergence: q95/q05 = {ratio:.1f}[/]",
-                    )
+        for hetero in results[1:]:
+            console.print(f"\n[bold]{hetero['label']}[/] vs {base['label']}:")
+            stable = hetero["sigma2_finite"] and hetero["tau0_mean"] > 0
+            cate_ok = hetero["cate_finite"]
 
-        passed = stable and cate_ok and th_ok
+            # tau_hat divergence check
+            th_ok = True
+            if "tau_hat_q05" in hetero and "tau_hat_q95" in hetero:
+                q05, q95 = hetero["tau_hat_q05"], hetero["tau_hat_q95"]
+                if q05 > 0:
+                    ratio = q95 / q05
+                    th_ok = ratio < 1000
+                    if not th_ok:
+                        console.print(
+                            f"  [red]tau_hat divergence: q95/q05 = {ratio:.1f}[/]",
+                        )
 
-        if passed:
-            console.print("[green bold]PASS[/] — heteroscedastic model stable")
-            rmse_delta = hetero["cate_rmse"] - base["cate_rmse"]
-            rank_delta = hetero["cate_rank_corr"] - base["cate_rank_corr"]
-            console.print(f"  RMSE delta: {rmse_delta:+.4f}")
-            console.print(f"  Rank corr delta: {rank_delta:+.4f}")
-            if rmse_delta < 0:
-                console.print("  [green]Heteroscedastic RMSE improved[/]")
-            elif rmse_delta < 0.001:
-                console.print("  [yellow]RMSE roughly equivalent[/]")
+            passed = stable and cate_ok and th_ok
+
+            if passed:
+                console.print(f"  [green bold]PASS[/] — {hetero['label']} stable")
+                rmse_delta = hetero["cate_rmse"] - base["cate_rmse"]
+                rank_delta = hetero["cate_rank_corr"] - base["cate_rank_corr"]
+                console.print(f"  RMSE delta: {rmse_delta:+.4f}")
+                console.print(f"  Rank corr delta: {rank_delta:+.4f}")
             else:
-                console.print("  [yellow]Heteroscedastic RMSE slightly worse[/]")
-        else:
-            console.print("[red bold]FAIL[/] — heteroscedastic model unstable")
+                console.print(f"  [red bold]FAIL[/] — {hetero['label']} unstable")
 
     # Save results
     output_path = args.output or f"runs/hetero_validation_{args.n}_{args.seed}.json"

@@ -540,105 +540,11 @@ class TestFusedScatterAdd:
 
 
 @pytest.mark.statistical
-class TestBlockedGPUBCF:
-    """Blocked/Jacobi tree update validation."""
+class TestHeteroscedasticPrecision:
+    """Normal-Gamma heteroscedastic precision model tests."""
 
-    def test_blocked_shapes_and_finite(self):
-        """Block_size>1 produces correct shapes and finite outputs."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=20,
-            num_mcmc=20,
-            num_trees_mu=24,  # multiple of 8
-            num_trees_tau=8,   # multiple of 4
-            random_seed=42,
-            diagnostic_interval=10,
-            block_size_mu=8,
-            block_size_tau=4,
-        )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
-
-        assert isinstance(result, JointGPUBCFResult)
-        n = len(X)
-        S = config.num_mcmc
-        assert result.rpv_cate_samples.shape == (n, S)
-        assert result.sigma2_samples.shape == (S,)
-        assert np.all(np.isfinite(result.rpv_cate_samples))
-        assert np.all(np.isfinite(result.sigma2_samples))
-        assert np.all(result.sigma2_samples > 0)
-
-    def test_blocked_acceptance_telemetry(self):
+    def test_acceptance_telemetry(self):
         """Diagnostics include per-forest acceptance rates."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=10,
-            num_mcmc=20,
-            num_trees_mu=16,
-            num_trees_tau=8,
-            random_seed=42,
-            diagnostic_interval=10,
-            block_size_mu=4,
-            block_size_tau=4,
-        )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
-
-        assert result.diagnostics is not None
-        assert "mu_accept_rate" in result.diagnostics
-        assert "tau_accept_rate" in result.diagnostics
-        mu_ar = result.diagnostics["mu_accept_rate"]
-        tau_ar = result.diagnostics["tau_accept_rate"]
-        assert 0 < mu_ar <= 1.0, f"mu accept rate out of range: {mu_ar}"
-        assert 0 < tau_ar <= 1.0, f"tau accept rate out of range: {tau_ar}"
-
-    def test_blocked_non_multiple_padding(self):
-        """Block size that doesn't evenly divide tree count (padding needed)."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=10,
-            num_mcmc=10,
-            num_trees_mu=20,   # not a multiple of 8
-            num_trees_tau=10,  # not a multiple of 4
-            random_seed=42,
-            diagnostic_interval=10,
-            block_size_mu=8,
-            block_size_tau=4,
-        )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
-
-        assert isinstance(result, JointGPUBCFResult)
-        assert np.all(np.isfinite(result.rpv_cate_samples))
-        assert np.all(np.isfinite(result.sigma2_samples))
-        assert np.all(result.sigma2_samples > 0)
-
-    def test_blocked_cate_recovery(self):
-        """Blocked mode CATE recovery comparable to sequential."""
-        X, Z, Y_rev, propensity, rpv_cate_true = _generate_hurdle_data(n=2000)
-        base = dict(
-            num_burnin=100,
-            num_mcmc=100,
-            num_trees_mu=100,
-            num_trees_tau=30,
-            random_seed=42,
-        )
-        seq_config = GPUBCFConfig(**base)
-        blk_config = GPUBCFConfig(**base, block_size_mu=10, block_size_tau=5)
-
-        seq_result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, seq_config)
-        blk_result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, blk_config)
-
-        from scipy.stats import spearmanr
-        rho_seq, _ = spearmanr(seq_result.rpv_cate_samples.mean(axis=1), rpv_cate_true)
-        rho_blk, _ = spearmanr(blk_result.rpv_cate_samples.mean(axis=1), rpv_cate_true)
-
-        # Blocked should be close to sequential (not dramatically worse)
-        assert rho_blk > rho_seq - 0.15, (
-            f"Blocked rank corr {rho_blk:.3f} much worse than sequential {rho_seq:.3f}"
-        )
-        # Both should recover signal
-        assert rho_blk > 0.05, f"Blocked rank correlation too low: {rho_blk:.3f}"
-
-    def test_sequential_acceptance_telemetry(self):
-        """Sequential mode (block_size=1) also reports acceptance rates."""
         X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
         config = GPUBCFConfig(
             num_burnin=10,
@@ -653,11 +559,6 @@ class TestBlockedGPUBCF:
         assert result.diagnostics is not None
         assert "mu_accept_rate" in result.diagnostics
         assert "tau_accept_rate" in result.diagnostics
-
-
-@pytest.mark.statistical
-class TestHeteroscedasticPrecision:
-    """Normal-Gamma heteroscedastic precision model tests."""
 
     def test_tau0_positive(self):
         """tau_0 samples should all be positive."""

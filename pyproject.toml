@@ -30,7 +30,7 @@ dev = [
     "pytest-cov",
 ]
 gpu = [
-    "jax[cuda12]",
+    "jax[cuda13]",
     "numpyro",
     "bartz >=0.8.0",
 ]

@@ -112,8 +112,6 @@ class GPUBCFConfig:
     min_samples_leaf: int = 5
     gfr_backend: str = "gpu"  # "gpu" = JAX GFR, "cpu" = StochTree GFR
     trace_path: str | None = None  # If set, write raw channel .npz per chunk
-    block_size_mu: int = 1  # Blocked/Jacobi update size for mu forest (1=sequential)
-    block_size_tau: int = 1  # Blocked/Jacobi update size for tau forest (1=sequential)
     # Heteroscedastic severity (per-leaf precision) hyperparameters
     var_tau_sev: float = 0.5  # Signal-to-noise for gamma prior moment-matching (Linero default)
     kappa_sev: float = 1.0  # Normal-Gamma prior precision scaling for beta
@@ -2227,7 +2225,6 @@ def _hurdle_step_forest(
     p_nonterminal: jax.Array,
     n: int,
     min_samples_leaf: jax.Array = jnp.int32(5),
-    block_size: int = 1,
     freeze_gamma: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """One backfitting sweep via 3-stage parallel/sequential pattern.
@@ -2241,21 +2238,9 @@ def _hurdle_step_forest(
     Stage 3 (vmap over trees): Apply accepted structural moves to var_tree
         and split_tree arrays.
 
-    When block_size > 1, a warning is emitted and the sequential path is
-    used (blocked updates are not compatible with the Normal-Gamma gamma
-    sampling which requires sequential backfitting of tau_hat).
-
     Returns updated (var_trees, split_trees, alpha_trees, beta_trees,
     gamma_trees, leaf_indices_all, tau_hat, accepted_all).
     """
-    if block_size > 1:
-        warnings.warn(
-            f"block_size={block_size} is not supported with Normal-Gamma "
-            "heteroscedastic precision model; falling back to sequential "
-            "(block_size=1). Set block_size_mu=1 and block_size_tau=1 "
-            "to suppress this warning.",
-            stacklevel=2,
-        )
 
     num_trees = var_trees.shape[0]
     tree_size = alpha_trees.shape[1]
@@ -2590,7 +2575,6 @@ def fit_joint_hurdle_bcf_gpu(
         t_chunk = time.time()
         carry, tau0_trace, mu_ar_trace, tau_ar_trace = _run_chunk(
             carry, shared, chunk_len, n,
-            config.block_size_mu, config.block_size_tau,
             **_ng_kwargs,
         )
         # Use tau0 trace as the diagnostic scalar (convert to sigma2 for display)
@@ -2612,7 +2596,6 @@ def fit_joint_hurdle_bcf_gpu(
         t_chunk = time.time()
         carry, tau0_trace, mu_ar_trace, tau_ar_trace = _run_chunk(
             carry, shared, burnin_remainder, n,
-            config.block_size_mu, config.block_size_tau,
             **_ng_kwargs,
         )
         s2_np = 1.0 / np.maximum(np.array(tau0_trace), 1e-10)
@@ -2651,7 +2634,6 @@ def fit_joint_hurdle_bcf_gpu(
         (carry, tau0_trace, mu_b, tau_b, mu_c, tau_c, tau0_kept,
          mu_ar_trace, tau_ar_trace) = _run_sampling_chunk(
             carry, shared, chunk_length, thin, n,
-            config.block_size_mu, config.block_size_tau,
             **_ng_kwargs,
         )
 
@@ -2917,8 +2899,6 @@ def _single_chain_step(
     mu_pnt, tau_pnt, min_samples_leaf,
     a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
     tau0_a_prior, tau0_b_prior,
-    block_size_mu: int = 1,
-    block_size_tau: int = 1,
     freeze_gamma: bool = False,
 ):
     """One MCMC iteration for a single chain (heteroscedastic Normal-Gamma model).
@@ -2964,7 +2944,7 @@ def _single_chain_step(
         tau_conv_mu, tau_sev_mu,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         mu_pnt, n, min_samples_leaf,
-        block_size_mu, freeze_gamma,
+        freeze_gamma,
     )
 
     mu_conv_new, mu_sev_new = _hurdle_evaluate_dual_forest(
@@ -2987,7 +2967,7 @@ def _single_chain_step(
         tau_conv_tau, tau_sev_tau,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         tau_pnt, n, min_samples_leaf,
-        block_size_tau, freeze_gamma,
+        freeze_gamma,
     )
 
     tau_conv_new, tau_sev_new = _hurdle_evaluate_dual_forest(
@@ -3031,8 +3011,6 @@ def _single_chain_step(
 
 def _make_chunk_fn(
     n: int,
-    block_size_mu: int = 1,
-    block_size_tau: int = 1,
     a_gamma: float = 1.0,
     b_gamma: float = 1.0,
     a_tau_ng: float = 1.0,
@@ -3050,8 +3028,8 @@ def _make_chunk_fn(
     The inner vmap maps across chains (axis 0 of carry), while shared
     data (X_binned, priors, etc.) is broadcast.
 
-    block_size_mu/block_size_tau and NG hyperparams are captured in the
-    closure and used as Python constants at trace time.
+    NG hyperparams are captured in the closure and used as Python
+    constants at trace time.
 
     Carry format (16 elements):
         (mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
@@ -3089,7 +3067,7 @@ def _make_chunk_fn(
                 mu_pnt, tau_pnt, msl,
                 _a_gamma, _b_gamma, _a_tau_ng, _b_tau_ng, _kappa_ng,
                 _tau0_a, _tau0_b,
-                block_size_mu, block_size_tau, freeze_gamma,
+                freeze_gamma,
             )
             return (mvt, mst, mat, mbt, mgt, mli,
                     tvt, tst, tat, tbt, tgt, tli,
@@ -3130,7 +3108,7 @@ def _make_chunk_fn(
                 mu_pnt, tau_pnt, msl,
                 _a_gamma, _b_gamma, _a_tau_ng, _b_tau_ng, _kappa_ng,
                 _tau0_a, _tau0_b,
-                block_size_mu, block_size_tau, freeze_gamma,
+                freeze_gamma,
             )
             return (
                 (mvt, mst, mat, mbt, mgt, mli,
@@ -3183,8 +3161,6 @@ _chunk_fn_cache: dict[tuple, tuple] = {}
 
 def _get_chunk_fns(
     n: int,
-    block_size_mu: int = 1,
-    block_size_tau: int = 1,
     a_gamma: float = 1.0,
     b_gamma: float = 1.0,
     a_tau_ng: float = 1.0,
@@ -3195,12 +3171,12 @@ def _get_chunk_fns(
     freeze_gamma: bool = False,
 ):
     """Get or create cached chunk functions for given params."""
-    cache_key = (n, block_size_mu, block_size_tau, a_gamma, b_gamma,
+    cache_key = (n, a_gamma, b_gamma,
                  a_tau_ng, b_tau_ng, kappa_ng, tau0_a_prior, tau0_b_prior,
                  freeze_gamma)
     if cache_key not in _chunk_fn_cache:
         _chunk_fn_cache[cache_key] = _make_chunk_fn(
-            n, block_size_mu, block_size_tau,
+            n,
             a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
             tau0_a_prior, tau0_b_prior, freeze_gamma,
         )
@@ -3208,13 +3184,12 @@ def _get_chunk_fns(
 
 
 def _run_chunk(carry, shared, chunk_length, n,
-               block_size_mu=1, block_size_tau=1,
                a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
                kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
                freeze_gamma=False):
     """Run a burnin chunk, return (new_carry, tau0_trace, accept_traces)."""
     burnin_fn, _ = _get_chunk_fns(
-        n, block_size_mu, block_size_tau,
+        n,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         tau0_a_prior, tau0_b_prior, freeze_gamma,
     )
@@ -3222,13 +3197,12 @@ def _run_chunk(carry, shared, chunk_length, n,
 
 
 def _run_sampling_chunk(carry, shared, chunk_length, thin, n,
-                        block_size_mu=1, block_size_tau=1,
                         a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
                         kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
                         freeze_gamma=False):
     """Run a sampling chunk, return (carry, tau0_trace, samples..., accept_traces)."""
     _, sampling_fn = _get_chunk_fns(
-        n, block_size_mu, block_size_tau,
+        n,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         tau0_a_prior, tau0_b_prior, freeze_gamma,
     )
