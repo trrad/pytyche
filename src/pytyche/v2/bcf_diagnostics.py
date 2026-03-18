@@ -579,6 +579,12 @@ def compute_ppc_continuous(diag: BCFDiagnosticData) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
+def _level_suffix(level: float) -> str:
+    """Format a coverage level as a column suffix: 0.90 → '90', 0.975 → '975'."""
+    pct = level * 100
+    return str(int(pct)) if pct == int(pct) else str(pct).replace(".", "")
+
+
 def compute_coverage(
     samples: np.ndarray,
     truth: np.ndarray,
@@ -612,8 +618,9 @@ def compute_coverage(
             lo = q_map[alpha]
             hi = q_map[1 - alpha]
             covered = (truth >= lo) & (truth <= hi)
-            result[f"coverage_{int(level * 100)}"] = float(covered.mean())
-            result[f"nominal_{int(level * 100)}"] = level
+            sfx = _level_suffix(level)
+            result[f"coverage_{sfx}"] = float(covered.mean())
+            result[f"nominal_{sfx}"] = level
         return result
 
     result = {}
@@ -622,8 +629,9 @@ def compute_coverage(
         lo = np.quantile(samples, alpha, axis=1)
         hi = np.quantile(samples, 1 - alpha, axis=1)
         covered = (truth >= lo) & (truth <= hi)
-        result[f"coverage_{int(level * 100)}"] = float(covered.mean())
-        result[f"nominal_{int(level * 100)}"] = level
+        sfx = _level_suffix(level)
+        result[f"coverage_{sfx}"] = float(covered.mean())
+        result[f"nominal_{sfx}"] = level
     return result
 
 
@@ -1162,7 +1170,7 @@ def compute_slim_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
     # Coverage at expanded levels (presort fast-path makes this free)
     cov = compute_coverage(
         diag.rpv_cate_samples, truth,
-        levels=(0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95),
+        levels=(0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95, 0.975, 0.99),
         sorted_samples=sorted_rpv,
     )
 
