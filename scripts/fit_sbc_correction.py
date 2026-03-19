@@ -27,8 +27,18 @@ from sklearn.isotonic import IsotonicRegression
 # Coverage correction
 # ---------------------------------------------------------------------------
 
-COVERAGE_LEVELS = (0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95)
-COVERAGE_COLUMNS = [f"coverage_{int(lvl * 100)}" for lvl in COVERAGE_LEVELS]
+COVERAGE_LEVELS = (0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95, 0.975, 0.99)
+
+
+# Handle fractional percentages: 97.5% → "975", 99% → "99"
+def _level_suffix(lvl: float) -> str:
+    pct = lvl * 100
+    return str(int(pct)) if pct == int(pct) else str(pct).replace(".", "")
+
+
+COVERAGE_COLUMNS = [f"coverage_{_level_suffix(lvl)}" for lvl in COVERAGE_LEVELS]
+# Sweep aggregates may prefix with "metrics."
+COVERAGE_COLUMNS_PREFIXED = [f"metrics.coverage_{_level_suffix(lvl)}" for lvl in COVERAGE_LEVELS]
 
 
 def fit_coverage_correction(
@@ -42,8 +52,8 @@ def fit_coverage_correction(
     actuals: list[float] = []
 
     for row in rows:
-        for lvl, col in zip(COVERAGE_LEVELS, COVERAGE_COLUMNS):
-            val = row.get(col, "")
+        for lvl, col, col_pfx in zip(COVERAGE_LEVELS, COVERAGE_COLUMNS, COVERAGE_COLUMNS_PREFIXED):
+            val = row.get(col, "") or row.get(col_pfx, "")
             if val == "" or val is None:
                 continue
             actual = float(val)
@@ -78,8 +88,8 @@ def fit_ptau_correction(
 
     for row in rows:
         for k in range(10):
-            pred_val = row.get(f"ptau_bin{k}_predicted", "")
-            act_val = row.get(f"ptau_bin{k}_actual", "")
+            pred_val = row.get(f"ptau_bin{k}_predicted", "") or row.get(f"metrics.ptau_bin{k}_predicted", "")
+            act_val = row.get(f"ptau_bin{k}_actual", "") or row.get(f"metrics.ptau_bin{k}_actual", "")
             if pred_val == "" or act_val == "" or pred_val is None or act_val is None:
                 continue
             p = float(pred_val)
