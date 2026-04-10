@@ -186,6 +186,77 @@ fraction treated. This allows detecting if the treatment effect changed
 (e.g., the population shifted, or a product change made the treatment
 beneficial for a previously-harmed group). ε=0.10 as default, sweepable.
 
+### Segment discovery vs. bandit optimization
+
+This system is **not a contextual bandit**. The goal is not "optimal
+per-visitor allocation to maximize cumulative reward." The goal is:
+discover stable, interpretable population segments with consistent
+treatment responses, then evolve the policy tree that routes them.
+
+| | Contextual bandit | Segment discovery |
+|---|---|---|
+| Unit | individual visitor | segment (country × device × engagement) |
+| Output | per-visitor propensity (opaque) | policy tree rules (interpretable) |
+| Converges to | optimal allocation function | stable segment definitions |
+| Actionable by | real-time personalization engine | merchandising team, cross-channel |
+
+The policy tree's job is to produce rules like "high-engagement mobile
+users in DE respond to premium layout" — actionable across storefront,
+email, pricing. Per-visitor propensities can't drive these decisions.
+
+This distinction determines the allocation basis (see below).
+
+### Allocation basis: segment-mean vs. individual
+
+The allocation probability P(τ>0) can be computed two ways:
+
+- **Segment-mean**: P(segment-mean CATE > 0) across posterior draws.
+  "Is treating this segment *as a group* net-positive?"
+- **Individual**: fraction of individual posterior samples > 0.
+  "What share of *visitors* in this segment have positive CATE?"
+
+For segment discovery, segment-mean is correct. A segment where 75% of
+visitors benefit (individual P(τ>0) ≈ 0.75) but the segment-mean CATE is
+clearly positive (segment-mean P(τ>0) ≈ 0.95) should be treated
+decisively — the within-segment heterogeneity is resolved by *refining
+the tree* (splitting further), not by setting allocation to 0.75.
+
+The individual-fraction approach produces the "knows but won't commit"
+problem: segments with large true effects and narrow CIs still get mushy
+p_treat values (0.6-0.8) because the segment is internally mixed.
+Segment-mean pushes these to near 0 or 1, matching the binary
+treat/hold decision the system is designed to make.
+
+The individual-fraction approach is retained as a baseline for
+comparison (`--allocation-basis individual`).
+
+### Three-arm conceptual model
+
+The allocation can be understood as three conceptual arms:
+
+- **Control** (C%): no treatment — clean counterfactual baseline
+- **Explore** (E%): randomized treatment — clean RCT for HTE discovery
+- **Opt** (O%): policy-tree-routed treatment — value capture from
+  learned segments
+
+In multi-arm, the Opt arm has full expressive power: different segments
+get different treatments, not just treat/hold. The Explore arm
+randomizes across all treatments for clean estimation.
+
+In the current two-arm implementation, Explore and Opt are **merged**
+into a single treatment arm with per-segment propensities. This is
+mathematically equivalent to the three-arm split (the effective
+per-segment propensity equals C + E + O×policy_decision) but expressed
+as a single Bernoulli draw. The three-arm framing is useful for
+stakeholder communication ("30% of traffic is learning, 50% is
+personalized") and for reasoning about the exploration/exploitation
+ratio, even though the implementation uses the merged form.
+
+Epsilon controls the exploration floor — how close p_treat can get to
+0 or 1. This is equivalent to setting a minimum Explore fraction in
+the three-arm model. Higher epsilon = more exploration = propensities
+closer to 0.5.
+
 ## Metrics
 
 | Metric | Source | What it answers |

@@ -19,7 +19,13 @@ cp -r "$STOCHTREE_SRC" "$SCRIPT_DIR/stochtree-src"
 cleanup() { rm -rf "$SCRIPT_DIR/stochtree-src"; }
 trap cleanup EXIT
 
-echo "Building pytyche-gpu image..."
-podman build -f Containerfile.gpu -t pytyche-gpu:latest "$SCRIPT_DIR"
+TAG="sweep-$(date +%Y%m%d-%H%M%S)"
 
-echo "Done. Image: pytyche-gpu:latest"
+echo "Building pytyche-gpu image..."
+podman build -f Containerfile.gpu \
+    -t pytyche-gpu:latest \
+    -t "pytyche-gpu:$TAG" \
+    "$SCRIPT_DIR"
+
+echo "Done. Images: pytyche-gpu:latest + pytyche-gpu:$TAG"
+echo "For RunPod, use the versioned tag: pytyche-gpu:$TAG"

@@ -1,395 +1,426 @@
 """Sequential targeting simulation runner.
 
 Runs the Thompson sampling flywheel on a chosen scenario template and
-produces charts + summary tables showing how targeting improves over rounds.
+produces machine-readable JSON + plain-text summary tables.
 
 Usage:
-  python pytyche/scripts/run_sequential_targeting.py --template reversal
-  python pytyche/scripts/run_sequential_targeting.py --template reversal --n-visitors 2000 --n-rounds 3
+  python scripts/run_sequential_targeting.py --template clustered_realistic --estimator gpu
+  python scripts/run_sequential_targeting.py --template reversal --n-visitors 250000 --n-rounds 5
 """
 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import dataclasses
-import io
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
-import uniplot
-from rich.console import Console
-from rich.table import Table
+from scipy.stats import spearmanr
 from sklearn.tree import export_text
 
 from pytyche.v2.sequential_targeting import (
-    RoundMetrics,
     RoundResult,
-    SegmentRule,
     SimulationResult,
     TargetingSimConfig,
     run_sequential_targeting,
 )
 
-# --- Chart dimensions ---
-W = 60
-H = 14
-CONSOLE_W = 120
+
+# ---------------------------------------------------------------------------
+# Plain-text table formatter (no Rich dependency for output)
+# ---------------------------------------------------------------------------
 
 
-# --- Output helpers (same pattern as run_hte_calibration.py) ---
-
-
-def capture_uniplot_chart(**kwargs) -> str:
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        uniplot.plot(**kwargs)
-    return buf.getvalue()
-
-
-def capture_rich(render_fn) -> str:
-    buf = io.StringIO()
-    c = Console(file=buf, force_terminal=True, width=CONSOLE_W)
-    render_fn(c)
-    return buf.getvalue()
-
-
-def write_chart(run_dir: Path, num: int, name: str, content: str) -> Path:
-    filename = f"{num:02d}_{name}.ans"
-    path = run_dir / filename
-    path.write_text(content)
-    return path
-
-
-def fmt(val: float, decimals: int = 3) -> str:
-    if np.isnan(val):
-        return "N/A"
+def _fmt(val: float, decimals: int = 3) -> str:
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return ""
     return f"{val:.{decimals}f}"
 
 
-# --- Chart generators ---
+def _table(headers: list[str], rows: list[list[str]], title: str = "") -> str:
+    """Minimal fixed-width plain-text table."""
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+
+    sep = "+-" + "-+-".join("-" * w for w in widths) + "-+"
+    hdr = "| " + " | ".join(h.rjust(w) for h, w in zip(headers, widths)) + " |"
+    lines = []
+    if title:
+        lines.append(f"\n=== {title} ===")
+    lines.append(sep)
+    lines.append(hdr)
+    lines.append(sep)
+    for row in rows:
+        cells = [cell.rjust(w) for cell, w in zip(row, widths)]
+        lines.append("| " + " | ".join(cells) + " |")
+    lines.append(sep)
+    return "\n".join(lines)
 
 
-def make_lift_chart(metrics: list[RoundMetrics]) -> str:
-    """Lift convergence: policy, oracle, uniform over rounds."""
-    rounds = [m.round_idx + 1 for m in metrics]
-    policy = [m.rpv_policy for m in metrics]
-    oracle = [m.rpv_oracle for m in metrics]
-    uniform = [m.rpv_uniform for m in metrics]
-    realized = [m.realized_mean_rev for m in metrics]
+# ---------------------------------------------------------------------------
+# Summary builders
+# ---------------------------------------------------------------------------
 
-    return capture_uniplot_chart(
-        ys=[policy, oracle, uniform, realized],
-        xs=[rounds, rounds, rounds, rounds],
-        title="Expected RPV by Round",
-        legend_labels=["policy", "oracle", "uniform", "realized"],
-        lines=True,
-        character_set="braille",
-        width=W,
-        height=H,
+
+def build_round_summary(rr: RoundResult) -> dict:
+    """Build a machine-readable dict for one round."""
+    m = rr.metrics
+    d: dict = {
+        "round": m.round_idx + 1,
+        "n_visitors": m.n_visitors,
+        "n_cumulative": m.n_visitors * (m.round_idx + 1),  # approximate
+        # Lift
+        "rpv_policy": round(m.rpv_policy, 4),
+        "rpv_oracle": round(m.rpv_oracle, 4),
+        "rpv_uniform": round(m.rpv_uniform, 4),
+        "oracle_gap": round(m.rpv_oracle - m.rpv_policy, 4),
+        "lift_vs_uniform": round(m.rpv_policy - m.rpv_uniform, 4),
+        # Estimation
+        "cate_rmse": round(m.cate_rmse, 3),
+        "gate_rmse": round(m.gate_rmse, 3),
+        "rank_corr": round(m.cate_rank_corr, 3) if np.isfinite(m.cate_rank_corr) else None,
+        # Classification (treat/hold)
+        "tpr": round(m.tpr, 3) if np.isfinite(m.tpr) else None,
+        "fpr": round(m.fpr, 3) if np.isfinite(m.fpr) else None,
+        "precision": round(m.precision, 3) if np.isfinite(m.precision) else None,
+        "f1": round(m.f1, 3) if np.isfinite(m.f1) else None,
+        "policy_accuracy": round(m.policy_accuracy, 3),
+        # Allocation
+        "treat_pct": round(m.treat_fraction * 100, 1),
+        "n_segments": m.n_segments,
+        "segment_stability": round(m.segment_stability, 3) if np.isfinite(m.segment_stability) else None,
+        "propensity_range": [round(m.propensity_min, 3), round(m.propensity_max, 3)],
+        # Timing
+        "bcf_seconds": round(m.wall_time, 1),
+    }
+
+    # Corrected CI
+    if m.corrected_ci_level is not None:
+        d["corrected_ci_nominal"] = round(m.corrected_ci_level, 3)
+        d["corrected_ci_width_mean"] = round(m.corrected_ci_width_mean, 2) if m.corrected_ci_width_mean else None
+        d["segments_ci_excludes_zero"] = m.segments_ci_excludes_zero
+
+    # BCF diagnostics (sign accuracy, decile recovery)
+    if m.bcf_diagnostics:
+        diag = m.bcf_diagnostics
+        d["sign_accuracy"] = round(diag["sign_acc"], 3)
+        d["frac_neg_true"] = round(diag["frac_neg_true"], 3)
+        d["frac_neg_est"] = round(diag["frac_neg_est"], 3)
+
+    # Segments
+    segs = []
+    leaf_ids = rr.segments.tree.apply(rr.round_data.X)
+    for lid in sorted(rr.segments.leaf_treat_prob.keys()):
+        mask = leaf_ids == lid
+        size = int(mask.sum())
+        seg: dict = {
+            "leaf": int(lid),
+            "size": size,
+            "p_treat": round(rr.segments.leaf_treat_prob[lid], 3),
+            "tau_true_mean": round(float(rr.round_data.true_tau[mask].mean()), 4) if size else 0.0,
+            "tau_hat_mean": round(float(rr.tau_hat[mask].mean()), 4) if size else 0.0,
+        }
+        if lid in rr.segments.leaf_corrected_ci:
+            ci_lo, ci_hi, ci_excl = rr.segments.leaf_corrected_ci[lid]
+            seg["ci_lo"] = round(ci_lo, 2)
+            seg["ci_hi"] = round(ci_hi, 2)
+            seg["ci_excludes_zero"] = ci_excl
+        segs.append(seg)
+    d["segments"] = segs
+
+    # Cluster recovery
+    if m.bcf_diagnostics and "clusters" in m.bcf_diagnostics:
+        d["clusters"] = m.bcf_diagnostics["clusters"]
+
+    return d
+
+
+def print_summary_table(result: SimulationResult) -> str:
+    """Print a compact plain-text summary across rounds."""
+    headers = [
+        "Rnd", "n", "RPV_pol", "RPV_orc", "gap",
+        "RMSE", "GATE", "rank_r",
+        "TPR", "FPR", "Prec", "F1",
+        "Treat%", "#Seg", "Stab",
+        "BCF(s)",
+    ]
+    has_ci = any(m.corrected_ci_level is not None for m in result.metrics)
+    if has_ci:
+        headers.extend(["CI_w", "CI_x0"])
+
+    rows = []
+    for m in result.metrics:
+        row = [
+            str(m.round_idx + 1),
+            f"{m.n_visitors:,d}",
+            _fmt(m.rpv_policy, 2),
+            _fmt(m.rpv_oracle, 2),
+            _fmt(m.rpv_oracle - m.rpv_policy, 2),
+            _fmt(m.cate_rmse, 2),
+            _fmt(m.gate_rmse, 2),
+            _fmt(m.cate_rank_corr, 3),
+            _fmt(m.tpr, 3),
+            _fmt(m.fpr, 3),
+            _fmt(m.precision, 3),
+            _fmt(m.f1, 3),
+            f"{m.treat_fraction:.1%}",
+            str(m.n_segments),
+            _fmt(m.segment_stability, 2),
+            f"{m.wall_time:.0f}",
+        ]
+        if has_ci:
+            row.append(_fmt(m.corrected_ci_width_mean, 2) if m.corrected_ci_width_mean else "")
+            if m.segments_ci_excludes_zero is not None:
+                row.append(f"{m.segments_ci_excludes_zero}/{m.n_segments}")
+            else:
+                row.append("")
+        rows.append(row)
+
+    return _table(
+        headers, rows,
+        title=f"Sequential Targeting: {result.config.template_name} (ε={result.config.epsilon})",
     )
 
 
-def make_regret_chart(metrics: list[RoundMetrics]) -> str:
-    """Cumulative regret: sum of (oracle - policy) RPV gap."""
-    rounds = []
-    cum_regret = []
-    running = 0.0
-    for m in metrics:
-        running += m.rpv_oracle - m.rpv_policy
-        rounds.append(m.round_idx + 1)
-        cum_regret.append(running)
+def print_segment_table(rr: RoundResult) -> str:
+    """Per-segment detail for one round."""
+    headers = ["Leaf", "Size", "P(treat)", "τ_true", "τ_hat"]
+    has_ci = bool(rr.segments.leaf_corrected_ci)
+    if has_ci:
+        headers.extend(["CI_lo", "CI_hi", "x0?"])
 
-    return capture_uniplot_chart(
-        ys=[cum_regret],
-        xs=[rounds],
-        title="Cumulative Regret (Oracle - Policy RPV)",
-        legend_labels=["regret"],
-        lines=True,
-        character_set="braille",
-        width=W,
-        height=H,
-    )
+    leaf_ids = rr.segments.tree.apply(rr.round_data.X)
+    rows = []
+    for lid in sorted(rr.segments.leaf_treat_prob.keys()):
+        mask = leaf_ids == lid
+        size = int(mask.sum())
+        row = [
+            str(lid),
+            f"{size:,d}",
+            _fmt(rr.segments.leaf_treat_prob[lid], 3),
+            f"{float(rr.round_data.true_tau[mask].mean()):+.3f}" if size else "",
+            f"{float(rr.tau_hat[mask].mean()):+.3f}" if size else "",
+        ]
+        if has_ci and lid in rr.segments.leaf_corrected_ci:
+            ci_lo, ci_hi, ci_excl = rr.segments.leaf_corrected_ci[lid]
+            row.extend([f"{ci_lo:+.2f}", f"{ci_hi:+.2f}", "Y" if ci_excl else ""])
+        elif has_ci:
+            row.extend(["", "", ""])
+        rows.append(row)
 
-
-def make_rmse_chart(metrics: list[RoundMetrics]) -> str:
-    """CATE RMSE and GATE RMSE over rounds."""
-    rounds = [m.round_idx + 1 for m in metrics]
-    cate_rmse = [m.cate_rmse for m in metrics]
-    gate_rmse = [m.gate_rmse for m in metrics]
-
-    return capture_uniplot_chart(
-        ys=[cate_rmse, gate_rmse],
-        xs=[rounds, rounds],
-        title="RMSE by Round",
-        legend_labels=["CATE RMSE", "GATE RMSE"],
-        lines=True,
-        character_set="braille",
-        width=W,
-        height=H,
-    )
+    return _table(headers, rows, title=f"Round {rr.metrics.round_idx + 1} Segments")
 
 
-def make_treat_fraction_chart(metrics: list[RoundMetrics]) -> str:
-    """Treatment fraction over rounds."""
-    rounds = [m.round_idx + 1 for m in metrics]
-    treat_pct = [m.treat_fraction * 100 for m in metrics]
+def print_segment_diagnostics(rr: RoundResult) -> str:
+    """Per-segment diagnostics: ground truth comparison, calibration, coverage."""
+    leaf_ids = rr.segments.tree.apply(rr.round_data.X)
+    tau_true = rr.round_data.true_tau
+    tau_hat = rr.tau_hat
 
-    return capture_uniplot_chart(
-        ys=[treat_pct],
-        xs=[rounds],
-        title="Treatment Fraction (%) by Round",
-        legend_labels=["treat %"],
-        lines=True,
-        character_set="braille",
-        width=W,
-        height=H,
-    )
+    lines: list[str] = []
 
+    # --- (a) Policy rules vs ground truth per leaf ---
+    headers = [
+        "Leaf", "Size", "P(treat)", "Decision",
+        "τ_true", "τ_hat", "|err|",
+        "Oracle", "Correct?",
+        "%τ>0", "CI_w",
+    ]
+    rows = []
+    for lid in sorted(rr.segments.leaf_treat_prob.keys()):
+        mask = leaf_ids == lid
+        size = int(mask.sum())
+        if not size:
+            continue
 
-def make_summary_table(
-    metrics: list[RoundMetrics], config: TargetingSimConfig
-) -> str:
-    """Rich summary table across all rounds."""
+        p_treat = rr.segments.leaf_treat_prob[lid]
+        t_true = float(tau_true[mask].mean())
+        t_hat = float(tau_hat[mask].mean())
+        abs_err = abs(t_hat - t_true)
+        decision = "TREAT" if p_treat > 0.5 else "HOLD"
+        oracle = "TREAT" if t_true > 0 else "HOLD"
+        correct = decision == oracle
+        frac_pos = float((tau_true[mask] > 0).mean())
 
-    def render(c: Console) -> None:
-        t = Table(
-            title=f"Sequential Targeting: {config.template_name} (ε={config.epsilon})",
-            show_header=True,
-            header_style="bold",
-            border_style="dim",
-        )
-        t.add_column("Rnd", style="bold", justify="right")
-        t.add_column("n", justify="right")
-        t.add_column("d", justify="right")
-        t.add_column("RPV_pol", justify="right")
-        t.add_column("RPV_orc", justify="right")
-        t.add_column("RPV_uni", justify="right")
-        t.add_column("CATE_RMSE", justify="right")
-        t.add_column("GATE_RMSE", justify="right")
-        t.add_column("Treat%", justify="right")
-        t.add_column("PolAcc", justify="right")
-        t.add_column("#Seg", justify="right")
-        t.add_column("Pi_rng", justify="right")
-        t.add_column("BCF(s)", justify="right")
+        ci_w = ""
+        if lid in rr.segments.leaf_corrected_ci:
+            ci_lo, ci_hi, _ = rr.segments.leaf_corrected_ci[lid]
+            ci_w = _fmt(ci_hi - ci_lo, 2)
 
-        for m in metrics:
-            t.add_row(
-                str(m.round_idx + 1),
-                f"{m.n_visitors:,d}",
-                str(m.tree_depth),
-                fmt(m.rpv_policy, 4),
-                fmt(m.rpv_oracle, 4),
-                fmt(m.rpv_uniform, 4),
-                fmt(m.cate_rmse),
-                fmt(m.gate_rmse),
-                f"{m.treat_fraction:.1%}",
-                f"{m.policy_accuracy:.1%}",
-                str(m.n_segments),
-                f"[{m.propensity_min:.2f},{m.propensity_max:.2f}]",
-                f"{m.wall_time:.1f}",
-            )
-        c.print(t)
+        rows.append([
+            str(lid), f"{size:,d}", _fmt(p_treat, 3), decision,
+            f"{t_true:+.3f}", f"{t_hat:+.3f}", _fmt(abs_err, 3),
+            oracle, "✓" if correct else "✗",
+            f"{frac_pos:.0%}", ci_w,
+        ])
 
-    return capture_rich(render)
+    lines.append(_table(
+        headers, rows,
+        title=f"Round {rr.metrics.round_idx + 1} Policy vs Ground Truth",
+    ))
 
-
-def make_segment_detail(
-    round_idx: int,
-    segments: SegmentRule,
-    X: np.ndarray,
-    true_tau: np.ndarray,
-    tau_hat: np.ndarray,
-) -> str:
-    """Per-segment detail: rules, sizes, treat prob, mean true τ."""
-
-    def render(c: Console) -> None:
-        t = Table(
-            title=f"Round {round_idx + 1} Segments",
-            show_header=True,
-            header_style="bold",
-            border_style="dim",
-        )
-        t.add_column("Leaf", style="bold", justify="right")
-        t.add_column("Size", justify="right")
-        t.add_column("P(treat)", justify="right")
-        t.add_column("Mean τ_true", justify="right")
-        t.add_column("Mean τ_hat", justify="right")
-
-        leaf_ids = segments.tree.apply(X)
-
-        for lid in sorted(segments.leaf_treat_prob.keys()):
+    # --- (b) Per-leaf calibration: CI coverage of true segment mean ---
+    if rr.segments.leaf_corrected_ci:
+        ci_headers = ["Leaf", "Size", "τ_true", "CI_lo", "CI_hi", "Covers?", "CI_w", "Sign_correct?"]
+        ci_rows = []
+        n_covered = 0
+        n_sign_correct = 0
+        n_total = 0
+        for lid in sorted(rr.segments.leaf_corrected_ci.keys()):
             mask = leaf_ids == lid
             size = int(mask.sum())
-            p_treat = segments.leaf_treat_prob[lid]
-            mean_true = float(true_tau[mask].mean()) if size > 0 else 0.0
-            mean_hat = float(tau_hat[mask].mean()) if size > 0 else 0.0
-            t.add_row(
-                str(lid),
-                f"{size:,d}",
-                f"{p_treat:.3f}",
-                f"{mean_true:+.4f}",
-                f"{mean_hat:+.4f}",
+            if not size:
+                continue
+            t_true = float(tau_true[mask].mean())
+            ci_lo, ci_hi, ci_excl = rr.segments.leaf_corrected_ci[lid]
+            covers = ci_lo <= t_true <= ci_hi
+            sign_correct = (ci_excl and ((ci_lo > 0 and t_true > 0) or (ci_hi < 0 and t_true < 0)))
+            n_total += 1
+            if covers:
+                n_covered += 1
+            if sign_correct:
+                n_sign_correct += 1
+            ci_rows.append([
+                str(lid), f"{size:,d}", f"{t_true:+.3f}",
+                f"{ci_lo:+.2f}", f"{ci_hi:+.2f}",
+                "✓" if covers else "✗",
+                _fmt(ci_hi - ci_lo, 2),
+                "✓" if sign_correct else ("✗" if ci_excl else "—"),
+            ])
+
+        lines.append(_table(
+            ci_headers, ci_rows,
+            title=f"Round {rr.metrics.round_idx + 1} CI Calibration per Leaf",
+        ))
+        if n_total > 0:
+            lines.append(
+                f"  Coverage: {n_covered}/{n_total} ({n_covered/n_total:.0%})  "
+                f"Sign correct (CI excl zero): {n_sign_correct}/{n_total}"
             )
 
-        c.print(t)
+    # --- (c) Error by CATE quintile (individual-level) ---
+    quintile_edges = np.percentile(tau_true, [0, 20, 40, 60, 80, 100])
+    q_headers = ["Quintile", "τ_range", "n", "τ_true", "τ_hat", "|err|", "rank_r", "%treat"]
+    q_rows = []
+    for i in range(5):
+        lo, hi = quintile_edges[i], quintile_edges[i + 1]
+        if i == 4:
+            qmask = (tau_true >= lo) & (tau_true <= hi)
+        else:
+            qmask = (tau_true >= lo) & (tau_true < hi)
+        qn = int(qmask.sum())
+        if qn < 10:
+            continue
+        qt = float(tau_true[qmask].mean())
+        qh = float(tau_hat[qmask].mean())
+        qerr = float(np.abs(tau_hat[qmask] - tau_true[qmask]).mean())
 
-        # Tree rules
-        rules = export_text(
-            segments.tree,
-            feature_names=segments.feature_names,
-            decimals=3,
-        )
-        c.print(f"\n[dim]Decision tree rules:[/]\n{rules}")
+        # Rank correlation within quintile
+        if np.std(tau_true[qmask]) > 1e-10 and np.std(tau_hat[qmask]) > 1e-10:
+            sr, _ = spearmanr(tau_true[qmask], tau_hat[qmask])
+            sr_str = _fmt(float(sr), 3)
+        else:
+            sr_str = ""
 
-    return capture_rich(render)
+        # Treatment rate for visitors in this quintile
+        q_leaf_ids = leaf_ids[qmask]
+        q_p_treats = np.array([rr.segments.leaf_treat_prob[lid] for lid in q_leaf_ids])
+        treat_rate = float((q_p_treats > 0.5).mean())
 
+        q_rows.append([
+            f"Q{i+1}", f"[{lo:+.1f}, {hi:+.1f}]",
+            f"{qn:,d}", f"{qt:+.3f}", f"{qh:+.3f}",
+            _fmt(qerr, 3), sr_str, f"{treat_rate:.0%}",
+        ])
 
-def make_diagnostics_table(round_idx: int, diag: dict) -> str:
-    """Per-round quantile CATE recovery diagnostics."""
+    lines.append(_table(
+        q_headers, q_rows,
+        title=f"Round {rr.metrics.round_idx + 1} Error by CATE Quintile",
+    ))
 
-    def render(c: Console) -> None:
-        # Quantile table
-        t = Table(
-            title=f"Round {round_idx + 1} CATE Recovery (deciles by est rank)",
-            show_header=True,
-            header_style="bold",
-            border_style="dim",
-        )
-        t.add_column("Q", style="bold", justify="right")
-        t.add_column("n", justify="right")
-        t.add_column("est_mean", justify="right")
-        t.add_column("true_mean", justify="right")
-        t.add_column("neg_true", justify="right")
-        t.add_column("neg_est", justify="right")
-
-        for q in diag["quantiles"]:
-            t.add_row(
-                str(q["q"]),
-                f"{q['n']:,d}",
-                f"{q['est_mean']:+.4f}",
-                f"{q['true_mean']:+.4f}",
-                f"{q['frac_neg_true']:.0%}",
-                f"{q['frac_neg_est']:.0%}",
-            )
-        c.print(t)
-
-        # Summary line
-        c.print(
-            f"  Sign acc: {diag['sign_acc']:.3f}"
-            f"  |  Rank corr: {fmt(diag['rank_corr'])}"
-            f"  |  Neg true: {diag['frac_neg_true']:.1%}"
-            f"  |  Neg est: {diag['frac_neg_est']:.1%}"
-        )
-
-        # Cluster table (if present)
-        if "clusters" in diag and diag["clusters"]:
-            ct = Table(
-                title=f"Round {round_idx + 1} Per-Cluster CATE Recovery",
-                show_header=True,
-                header_style="bold",
-                border_style="dim",
-            )
-            ct.add_column("Cluster", style="bold", justify="right")
-            ct.add_column("n", justify="right")
-            ct.add_column("true_mean", justify="right")
-            ct.add_column("est_mean", justify="right")
-            ct.add_column("rank_corr", justify="right")
-            ct.add_column("neg_true", justify="right")
-            ct.add_column("neg_est", justify="right")
-
-            for cl in diag["clusters"]:
-                ct.add_row(
-                    str(cl["cluster_id"]),
-                    f"{cl['n']:,d}",
-                    f"{cl['true_mean']:+.4f}",
-                    f"{cl['est_mean']:+.4f}",
-                    fmt(cl["rank_corr"]),
-                    f"{cl['frac_neg_true']:.0%}",
-                    f"{cl['frac_neg_est']:.0%}",
-                )
-            c.print(ct)
-
-    return capture_rich(render)
+    return "\n".join(lines)
 
 
-# --- Main ---
+def print_cluster_table(rr: RoundResult) -> str:
+    """Per-cluster CATE recovery for one round."""
+    diag = rr.metrics.bcf_diagnostics
+    if not diag or "clusters" not in diag or not diag["clusters"]:
+        return ""
+
+    headers = ["Cluster", "n", "τ_true", "τ_hat", "rank_r", "%neg_t", "%neg_e"]
+    rows = []
+    for cl in diag["clusters"]:
+        rows.append([
+            str(cl["cluster_id"]),
+            f"{cl['n']:,d}",
+            f"{cl['true_mean']:+.3f}",
+            f"{cl['est_mean']:+.3f}",
+            _fmt(cl["rank_corr"], 3),
+            f"{cl['frac_neg_true']:.0%}",
+            f"{cl['frac_neg_est']:.0%}",
+        ])
+
+    sign_acc = _fmt(diag["sign_acc"], 3)
+    rank_corr = _fmt(diag["rank_corr"], 3)
+    footer = f"  sign_acc={sign_acc}  rank_corr={rank_corr}  neg_true={diag['frac_neg_true']:.1%}  neg_est={diag['frac_neg_est']:.1%}"
+
+    return _table(headers, rows, title=f"Round {rr.metrics.round_idx + 1} Clusters") + "\n" + footer
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Sequential targeting simulation runner"
     )
-    parser.add_argument(
-        "--template", type=str, default="reversal",
-        help="Scenario template (default: reversal)",
-    )
-    parser.add_argument(
-        "--n-rounds", type=int, default=5,
-        help="Number of rounds (default: 5)",
-    )
-    parser.add_argument(
-        "--n-visitors", type=int, default=10_000,
-        help="Visitors per round (default: 10000)",
-    )
-    parser.add_argument(
-        "--epsilon", type=float, default=0.10,
-        help="Exploration floor (default: 0.10)",
-    )
-    parser.add_argument(
-        "--tree-depth", type=int, default=3,
-        help="Policy tree depth (default: 3)",
-    )
-    parser.add_argument(
-        "--effect-scale", type=float, default=1.0,
-        help="Effect magnitude multiplier (default: 1.0)",
-    )
-    parser.add_argument(
-        "--baseline-rate", type=float, default=0.05,
-        help="Baseline conversion rate (default: 0.05)",
-    )
-    parser.add_argument(
-        "--hte-scale", type=float, default=1.0,
-        help="Within-cluster HTE amplitude (0=step-function, 1=full gradients; default: 1.0)",
-    )
-    parser.add_argument(
-        "--n-nuisance", type=int, default=5,
-        help="Number of independent nuisance features (default: 5)",
-    )
-    parser.add_argument(
-        "--n-correlated", type=int, default=0,
-        help="Number of cluster-correlated nuisance features (default: 0)",
-    )
+    parser.add_argument("--template", type=str, default="reversal")
+    parser.add_argument("--n-rounds", type=int, default=5)
+    parser.add_argument("--n-visitors", type=int, default=10_000)
+    parser.add_argument("--epsilon", type=float, default=0.10)
+    parser.add_argument("--tree-depth", type=int, default=3)
+    parser.add_argument("--effect-scale", type=float, default=1.0)
+    parser.add_argument("--baseline-rate", type=float, default=0.05)
+    parser.add_argument("--hte-scale", type=float, default=1.0)
+    parser.add_argument("--n-nuisance", type=int, default=5)
+    parser.add_argument("--n-correlated", type=int, default=0)
     parser.add_argument(
         "--estimator", type=str, default="joint",
-        choices=["joint", "proto"],
-        help="BCF estimator: 'joint' (C++ HurdleBCFModel) or 'proto' (Python hurdle) (default: joint)",
+        choices=["joint", "proto", "gpu"],
     )
-    parser.add_argument(
-        "--geometric", action="store_true",
-        help="Double visitors each round (geometric schedule)",
-    )
-    parser.add_argument(
-        "--seed", type=int, default=42,
-        help="Random seed (default: 42)",
-    )
-    parser.add_argument(
-        "--save-arrays", action="store_true",
-        help="Save per-round .npz arrays (tau_hat, true_tau, X, etc.) for post-hoc analysis",
-    )
+    parser.add_argument("--geometric", action="store_true")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--save-arrays", action="store_true")
     parser.add_argument(
         "--diagnostics", action="store_true",
-        help="Run full posterior diagnostics per round (slower — extracts σ² trace, coverage, scorecard)",
+        help="Retain fitted models for posterior diagnostics (slower, more memory)",
+    )
+    parser.add_argument("--sbc-correction", type=str, default=None)
+    parser.add_argument(
+        "--allocation-basis", type=str, default="segment_mean",
+        choices=["segment_mean", "individual"],
+        help="Allocation basis: segment_mean (P(segment-mean τ>0)) or individual (per-visitor fraction)",
     )
     parser.add_argument(
-        "--sbc-correction", type=str, default=None,
-        help="Path to SBC correction directory (from fit_sbc_correction.py)",
+        "--tree-rules", action="store_true",
+        help="Print decision tree rules for each round",
+    )
+    parser.add_argument(
+        "--adaptive-tau-trees", action="store_true",
+        help="Compute num_trees_tau from coverage formula based on cumulative n",
+    )
+    parser.add_argument(
+        "--max-trees-tau", type=int, default=400,
+        help="VRAM ceiling for adaptive tau tree count (default: 400)",
     )
     args = parser.parse_args()
-
-    console = Console(stderr=True)
 
     config = TargetingSimConfig(
         template_name=args.template,
@@ -407,6 +438,9 @@ def main() -> None:
         seed=args.seed,
         return_models=args.diagnostics,
         sbc_correction_path=args.sbc_correction,
+        allocation_basis=args.allocation_basis,
+        adaptive_tau_trees=args.adaptive_tau_trees,
+        max_trees_tau=args.max_trees_tau,
     )
 
     # Output directory
@@ -414,43 +448,33 @@ def main() -> None:
     run_dir = Path("runs") / f"{timestamp}_seq_targeting"
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    schedule_label = (
+    # Header (to stderr so JSON on stdout is clean)
+    schedule = (
         f"geometric (base {config.n_visitors_per_round:,d})"
         if config.visitor_schedule == "geometric"
         else f"fixed {config.n_visitors_per_round:,d}"
     )
-    console.print(f"[bold]Sequential Targeting Simulation[/]")
-    console.print(f"  Estimator: {config.estimator}")
-    console.print(f"  Template: {config.template_name}")
-    console.print(f"  Rounds: {config.n_rounds}")
-    console.print(f"  Visitors: {schedule_label}")
-    console.print(f"  Tree depth: {config.tree_depth}")
-    console.print(f"  Effect scale: {config.effect_scale}")
-    console.print(f"  Baseline rate: {config.baseline_rate}")
-    console.print(f"  HTE scale: {config.hte_scale}")
-    console.print(f"  Nuisance features: {config.n_nuisance} independent + {config.n_correlated} correlated")
-    console.print(f"  Epsilon: {config.epsilon}")
-    console.print(f"  Output: {run_dir}/")
-    console.print()
+    print(f"Sequential Targeting: {config.template_name}", file=sys.stderr)
+    print(f"  estimator={config.estimator}  visitors={schedule}  rounds={config.n_rounds}", file=sys.stderr)
+    print(f"  epsilon={config.epsilon}  depth={config.tree_depth}  seed={config.seed}", file=sys.stderr)
+    print(f"  output: {run_dir}/", file=sys.stderr)
+    print(file=sys.stderr)
 
     def log_fn(round_idx: int, msg: str) -> None:
-        console.print(f"  Round {round_idx + 1}/{config.n_rounds}: {msg}")
+        print(f"  [{round_idx + 1}/{config.n_rounds}] {msg}", file=sys.stderr)
 
-    # Run simulation
+    # --- Run simulation ---
     result = run_sequential_targeting(config, log_fn=log_fn)
-    metrics = result.metrics
 
     # --- Save config ---
     config_dict = dataclasses.asdict(config)
-    (run_dir / "config.json").write_text(
-        json.dumps(config_dict, indent=2) + "\n"
-    )
+    (run_dir / "config.json").write_text(json.dumps(config_dict, indent=2) + "\n")
 
     # --- Save arrays (if requested) ---
     if args.save_arrays:
         for rr in result.rounds:
             rd = rr.round_data
-            arrays = {
+            arrays: dict = {
                 "tau_hat": rr.tau_hat,
                 "true_tau": rd.true_tau,
                 "X": rd.X,
@@ -464,168 +488,45 @@ def main() -> None:
                 arrays["cluster_ids"] = rd.cluster_ids
             npz_path = run_dir / f"round_{rr.metrics.round_idx}_arrays.npz"
             np.savez_compressed(npz_path, **arrays)
-            console.print(f"  Saved {npz_path.name} ({npz_path.stat().st_size / 1e6:.1f} MB)")
+            print(f"  saved {npz_path.name} ({npz_path.stat().st_size / 1e6:.1f} MB)", file=sys.stderr)
 
-    # --- Generate charts ---
-    chart_num = 0
-    index_lines: list[str] = []
+    # --- Build JSON summary ---
+    summary = {
+        "config": config_dict,
+        "rounds": [build_round_summary(rr) for rr in result.rounds],
+    }
+    summary_path = run_dir / "summary.json"
+    summary_path.write_text(json.dumps(summary, indent=2, default=str) + "\n")
 
-    # 1. Lift convergence
-    chart_num += 1
-    content = make_lift_chart(metrics)
-    path = write_chart(run_dir, chart_num, "lift_convergence", content)
-    index_lines.append(f"{path.name:45s} RPV lift convergence over rounds")
-    console.print(content)
+    # --- Print plain-text tables ---
+    output_lines: list[str] = []
 
-    # 2. Cumulative regret
-    chart_num += 1
-    content = make_regret_chart(metrics)
-    path = write_chart(run_dir, chart_num, "cumulative_regret", content)
-    index_lines.append(f"{path.name:45s} Cumulative regret vs oracle")
-    console.print(content)
+    # Main summary table
+    output_lines.append(print_summary_table(result))
 
-    # 3. CATE RMSE + GATE RMSE
-    chart_num += 1
-    content = make_rmse_chart(metrics)
-    path = write_chart(run_dir, chart_num, "cate_rmse", content)
-    index_lines.append(f"{path.name:45s} CATE RMSE over rounds")
-    console.print(content)
-
-    # 4. Treatment fraction
-    chart_num += 1
-    content = make_treat_fraction_chart(metrics)
-    path = write_chart(run_dir, chart_num, "treat_fraction", content)
-    index_lines.append(f"{path.name:45s} Treatment fraction over rounds")
-    console.print(content)
-
-    # 5. Segment detail per round
+    # Per-round segment + cluster tables (last round only by default, all if verbose)
     for rr in result.rounds:
-        chart_num += 1
-        content = make_segment_detail(
-            rr.metrics.round_idx,
-            rr.segments,
-            rr.round_data.X,
-            rr.round_data.true_tau,
-            rr.tau_hat,
-        )
-        path = write_chart(
-            run_dir, chart_num,
-            f"segments_round{rr.metrics.round_idx + 1}",
-            content,
-        )
-        index_lines.append(
-            f"{path.name:45s} "
-            f"Segment detail round {rr.metrics.round_idx + 1}"
-        )
-        console.print(content)
-
-    # 6. CATE recovery diagnostics per round
-    for rr in result.rounds:
-        diag = rr.metrics.bcf_diagnostics
-        if diag is not None:
-            chart_num += 1
-            content = make_diagnostics_table(rr.metrics.round_idx, diag)
-            path = write_chart(
-                run_dir, chart_num,
-                f"diagnostics_round{rr.metrics.round_idx + 1}",
-                content,
+        output_lines.append(print_segment_table(rr))
+        output_lines.append(print_segment_diagnostics(rr))
+        output_lines.append(print_cluster_table(rr))
+        if args.tree_rules:
+            rules = export_text(
+                rr.segments.tree,
+                feature_names=rr.segments.feature_names,
+                decimals=3,
             )
-            index_lines.append(
-                f"{path.name:45s} "
-                f"CATE recovery diagnostics round {rr.metrics.round_idx + 1}"
-            )
-            console.print(content)
+            output_lines.append(f"\n--- Round {rr.metrics.round_idx + 1} Tree Rules ---\n{rules}")
 
-    # 6b. Posterior diagnostics per round (when --diagnostics is set)
-    if args.diagnostics:
-        from pytyche.v2.bcf_diagnostics import (
-            compute_coverage,
-            compute_scorecard,
-            compute_sigma2_trace,
-            extract_diagnostics_joint,
-            extract_diagnostics_proto,
-        )
+    report = "\n".join(output_lines)
 
-        for rr in result.rounds:
-            if rr.model_data is None:
-                continue
-            rd = rr.round_data
-            Z_all = rr.model_data["Z_all"]
-            Y_all = rr.model_data["Y_all"]
-            true_tau = rd.true_tau
+    # Write to file and print
+    report_path = run_dir / "report.txt"
+    report_path.write_text(report + "\n")
+    print(report)
 
-            # Extract diagnostic data from the retained model
-            if config.estimator == "joint" and "model" in rr.model_data:
-                diag = extract_diagnostics_joint(
-                    rr.model_data["model"], Z_all, Y_all,
-                    num_gfr=config.num_gfr,
-                    num_burnin=config.num_burnin,
-                    true_rpv_cate=np.concatenate(
-                        [r.round_data.true_tau for r in result.rounds[:rr.metrics.round_idx + 1]]
-                    ) if len(result.rounds) > 0 else None,
-                )
-            elif "proto_result" in rr.model_data:
-                diag = extract_diagnostics_proto(
-                    rr.model_data["proto_result"],
-                    np.vstack([r.round_data.X for r in result.rounds[:rr.metrics.round_idx + 1]]),
-                    Z_all, Y_all,
-                    rr.model_data["proto_config"],
-                    true_rpv_cate=np.concatenate(
-                        [r.round_data.true_tau for r in result.rounds[:rr.metrics.round_idx + 1]]
-                    ) if len(result.rounds) > 0 else None,
-                )
-            else:
-                continue
-
-            # σ² trace summary
-            s2_info = compute_sigma2_trace(diag)
-            scorecard = compute_scorecard(diag)
-
-            chart_num += 1
-
-            def _render_mini_diag(c, ri=rr.metrics.round_idx, s2=s2_info, sc=scorecard):
-                from rich.table import Table as RTable
-                t = RTable(
-                    title=f"Round {ri + 1} Posterior Diagnostics",
-                    show_header=True, header_style="bold", border_style="dim",
-                )
-                t.add_column("Metric", style="bold")
-                t.add_column("Value", justify="right")
-                t.add_column("Grade", justify="center")
-
-                t.add_row("σ² mean", f"{s2['mean']:.4f}", "")
-                t.add_row("σ² split-half", f"{s2['split_half_ratio']:.3f}",
-                          sc.get("sigma2_split_half", {}).get("grade", "").upper())
-                for key in ("coverage_95", "rank_corr", "sign_accuracy", "miscalibration_area"):
-                    if key in sc:
-                        v = sc[key]
-                        t.add_row(v["label"], f"{v['value']:.4f}", v["grade"].upper())
-                c.print(t)
-
-            content = capture_rich(_render_mini_diag)
-            path = write_chart(
-                run_dir, chart_num,
-                f"posterior_diag_round{rr.metrics.round_idx + 1}",
-                content,
-            )
-            index_lines.append(
-                f"{path.name:45s} "
-                f"Posterior diagnostics round {rr.metrics.round_idx + 1}"
-            )
-            console.print(content)
-
-    # 7. Summary table
-    chart_num += 1
-    content = make_summary_table(metrics, config)
-    path = write_chart(run_dir, chart_num, "summary", content)
-    index_lines.append(f"{path.name:45s} Summary table")
-    console.print(content)
-
-    # Write index
-    (run_dir / "_index.txt").write_text("\n".join(index_lines) + "\n")
-
-    console.print()
-    console.print(f"[bold green]Results:[/] {run_dir}/")
+    print(f"\nResults: {run_dir}/", file=sys.stderr)
+    print(f"  summary.json  — machine-readable full summary", file=sys.stderr)
+    print(f"  report.txt    — plain-text tables", file=sys.stderr)
 
 
 if __name__ == "__main__":

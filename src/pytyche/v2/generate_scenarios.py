@@ -263,19 +263,33 @@ class SignalTerm:
 
 @dataclasses.dataclass(frozen=True)
 class ClusterEffectProfile:
-    """Treatment effect specification for one cluster.
+    """Treatment effect + prognostic specification for one cluster.
+
+    The latent cluster type drives both prognostic outcomes (p0, m0) and treatment
+    response (p1-p0, m1-m0). Observed features are noisy windows into the latent
+    type — BCF only sees features, not cluster_id.
 
     Fields:
         conversion_delta: Relative lift for conversion probability (e.g. +0.15 = +15%).
         severity_delta: Relative lift for severity mean (e.g. -0.10 = -10%).
-        conversion_signals: Additive within-cluster signal terms for conversion.
-        severity_signals: Additive within-cluster signal terms for severity.
+        conversion_signals: Additive within-cluster signal terms for conversion HTE.
+        severity_signals: Additive within-cluster signal terms for severity HTE.
+        prognostic_conv_base: Logit-space shift from global baseline_rate for this
+            cluster's p0. Centered across clusters so weighted mean = 0.
+        prognostic_sev_base: Log-space shift from global m0_base for this cluster's
+            m0. Centered across clusters so weighted mean = 0.
+        prognostic_conv_signals: Within-cluster feature-driven p0 gradients.
+        prognostic_sev_signals: Within-cluster feature-driven m0 gradients.
     """
 
     conversion_delta: float = 0.0
     severity_delta: float = 0.0
     conversion_signals: tuple[SignalTerm, ...] = ()
     severity_signals: tuple[SignalTerm, ...] = ()
+    prognostic_conv_base: float = 0.0
+    prognostic_sev_base: float = 0.0
+    prognostic_conv_signals: tuple[SignalTerm, ...] = ()
+    prognostic_sev_signals: tuple[SignalTerm, ...] = ()
 
 
 def _resolve_driver(
@@ -412,6 +426,7 @@ def _build_scenario(
     baseline_rate: float = 0.05,
     sampler: CopulaConfig | MixtureConfig | None = None,
     revenue_model: str | CartRevenueConfig = "lognormal",
+    m0_surface: SurfaceConfig | None = None,
     m1_surface_fn: Callable[[float], SurfaceConfig] | None = None,
     channel_mode: str | None = None,
     prognostic_features: list[str] | None = None,
@@ -585,7 +600,8 @@ def _build_scenario(
 
         if _resolved_mode == "mirror":
             # Default: use m1_surface_fn if provided, else constant offset.
-            m0_surface = _const_surface(_m0_base)
+            if m0_surface is None:
+                m0_surface = _const_surface(_m0_base)
             if m1_surface_fn is not None:
                 m1_surface = m1_surface_fn(effect_scale)
             else:
@@ -1613,38 +1629,47 @@ def _build_clustered_surfaces(
     baseline_rate: float,
     effect_scale: float,
     hte_scale: float,
-) -> tuple[SurfaceConfig, Callable[[float], SurfaceConfig], Callable[[float], SurfaceConfig]]:
-    """Build (p0_surface, p1_surface_fn, m1_surface_fn) for generalized clustered template.
+    max_aov_ratio: float = 200.0,
+) -> tuple[SurfaceConfig, SurfaceConfig, Callable[[float], SurfaceConfig], Callable[[float], SurfaceConfig]]:
+    """Build (p0_surface, m0_surface, p1_surface_fn, m1_surface_fn) for clustered template.
+
+    The latent cluster type drives both prognostic outcomes (p0, m0) and treatment
+    response (p1, m1). Per-cluster prognostic baselines and within-cluster signal
+    terms live on ``ClusterEffectProfile``. Observed features are noisy windows into
+    the latent type — BCF only sees features, not cluster_id.
 
     Parameters
     ----------
     mixture_sampler:
         MixtureConfig whose cluster_id column is available in X during surface evaluation.
     profiles:
-        Per-cluster effect specifications.  Must have the same length as
+        Per-cluster effect + prognostic specifications.  Must have the same length as
         ``mixture_sampler.weights``.
     driver_info_map:
-        Resolved DriverInfo for every feature referenced in any SignalTerm across all profiles.
+        Resolved DriverInfo for every feature referenced in any SignalTerm across all
+        profiles (including prognostic signals).
     baseline_rate:
-        Baseline conversion probability used for logit-space shift calculation.
+        Global baseline conversion probability.  Per-cluster prognostic_conv_base shifts
+        are centered so the weighted mean stays at this rate.
     effect_scale:
         Global CATE magnitude scaling.
     hte_scale:
-        Within-cluster signal amplitude scaling.  ``hte_scale=0`` suppresses all
-        within-cluster gradients; ``hte_scale=1`` applies full signal amplitudes.
+        Within-cluster HTE signal amplitude scaling.  ``hte_scale=0`` suppresses all
+        within-cluster treatment gradients; ``hte_scale=1`` applies full amplitudes.
 
     Returns
     -------
     tuple
-        ``(p0_surface, p1_surface_fn, m1_surface_fn)`` where:
-        - ``p0_surface`` is a constant sigmoid surface at ``baseline_rate``.
-        - ``p1_surface_fn(es)`` builds the treatment conversion surface.
-        - ``m1_surface_fn(es)`` builds the treatment severity mean surface.
+        ``(p0_surface, m0_surface, p1_surface_fn, m1_surface_fn)`` where:
+        - ``p0_surface`` has per-cluster baselines + within-cluster prognostic signals.
+        - ``m0_surface`` has per-cluster baselines + within-cluster prognostic signals.
+        - ``p1_surface_fn(es)`` builds treatment conversion on top of heterogeneous p0.
+        - ``m1_surface_fn(es)`` builds treatment severity on top of heterogeneous m0.
     """
     n_clusters = len(profiles)
     _m0_base = 50.0
 
-    # Pre-compute per-cluster logit shifts and severity factors (scalar per cluster).
+    # Pre-compute per-cluster treatment logit shifts and severity factors.
     _conv_shifts: list[float] = [
         _relative_lift_to_logit_shift(profiles[k].conversion_delta, baseline_rate)
         for k in range(n_clusters)
@@ -1655,9 +1680,7 @@ def _build_clustered_surfaces(
     ]
 
     _logit_p0 = float(logit(baseline_rate))
-
-    # Uniform p0 surface — same for all clusters.
-    p0_surface = SurfaceConfig(fn=lambda X, _v=baseline_rate: np.full(len(X), _v))
+    _log_m0 = float(np.log(_m0_base))
 
     def _eval_all_signals(
         X: "pd.DataFrame",
@@ -1673,16 +1696,86 @@ def _build_clustered_surfaces(
             total += _evaluate_signal(term, X, _di)
         return _hs * total
 
-    # Collect all driver column names used by any signal across all profiles,
-    # so surface functions can slice only the needed columns (not all 20+).
+    def _eval_prognostic_signals(
+        X: "pd.DataFrame",
+        signals: tuple[SignalTerm, ...],
+        _di: dict[str, DriverInfo],
+    ) -> "np.ndarray":
+        """Sum prognostic signal terms (no hte_scale — amplitudes are baked in)."""
+        if not signals:
+            return np.zeros(len(X), dtype=float)
+        total = np.zeros(len(X), dtype=float)
+        for term in signals:
+            total += _evaluate_signal(term, X, _di)
+        return total
+
+    # Collect all driver column names used by any signal across all profiles
+    # (HTE + prognostic), so surface functions can slice only the needed columns.
     _driver_cols: set[str] = set()
     for prof in profiles:
-        for sig in prof.conversion_signals + prof.severity_signals:
+        for sig in (prof.conversion_signals + prof.severity_signals
+                    + prof.prognostic_conv_signals + prof.prognostic_sev_signals):
             _driver_cols.update(sig.drivers)
     # Always need cluster_id for masking.
     _driver_cols.add("cluster_id")
     _driver_col_list: list[str] = sorted(_driver_cols)
 
+    # --- p0 surface: per-cluster baselines + within-cluster prognostic signals ---
+    def _p0_fn(
+        X: "pd.DataFrame",
+        _lp0: float = _logit_p0,
+        _profs: tuple[ClusterEffectProfile, ...] = profiles,
+        _di: dict[str, DriverInfo] = driver_info_map,
+        _cols: list[str] = _driver_col_list,
+    ) -> "np.ndarray":
+        X_slim = X[_cols]
+        cid = X_slim["cluster_id"].values
+        logit_p0 = np.full(len(X), _lp0, dtype=float)
+        for k, prof in enumerate(_profs):
+            mask = cid == k
+            if not np.any(mask):
+                continue
+            # Latent type component: per-cluster baseline shift
+            logit_p0[mask] += prof.prognostic_conv_base
+            # Within-cluster feature gradients
+            logit_p0[mask] += _eval_prognostic_signals(
+                X_slim[mask], prof.prognostic_conv_signals, _di,
+            )
+        return expit(logit_p0)
+
+    p0_surface = SurfaceConfig(fn=_p0_fn)
+
+    # --- m0 surface: per-cluster baselines + within-cluster prognostic signals ---
+    # Clamp log-space to [m0_base/ratio, m0_base*ratio] before exp()
+    _log_m0_floor = float(np.log(_m0_base / max_aov_ratio))
+    _log_m0_ceil = float(np.log(_m0_base * max_aov_ratio))
+
+    def _m0_fn(
+        X: "pd.DataFrame",
+        _lm0: float = _log_m0,
+        _profs: tuple[ClusterEffectProfile, ...] = profiles,
+        _di: dict[str, DriverInfo] = driver_info_map,
+        _cols: list[str] = _driver_col_list,
+        _floor: float = _log_m0_floor,
+        _ceil: float = _log_m0_ceil,
+    ) -> "np.ndarray":
+        X_slim = X[_cols]
+        cid = X_slim["cluster_id"].values
+        log_m0 = np.full(len(X), _lm0, dtype=float)
+        for k, prof in enumerate(_profs):
+            mask = cid == k
+            if not np.any(mask):
+                continue
+            log_m0[mask] += prof.prognostic_sev_base
+            log_m0[mask] += _eval_prognostic_signals(
+                X_slim[mask], prof.prognostic_sev_signals, _di,
+            )
+        np.clip(log_m0, _floor, _ceil, out=log_m0)
+        return np.exp(log_m0)
+
+    m0_surface = SurfaceConfig(fn=_m0_fn)
+
+    # --- p1 surface: treatment delta on top of heterogeneous p0 ---
     def p1_surface_fn(es: float) -> SurfaceConfig:
         def _fn(
             X: "pd.DataFrame",
@@ -1690,13 +1783,15 @@ def _build_clustered_surfaces(
             _hs: float = hte_scale,
             _shifts: list[float] = _conv_shifts,
             _profs: tuple[ClusterEffectProfile, ...] = profiles,
-            _lp0: float = _logit_p0,
             _di: dict[str, DriverInfo] = driver_info_map,
             _cols: list[str] = _driver_col_list,
+            _p0: Callable = _p0_fn,
         ) -> "np.ndarray":
+            # Start from individual heterogeneous baselines
+            p0_vals = _p0(X)
+            logit_p1 = logit(p0_vals)
             X_slim = X[_cols]
             cid = X_slim["cluster_id"].values
-            logit_p1 = np.full(len(X), _lp0, dtype=float)
             for k, (shift, prof) in enumerate(zip(_shifts, _profs)):
                 mask = cid == k
                 if not np.any(mask):
@@ -1708,6 +1803,7 @@ def _build_clustered_surfaces(
 
         return SurfaceConfig(fn=_fn)
 
+    # --- m1 surface: treatment delta on top of heterogeneous m0 ---
     def m1_surface_fn(es: float) -> SurfaceConfig:
         def _fn(
             X: "pd.DataFrame",
@@ -1715,27 +1811,28 @@ def _build_clustered_surfaces(
             _hs: float = hte_scale,
             _factors: list[float] = _sev_factors,
             _profs: tuple[ClusterEffectProfile, ...] = profiles,
-            _mb: float = _m0_base,
             _di: dict[str, DriverInfo] = driver_info_map,
             _cols: list[str] = _driver_col_list,
+            _m0: Callable = _m0_fn,
         ) -> "np.ndarray":
+            # Start from individual heterogeneous baselines
+            m0_vals = _m0(X)
             X_slim = X[_cols]
             cid = X_slim["cluster_id"].values
-            m1 = np.full(len(X), _mb, dtype=float)
+            m1 = np.copy(m0_vals)
             for k, (factor, prof) in enumerate(zip(_factors, _profs)):
                 mask = cid == k
                 if not np.any(mask):
                     continue
                 X_k = X_slim[mask]
                 within = _eval_all_signals(X_k, prof.severity_signals, _hs, _di)
-                # within already includes hte_scale from _eval_all_signals.
                 cluster_delta = _es * ((factor - 1.0) + within)
-                m1[mask] = np.maximum(_mb * (1.0 + cluster_delta), 1e-3)
+                m1[mask] = np.maximum(m0_vals[mask] * (1.0 + cluster_delta), 1e-3)
             return m1
 
         return SurfaceConfig(fn=_fn)
 
-    return p0_surface, p1_surface_fn, m1_surface_fn
+    return p0_surface, m0_surface, p1_surface_fn, m1_surface_fn
 
 
 def _collect_driver_info_for_profiles(
@@ -1745,9 +1842,8 @@ def _collect_driver_info_for_profiles(
     """Resolve DriverInfo for all features referenced in any SignalTerm across all profiles."""
     driver_names: set[str] = set()
     for prof in profiles:
-        for term in prof.conversion_signals:
-            driver_names.update(term.drivers)
-        for term in prof.severity_signals:
+        for term in (prof.conversion_signals + prof.severity_signals
+                     + prof.prognostic_conv_signals + prof.prognostic_sev_signals):
             driver_names.update(term.drivers)
     return {name: _resolve_driver(name, mixture_sampler) for name in driver_names}
 
@@ -1792,7 +1888,7 @@ def _template_clustered(
     profiles = _CLUSTERED_DEFAULT_PROFILES
     driver_info_map = _collect_driver_info_for_profiles(profiles, mixture_sampler)
 
-    p0_surface, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
+    p0_surface, _m0_surf, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
         mixture_sampler,
         profiles,
         driver_info_map,
@@ -1860,7 +1956,7 @@ def _template_clustered_realistic(
     profiles = _CLUSTERED_REALISTIC_PROFILES
     driver_info_map = _collect_driver_info_for_profiles(profiles, mixture_sampler)
 
-    p0_surface, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
+    p0_surface, _m0_surf, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
         mixture_sampler,
         profiles,
         driver_info_map,
@@ -1928,7 +2024,7 @@ def _template_clustered_complex(
     profiles = _CLUSTERED_COMPLEX_PROFILES
     driver_info_map = _collect_driver_info_for_profiles(profiles, mixture_sampler)
 
-    p0_surface, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
+    p0_surface, _m0_surf, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
         mixture_sampler,
         profiles,
         driver_info_map,

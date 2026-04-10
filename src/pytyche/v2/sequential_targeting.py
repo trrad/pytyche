@@ -76,11 +76,22 @@ class TargetingSimConfig:
     num_gfr: int = 10
     num_burnin: int = 100
     num_mcmc: int = 200
+    num_chains: int = 4
     # Diagnostics: retain fitted model objects for posterior inspection
     return_models: bool = False
     # SBC correction: path to directory with coverage_correction.json and
     # ptau_correction.json from fit_sbc_correction.py
     sbc_correction_path: str | None = None
+    # Allocation basis: "segment_mean" (P(segment-mean τ > 0)) or
+    # "individual" (fraction of individual posterior samples > 0).
+    # segment_mean is correct for segment-level policy evolution;
+    # individual is per-visitor Thompson sampling.
+    allocation_basis: str = "segment_mean"
+    # Adaptive tau tree count: compute T from coverage formula based on n
+    adaptive_tau_trees: bool = False
+    d_tau_est: float = 3.0       # initial CATE dimensionality estimate
+    sigma_tau_est: float = 0.5   # initial CATE heterogeneity estimate
+    max_trees_tau: int = 400     # VRAM ceiling for adaptive T
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +106,10 @@ class SegmentRule:
     tree: DecisionTreeRegressor
     leaf_treat_prob: dict[int, float]  # leaf_id → P(τ>0), clipped
     feature_names: list[str]
+    # Corrected CI per segment: leaf_id → (ci_lo, ci_hi, ci_excludes_zero)
+    leaf_corrected_ci: dict[int, tuple[float, float, bool]] = dataclasses.field(
+        default_factory=dict,
+    )
 
 
 @dataclasses.dataclass
@@ -137,8 +152,20 @@ class RoundMetrics:
     # Propensity diagnostics
     propensity_min: float
     propensity_max: float
+    # Classification quality: treat/hold as binary decision vs oracle
+    tpr: float = float("nan")             # true positive rate (correctly treated)
+    fpr: float = float("nan")             # false positive rate (treated when should hold)
+    precision: float = float("nan")       # of those treated, fraction truly positive
+    recall: float = float("nan")          # = TPR
+    f1: float = float("nan")
     # BCF CATE recovery diagnostics (None if not computed)
     bcf_diagnostics: dict[str, Any] | None = None
+    # Corrected coverage metrics (populated when SBC corrections available)
+    corrected_ci_level: float | None = None       # nominal level requested after correction
+    corrected_ci_width_mean: float | None = None   # mean corrected CI width across visitors
+    segments_ci_excludes_zero: int | None = None    # segments where corrected CI excludes 0
+    # Adaptive tau trees (populated when adaptive_tau_trees=True)
+    num_trees_tau: int | None = None
 
 
 @dataclasses.dataclass
@@ -248,6 +275,8 @@ def _fit_bcf(
     config: TargetingSimConfig,
     *,
     return_model: bool = False,
+    d_tau_est: float | None = None,
+    sigma_tau_est: float | None = None,
 ) -> dict[str, Any]:
     """Fit hurdle BCF with per-visitor propensities.
 
@@ -265,7 +294,10 @@ def _fit_bcf(
     elif config.estimator == "joint":
         return _fit_bcf_joint(X, Z, Y_rev, pi_train, config, return_model=return_model)
     elif config.estimator == "gpu":
-        return _fit_bcf_gpu(X, Z, Y_rev, pi_train, config, return_model=return_model)
+        return _fit_bcf_gpu(
+            X, Z, Y_rev, pi_train, config, return_model=return_model,
+            d_tau_est=d_tau_est, sigma_tau_est=sigma_tau_est,
+        )
     else:
         raise ValueError(f"Unknown estimator: {config.estimator!r}")
 
@@ -371,15 +403,31 @@ def _fit_bcf_gpu(
     config: TargetingSimConfig,
     *,
     return_model: bool = False,
+    d_tau_est: float | None = None,
+    sigma_tau_est: float | None = None,
 ) -> dict[str, Any]:
     """Fit GPU joint shared-tree hurdle BCF (JAX)."""
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.v2.gpu_bcf import (
+        GPUBCFConfig, compute_num_trees_tau, fit_joint_hurdle_bcf_gpu,
+    )
+
+    # Adaptive tau tree count from coverage formula
+    num_tau = config.num_trees_tau
+    if config.adaptive_tau_trees:
+        num_tau = compute_num_trees_tau(
+            n=len(X),
+            d_tau=d_tau_est if d_tau_est is not None else config.d_tau_est,
+            sigma_tau=sigma_tau_est if sigma_tau_est is not None else config.sigma_tau_est,
+            ceiling=config.max_trees_tau,
+        )
 
     gpu_config = GPUBCFConfig(
         num_burnin=config.num_burnin,
         num_mcmc=config.num_mcmc,
         num_trees_mu=config.num_trees_mu,
-        num_trees_tau=config.num_trees_tau,
+        num_trees_tau=num_tau,
+        num_chains=config.num_chains,
+        num_gfr_sweeps=config.num_gfr,
         random_seed=config.seed,
     )
     result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi_train, gpu_config)
@@ -388,6 +436,7 @@ def _fit_bcf_gpu(
     out: dict[str, Any] = {
         "rpv_cates": result.rpv_cate_samples.mean(axis=1),
         "rpv_cate_samples": result.rpv_cate_samples,
+        "num_trees_tau": gpu_config.num_trees_tau,
     }
     if return_model:
         out["gpu_result"] = result
@@ -456,6 +505,33 @@ def _apply_ptau_correction(
     return float(corrected)
 
 
+def _apply_coverage_correction(
+    nominal_level: float,
+    corrections: dict[str, dict] | None,
+) -> float:
+    """Invert coverage correction: desired actual coverage → nominal level to request.
+
+    The coverage correction maps nominal → actual (e.g., 0.95 → 0.76).
+    To get a credible interval with *actual* coverage of `nominal_level`,
+    we need to request a wider interval. This function finds that wider nominal.
+
+    Returns the input unchanged if no coverage correction is available.
+    """
+    if corrections is None or "coverage" not in corrections:
+        return nominal_level
+    cov = corrections["coverage"]
+    x_thresh = np.asarray(cov["x_thresholds"])
+    y_vals = np.asarray(cov["y_values"])
+
+    # Invert: swap x↔y, interpolate (monotone increasing → well-defined inverse)
+    _, unique_idx = np.unique(y_vals, return_index=True)
+    y_unique = y_vals[unique_idx]
+    x_unique = x_thresh[unique_idx]
+
+    result = float(np.interp(nominal_level, y_unique, x_unique))
+    return float(np.clip(result, 0.01, 0.999))
+
+
 def _fit_policy_tree(
     X: np.ndarray,
     tau_hat: np.ndarray,
@@ -464,12 +540,21 @@ def _fit_policy_tree(
     epsilon: float,
     feature_names: list[str],
     sbc_corrections: dict[str, dict] | None = None,
+    allocation_basis: str = "segment_mean",
 ) -> SegmentRule:
     """Fit a classification tree on sign(τ̂) to discover treat/hold segments.
 
     Splits optimize for the binary treat/hold decision (sign boundary),
     not CATE magnitude. For each segment (leaf), we compute P(τ>0) from
-    the full posterior samples and clip to [ε/2, 1-ε/2].
+    posterior samples and clip to [ε/2, 1-ε/2].
+
+    allocation_basis controls what P(τ>0) means:
+        "segment_mean" — P(segment-mean CATE > 0) across posterior draws.
+            Correct for segment-level policy evolution: treat the segment
+            if its average effect is positive.
+        "individual" — fraction of individual posterior samples > 0.
+            Per-visitor Thompson sampling: treat proportional to expected
+            share of benefiters.
     """
     labels = (tau_hat > 0).astype(int)
     tree = DecisionTreeClassifier(max_depth=depth, min_samples_leaf=50)
@@ -480,18 +565,40 @@ def _fit_policy_tree(
     clip_lo = epsilon / 2
     clip_hi = 1 - epsilon / 2
 
+    # Corrected CI level: if we want 90% actual coverage, what nominal to request?
+    desired_coverage = 0.90
+    corrected_nominal = _apply_coverage_correction(desired_coverage, sbc_corrections)
+
     leaf_treat_prob: dict[int, float] = {}
+    leaf_corrected_ci: dict[int, tuple[float, float, bool]] = {}
     for lid in unique_leaves:
         mask = leaf_ids == lid
-        # Individual-fraction: expected share of segment with positive CATE
-        p_benefit = float((rpv_cate_samples[mask] > 0).mean())
+
+        # Segment-mean posterior: (S,) mean CATE per posterior draw
+        seg_cate_means = rpv_cate_samples[mask].mean(axis=0)
+
+        if allocation_basis == "segment_mean":
+            # P(segment-mean τ > 0): is treating this segment net-positive?
+            p_benefit = float((seg_cate_means > 0).mean())
+        else:
+            # Individual-fraction: what share of visitors have τ > 0?
+            p_benefit = float((rpv_cate_samples[mask] > 0).mean())
+
         p_benefit = _apply_ptau_correction(p_benefit, sbc_corrections)
         leaf_treat_prob[lid] = float(np.clip(p_benefit, clip_lo, clip_hi))
+
+        # Corrected credible interval for segment-mean CATE
+        alpha = 1.0 - corrected_nominal
+        ci_lo = float(np.quantile(seg_cate_means, alpha / 2))
+        ci_hi = float(np.quantile(seg_cate_means, 1 - alpha / 2))
+        ci_excludes_zero = ci_lo > 0 or ci_hi < 0
+        leaf_corrected_ci[lid] = (ci_lo, ci_hi, ci_excludes_zero)
 
     return SegmentRule(
         tree=tree,
         leaf_treat_prob=leaf_treat_prob,
         feature_names=feature_names,
+        leaf_corrected_ci=leaf_corrected_ci,
     )
 
 
@@ -690,6 +797,20 @@ def _compute_round_metrics(
     policy_accuracy = float(np.mean(Z == oracle_Z))
     treat_fraction = float(np.mean(Z))
 
+    # TPR/FPR: "positive" = oracle says treat (true_tau > 0)
+    truly_pos = oracle_Z == 1.0
+    truly_neg = ~truly_pos
+    treated = Z == 1.0
+    tp = float((treated & truly_pos).sum())
+    fp = float((treated & truly_neg).sum())
+    fn = float((~treated & truly_pos).sum())
+    n_pos = float(truly_pos.sum())
+    n_neg = float(truly_neg.sum())
+    tpr = tp / n_pos if n_pos > 0 else float("nan")
+    fpr = fp / n_neg if n_neg > 0 else float("nan")
+    prec = tp / (tp + fp) if (tp + fp) > 0 else float("nan")
+    f1 = 2 * prec * tpr / (prec + tpr) if (prec + tpr) > 0 else float("nan")
+
     # Segment info
     n_segments = len(segments.leaf_treat_prob)
     stability = _segment_jaccard(round_data.X, prev_segments, segments)
@@ -716,6 +837,11 @@ def _compute_round_metrics(
         tree_depth=tree_depth,
         propensity_min=float(pi.min()),
         propensity_max=float(pi.max()),
+        tpr=tpr,
+        fpr=fpr,
+        precision=prec,
+        recall=tpr,
+        f1=f1,
     )
 
 
@@ -761,6 +887,10 @@ def run_sequential_targeting(
 
     round_results: list[RoundResult] = []
     current_segments: SegmentRule | None = None
+
+    # Mutable adaptive T estimates (updated between rounds)
+    d_tau_running = config.d_tau_est
+    sigma_tau_running = config.sigma_tau_est
 
     for round_idx in range(config.n_rounds):
         rng = np.random.default_rng(config.seed + round_idx + 1)
@@ -828,6 +958,8 @@ def run_sequential_targeting(
         estimates = _fit_bcf(
             X_all, Z_all, Y_all, pi_all, config,
             return_model=config.return_models,
+            d_tau_est=d_tau_running,
+            sigma_tau_est=sigma_tau_running,
         )
         fit_time = time.perf_counter() - t0
 
@@ -841,7 +973,19 @@ def run_sequential_targeting(
             X, tau_hat_this, cate_samples_this,
             config.tree_depth, config.epsilon, feature_names,
             sbc_corrections=sbc_corrections,
+            allocation_basis=config.allocation_basis,
         )
+
+        # Update adaptive T estimates for next round
+        if config.adaptive_tau_trees:
+            # d_tau: count unique split features in the policy tree
+            tree_features = current_segments.tree.tree_.feature
+            d_tau_running = max(
+                float(len(set(f for f in tree_features if f >= 0))),
+                1.0,
+            )
+            # sigma_tau: std of posterior mean CATEs
+            sigma_tau_running = float(np.std(tau_hat_this))
 
         # 7. Metrics
         round_data = RoundData(
@@ -857,6 +1001,25 @@ def run_sequential_targeting(
             tau_hat_this, true_tau,
             cluster_ids=cluster_ids,
         )
+        if "num_trees_tau" in estimates:
+            m.num_trees_tau = estimates["num_trees_tau"]
+
+        # Corrected CI metrics from segment rule
+        if current_segments.leaf_corrected_ci:
+            ci_data = current_segments.leaf_corrected_ci
+            m.segments_ci_excludes_zero = sum(
+                1 for _, _, excl in ci_data.values() if excl
+            )
+            # Per-visitor corrected CI width (use full posterior samples)
+            desired_coverage = 0.90
+            corrected_nominal = _apply_coverage_correction(
+                desired_coverage, sbc_corrections,
+            )
+            m.corrected_ci_level = corrected_nominal
+            alpha = 1.0 - corrected_nominal
+            ci_lo = np.quantile(cate_samples_this, alpha / 2, axis=1)
+            ci_hi = np.quantile(cate_samples_this, 1 - alpha / 2, axis=1)
+            m.corrected_ci_width_mean = float(np.mean(ci_hi - ci_lo))
 
         # Retain model data for posterior diagnostics if requested
         model_data = None
@@ -877,6 +1040,13 @@ def run_sequential_targeting(
         ))
 
         if log_fn:
+            ci_info = ""
+            if m.corrected_ci_level is not None:
+                ci_info = (
+                    f", CI_nom={m.corrected_ci_level:.3f}"
+                    f", CI_w={m.corrected_ci_width_mean:.2f}"
+                    f", CI_excl0={m.segments_ci_excludes_zero}/{m.n_segments}"
+                )
             log_fn(
                 round_idx,
                 f"done — n={m.n_visitors:,d}, "
@@ -885,7 +1055,7 @@ def run_sequential_targeting(
                 f"oracle_gap={m.rpv_oracle - m.rpv_policy:.4f}, "
                 f"treat%={m.treat_fraction:.1%}, "
                 f"pi=[{m.propensity_min:.2f},{m.propensity_max:.2f}], "
-                f"BCF {fit_time:.1f}s",
+                f"BCF {fit_time:.1f}s{ci_info}",
             )
 
     return SimulationResult(rounds=round_results, config=config)

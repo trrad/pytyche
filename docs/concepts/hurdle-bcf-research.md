@@ -367,11 +367,10 @@ prior on leaf values — the bottleneck for tail recovery.
 dominates nonconformity scores → scale factors 20–60× → 100% overcoverage.
 Validated in our `conformal_calibration.py` spike.
 
-### Our approach: SBC interval recalibration
+### SBC interval recalibration (attempted, superseded)
 
-No published work applies SBC to BCF for interval recalibration. Our approach:
-1. Pre-compute isotonic R(p) mapping nominal→empirical coverage from simulation
-2. Apply R(p) correction to BCF posterior intervals at inference time
+We attempted isotonic R(p) correction: pre-compute mapping nominal→empirical
+coverage from simulation sweeps, apply at inference time.
 
 **4-chain SBC sweep results** (268 fits, EU-CZ-1, March 2026):
 - R(p) ratio ~0.89–1.02× for HTE templates — near-calibrated at low levels,
@@ -380,9 +379,67 @@ No published work applies SBC to BCF for interval recalibration. Our approach:
   0.75–0.84, `clustered_complex` 0.69–0.78 at cov90
 - `constant` (no HTE) overcalibrated ~1.04–1.40×
 
-Closest published analog: Van der Laan's causal isotonic calibration (ICML 2023),
-but that targets CATE point estimates, not posterior interval coverage. R package
-at `github.com/Larsvanderlaan/causalCalibration`.
+**Scale-dependent degradation** (9,087 segments across 4 DGP targeting sweeps,
+March 2026): Segment-mean 90% CI coverage degrades monotonically with cumulative
+sample size: 0.91 at 0–30k, 0.83 at 30–120k, 0.78 at 120–250k, 0.73 at
+250–500k, 0.68 at 800k–1.2M, **0.60 at 1.2M+**.
+
+**SBC correction failed in practice** (targeting sweep, March 19 2026):
+Scale-blind isotonic R(p) correction tested in sequential targeting — doubled
+oracle gap (0.46→0.92) and reduced TPR (0.85→0.77). Over-corrected small-n
+rounds (where BCF is already calibrated) while under-correcting large-n rounds.
+A later sweep with random DGPs (March 22) found the correction was a complete
+no-op (0.33 vs 0.33 oracle gap). **Conclusion:** empirical R(p) patching without
+conditioning on scale is ineffective or harmful.
+
+**However, calibration still matters** for stopping/exploration decisions. At
+large n, overconfident CIs cause premature convergence — the system stops
+exploring segments that still have genuine uncertainty. Overconfident-wrong
+*allocation* decisions are rare (~2–4%, flat across scales), but
+overconfident-wrong *stopping* decisions compound through sequential rounds.
+
+### Current approach: Semiparametric posterior correction (March 2026)
+
+Yiu, Fong, Holmes & Rousseau (2025, JRSS-B) provide a one-step posterior
+correction that achieves calibrated frequentist coverage for smooth functionals
+of the data-generating distribution. Applied to BART posteriors:
+
+**Procedure for segment-mean GATE** (our primary estimand):
+
+For each posterior draw s = 1..S and each segment k:
+
+1. Plug-in GATE: `gate_s = mean(τ̂_s(x_i) for i in segment_k)`
+2. Draw Bayesian bootstrap weights: `W_i ~ Dir(1,...,1)` (Exp(1) normalized)
+3. Compute efficient influence function per observation:
+   `φ_i = (R_i/π - (1-R_i)/(1-π)) · (Y_i - μ̂_s(x_i, R_i)) + τ̂_s(x_i)`
+4. Corrected draw: `gate_corrected_s = gate_s + Σ_k W_i · (φ_i - gate_s)`
+   where the sum is over observations in segment k.
+
+The EIF correction debiases the plug-in (removes regularization shrinkage) and
+the Bayesian bootstrap weights inflate variance to the semiparametric efficiency
+bound — exactly the missing uncertainty that makes raw BCF posteriors too narrow.
+
+**Why this is clean for our setting:**
+- **Known propensity scores.** We run randomized experiments, so π is known by
+  design. No doubly-robust estimation needed. The Donsker condition concern
+  (which motivated the RoBART extension by Breunig, Liu & Yu 2025) doesn't
+  apply — the simple one-step correction is sufficient.
+- **Pure post-processing.** No MCMC modification. Applied to existing BCF
+  posterior draws. Computational cost is O(S × n) — seconds vs minutes for BCF.
+- **Targets exactly our estimand.** Segment-mean CATE is a subgroup ATE with a
+  known EIF. The correction adapts per-segment, per-dataset, per-scale.
+- **ACIC 2016 validation.** "No other method was able to obtain nominal coverage
+  across all data-generating mechanisms."
+
+**Replaces SBC calibration pipeline:** No pre-computed R(p) mapping, no
+calibration sweeps, no scale-conditioned lookup. The correction is analytic and
+adapts to each dataset automatically.
+
+**Potential levers still under consideration:**
+- (a) Semiparametric correction (primary — theoretically grounded)
+- (b) Scale-conditioned R(p) on CI convergence check (fallback — empirical)
+- (c) Scale-dependent BCF prior adjustment (secondary — improves point estimates,
+  which means tighter *corrected* intervals too)
 
 ### Key references
 
@@ -402,3 +459,10 @@ at `github.com/Larsvanderlaan/causalCalibration`.
   Inference of ITE. NeurIPS 2023. arXiv:2308.14895
 - Dorie et al. (2022). stan4bart. MDPI Entropy 24(12)
 - EJS Vol. 19 (2025). On mixing rates for Bayesian CART
+- **Yiu, Fong, Holmes & Rousseau (2025). Semiparametric posterior corrections.
+  JRSS-B 87(4):1025+. arXiv:2306.06059.
+  Code: github.com/andrew-yiu/Semiparametric-posterior-corrections**
+- **Breunig, Liu & Yu (2025). RoBART: Robust Semiparametric Bayesian Inference.
+  arXiv:2509.24634. (Extension for non-Donsker settings)**
+- **Yao et al. (2026). Approximate Posterior Recalibration. arXiv:2603.20068.
+  (Principled SBC-style scaling correction)**

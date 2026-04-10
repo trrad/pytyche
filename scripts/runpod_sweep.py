@@ -228,26 +228,30 @@ def _list_s3_objects(
     prefix: str,
     progress: bool = False,
 ) -> list[dict]:
-    """List all objects under a prefix, handling pagination.
+    """List all objects under a prefix using level-by-level traversal.
 
-    Parameters
-    ----------
-    progress :
-        Print progress updates during listing (useful for large volumes).
+    RunPod S3 breaks on recursive pagination (returns infinite empty pages).
+    Use Delimiter='/' to list one level at a time, then drill into each
+    sub-prefix individually.
     """
-    objects = []
-    kwargs = {"Bucket": bucket, "Prefix": prefix}
-    page = 0
-    while True:
-        response = s3.list_objects_v2(**kwargs)
-        batch = response.get("Contents", [])
-        objects.extend(batch)
-        page += 1
-        if progress and page % 5 == 0:
-            print(f"  ... listed {len(objects)} objects ({page} pages)", flush=True)
-        if not response.get("IsTruncated"):
-            break
-        kwargs["ContinuationToken"] = response["NextContinuationToken"]
+    objects: list[dict] = []
+    prefixes_to_scan = [prefix]
+
+    while prefixes_to_scan:
+        current = prefixes_to_scan.pop(0)
+        resp = s3.list_objects_v2(
+            Bucket=bucket, Prefix=current, Delimiter="/",
+        )
+        # Direct objects at this level
+        for obj in resp.get("Contents", []):
+            objects.append(obj)
+        # Sub-prefixes to drill into
+        for cp in resp.get("CommonPrefixes", []):
+            prefixes_to_scan.append(cp["Prefix"])
+
+        if progress and len(objects) > 0 and len(objects) % 20 == 0:
+            print(f"  ... {len(objects)} objects found", flush=True)
+
     return objects
 
 
@@ -384,6 +388,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
             "volume_mount_path": NETWORK_VOLUME_MOUNT,
             "env": {
                 "XLA_PYTHON_CLIENT_MEM_FRACTION": "0.95",
+                **({"SWEEP_SCRIPT": args.sweep_script} if args.sweep_script != "calibration_sweep.py" else {}),
             },
         }
 
@@ -589,7 +594,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
         print(f"\nAggregating {downloaded} results...")
         subprocess.run(
             [
-                sys.executable, "scripts/calibration_sweep.py",
+                sys.executable, "scripts/calibration_sweep_v2.py",
                 "--aggregate-only",
                 "--output-dir", str(results_dir),
             ],
@@ -892,6 +897,10 @@ def main() -> None:
     p_launch.add_argument(
         "--chain-group", type=str, default=None,
         help="Chain group name for split-chain mode (each worker gets different --chain-seed-offset)",
+    )
+    p_launch.add_argument(
+        "--sweep-script", type=str, default="calibration_sweep.py",
+        help="Script name to run on pod (default: calibration_sweep.py)",
     )
 
     # status

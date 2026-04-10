@@ -27,7 +27,7 @@ from sklearn.isotonic import IsotonicRegression
 # Coverage correction
 # ---------------------------------------------------------------------------
 
-COVERAGE_LEVELS = (0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95, 0.975, 0.99)
+COVERAGE_LEVELS = (0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95, 0.975, 0.99, 0.995, 0.999, 0.9995)
 
 
 # Handle fractional percentages: 97.5% → "975", 99% → "99"
@@ -109,6 +109,77 @@ def fit_ptau_correction(
 
 
 # ---------------------------------------------------------------------------
+# Segment-level corrections
+# ---------------------------------------------------------------------------
+
+
+SEG_COVERAGE_COLUMNS = [f"seg.seg_coverage_{_level_suffix(lvl)}" for lvl in COVERAGE_LEVELS]
+
+
+def fit_segment_coverage_correction(
+    rows: list[dict[str, str]],
+) -> tuple[IsotonicRegression, list[float], list[float]] | None:
+    """Fit segment-mean coverage correction from calibration_sweep_v2 output."""
+    nominals: list[float] = []
+    actuals: list[float] = []
+
+    for row in rows:
+        for lvl in COVERAGE_LEVELS:
+            sfx = _level_suffix(lvl)
+            val = row.get(f"seg.seg_coverage_{sfx}", "")
+            if val == "" or val is None:
+                continue
+            actual = float(val)
+            if np.isnan(actual):
+                continue
+            nominals.append(lvl)
+            actuals.append(actual)
+
+    if len(nominals) < 10:
+        return None
+
+    nom_arr = np.array(nominals)
+    act_arr = np.array(actuals)
+
+    iso = IsotonicRegression(y_min=0.0, y_max=1.0, increasing=True)
+    iso.fit(nom_arr, act_arr)
+
+    return iso, nominals, actuals
+
+
+def fit_segment_ptau_correction(
+    rows: list[dict[str, str]],
+) -> tuple[IsotonicRegression, list[float], list[float]] | None:
+    """Fit segment-mean P(τ>0) correction from calibration_sweep_v2 output."""
+    predicted: list[float] = []
+    actual: list[float] = []
+
+    for row in rows:
+        for k in range(10):
+            pred_val = row.get(f"seg.seg_ptau_bin{k}_predicted", "")
+            act_val = row.get(f"seg.seg_ptau_bin{k}_actual", "")
+            if pred_val == "" or act_val == "" or pred_val is None or act_val is None:
+                continue
+            p = float(pred_val)
+            a = float(act_val)
+            if np.isnan(p) or np.isnan(a):
+                continue
+            predicted.append(p)
+            actual.append(a)
+
+    if len(predicted) < 10:
+        return None
+
+    pred_arr = np.array(predicted)
+    act_arr = np.array(actual)
+
+    iso = IsotonicRegression(y_min=0.0, y_max=1.0, increasing=True)
+    iso.fit(pred_arr, act_arr)
+
+    return iso, predicted, actual
+
+
+# ---------------------------------------------------------------------------
 # Serialization
 # ---------------------------------------------------------------------------
 
@@ -132,6 +203,33 @@ def predict_from_dict(correction: dict, x: np.ndarray) -> np.ndarray:
         correction["x_thresholds"],
         correction["y_values"],
     )
+
+
+def invert_correction(correction: dict, desired_actual: float | np.ndarray) -> np.ndarray:
+    """Invert a coverage correction: given desired actual level, find nominal to request.
+
+    The correction maps nominal → actual (e.g., nominal 0.95 → actual 0.76).
+    The inverse maps desired actual → nominal (e.g., desired 0.90 actual → request nominal ~0.99).
+
+    Uses the isotonic step function with x↔y swapped. Since the isotonic is
+    monotone increasing, the inverse is well-defined (modulo flat regions where
+    we take the midpoint).
+    """
+    x_thresh = np.asarray(correction["x_thresholds"])
+    y_vals = np.asarray(correction["y_values"])
+
+    # Swap axes: now maps actual → nominal
+    # np.interp requires strictly increasing xp, so deduplicate flat y regions
+    _, unique_idx = np.unique(y_vals, return_index=True)
+    y_unique = y_vals[unique_idx]
+    x_unique = x_thresh[unique_idx]
+
+    result = np.interp(
+        np.atleast_1d(desired_actual),
+        y_unique,
+        x_unique,
+    )
+    return np.clip(result, 0.01, 0.999)
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +356,47 @@ def main() -> None:
     print(f"  Saved: {ptau_json_path}")
 
     plots.append(plot_correction("P(τ>0)", ptau_pred, ptau_actual, iso_ptau))
+
+    # --- Segment-level corrections (if data available) ---
+    seg_cov_result = fit_segment_coverage_correction(rows)
+    if seg_cov_result is not None:
+        iso_seg_cov, seg_cov_nominal, seg_cov_actual = seg_cov_result
+        seg_cov_dict = isotonic_to_dict(iso_seg_cov)
+
+        print("\n=== Segment Coverage Correction (R_seg_cov) ===")
+        print(f"  Data points: {len(seg_cov_nominal)}")
+        seg_nom_arr = np.array(seg_cov_nominal)
+        seg_act_arr = np.array(seg_cov_actual)
+        area_seg = miscalibration_area(seg_nom_arr, seg_act_arr)
+        print(f"  Miscalibration area: {area_seg:.4f}")
+        print(f"  Step function: {len(seg_cov_dict['x_thresholds'])} breakpoints")
+
+        seg_cov_json = output_dir / "segment_coverage_correction.json"
+        seg_cov_json.write_text(json.dumps(seg_cov_dict, indent=2) + "\n")
+        print(f"  Saved: {seg_cov_json}")
+        plots.append(plot_correction("Seg Coverage", seg_cov_nominal, seg_cov_actual, iso_seg_cov))
+    else:
+        print("\n  (No segment coverage data found — skipping)")
+
+    seg_ptau_result = fit_segment_ptau_correction(rows)
+    if seg_ptau_result is not None:
+        iso_seg_ptau, seg_ptau_pred, seg_ptau_actual = seg_ptau_result
+        seg_ptau_dict = isotonic_to_dict(iso_seg_ptau)
+
+        print("\n=== Segment P(τ>0) Correction (R_seg_ptau) ===")
+        print(f"  Data points: {len(seg_ptau_pred)}")
+        seg_pred_arr = np.array(seg_ptau_pred)
+        seg_act_arr_p = np.array(seg_ptau_actual)
+        area_seg_p = miscalibration_area(seg_pred_arr, seg_act_arr_p)
+        print(f"  Miscalibration area: {area_seg_p:.4f}")
+        print(f"  Step function: {len(seg_ptau_dict['x_thresholds'])} breakpoints")
+
+        seg_ptau_json = output_dir / "segment_ptau_correction.json"
+        seg_ptau_json.write_text(json.dumps(seg_ptau_dict, indent=2) + "\n")
+        print(f"  Saved: {seg_ptau_json}")
+        plots.append(plot_correction("Seg P(τ>0)", seg_ptau_pred, seg_ptau_actual, iso_seg_ptau))
+    else:
+        print("\n  (No segment P(τ>0) data found — skipping)")
 
     # --- Save diagnostic plots ---
     plot_path = output_dir / "sbc_diagnostic_plots.ans"
