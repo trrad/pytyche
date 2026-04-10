@@ -83,7 +83,7 @@ class BCFDiagnosticData:
     mu_binary_samples: np.ndarray      # probit-scale prognostic
     mu_cont_samples: np.ndarray        # log-scale prognostic
 
-    # Per-visitor derived conversion probabilities (n, S) — None in summary mode
+    # Per-visitor derived channel samples (n, S) — None if not retained
     p0_samples: np.ndarray | None      # P(convert | control) per sample
     p1_samples: np.ndarray | None      # P(convert | treated) per sample
 
@@ -99,6 +99,10 @@ class BCFDiagnosticData:
     n_burn: int                        # burn-in iterations already discarded
     estimator: str                     # "joint" | "proto" | "gpu"
     num_chains: int = 1                # chain count (samples are interleaved)
+
+    # Per-visitor severity channel samples (n, S) — None if not retained
+    sev0_samples: np.ndarray | None = None  # E[sev | control, convert] per sample
+    sev1_samples: np.ndarray | None = None  # E[sev | treated, convert] per sample
 
     # Per-visitor propensity (optional — needed for conformal calibration)
     propensity: np.ndarray | None = None  # (n,) P(Z=1|X)
@@ -332,8 +336,10 @@ def extract_diagnostics_gpu(
         rpv_cate_samples=result.rpv_cate_samples,
         mu_binary_samples=zeros_ns,
         mu_cont_samples=zeros_ns,
-        p0_samples=None,
-        p1_samples=None,
+        p0_samples=result.p0_samples,
+        p1_samples=result.p1_samples,
+        sev0_samples=result.sev0_samples,
+        sev1_samples=result.sev1_samples,
         sigma2_samples=result.sigma2_samples,
         Z=Z,
         Y_obs=Y_obs,
@@ -667,6 +673,139 @@ def compute_calibration_curve(
         sizes.append(int(mask.sum()))
 
     return {"predicted": predicted, "actual": actual, "sizes": sizes}
+
+
+def compute_segment_diagnostics(
+    rpv_cate_samples: np.ndarray,
+    true_rpv_cate: np.ndarray,
+    X: np.ndarray,
+    feature_names: list[str],
+    *,
+    depth: int = 3,
+    levels: tuple[float, ...] = (0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95, 0.975, 0.99, 0.995, 0.999, 0.9995),
+    n_ptau_bins: int = 10,
+) -> dict[str, float]:
+    """Segment-level coverage and P(τ>0) calibration.
+
+    Fits a policy tree on the BCF posterior means, then for each leaf segment
+    computes coverage and P(τ>0) accuracy at the *segment-mean* level. This
+    produces the calibration data needed for segment-mean SBC corrections.
+
+    Parameters
+    ----------
+    rpv_cate_samples : (n, S)
+        Per-visitor posterior CATE samples (S = MCMC draws).
+    true_rpv_cate : (n,)
+        True CATE per visitor.
+    X : (n, d)
+        Feature matrix (same as used for tree fitting).
+    feature_names :
+        Column names for X.
+    depth :
+        Policy tree max depth.
+    levels :
+        Coverage levels to evaluate.
+    n_ptau_bins :
+        Number of bins for P(τ>0) calibration curve.
+
+    Returns
+    -------
+    Dict with keys:
+        seg_coverage_{level} — size-weighted segment-mean coverage at each level
+        seg_n_segments — number of segments (leaves)
+        seg_ptau_bin{k}_predicted, seg_ptau_bin{k}_actual, seg_ptau_bin{k}_n —
+            per-bin segment-mean P(τ>0) calibration data
+    """
+    from sklearn.tree import DecisionTreeClassifier
+
+    tau_hat = rpv_cate_samples.mean(axis=1)
+    labels = (tau_hat > 0).astype(int)
+    tree = DecisionTreeClassifier(max_depth=depth, min_samples_leaf=50)
+    tree.fit(X, labels)
+
+    leaf_ids = tree.apply(X)
+    unique_leaves = np.unique(leaf_ids)
+
+    result: dict[str, float] = {"seg_n_segments": len(unique_leaves)}
+
+    # Per-segment data for coverage and ptau
+    seg_sizes: list[int] = []
+    seg_coverages: dict[float, list[bool]] = {lvl: [] for lvl in levels}
+    seg_ptau_predicted: list[float] = []
+    seg_ptau_actual: list[float] = []
+
+    seg_idx = 0
+    for lid in unique_leaves:
+        mask = leaf_ids == lid
+        size = int(mask.sum())
+        if size < 10:
+            continue
+        seg_sizes.append(size)
+
+        # Segment-mean posterior: (S,) — mean CATE per posterior draw
+        seg_means = rpv_cate_samples[mask].mean(axis=0)
+        true_seg_mean = float(true_rpv_cate[mask].mean())
+
+        # Per-segment detail fields for z-score / error analysis
+        post_mean = float(seg_means.mean())
+        post_sd = float(seg_means.std())
+        ci90_lo = float(np.quantile(seg_means, 0.05))
+        ci90_hi = float(np.quantile(seg_means, 0.95))
+        result[f"seg_detail_{seg_idx}_size"] = size
+        result[f"seg_detail_{seg_idx}_true_cate"] = round(true_seg_mean, 6)
+        result[f"seg_detail_{seg_idx}_post_mean"] = round(post_mean, 6)
+        result[f"seg_detail_{seg_idx}_post_sd"] = round(post_sd, 6)
+        result[f"seg_detail_{seg_idx}_ci90_width"] = round(ci90_hi - ci90_lo, 6)
+        result[f"seg_detail_{seg_idx}_bias"] = round(post_mean - true_seg_mean, 6)
+        result[f"seg_detail_{seg_idx}_z_score"] = round(
+            (true_seg_mean - post_mean) / max(post_sd, 1e-10), 6,
+        )
+        seg_idx += 1
+
+        # Coverage: does CI at each level contain the true segment mean?
+        for lvl in levels:
+            alpha = (1 - lvl) / 2
+            ci_lo = float(np.quantile(seg_means, alpha))
+            ci_hi = float(np.quantile(seg_means, 1 - alpha))
+            seg_coverages[lvl].append(ci_lo <= true_seg_mean <= ci_hi)
+
+        # Segment-mean P(τ>0)
+        p_pos = float((seg_means > 0).mean())
+        truly_pos = 1.0 if true_seg_mean > 0 else 0.0
+        seg_ptau_predicted.append(p_pos)
+        seg_ptau_actual.append(truly_pos)
+
+    result["seg_n_valid_segments"] = seg_idx
+
+    # Size-weighted coverage per level
+    total_size = sum(seg_sizes)
+    for lvl in levels:
+        if not seg_coverages[lvl]:
+            continue
+        weighted_cov = sum(
+            c * s for c, s in zip(seg_coverages[lvl], seg_sizes)
+        ) / total_size
+        sfx = _level_suffix(lvl)
+        result[f"seg_coverage_{sfx}"] = round(weighted_cov, 6)
+        result[f"seg_nominal_{sfx}"] = lvl
+
+    # Binned segment-mean P(τ>0) calibration
+    if seg_ptau_predicted:
+        pred_arr = np.array(seg_ptau_predicted)
+        act_arr = np.array(seg_ptau_actual)
+        bin_edges = np.linspace(0, 1, n_ptau_bins + 1)
+        bin_idx = np.clip(np.digitize(pred_arr, bin_edges) - 1, 0, n_ptau_bins - 1)
+
+        for b in range(n_ptau_bins):
+            bmask = bin_idx == b
+            n_in_bin = int(bmask.sum())
+            if n_in_bin < 2:
+                continue
+            result[f"seg_ptau_bin{b}_predicted"] = round(float(pred_arr[bmask].mean()), 6)
+            result[f"seg_ptau_bin{b}_actual"] = round(float(act_arr[bmask].mean()), 6)
+            result[f"seg_ptau_bin{b}_n"] = n_in_bin
+
+    return result
 
 
 def compute_miscalibration_area(
@@ -1170,7 +1309,7 @@ def compute_slim_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
     # Coverage at expanded levels (presort fast-path makes this free)
     cov = compute_coverage(
         diag.rpv_cate_samples, truth,
-        levels=(0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95, 0.975, 0.99),
+        levels=(0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95, 0.975, 0.99, 0.995, 0.999, 0.9995),
         sorted_samples=sorted_rpv,
     )
 
@@ -1288,6 +1427,24 @@ def compute_slim_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
     else:
         result["sign_boundary_coverage_90"] = ""
 
+    # --- Per-channel individual-level coverage ---
+    chan_levels = (0.50, 0.80, 0.90, 0.95)
+    for label, samples, truth_arr in [
+        ("p0", diag.p0_samples, diag.true_p0),
+        ("p1", diag.p1_samples, diag.true_p1),
+        ("sev0", diag.sev0_samples, diag.true_m0),
+        ("sev1", diag.sev1_samples, diag.true_m1),
+    ]:
+        if samples is not None and truth_arr is not None and samples.shape[1] > 0:
+            sorted_chan = presort_samples(samples)
+            chan_cov = compute_coverage(
+                samples, truth_arr, levels=chan_levels, sorted_samples=sorted_chan,
+            )
+            for key, val in chan_cov.items():
+                result[f"chan_{label}_{key}"] = val
+            chan_rmse = float(np.sqrt(np.mean((samples.mean(axis=1) - truth_arr) ** 2)))
+            result[f"chan_{label}_rmse"] = chan_rmse
+
     # --- Interval width distribution ---
     # widths already computed above for post_width/hte_snr
     result["post_width_q25"] = float(np.quantile(widths, 0.25))
@@ -1311,5 +1468,11 @@ def compute_slim_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
         if "composed" in chan_cal:
             result["composed_coverage_90"] = chan_cal["composed"].get("coverage_90", float("nan"))
             result["composed_coverage_95"] = chan_cal["composed"].get("coverage_95", float("nan"))
+
+    # Channel attribution (available when true_p0/p1/m0/m1 are provided)
+    chan_attr = compute_channel_attribution(diag)
+    if chan_attr is not None:
+        for k, v in chan_attr.items():
+            result[k] = v
 
     return result

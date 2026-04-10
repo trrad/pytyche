@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import time
 import warnings
 from collections import deque
@@ -54,6 +55,25 @@ try:
     _HAS_STOCHTREE = True
 except ImportError:
     _HAS_STOCHTREE = False
+
+
+# ---------------------------------------------------------------------------
+# Leaf index dtype selection (VRAM optimization)
+# ---------------------------------------------------------------------------
+
+
+def _leaf_index_dtype(max_depth: int) -> jnp.dtype:
+    """Smallest unsigned int dtype for heap node indices at given tree depth.
+
+    bartz uses 1-indexed heap layout (root=1, left=2i, right=2i+1).
+    Max node ID at depth d is 2^d - 1 (e.g., 63 at depth 6).
+    """
+    max_node = 2 ** max_depth - 1
+    if max_node <= 255:     # max_depth <= 7
+        return jnp.uint8
+    if max_node <= 65535:   # max_depth <= 15
+        return jnp.uint16
+    return jnp.int32
 
 
 # ---------------------------------------------------------------------------
@@ -108,7 +128,7 @@ class GPUBCFConfig:
     num_chains: int = 1
     diagnostic_interval: int = 50
     thin_factor: int = 1
-    num_gfr_sweeps: int = 0
+    num_gfr_sweeps: int = 5
     min_samples_leaf: int = 5
     gfr_backend: str = "gpu"  # "gpu" = JAX GFR, "cpu" = StochTree GFR
     trace_path: str | None = None  # If set, write raw channel .npz per chunk
@@ -118,6 +138,40 @@ class GPUBCFConfig:
     tau0_a_prior: float = 1.0  # Global precision shape prior
     tau0_b_prior: float = 1.0  # Global precision rate prior
     freeze_gamma: bool = False  # Debug: hold gamma at init, skip recentering
+    retain_channel_samples: bool = False  # Retain per-draw p0/p1/sev0/sev1 on CPU
+
+    focal_severity: bool = False  # Upweight severity LML by n/n_conv so each converter contributes equally to splits
+
+
+def compute_num_trees_tau(
+    n: int,
+    d_tau: float = 3.0,
+    sigma_tau: float = 0.5,
+    coverage: float = 0.90,
+    floor: int = 50,
+    ceiling: int = 400,
+) -> int:
+    """Formula-driven tau tree count for target CI coverage.
+
+    T_min = ceil((d_tau * sigma_tau * sqrt(n) / (2 * z))^(2/3))
+
+    The tau forest's piecewise-constant approximation has O(1) bias that
+    dominates the posterior at large n (O(1/sqrt(n)) concentration). This
+    formula computes the minimum T to keep bias below the CI half-width
+    at the target coverage level.
+
+    Parameters
+    ----------
+    n : cumulative sample size
+    d_tau : effective CATE dimensionality (treatment effect modifiers)
+    sigma_tau : CATE heterogeneity on standardized/probit scale
+    coverage : target CI coverage level (0.90 = 90%)
+    floor : minimum tree count (BCF needs some for variable selection)
+    ceiling : maximum tree count (VRAM bound)
+    """
+    z = sp_norm.ppf(1 - (1 - coverage) / 2)
+    t_min = (d_tau * sigma_tau * math.sqrt(n) / (2 * z)) ** (2 / 3)
+    return int(min(max(math.ceil(t_min), floor), ceiling))
 
 
 # ---------------------------------------------------------------------------
@@ -733,7 +787,7 @@ def _compose_rpv_cate_jax(
     mu_c: jax.Array,
     tau_c: jax.Array,
     s2: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Compose RPV CATE on GPU from channel-level posteriors.
 
     Inputs: mu_b, tau_b, mu_c, tau_c have shape (S, C, n) float32.
@@ -741,6 +795,10 @@ def _compose_rpv_cate_jax(
 
     Returns:
         rpv_cate: (S, C, n) float32 — per-sample composed RPV CATE
+        p0:       (S, C, n) float32 — P(convert|control) per draw
+        p1:       (S, C, n) float32 — P(convert|treated) per draw
+        sev0:     (S, C, n) float32 — E[sev|control,convert] per draw
+        sev1:     (S, C, n) float32 — E[sev|treated,convert] per draw
         p0_sum:   (n,) float32 — sum of P(convert|control) across (S, C)
         p1_sum:   (n,) float32 — sum of P(convert|treated) across (S, C)
         sev0_sum: (n,) float32 — sum of E[sev|control] across (S, C)
@@ -754,7 +812,9 @@ def _compose_rpv_cate_jax(
     sev0 = jnp.exp(mu_c + b0 * tau_c + s2_exp / 2.0)
     sev1 = jnp.exp(mu_c + b1 * tau_c + s2_exp / 2.0)
 
-    rpv_cate = p1 * sev1 - p0 * sev0
+    rpv0 = p0 * sev0
+    rpv1 = p1 * sev1
+    rpv_cate = rpv1 - rpv0
 
     # Sum over (S, C) for running-mean accumulation on CPU
     p0_sum = p0.sum(axis=(0, 1))
@@ -762,7 +822,7 @@ def _compose_rpv_cate_jax(
     sev0_sum = sev0.sum(axis=(0, 1))
     sev1_sum = sev1.sum(axis=(0, 1))
 
-    return rpv_cate, p0_sum, p1_sum, sev0_sum, sev1_sum
+    return rpv_cate, p0, p1, sev0, sev1, p0_sum, p1_sum, sev0_sum, sev1_sum
 
 
 @dataclasses.dataclass(frozen=True)
@@ -773,15 +833,15 @@ class JointGPUBCFResult:
     (log-revenue) parameters via shared tree structure. This couples the
     two channels so splits are jointly informative.
 
-    RPV CATEs are composed on-GPU (float32) to avoid transferring 4 raw
-    channel matrices to CPU. Channel means are reduced on-GPU and transferred
-    as (n,) summaries.
+    RPV CATEs are composed on-GPU (float32) and transferred to CPU for
+    policy tree fitting. Channel-level per-draw arrays (p0, p1, sev0, sev1)
+    are optionally retained as JAX arrays on GPU for semiparametric correction.
 
     When num_chains > 1, samples are concatenated across chains:
     S_total = (num_mcmc / thin_factor) * num_chains.
     """
 
-    rpv_cate_samples: np.ndarray    # (n, S_total) float32 — composed on GPU
+    rpv_cate_samples: np.ndarray    # (n, S_total) float32 — composed on GPU, transferred to CPU
     p0_mean: np.ndarray             # (n,) float32 — E[Φ(μ_b + b₀·τ_b)]
     p1_mean: np.ndarray             # (n,) float32 — E[Φ(μ_b + b₁·τ_b)]
     sev0_mean: np.ndarray           # (n,) float32 — E[exp(μ_c + b₀·τ_c + σ²/2)]
@@ -793,11 +853,209 @@ class JointGPUBCFResult:
     num_gfr_sweeps: int = 0
     diagnostics: dict | None = None  # rhat_tau0, per_chain_ess, etc.
     phase_timing: dict | None = None  # per-phase wall-clock breakdown
+    # Per-draw channel arrays — JAX arrays on GPU, or None if not retained
+    p0_samples: Any | None = None   # jax.Array (n, S_total) — P(convert|control) per draw
+    p1_samples: Any | None = None   # jax.Array (n, S_total) — P(convert|treated) per draw
+    sev0_samples: Any | None = None  # jax.Array (n, S_total) — E[sev|control,convert] per draw
+    sev1_samples: Any | None = None  # jax.Array (n, S_total) — E[sev|treated,convert] per draw
 
     @property
     def sigma2_samples(self) -> np.ndarray:
         """Backward-compat shim: return 1/tau0 as sigma2 for downstream code."""
         return 1.0 / self.tau0_samples
+
+
+# ---------------------------------------------------------------------------
+# Per-channel semiparametric posterior correction (GPU)
+# ---------------------------------------------------------------------------
+
+
+@partial(jax.jit, static_argnames=("num_segments",))
+def compute_channel_correction_gpu(
+    p0: jax.Array,
+    p1: jax.Array,
+    sev0: jax.Array,
+    sev1: jax.Array,
+    Y: jax.Array,
+    Z: jax.Array,
+    pi: jax.Array,
+    leaf_ids: jax.Array,
+    key: jax.Array,
+    num_segments: int,
+    sigma2: jax.Array | None = None,
+) -> dict[str, jax.Array]:
+    """Per-channel semiparametric correction for segment GATEs on GPU.
+
+    Three correction methods:
+    1. gate_channel — ratio EIF decomposition (binary + severity on full sample)
+    2. gate_rpv — per-arm RPV pseudo-outcome (comparison baseline)
+    3. gate_log — converter-restricted log-space severity correction (requires sigma2)
+
+    Method 3 exploits the hurdle model's independence assumption: severity is
+    conditionally independent of conversion given (X, Z). This lets us correct
+    severity among converters only, where log(Y) residuals are ~ N(0, σ²) —
+    well-behaved, no zero-inflation.
+
+    Parameters
+    ----------
+    p0 : (n, S) — P(convert|control) per posterior draw
+    p1 : (n, S) — P(convert|treated) per posterior draw
+    sev0 : (n, S) — E[severity|control, convert] per draw
+    sev1 : (n, S) — E[severity|treated, convert] per draw
+    Y : (n,) — observed revenue
+    Z : (n,) — treatment assignment (0/1)
+    pi : (n,) — propensity scores
+    leaf_ids : (n,) int — segment (policy tree leaf) assignments
+    key : PRNG key for Bayesian bootstrap weights
+    num_segments : number of unique segments (static for JIT)
+    sigma2 : (S,) — error variance per draw (needed for gate_log method)
+
+    Returns
+    -------
+    dict with keys:
+        gate_channel : (K, S) — ratio EIF corrected GATE draws
+        gate_rpv : (K, S) — per-arm RPV corrected GATE draws
+        gate_log : (K, S) — converter-restricted log-space corrected GATE draws
+        seg_counts : (K,) — observations per segment
+    """
+    n, S = p0.shape
+    D = (Y > 0).astype(jnp.float32)  # (n,) conversion indicator
+    log_Y = jnp.where(D > 0.5, jnp.log(jnp.maximum(Y, 1e-10)), 0.0)  # (n,)
+
+    # Bayesian bootstrap weights ~ Exp(1), independent per draw
+    w = jax.random.exponential(key, shape=(n, S))  # (n, S)
+
+    # Converter-restricted BB weights (zero for non-converters)
+    w_conv = w * D[:, None]  # (n, S)
+
+    # Segment counts
+    seg_counts = jax.ops.segment_sum(jnp.ones(n), leaf_ids, num_segments)  # (K,)
+    seg_counts_safe = jnp.maximum(seg_counts, 1.0)
+
+    # Segment sums via vmap over S dimension
+    def _seg_sum_col(col):
+        """segment_sum for one column over n dimension."""
+        return jax.ops.segment_sum(col, leaf_ids, num_segments)
+
+    # Per-draw BB-weighted denominators: full sample and converter-only
+    w_seg_sum = jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(w)  # (K, S)
+    w_seg_sum_safe = jnp.maximum(w_seg_sum, 1e-10)
+    w_conv_seg_sum = jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(w_conv)  # (K, S)
+    w_conv_seg_sum_safe = jnp.maximum(w_conv_seg_sum, 1e-10)
+
+    # ── Binary channel correction (shared by all methods) ────────────
+
+    def _correct_binary(p_z, z_val):
+        """BB-corrected segment mean of P(convert|arm z). Returns (K, S)."""
+        arm_mask = (Z == z_val).astype(jnp.float32)
+        e_z = jnp.where(z_val > 0.5, pi, 1 - pi)
+        ipw_z = arm_mask / jnp.maximum(e_z, 1e-10)
+        # AIPW pseudo-outcome [self-centering: E[φ_b] = p_z]
+        phi_b = p_z + ipw_z[:, None] * (D[:, None] - p_z)  # (n, S)
+        return jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(w * phi_b) / w_seg_sum_safe
+
+    p0_tilde = _correct_binary(p0, 0.0)  # (K, S)
+    p1_tilde = _correct_binary(p1, 1.0)  # (K, S)
+
+    # ── Method 1: Ratio EIF (binary + severity on full sample) ───────
+
+    def _correct_ratio_eif(p_z, sev_z, z_val):
+        """Ratio EIF correction for conditional severity. Returns (K, S)."""
+        arm_mask = (Z == z_val).astype(jnp.float32)
+        e_z = jnp.where(z_val > 0.5, pi, 1 - pi)
+        ipw_z = arm_mask / jnp.maximum(e_z, 1e-10)
+        rpv_z = p_z * sev_z
+        phi_b = p_z + ipw_z[:, None] * (D[:, None] - p_z)
+        phi_A = rpv_z + ipw_z[:, None] * (Y[:, None] - rpv_z)
+        # Plug-in segment means
+        p_bar = jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(p_z) / seg_counts_safe[:, None]
+        rpv_seg = jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(rpv_z)
+        m_bar = rpv_seg / jnp.maximum(
+            jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(p_z), 1e-10,
+        )
+        # Ratio EIF (centered at 0)
+        phi_c = (1.0 / jnp.maximum(p_bar[leaf_ids], 1e-10)) * (
+            phi_A - m_bar[leaf_ids] * phi_b
+        )
+        # One-step: m̃ = m̄ + BB-mean(EIF)
+        return m_bar + jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(w * phi_c) / w_seg_sum_safe
+
+    m0_ratio = _correct_ratio_eif(p0, sev0, 0.0)  # (K, S)
+    m1_ratio = _correct_ratio_eif(p1, sev1, 1.0)
+    gate_channel = p1_tilde * m1_ratio - p0_tilde * m0_ratio
+
+    # ── Method 2: Per-arm RPV pseudo-outcome ─────────────────────────
+
+    def _correct_rpv(p_z, sev_z, z_val):
+        """AIPW correction for E[RPV_z | S]. Returns (K, S)."""
+        arm_mask = (Z == z_val).astype(jnp.float32)
+        e_z = jnp.where(z_val > 0.5, pi, 1 - pi)
+        ipw_z = arm_mask / jnp.maximum(e_z, 1e-10)
+        rpv_z = p_z * sev_z
+        phi_A = rpv_z + ipw_z[:, None] * (Y[:, None] - rpv_z)
+        return jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(w * phi_A) / w_seg_sum_safe
+
+    rpv0_tilde = _correct_rpv(p0, sev0, 0.0)
+    rpv1_tilde = _correct_rpv(p1, sev1, 1.0)
+    gate_rpv = rpv1_tilde - rpv0_tilde
+
+    # ── Method 3: Converter-restricted log-space severity ────────────
+    # Correct E[log(M) | D=1, Z=z, S] among converters only, then
+    # back-transform to level via exp(corrected_log + σ²/2).
+    # Residuals log(Y) - log_mu_z ~ N(0, σ²) — no zero-inflation.
+
+    # Use sigma2 = 0 as fallback (makes gate_log = gate_channel approximately)
+    s2 = sigma2 if sigma2 is not None else jnp.zeros(S)
+
+    def _correct_sev_log(p_z, sev_z, z_val):
+        """Log-space severity correction among converters. Returns (K, S)."""
+        # Log-normal location parameter: log(sev_z) - σ²/2
+        log_mu_z = jnp.log(jnp.maximum(sev_z, 1e-10)) - s2[None, :] / 2  # (n, S)
+
+        # Propensity among converters: P(Z=z | D=1, X) = p_z·e_z / (p1·π + p0·(1-π))
+        # General formula; with π=0.5 simplifies to p_z / (p0 + p1)
+        e_z = jnp.where(z_val > 0.5, pi, 1 - pi)  # (n,)
+        p_marginal = p0 * (1 - pi[:, None]) + p1 * pi[:, None]  # (n, S) P(D=1|X)
+        e_z_conv = p_z * e_z[:, None] / jnp.maximum(p_marginal, 1e-10)  # (n, S)
+
+        # Arm mask restricted to converters
+        arm_conv = D * (Z == z_val).astype(jnp.float32)  # (n,) converters in arm z
+        ipw_conv = arm_conv[:, None] / jnp.maximum(e_z_conv, 1e-10)  # (n, S)
+
+        # AIPW pseudo-outcome for E[log(M) | D=1, Z=z] among converters
+        # For converters in arm z: log_mu + (1/e_conv)(log(Y) - log_mu)
+        # For converters in other arm: log_mu (model prediction)
+        # For non-converters: masked out by w_conv
+        phi_log = log_mu_z + ipw_conv * (log_Y[:, None] - log_mu_z)  # (n, S)
+
+        # BB-weighted segment mean (converter weights only)
+        corrected_log = (
+            jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(w_conv * phi_log)
+            / w_conv_seg_sum_safe
+        )  # (K, S)
+
+        # Back-transform to level: E[M | D=1] = exp(E[log(M)] + σ²/2)
+        return jnp.exp(corrected_log + s2[None, :] / 2)  # (K, S)
+
+    sev0_log = _correct_sev_log(p0, sev0, 0.0)
+    sev1_log = _correct_sev_log(p1, sev1, 1.0)
+    gate_log = p1_tilde * sev1_log - p0_tilde * sev0_log
+
+    # ── Method 4: Binary-only correction + plug-in severity ──────
+    # Correct dp = p1-p0 semiparametrically (bounded residuals).
+    # Leave severity uncorrected (already well-calibrated per channel
+    # decomposition diagnostic: sev0=0.898, sev1=0.934 at 90%).
+    sev0_seg = jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(sev0) / seg_counts_safe[:, None]
+    sev1_seg = jax.vmap(_seg_sum_col, in_axes=1, out_axes=1)(sev1) / seg_counts_safe[:, None]
+    gate_dp = p1_tilde * sev1_seg - p0_tilde * sev0_seg
+
+    return {
+        "gate_channel": gate_channel,
+        "gate_rpv": gate_rpv,
+        "gate_log": gate_log,
+        "gate_dp": gate_dp,
+        "seg_counts": seg_counts,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1073,11 +1331,13 @@ def _log_marginal_hurdle_tree_ng(
     kappa: jax.Array,
     tree_size: int,
     n: int,
+    sev_weight: float = 1.0,
 ) -> jax.Array:
     """Joint log-marginal for a hurdle tree with Normal-Gamma severity.
 
     Conversion channel: unchanged (Normal-Normal, probit sigma²=1).
     Severity channel: Normal-Gamma with per-observation precision.
+    sev_weight: upweight severity LML in split decisions (1.0 = current).
     """
     all_true = jnp.ones(n, dtype=bool)
 
@@ -1093,7 +1353,7 @@ def _log_marginal_hurdle_tree_ng(
     )
     lml_sev = _log_marginal_leaves_ng(*ss_sev, a_tau, b_tau, kappa)
 
-    return jnp.sum(lml_conv) + jnp.sum(lml_sev)
+    return jnp.sum(lml_conv) + sev_weight * jnp.sum(lml_sev)
 
 
 # ---------------------------------------------------------------------------
@@ -1440,7 +1700,9 @@ def _gfr_grow_tree(
 
     # node_assignments already tracks leaf indices in bartz heap convention
     # (root=1, left=2i, right=2i+1) — no need to re-traverse.
-    return var_tree, split_tree, node_assignments
+    # Cast to compact dtype (half_size is a Python int, resolved at trace time)
+    li_dtype = jnp.uint8 if half_size * 2 <= 256 else jnp.uint16
+    return var_tree, split_tree, node_assignments.astype(li_dtype)
 
 
 def _gfr_sample_leaves(
@@ -1885,8 +2147,9 @@ def _assemble_carry_from_cpu_gfr(
     def traverse_all_chains(var_trees, split_trees):
         return _traverse_forest(X_binned, var_trees, split_trees)
 
-    mu_leaf_indices = traverse_all_chains(mu_var_trees, mu_split_trees)
-    tau_leaf_indices = traverse_all_chains(tau_var_trees, tau_split_trees)
+    li_dtype = _leaf_index_dtype(config.max_depth)
+    mu_leaf_indices = traverse_all_chains(mu_var_trees, mu_split_trees).astype(li_dtype)
+    tau_leaf_indices = traverse_all_chains(tau_var_trees, tau_split_trees).astype(li_dtype)
 
     # Transfer latent state; convert sigma2_cont → tau_0
     z_all = jnp.array(np.stack([r["z_star"] for r in chain_results]))
@@ -2160,10 +2423,13 @@ def _propose_single_tree(
     prop_li = _traverse_forest(
         X_binned, prop_var[jnp.newaxis], prop_split[jnp.newaxis],
     )[0]
+    # Cast to carry-compatible dtype (split_tree.shape[0] is static at trace time)
+    tree_size_static = 2 * split_tree.shape[0]
+    prop_li = prop_li.astype(jnp.uint8 if tree_size_static <= 256 else jnp.uint16)
 
     # Enforce min_samples_leaf: reject proposals where any leaf has too few obs
     n = X_binned.shape[1]
-    tree_size = 2 * split_tree.shape[0]
+    tree_size = tree_size_static
     leaf_counts = jnp.zeros(tree_size, dtype=jnp.int32).at[prop_li].add(1)
     occupied = leaf_counts > 0
     min_count = jnp.min(jnp.where(occupied, leaf_counts, n))
@@ -2226,6 +2492,7 @@ def _hurdle_step_forest(
     n: int,
     min_samples_leaf: jax.Array = jnp.int32(5),
     freeze_gamma: bool = False,
+    sev_weight: float = 1.0,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """One backfitting sweep via 3-stage parallel/sequential pattern.
 
@@ -2290,12 +2557,14 @@ def _hurdle_step_forest(
         lml_current = _log_marginal_hurdle_tree_ng(
             old_li, r_conv, r_sev, conv_mask, basis,
             precision, tau_conv, a_tau, b_tau, kappa, tree_size, n,
+            sev_weight,
         )
 
         # Proposed joint lml
         lml_proposed = _log_marginal_hurdle_tree_ng(
             prop_li, r_conv, r_sev, conv_mask, basis,
             precision, tau_conv, a_tau, b_tau, kappa, tree_size, n,
+            sev_weight,
         )
 
         # Accept/reject
@@ -2447,23 +2716,24 @@ def fit_joint_hurdle_bcf_gpu(
     )
 
     # Extract tree arrays and initialize dual leaves
+    li_dtype = _leaf_index_dtype(config.max_depth)
     mu_var_trees = mu_state.forest.var_tree
     mu_split_trees = mu_state.forest.split_tree
     mu_alpha_trees = jnp.zeros_like(mu_state.forest.leaf_tree)
     mu_beta_trees = jnp.zeros_like(mu_state.forest.leaf_tree)
-    mu_leaf_indices = mu_state.forest.leaf_indices
+    mu_leaf_indices = mu_state.forest.leaf_indices.astype(li_dtype)
     mu_p_nt = mu_state.forest.p_nonterminal
 
     tau_var_trees = tau_state.forest.var_tree
     tau_split_trees = tau_state.forest.split_tree
     tau_alpha_trees = jnp.zeros_like(tau_state.forest.leaf_tree)
     tau_beta_trees = jnp.zeros_like(tau_state.forest.leaf_tree)
-    tau_leaf_indices = tau_state.forest.leaf_indices
+    tau_leaf_indices = tau_state.forest.leaf_indices.astype(li_dtype)
     tau_p_nt = tau_state.forest.p_nonterminal
 
     # Compute Normal-Gamma hyperparameters via Linero moment-matching
-    num_trees_total = config.num_trees_mu + config.num_trees_tau
-    a_gamma_py, b_gamma_py = _solve_gamma_prior(num_trees_total, config.var_tau_sev)
+    # Per-forest tree count (not T_mu + T_tau) — gamma controls within-forest variance
+    a_gamma_py, b_gamma_py = _solve_gamma_prior(config.num_trees_tau, config.var_tau_sev)
     # a_tau / b_tau for Normal-Gamma leaf lml (same as gamma prior moments)
     a_tau_ng_py = a_gamma_py
     b_tau_ng_py = b_gamma_py
@@ -2566,6 +2836,7 @@ def fit_joint_hurdle_bcf_gpu(
         tau0_a_prior=float(config.tau0_a_prior),
         tau0_b_prior=float(config.tau0_b_prior),
         freeze_gamma=bool(config.freeze_gamma),
+        sev_weight=1.0,  # Placeholder for future VALOR focal weighting
     )
 
     # --- Burn-in phase (discard samples) ---
@@ -2613,6 +2884,11 @@ def fit_joint_hurdle_bcf_gpu(
 
     # --- MCMC sampling phase (compose RPV CATE on GPU, transfer only result) ---
     all_rpv, all_sigma2 = [], []
+    # Optional per-draw channel sample retention (CPU numpy arrays)
+    all_p0: list[np.ndarray] = [] if config.retain_channel_samples else None  # type: ignore[assignment]
+    all_p1: list[np.ndarray] = [] if config.retain_channel_samples else None  # type: ignore[assignment]
+    all_sev0: list[np.ndarray] = [] if config.retain_channel_samples else None  # type: ignore[assignment]
+    all_sev1: list[np.ndarray] = [] if config.retain_channel_samples else None  # type: ignore[assignment]
     # Accumulate channel mean sums for running average
     p0_sum = np.zeros(n, dtype=np.float32)
     p1_sum = np.zeros(n, dtype=np.float32)
@@ -2640,13 +2916,21 @@ def fit_joint_hurdle_bcf_gpu(
         # Compose RPV CATE on GPU — mu_b etc. are (S_chunk, C, n) JAX arrays
         # tau0_kept: (S_kept, num_chains) — use as sigma2=1/tau0 for compose
         sigma2_for_compose = 1.0 / jnp.maximum(tau0_kept, 1e-10)
-        rpv_chunk, p0_s, p1_s, sev0_s, sev1_s = _compose_rpv_cate_jax(
+        (rpv_chunk, _p0_chunk, _p1_chunk, _sev0_chunk, _sev1_chunk,
+         p0_s, p1_s, sev0_s, sev1_s) = _compose_rpv_cate_jax(
             mu_b, tau_b, mu_c, tau_c, sigma2_for_compose,
         )
 
         # Transfer only composed result + sums to CPU (float32)
         all_rpv.append(np.array(rpv_chunk, dtype=np.float32))
         all_sigma2.append(np.array(tau0_kept, dtype=np.float32))  # store tau_0
+
+        # Optionally retain per-draw channel arrays on CPU
+        if all_p0 is not None:
+            all_p0.append(np.array(_p0_chunk, dtype=np.float32))
+            all_p1.append(np.array(_p1_chunk, dtype=np.float32))
+            all_sev0.append(np.array(_sev0_chunk, dtype=np.float32))
+            all_sev1.append(np.array(_sev1_chunk, dtype=np.float32))
         p0_sum[:] += np.array(p0_s, dtype=np.float32)
         p1_sum[:] += np.array(p1_s, dtype=np.float32)
         sev0_sum[:] += np.array(sev0_s, dtype=np.float32)
@@ -2714,6 +2998,14 @@ def fit_joint_hurdle_bcf_gpu(
     rpv_out = rpv_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
     tau0_out = s2_all.reshape(S_per * num_chains)
 
+    # Reshape retained channel samples identically
+    p0_out = p1_out = sev0_out = sev1_out = None
+    if all_p0 is not None:
+        p0_out = np.concatenate(all_p0, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
+        p1_out = np.concatenate(all_p1, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
+        sev0_out = np.concatenate(all_sev0, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
+        sev1_out = np.concatenate(all_sev1, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
+
     # Normalize channel mean sums → means
     p0_mean = p0_sum / total_sc_samples
     p1_mean = p1_sum / total_sc_samples
@@ -2764,6 +3056,10 @@ def fit_joint_hurdle_bcf_gpu(
         num_gfr_sweeps=config.num_gfr_sweeps,
         diagnostics=diagnostics,
         phase_timing=phase_timing,
+        p0_samples=p0_out,
+        p1_samples=p1_out,
+        sev0_samples=sev0_out,
+        sev1_samples=sev1_out,
     )
 
 
@@ -2900,6 +3196,7 @@ def _single_chain_step(
     a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
     tau0_a_prior, tau0_b_prior,
     freeze_gamma: bool = False,
+    sev_weight: float = 1.0,
 ):
     """One MCMC iteration for a single chain (heteroscedastic Normal-Gamma model).
 
@@ -2944,7 +3241,7 @@ def _single_chain_step(
         tau_conv_mu, tau_sev_mu,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         mu_pnt, n, min_samples_leaf,
-        freeze_gamma,
+        freeze_gamma, sev_weight,
     )
 
     mu_conv_new, mu_sev_new = _hurdle_evaluate_dual_forest(
@@ -2967,7 +3264,7 @@ def _single_chain_step(
         tau_conv_tau, tau_sev_tau,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         tau_pnt, n, min_samples_leaf,
-        freeze_gamma,
+        freeze_gamma, sev_weight,
     )
 
     tau_conv_new, tau_sev_new = _hurdle_evaluate_dual_forest(
@@ -3019,6 +3316,7 @@ def _make_chunk_fn(
     tau0_a_prior: float = 1.0,
     tau0_b_prior: float = 1.0,
     freeze_gamma: bool = False,
+    sev_weight: float = 1.0,
 ):
     """Build JIT-compiled chunk functions for burnin and sampling.
 
@@ -3067,7 +3365,7 @@ def _make_chunk_fn(
                 mu_pnt, tau_pnt, msl,
                 _a_gamma, _b_gamma, _a_tau_ng, _b_tau_ng, _kappa_ng,
                 _tau0_a, _tau0_b,
-                freeze_gamma,
+                freeze_gamma, sev_weight,
             )
             return (mvt, mst, mat, mbt, mgt, mli,
                     tvt, tst, tat, tbt, tgt, tli,
@@ -3108,7 +3406,7 @@ def _make_chunk_fn(
                 mu_pnt, tau_pnt, msl,
                 _a_gamma, _b_gamma, _a_tau_ng, _b_tau_ng, _kappa_ng,
                 _tau0_a, _tau0_b,
-                freeze_gamma,
+                freeze_gamma, sev_weight,
             )
             return (
                 (mvt, mst, mat, mbt, mgt, mli,
@@ -3169,16 +3467,17 @@ def _get_chunk_fns(
     tau0_a_prior: float = 1.0,
     tau0_b_prior: float = 1.0,
     freeze_gamma: bool = False,
+    sev_weight: float = 1.0,
 ):
     """Get or create cached chunk functions for given params."""
     cache_key = (n, a_gamma, b_gamma,
                  a_tau_ng, b_tau_ng, kappa_ng, tau0_a_prior, tau0_b_prior,
-                 freeze_gamma)
+                 freeze_gamma, sev_weight)
     if cache_key not in _chunk_fn_cache:
         _chunk_fn_cache[cache_key] = _make_chunk_fn(
             n,
             a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
-            tau0_a_prior, tau0_b_prior, freeze_gamma,
+            tau0_a_prior, tau0_b_prior, freeze_gamma, sev_weight,
         )
     return _chunk_fn_cache[cache_key]
 
@@ -3186,12 +3485,12 @@ def _get_chunk_fns(
 def _run_chunk(carry, shared, chunk_length, n,
                a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
                kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
-               freeze_gamma=False):
+               freeze_gamma=False, sev_weight=1.0):
     """Run a burnin chunk, return (new_carry, tau0_trace, accept_traces)."""
     burnin_fn, _ = _get_chunk_fns(
         n,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
-        tau0_a_prior, tau0_b_prior, freeze_gamma,
+        tau0_a_prior, tau0_b_prior, freeze_gamma, sev_weight,
     )
     return burnin_fn(carry, shared, chunk_length)
 
@@ -3199,12 +3498,12 @@ def _run_chunk(carry, shared, chunk_length, n,
 def _run_sampling_chunk(carry, shared, chunk_length, thin, n,
                         a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
                         kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
-                        freeze_gamma=False):
+                        freeze_gamma=False, sev_weight=1.0):
     """Run a sampling chunk, return (carry, tau0_trace, samples..., accept_traces)."""
     _, sampling_fn = _get_chunk_fns(
         n,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
-        tau0_a_prior, tau0_b_prior, freeze_gamma,
+        tau0_a_prior, tau0_b_prior, freeze_gamma, sev_weight,
     )
     return sampling_fn(carry, shared, chunk_length, thin)
 
