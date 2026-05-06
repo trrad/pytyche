@@ -453,6 +453,7 @@ class TestGFRWarmStart:
             num_trees_tau=10,
             random_seed=42,
             diagnostic_interval=10,
+            num_gfr_sweeps=0,  # default flipped 0→5 in ab9b719; pin explicitly so the test keeps testing what its name says
         )
         result_no_gfr = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config_no_gfr)
         result_default = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config_default)
