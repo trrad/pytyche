@@ -606,8 +606,601 @@ def test_log_marginal_leaves_closed_form_fingerprint() -> None:
 # `@pytest.mark.gpu` — skipped at collection time when no CUDA-capable JAX backend
 # is present. Locks aggregate statistics from tiny seeded fits to BASELINE_* within
 # `1e-3` tolerance. Tests added in group 4 of the change.
+#
+# Single source of truth for synthetic data: each test imports the canonical
+# `_generate_*_data` helpers from `_record_gpu_bcf_baselines.py`. Stage 0 uses
+# the same helpers when capturing baselines, so the post-refactor fits below
+# are seeded identically to whatever the BASELINE_* dicts captured.
+#
+# When the BASELINE_* dicts are still empty placeholders (i.e., Stage 0 has not
+# yet been run), each test fails loudly with a clear "run Stage 0" message
+# rather than skipping silently — this preserves the "zero skipped tests"
+# stage-gate rule.
+
+
+@pytest.mark.gpu
+def test_continuous_bcf_fingerprint() -> None:
+    """`fit_continuous_bcf_gpu` aggregate statistics match the change-start baseline.
+
+    Locks the four aggregate metrics defined by the gpu-bcf-public-api spec
+    scenario "Continuous BCF fingerprint matches baseline" and task 4.1:
+    `tau_samples.mean()`, `tau_samples.std()`, the first five elements of
+    `mu_samples[:, 0]`, and `sigma2_samples.mean()`. Each compared against the
+    pinned `BASELINE_CONTINUOUS` value within absolute tolerance `1e-3`.
+    """
+    if not BASELINE_CONTINUOUS:
+        pytest.fail(
+            "BASELINE_CONTINUOUS is empty — run Stage 0 (task 6.1) to capture "
+            "baselines via `_record_gpu_bcf_baselines.py` and paste the output "
+            "into BASELINE_CONTINUOUS at the top of this file before this test "
+            "can verify against the lock."
+        )
+
+    import numpy as np
+
+    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_continuous_bcf_gpu
+    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_continuous_data,
+    )
+
+    X, Z, y, propensity = _generate_continuous_data()
+    config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
+    result = fit_continuous_bcf_gpu(X, Z, y, propensity, config)
+
+    actual_tau_mean = float(result.tau_samples.mean())
+    expected_tau_mean = BASELINE_CONTINUOUS["tau_mean"]
+    assert abs(actual_tau_mean - expected_tau_mean) < 1e-3, (
+        f"continuous tau_samples.mean() drifted: actual={actual_tau_mean!r}, "
+        f"baseline={expected_tau_mean!r}, diff={actual_tau_mean - expected_tau_mean!r}."
+    )
+
+    actual_tau_std = float(result.tau_samples.std())
+    expected_tau_std = BASELINE_CONTINUOUS["tau_std"]
+    assert abs(actual_tau_std - expected_tau_std) < 1e-3, (
+        f"continuous tau_samples.std() drifted: actual={actual_tau_std!r}, "
+        f"baseline={expected_tau_std!r}, diff={actual_tau_std - expected_tau_std!r}."
+    )
+
+    actual_mu_first5 = np.asarray(result.mu_samples[:5, 0], dtype=np.float32)
+    expected_mu_first5 = np.asarray(BASELINE_CONTINUOUS["mu_first5"], dtype=np.float32)
+    np.testing.assert_allclose(
+        actual_mu_first5,
+        expected_mu_first5,
+        atol=1e-3,
+        err_msg=(
+            f"continuous mu_samples[:5, 0] drifted from baseline: "
+            f"actual={actual_mu_first5!r}, baseline={expected_mu_first5!r}."
+        ),
+    )
+
+    actual_sigma2_mean = float(result.sigma2_samples.mean())
+    expected_sigma2_mean = BASELINE_CONTINUOUS["sigma2_mean"]
+    assert abs(actual_sigma2_mean - expected_sigma2_mean) < 1e-3, (
+        f"continuous sigma2_samples.mean() drifted: actual={actual_sigma2_mean!r}, "
+        f"baseline={expected_sigma2_mean!r}, "
+        f"diff={actual_sigma2_mean - expected_sigma2_mean!r}."
+    )
+
+
+@pytest.mark.gpu
+def test_binary_bcf_fingerprint() -> None:
+    """`fit_binary_bcf_gpu` aggregate statistics match the change-start baseline.
+
+    Locks the three aggregate metrics defined by the gpu-bcf-public-api spec
+    scenario "Binary BCF fingerprint matches baseline" and task 4.2:
+    `tau_samples.mean()`, `tau_samples.std()`, and the first five elements of
+    `mu_samples[:, 0]`. Each compared against the pinned `BASELINE_BINARY`
+    value within absolute tolerance `1e-3`.
+    """
+    if not BASELINE_BINARY:
+        pytest.fail(
+            "BASELINE_BINARY is empty — run Stage 0 (task 6.1) to capture "
+            "baselines via `_record_gpu_bcf_baselines.py` and paste the output "
+            "into BASELINE_BINARY at the top of this file before this test "
+            "can verify against the lock."
+        )
+
+    import numpy as np
+
+    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_binary_bcf_gpu
+    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_binary_data,
+    )
+
+    X, Z, y_binary, propensity = _generate_binary_data()
+    config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
+    result = fit_binary_bcf_gpu(X, Z, y_binary, propensity, config)
+
+    actual_tau_mean = float(result.tau_samples.mean())
+    expected_tau_mean = BASELINE_BINARY["tau_mean"]
+    assert abs(actual_tau_mean - expected_tau_mean) < 1e-3, (
+        f"binary tau_samples.mean() drifted: actual={actual_tau_mean!r}, "
+        f"baseline={expected_tau_mean!r}, diff={actual_tau_mean - expected_tau_mean!r}."
+    )
+
+    actual_tau_std = float(result.tau_samples.std())
+    expected_tau_std = BASELINE_BINARY["tau_std"]
+    assert abs(actual_tau_std - expected_tau_std) < 1e-3, (
+        f"binary tau_samples.std() drifted: actual={actual_tau_std!r}, "
+        f"baseline={expected_tau_std!r}, diff={actual_tau_std - expected_tau_std!r}."
+    )
+
+    actual_mu_first5 = np.asarray(result.mu_samples[:5, 0], dtype=np.float32)
+    expected_mu_first5 = np.asarray(BASELINE_BINARY["mu_first5"], dtype=np.float32)
+    np.testing.assert_allclose(
+        actual_mu_first5,
+        expected_mu_first5,
+        atol=1e-3,
+        err_msg=(
+            f"binary mu_samples[:5, 0] drifted from baseline: "
+            f"actual={actual_mu_first5!r}, baseline={expected_mu_first5!r}."
+        ),
+    )
+
+
+@pytest.mark.gpu
+def test_hurdle_bcf_composed_fingerprint() -> None:
+    """`fit_hurdle_bcf_gpu` (composed-from-independent path) fingerprint.
+
+    Locks the three aggregate metrics defined by the gpu-bcf-public-api spec
+    scenario "Composed hurdle BCF fingerprint matches baseline" and task 4.3:
+    `rpv_cate_samples.mean()`, `rpv_cate_samples.std()`, and the first five
+    elements of `rpv_cate_samples[:, 0]`. Each compared against the pinned
+    `BASELINE_HURDLE` value within absolute tolerance `1e-3`.
+
+    `fit_hurdle_bcf_gpu` returns a `dict` (the composed Phase-3 path, distinct
+    from the joint-tree Phase-4 `fit_joint_hurdle_bcf_gpu` which returns a
+    `JointGPUBCFResult` dataclass), so we access `result["rpv_cate_samples"]`
+    via dict subscript rather than attribute access.
+    """
+    if not BASELINE_HURDLE:
+        pytest.fail(
+            "BASELINE_HURDLE is empty — run Stage 0 (task 6.1) to capture "
+            "baselines via `_record_gpu_bcf_baselines.py` and paste the output "
+            "into BASELINE_HURDLE at the top of this file before this test "
+            "can verify against the lock."
+        )
+
+    import numpy as np
+
+    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_hurdle_bcf_gpu
+    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
+    result = fit_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+    rpv_samples = np.asarray(result["rpv_cate_samples"])
+
+    actual_mean = float(rpv_samples.mean())
+    expected_mean = BASELINE_HURDLE["rpv_cate_mean"]
+    assert abs(actual_mean - expected_mean) < 1e-3, (
+        f"hurdle rpv_cate_samples.mean() drifted: actual={actual_mean!r}, "
+        f"baseline={expected_mean!r}, diff={actual_mean - expected_mean!r}."
+    )
+
+    actual_std = float(rpv_samples.std())
+    expected_std = BASELINE_HURDLE["rpv_cate_std"]
+    assert abs(actual_std - expected_std) < 1e-3, (
+        f"hurdle rpv_cate_samples.std() drifted: actual={actual_std!r}, "
+        f"baseline={expected_std!r}, diff={actual_std - expected_std!r}."
+    )
+
+    actual_first5 = np.asarray(rpv_samples[:5, 0], dtype=np.float32)
+    expected_first5 = np.asarray(
+        BASELINE_HURDLE["rpv_cate_first5"], dtype=np.float32
+    )
+    np.testing.assert_allclose(
+        actual_first5,
+        expected_first5,
+        atol=1e-3,
+        err_msg=(
+            f"hurdle rpv_cate_samples[:5, 0] drifted from baseline: "
+            f"actual={actual_first5!r}, baseline={expected_first5!r}."
+        ),
+    )
+
+
+@pytest.mark.gpu
+def test_joint_hurdle_bcf_single_chain_fingerprint() -> None:
+    """`fit_joint_hurdle_bcf_gpu` (single chain) aggregate statistics match the baseline.
+
+    Locks the eight aggregate metrics defined by the gpu-bcf-public-api spec
+    scenario "Joint hurdle BCF fingerprint matches baseline" and task 4.4:
+    `rpv_cate_samples.mean()`, `rpv_cate_samples.std()`, the first five elements
+    of `rpv_cate_samples[:, 0]`, `tau0_samples.mean()`, and the first five
+    elements of `p0_mean`, `p1_mean`, `sev0_mean`, `sev1_mean`. Each compared
+    against the pinned `BASELINE_JOINT_SINGLE` value within absolute tolerance
+    `1e-3`.
+
+    Config matches `record_joint_single` in `_record_gpu_bcf_baselines.py`:
+    `num_chains=1`, `retain_channel_samples=True` (the latter is required so
+    `p*_mean` / `sev*_mean` are populated on the result).
+    """
+    if not BASELINE_JOINT_SINGLE:
+        pytest.fail(
+            "BASELINE_JOINT_SINGLE is empty — run Stage 0 (task 6.1) to capture "
+            "baselines via `_record_gpu_bcf_baselines.py` and paste the output "
+            "into BASELINE_JOINT_SINGLE at the top of this file before this test "
+            "can verify against the lock."
+        )
+
+    import numpy as np
+
+    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
+    )
+    result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+    rpv_samples = np.asarray(result.rpv_cate_samples)
+
+    actual_mean = float(rpv_samples.mean())
+    expected_mean = BASELINE_JOINT_SINGLE["rpv_cate_mean"]
+    assert abs(actual_mean - expected_mean) < 1e-3, (
+        f"joint single rpv_cate_samples.mean() drifted: actual={actual_mean!r}, "
+        f"baseline={expected_mean!r}, diff={actual_mean - expected_mean!r}."
+    )
+
+    actual_std = float(rpv_samples.std())
+    expected_std = BASELINE_JOINT_SINGLE["rpv_cate_std"]
+    assert abs(actual_std - expected_std) < 1e-3, (
+        f"joint single rpv_cate_samples.std() drifted: actual={actual_std!r}, "
+        f"baseline={expected_std!r}, diff={actual_std - expected_std!r}."
+    )
+
+    actual_first5 = np.asarray(rpv_samples[:5, 0], dtype=np.float32)
+    expected_first5 = np.asarray(
+        BASELINE_JOINT_SINGLE["rpv_cate_first5"], dtype=np.float32
+    )
+    np.testing.assert_allclose(
+        actual_first5,
+        expected_first5,
+        atol=1e-3,
+        err_msg=(
+            f"joint single rpv_cate_samples[:5, 0] drifted from baseline: "
+            f"actual={actual_first5!r}, baseline={expected_first5!r}."
+        ),
+    )
+
+    actual_tau0_mean = float(np.asarray(result.tau0_samples).mean())
+    expected_tau0_mean = BASELINE_JOINT_SINGLE["tau0_mean"]
+    assert abs(actual_tau0_mean - expected_tau0_mean) < 1e-3, (
+        f"joint single tau0_samples.mean() drifted: actual={actual_tau0_mean!r}, "
+        f"baseline={expected_tau0_mean!r}, "
+        f"diff={actual_tau0_mean - expected_tau0_mean!r}."
+    )
+
+    for key, attr in (
+        ("p0_first5", "p0_mean"),
+        ("p1_first5", "p1_mean"),
+        ("sev0_first5", "sev0_mean"),
+        ("sev1_first5", "sev1_mean"),
+    ):
+        actual_arr = np.asarray(getattr(result, attr)[:5], dtype=np.float32)
+        expected_arr = np.asarray(BASELINE_JOINT_SINGLE[key], dtype=np.float32)
+        np.testing.assert_allclose(
+            actual_arr,
+            expected_arr,
+            atol=1e-3,
+            err_msg=(
+                f"joint single result.{attr}[:5] drifted from baseline: "
+                f"actual={actual_arr!r}, baseline={expected_arr!r}."
+            ),
+        )
+
+
+@pytest.mark.gpu
+def test_joint_hurdle_bcf_multi_chain_fingerprint() -> None:
+    """`fit_joint_hurdle_bcf_gpu` (4 chains) shape lock and aggregate fingerprint.
+
+    Locks the metrics defined by the gpu-bcf-public-api spec scenario
+    "Multi-chain output preserves expected shape" and task 4.5:
+    - `result.rpv_cate_samples.shape == BASELINE_JOINT_MULTI["rpv_cate_shape"]`
+      (the spec lock is `(n, num_mcmc * num_chains)`; we use the BASELINE shape
+      rather than a hardcoded tuple so the lock follows canonical-data/config
+      drift consistently)
+    - `result.num_chains == 4`
+    - `rpv_cate_samples.mean()`, `rpv_cate_samples.std()`, and
+      `rpv_cate_samples[:5, 0]` match `BASELINE_JOINT_MULTI` within `1e-3`.
+
+    Config matches `record_joint_multi` in `_record_gpu_bcf_baselines.py`:
+    same as the single-chain fingerprint above but with `num_chains=4`.
+    """
+    if not BASELINE_JOINT_MULTI:
+        pytest.fail(
+            "BASELINE_JOINT_MULTI is empty — run Stage 0 (task 6.1) to capture "
+            "baselines via `_record_gpu_bcf_baselines.py` and paste the output "
+            "into BASELINE_JOINT_MULTI at the top of this file before this test "
+            "can verify against the lock."
+        )
+
+    import numpy as np
+
+    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=4, retain_channel_samples=True
+    )
+    result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+    rpv_samples = np.asarray(result.rpv_cate_samples)
+
+    expected_shape = tuple(BASELINE_JOINT_MULTI["rpv_cate_shape"])
+    actual_shape = tuple(rpv_samples.shape)
+    assert actual_shape == expected_shape, (
+        f"joint multi rpv_cate_samples.shape drifted: actual={actual_shape!r}, "
+        f"baseline={expected_shape!r}. The spec locks shape "
+        "(n, num_mcmc * num_chains) — n=200 from canonical hurdle data, "
+        "num_mcmc=30 from _SMALL_FIT_KWARGS, num_chains=4 → expected (200, 120)."
+    )
+
+    assert result.num_chains == 4, (
+        f"joint multi result.num_chains drifted: actual={result.num_chains!r}, "
+        "expected 4 (config explicitly sets num_chains=4)."
+    )
+
+    actual_mean = float(rpv_samples.mean())
+    expected_mean = BASELINE_JOINT_MULTI["rpv_cate_mean"]
+    assert abs(actual_mean - expected_mean) < 1e-3, (
+        f"joint multi rpv_cate_samples.mean() drifted: actual={actual_mean!r}, "
+        f"baseline={expected_mean!r}, diff={actual_mean - expected_mean!r}."
+    )
+
+    actual_std = float(rpv_samples.std())
+    expected_std = BASELINE_JOINT_MULTI["rpv_cate_std"]
+    assert abs(actual_std - expected_std) < 1e-3, (
+        f"joint multi rpv_cate_samples.std() drifted: actual={actual_std!r}, "
+        f"baseline={expected_std!r}, diff={actual_std - expected_std!r}."
+    )
+
+    actual_first5 = np.asarray(rpv_samples[:5, 0], dtype=np.float32)
+    expected_first5 = np.asarray(
+        BASELINE_JOINT_MULTI["rpv_cate_first5"], dtype=np.float32
+    )
+    np.testing.assert_allclose(
+        actual_first5,
+        expected_first5,
+        atol=1e-3,
+        err_msg=(
+            f"joint multi rpv_cate_samples[:5, 0] drifted from baseline: "
+            f"actual={actual_first5!r}, baseline={expected_first5!r}."
+        ),
+    )
 
 
 # ============== Layer 3: Module-Level Invariants ==============
 # `@pytest.mark.gpu` — JIT cache hit, RPV decomposition identity, probability bounds,
 # variance positivity, multi-chain shape. Tests added in group 5 of the change.
+
+
+@pytest.mark.gpu
+def test_chunk_function_cache_hits_on_identical_config() -> None:
+    """Calling `fit_joint_hurdle_bcf_gpu` twice with identical config and shape
+    does not grow the module-level chunk function cache.
+
+    Locks the invariant per the gpu-bcf-public-api spec scenario "Chunk function
+    cache hits on identical config" and task 5.1: the JIT-compiled chunk
+    functions are keyed by config + input shape, so a second call with the same
+    inputs must reuse the cached pair (no recompilation).
+
+    Implementation:
+    1. Snapshot `len(_chunk_fn_cache)` before any fits (size_before).
+    2. Run one fit; expect cache to grow (size_after_first > size_before).
+    3. Run a second fit with identical config and identical input arrays;
+       expect cache to NOT grow (size_after_second == size_after_first).
+
+    The first-call growth check is a sanity guard: if the cache never grew on
+    the first fit, the cache mechanism itself is broken and the equality check
+    on the second call would pass trivially. The cache is module-level state,
+    so `size_before` may be > 0 if earlier tests in the same session populated
+    it — we assert on deltas, not absolute values.
+
+    Unlike the Layer 2 fingerprint tests, this test does not depend on the
+    `BASELINE_*` dicts — it exercises module-level invariants on real fits.
+    """
+    import pytyche.v2.gpu_bcf as gpu_bcf
+    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
+    )
+
+    size_before = len(gpu_bcf._chunk_fn_cache)
+
+    fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+    size_after_first = len(gpu_bcf._chunk_fn_cache)
+
+    assert size_after_first > size_before, (
+        f"chunk function cache did not grow on the first fit "
+        f"(size_before={size_before}, size_after_first={size_after_first}); "
+        "the cache mechanism appears broken — without a populated cache, the "
+        "second-call equality check below would pass trivially."
+    )
+
+    fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+    size_after_second = len(gpu_bcf._chunk_fn_cache)
+
+    assert size_after_second == size_after_first, (
+        f"chunk function cache grew on the second fit with identical config "
+        f"and input shape (size_after_first={size_after_first}, "
+        f"size_after_second={size_after_second}); the cache key in "
+        "`_get_chunk_fns` is no longer stable across identical calls — "
+        "spec scenario 'Chunk function cache hits on identical config' violated."
+    )
+
+
+# Shared joint-hurdle fit for the Layer 3 invariant tests below (5.2/5.3/5.4).
+# A single `fit_joint_hurdle_bcf_gpu` call costs ~30–60s on the canonical dev
+# GPU; running three independent fits would multiply that ~3x for the same
+# invariants. Module-scoped fixture amortizes one fit across the three tests.
+#
+# The fit is configured to mirror `record_joint_single` in
+# `_record_gpu_bcf_baselines.py` (single chain, retain_channel_samples=True) so
+# the channel-sample fields used by tests 5.2 and 5.3 are populated.
+#
+# Fixtures don't inherit pytest markers, so this fixture is "GPU-only" by
+# virtue of being consumed exclusively from `@pytest.mark.gpu` tests below.
+# pytest will only instantiate it when those tests are selected — i.e., inside
+# the GPU container. The lazy imports keep CPU collection cheap.
+@pytest.fixture(scope="module")
+def _joint_hurdle_with_channels():  # pyright: ignore  # pytest fixture discovered by name
+    """One joint-hurdle fit shared across Layer 3 invariant tests 5.2/5.3/5.4.
+
+    Returns a `JointGPUBCFResult` with `retain_channel_samples=True` so callers
+    can assert on `p0_samples`, `p1_samples`, `sev0_samples`, `sev1_samples` in
+    addition to `rpv_cate_samples` and `tau0_samples`.
+    """
+    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+
+    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
+    )
+    return fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+
+
+@pytest.mark.gpu
+def test_rpv_decomposition_identity_per_draw(_joint_hurdle_with_channels) -> None:
+    """`rpv_cate_samples` equals `p1*sev1 - p0*sev0` exactly, per-draw and per-visitor.
+
+    Locks the algebraic identity per the gpu-bcf-public-api spec scenario
+    "RPV decomposition identity holds in joint hurdle fit (exact per-draw)" and
+    task 5.2: this is not a Jensen approximation — the joint hurdle fit composes
+    `rpv_cate_samples` from the retained channel samples by construction, so the
+    identity must hold within float32 numerical precision (`1e-5` absolute).
+
+    A failure here means either:
+    1. The composition no longer happens at the per-draw level (e.g., it now
+       collapses through posterior means somewhere), or
+    2. `retain_channel_samples=True` returns a different set of samples than the
+       ones used to compose `rpv_cate_samples`.
+
+    Either way, this is a real contract violation, not a tolerance-tuning issue.
+    """
+    import numpy as np
+
+    result = _joint_hurdle_with_channels
+    expected = (
+        np.asarray(result.p1_samples) * np.asarray(result.sev1_samples)
+        - np.asarray(result.p0_samples) * np.asarray(result.sev0_samples)
+    )
+    np.testing.assert_allclose(
+        np.asarray(result.rpv_cate_samples),
+        expected,
+        atol=1e-5,
+        err_msg=(
+            "Per-draw RPV decomposition identity violated: "
+            "result.rpv_cate_samples must equal "
+            "result.p1_samples * result.sev1_samples "
+            "- result.p0_samples * result.sev0_samples "
+            "within 1e-5 absolute tolerance for every draw and every visitor "
+            "(spec: 'RPV decomposition identity holds in joint hurdle fit "
+            "(exact per-draw)'). The composition is exact at the per-draw level "
+            "by construction — a mismatch indicates a real implementation drift."
+        ),
+    )
+
+
+@pytest.mark.gpu
+def test_probability_samples_in_unit_interval(_joint_hurdle_with_channels) -> None:
+    """`p0_samples`, `p1_samples`, `p0_mean`, `p1_mean` are all in `[0, 1]`.
+
+    Locks the unit-interval invariant per the gpu-bcf-public-api spec scenario
+    "Probability outputs stay in unit interval" and task 5.3: the probit-CDF
+    construction guarantees this mathematically; if it fails, something has
+    bypassed the CDF (e.g., raw latent values leaking into `p*_samples`).
+    """
+    import numpy as np
+
+    result = _joint_hurdle_with_channels
+
+    p0_samples = np.asarray(result.p0_samples)
+    p1_samples = np.asarray(result.p1_samples)
+    p0_mean = np.asarray(result.p0_mean)
+    p1_mean = np.asarray(result.p1_mean)
+
+    p0_smin, p0_smax = float(p0_samples.min()), float(p0_samples.max())
+    assert p0_smin >= 0.0 and p0_smax <= 1.0, (
+        f"p0_samples out of [0, 1]: min={p0_smin!r}, max={p0_smax!r}. "
+        "Probability draws must lie in the unit interval (probit CDF output)."
+    )
+
+    p1_smin, p1_smax = float(p1_samples.min()), float(p1_samples.max())
+    assert p1_smin >= 0.0 and p1_smax <= 1.0, (
+        f"p1_samples out of [0, 1]: min={p1_smin!r}, max={p1_smax!r}. "
+        "Probability draws must lie in the unit interval (probit CDF output)."
+    )
+
+    p0_mmin, p0_mmax = float(p0_mean.min()), float(p0_mean.max())
+    assert p0_mmin >= 0.0 and p0_mmax <= 1.0, (
+        f"p0_mean out of [0, 1]: min={p0_mmin!r}, max={p0_mmax!r}. "
+        "Posterior-mean conversion probabilities must lie in [0, 1]."
+    )
+
+    p1_mmin, p1_mmax = float(p1_mean.min()), float(p1_mean.max())
+    assert p1_mmin >= 0.0 and p1_mmax <= 1.0, (
+        f"p1_mean out of [0, 1]: min={p1_mmin!r}, max={p1_mmax!r}. "
+        "Posterior-mean conversion probabilities must lie in [0, 1]."
+    )
+
+
+@pytest.mark.gpu
+def test_variance_traces_strictly_positive(_joint_hurdle_with_channels) -> None:
+    """`tau0_samples > 0` and `sigma2_samples = 1/tau0_samples > 0` strictly.
+
+    Locks the variance positivity invariant per the gpu-bcf-public-api spec
+    scenario "Variance traces are strictly positive" and task 5.4: `tau0` is a
+    Gamma-distributed precision parameter and must be strictly positive at every
+    posterior draw. `sigma2_samples` is a property returning `1.0 / tau0_samples`;
+    its strict positivity is implied by `tau0 > 0` but we assert it directly so
+    the failure mode (if it ever occurs) is unambiguous.
+
+    This test reuses `_joint_hurdle_with_channels` even though it doesn't need
+    channel samples — sharing the fixture amortizes the fit cost across all
+    three Layer 3 invariant tests.
+    """
+    import numpy as np
+
+    result = _joint_hurdle_with_channels
+
+    tau0 = np.asarray(result.tau0_samples)
+    tau0_min = float(tau0.min())
+    assert tau0_min > 0.0, (
+        f"tau0_samples min was {tau0_min!r}, expected > 0. "
+        "tau0 is a Gamma-distributed precision and must be strictly positive "
+        "at every posterior draw."
+    )
+
+    sigma2 = np.asarray(result.sigma2_samples)
+    sigma2_min = float(sigma2.min())
+    assert sigma2_min > 0.0, (
+        f"sigma2_samples min was {sigma2_min!r}, expected > 0. "
+        "sigma2_samples = 1/tau0_samples must be strictly positive — implied by "
+        "tau0 > 0 but asserted directly to disambiguate failure mode."
+    )
