@@ -61,3 +61,40 @@ def recovery_tol() -> float:
 @pytest.fixture
 def business_tol() -> float:
     return BUSINESS
+
+
+# ---------------------------------------------------------------------------
+# GPU collection skip hook — tests carrying `@pytest.mark.gpu` are skipped at
+# collection time when JAX has no CUDA-capable backend (e.g., distrobox host,
+# CI without a GPU). On GPU-equipped hosts the marker is a no-op and the tests
+# run normally. JAX is imported lazily so the fast tier — which does not
+# collect any `gpu` tests — pays no JAX import cost.
+# ---------------------------------------------------------------------------
+
+_GPU_AVAILABLE: bool | None = None
+
+
+def _gpu_backend_available() -> bool:
+    """Detect a CUDA-capable JAX backend, cached at module level."""
+    global _GPU_AVAILABLE
+    if _GPU_AVAILABLE is not None:
+        return _GPU_AVAILABLE
+    try:
+        import jax
+
+        _GPU_AVAILABLE = bool(jax.devices("gpu"))
+    except Exception:
+        _GPU_AVAILABLE = False
+    return _GPU_AVAILABLE
+
+
+def pytest_collection_modifyitems(items):
+    if _gpu_backend_available():
+        return
+
+    skip_marker = pytest.mark.skip(
+        reason="skipped: no CUDA-capable JAX backend available"
+    )
+    for item in items:
+        if "gpu" in item.keywords:
+            item.add_marker(skip_marker)

@@ -59,4 +59,5 @@ markers = [
     "integration: marks end-to-end pipeline tests (subset of statistical)",
     "calibration: marks calibration scorecard tests (run with pytest -m calibration)",
     "benchmark: marks wall-clock feasibility tests (excluded by default)",
+    "gpu: marks tests that require a CUDA-capable JAX backend (skipped at collection time when no GPU is available)",
 ]
