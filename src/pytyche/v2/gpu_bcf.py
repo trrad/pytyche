@@ -36,22 +36,17 @@ from jax import lax, random
 from scipy.stats import norm as sp_norm
 
 from bartz import prepcovars
-from bartz.grove import evaluate_forest
 from bartz.mcmcstep import init, make_p_nonterminal
-from bartz.mcmcstep._step import step_error_cov_inv, step_trees
 from bartz.jaxext import truncated_normal_onesided
 
-# Re-exports from the kernels module so that consumers continue to import
-# GPU primitives from `pytyche.v2.gpu_bcf` regardless of where they live.
+# Re-exports from sibling ``gpu_bcf_*`` modules — preserve the public/private
+# import surface so existing call sites can keep using `from pytyche.v2.gpu_bcf
+# import X` regardless of where X is now defined.
 from pytyche.v2.gpu_bcf_kernels import (
     _DEFAULT_NUM_BATCHES,
     _fused_scatter_add,
     _hurdle_evaluate_dual_forest,
 )
-
-# Re-exports from the lml module — pure-math sufficient statistics, log-marginal
-# likelihoods, and the moment-matched gamma prior. Consumers continue to import
-# these names from `pytyche.v2.gpu_bcf` regardless of where they are defined.
 from pytyche.v2.gpu_bcf_lml import (
     _solve_gamma_prior,
     _hurdle_sufficient_stats,
@@ -61,11 +56,6 @@ from pytyche.v2.gpu_bcf_lml import (
     _log_marginal_hurdle_tree,
     _log_marginal_hurdle_tree_ng,
 )
-
-# Re-exports from the config module — user-facing configuration dataclass, the
-# three result types returned by the ``fit_*`` entry points, the tree-count
-# formula, and the leaf-index dtype helper. Consumers continue to import these
-# names from `pytyche.v2.gpu_bcf` regardless of where they are defined.
 from pytyche.v2.gpu_bcf_config import (
     GPUBCFConfig,
     ContinuousGPUBCFResult,
@@ -74,12 +64,6 @@ from pytyche.v2.gpu_bcf_config import (
     compute_num_trees_tau,
     _leaf_index_dtype,
 )
-
-# Re-exports from the diagnostics module — convergence diagnostics (split
-# R-hat, bulk ESS, between-chunk variability) and the diagnostic-trajectory
-# compiler. These are internal helpers consumed by the orchestrator's MCMC
-# loop, but are re-exported here for consistency in case anything imports
-# them from `pytyche.v2.gpu_bcf`.
 from pytyche.v2.gpu_bcf_diagnostics import (
     _split_rhat,
     _bulk_ess,
@@ -87,24 +71,12 @@ from pytyche.v2.gpu_bcf_diagnostics import (
     _between_chunk_diagnostics,
     _compile_diagnostics,
 )
-
-# Re-exports from the CPU GFR module — StochTree-based CPU fallback for the
-# GFR warm-start. ``_HAS_STOCHTREE`` is the optional-dependency guard; the
-# three functions are internal helpers consumed by ``fit_joint_hurdle_bcf_gpu``
-# when ``config.gfr_backend == "cpu"``. Re-exported here so consumers continue
-# to import these names from `pytyche.v2.gpu_bcf` regardless of where they live.
 from pytyche.v2.gpu_bcf_cpu_gfr import (
     _HAS_STOCHTREE,
     _convert_stochtree_forest_to_bartz,
     _run_cpu_gfr,
     _assemble_carry_from_cpu_gfr,
 )
-
-# Re-export from the GPU GFR module — JAX-jit'd Greedy Forest Refinement
-# warm-start. ``_gfr_warmstart`` is the only GFR symbol consumed by the
-# orchestrator (called from ``fit_joint_hurdle_bcf_gpu`` when
-# ``config.gfr_backend == "gpu"`` and ``config.num_gfr_sweeps > 0``). The
-# other ``_gfr_*`` helpers are internal to ``gpu_bcf_gfr`` and not re-exported.
 from pytyche.v2.gpu_bcf_gfr import _gfr_warmstart
 
 
@@ -133,31 +105,9 @@ def _compute_basis(Z: np.ndarray) -> np.ndarray:
     return np.where(Z > 0.5, b1, b0).astype(np.float32)
 
 
-# ---------------------------------------------------------------------------
-# Phase 1: Continuous BCF — re-exported from gpu_bcf_continuous
-# ---------------------------------------------------------------------------
-#
-# ``gpu_bcf_continuous`` defines ``fit_continuous_bcf_gpu`` (and its forest
-# init helpers + JIT scan). The import is placed here, after ``_compute_basis``
-# and ``_preprocess_covariates`` are defined above, because the continuous
-# module imports those preprocessing helpers from this module at call time.
-# Placing the re-export earlier would attempt to fully import the continuous
-# module before those names exist on this module, breaking the load.
-
+# Late re-exports: must come after ``_compute_basis`` / ``_preprocess_covariates``
+# are defined above — both submodules import them at fit time.
 from pytyche.v2.gpu_bcf_continuous import fit_continuous_bcf_gpu
-
-
-# ---------------------------------------------------------------------------
-# Phase 2: Binary (probit) BCF — re-exported from gpu_bcf_binary
-# ---------------------------------------------------------------------------
-#
-# ``gpu_bcf_binary`` defines ``fit_binary_bcf_gpu`` (and its forest init
-# helpers + JIT scan). The import is placed here, after ``_compute_basis``
-# and ``_preprocess_covariates`` are defined above, because the binary
-# module imports those preprocessing helpers from this module at call time.
-# Placing the re-export earlier would attempt to fully import the binary
-# module before those names exist on this module, breaking the load.
-
 from pytyche.v2.gpu_bcf_binary import fit_binary_bcf_gpu
 
 
@@ -267,25 +217,6 @@ def _compose_hurdle_cates(
         "rpv_cates": rpv_cate_samples.mean(axis=1),
         "rpv_cate_samples": rpv_cate_samples,
     }
-
-
-# ---------------------------------------------------------------------------
-# Forest initialization helpers
-# ---------------------------------------------------------------------------
-#
-# Continuous forest init helpers (``_sigma2_prior_params``, ``_init_mu_forest``,
-# ``_init_tau_forest``) live in ``gpu_bcf_continuous``. Binary forest init
-# helpers (``_init_mu_forest_binary``, ``_init_tau_forest_binary``) live in
-# ``gpu_bcf_binary``.
-
-
-# ---------------------------------------------------------------------------
-# MCMC loops — JIT'd via lax.scan for GPU performance
-# ---------------------------------------------------------------------------
-#
-# The continuous BCF loop (``_run_continuous_bcf_loop`` + ``_continuous_bcf_scan``)
-# lives in ``gpu_bcf_continuous``. The binary BCF loop
-# (``_run_binary_bcf_loop`` + ``_binary_bcf_scan``) lives in ``gpu_bcf_binary``.
 
 
 # ---------------------------------------------------------------------------

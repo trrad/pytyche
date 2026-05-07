@@ -82,14 +82,11 @@ def fit_binary_bcf_gpu(
     propensity : (n,) propensity scores (reserved for interface compat)
     config : GPUBCFConfig
     """
-    # Late import: ``_compute_basis`` and ``_preprocess_covariates`` live in the
-    # orchestrator (shared with continuous + joint hurdle paths). Importing at
-    # call time (rather than module top) avoids the otherwise-circular module
-    # load since ``gpu_bcf`` re-exports ``fit_binary_bcf_gpu`` from here.
+    # Late import: breaks the otherwise-circular module load — ``gpu_bcf``
+    # re-exports ``fit_binary_bcf_gpu`` from here.
     from pytyche.v2.gpu_bcf import _compute_basis, _preprocess_covariates
 
     start = time.time()
-    n = X.shape[0]
     basis = _compute_basis(Z)
 
     X_binned, max_split, _splits = _preprocess_covariates(X, config.num_cuts)
@@ -103,8 +100,8 @@ def fit_binary_bcf_gpu(
     # Copy inputs — init() donates buffers.
     X_mu, ms_mu = jnp.array(X_binned), jnp.array(max_split)
     X_tau, ms_tau = jnp.array(X_binned), jnp.array(max_split)
-    mu_state = _init_mu_forest_binary(X_mu, ms_mu, z_init, n, config)
-    tau_state = _init_tau_forest_binary(X_tau, ms_tau, z_init, basis, n, config)
+    mu_state = _init_mu_forest_binary(X_mu, ms_mu, z_init, config)
+    tau_state = _init_tau_forest_binary(X_tau, ms_tau, z_init, basis, config)
 
     # Run probit BCF loop
     mu_samples, tau_samples = _run_binary_bcf_loop(
@@ -128,7 +125,6 @@ def _init_mu_forest_binary(
     X_binned: jax.Array,
     max_split: jax.Array,
     z_init: np.ndarray,
-    n: int,
     config: GPUBCFConfig,
 ):
     """Initialize mu forest for binary (probit) outcome.
@@ -155,7 +151,6 @@ def _init_tau_forest_binary(
     max_split: jax.Array,
     z_init: np.ndarray,
     basis: np.ndarray,
-    n: int,
     config: GPUBCFConfig,
 ):
     """Initialize tau forest for binary (probit) outcome.
