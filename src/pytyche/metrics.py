@@ -9,7 +9,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Literal
 
-from pytyche.v2.contracts import MetricFamily
+from pytyche.contracts import MetricFamily
 
 
 @dataclasses.dataclass(frozen=True)

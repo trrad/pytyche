@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from pytyche.v2.contracts import MetricFamily
-from pytyche.v2.metrics import MetricConfig, get_metric_config
+from pytyche.contracts import MetricFamily
+from pytyche.metrics import MetricConfig, get_metric_config
 
 
 class TestGetMetricConfig:

@@ -11,7 +11,7 @@ import pytest
 
 from tests.conftest import RECOVERY, TIGHT
 
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     CalibrationBundle,
     CalibrationTruth,
     MetricFamily,
@@ -20,7 +20,7 @@ from pytyche.v2.contracts import (
     VISITOR_SCHEMA,
 )
 from pytyche.v2.generate import generate_v2
-from pytyche.v2.validation import validate_observed_data
+from pytyche.validation import validate_observed_data
 
 
 # ---------------------------------------------------------------------------

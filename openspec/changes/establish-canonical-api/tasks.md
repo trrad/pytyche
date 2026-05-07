@@ -27,21 +27,22 @@ The four existing Layer 0 tests in `test_gpu_bcf_contract.py` (lines 261, 281, 3
 
 Symbols that don't move into a subpackage stay at `pytyche.X` directly.
 
-- [ ] 3.1 `git mv src/pytyche/v2/contracts.py src/pytyche/contracts.py`
-- [ ] 3.2 `git mv src/pytyche/v2/metrics.py src/pytyche/metrics.py`
-- [ ] 3.3 `git mv src/pytyche/v2/validation.py src/pytyche/validation.py`
-- [ ] 3.4 `git mv src/pytyche/v2/summarize.py src/pytyche/summarize.py`
-- [ ] 3.5 `git mv src/pytyche/v2/visual_confidence.py src/pytyche/visual_confidence.py`
-- [ ] 3.6 Update internal imports across the codebase (`pytyche.v2.contracts` → `pytyche.contracts`, etc.). `grep -rE 'from pytyche\.v2\.' src/ tests/ scripts/` must return no results for the moved modules.
-- [ ] 3.7 Migrate corresponding tests in lockstep so they don't break:
+- [x] 3.1 `git mv src/pytyche/v2/contracts.py src/pytyche/contracts.py`
+- [x] 3.2 `git mv src/pytyche/v2/metrics.py src/pytyche/metrics.py`
+- [x] 3.3 `git mv src/pytyche/v2/validation.py src/pytyche/validation.py`
+- [x] 3.4 `git mv src/pytyche/v2/summarize.py src/pytyche/summarize.py`
+- [x] 3.5 `git mv src/pytyche/v2/visual_confidence.py src/pytyche/visual_confidence.py`
+- [x] 3.6 Update internal imports across the codebase (`pytyche.v2.contracts` → `pytyche.contracts`, etc.). **Done: `git grep -E 'pytyche\.v2\.(contracts|metrics|validation|summarize|visual_confidence)' -- src/ tests/ scripts/` returns empty. Also added `pythonpath = ["src"]` to `[tool.pytest.ini_options]` in `pyproject.toml` — required because the editable install in site-packages points to stoa-stack/pytyche, not this project; without the pythonpath, pytest would resolve `pytyche.contracts` from the wrong tree.**
+- [x] 3.7 Migrate corresponding tests in lockstep so they don't break:
   - `git mv tests/test_v2/test_contracts.py tests/test_contracts.py`
   - `git mv tests/test_v2/test_summarize.py tests/test_summarize.py`
   - `git mv tests/test_v2/test_validation.py tests/test_validation.py`
   - `git mv tests/test_v2/test_visual_confidence_payload.py tests/test_visual_confidence.py` (drop `_payload` suffix; matches `pytyche.visual_confidence`)
   - `git mv tests/test_v2/test_metrics_v2.py tests/test_metrics.py` (drop `_v2` suffix per D5 spirit; tracks `pytyche.metrics`)
   - Update each moved test file's imports to point at the new source paths.
-- [ ] 3.8 Run contract suite (Layer 0 still skips on the new paths since those don't exist yet; Layer 1+ stays green).
-- [ ] 3.9 Commit: `establish-canonical-api/A: Flatten top-level modules + tests`
+  - **Done: all 5 test files moved and imports updated. Also updated imports in remaining test_v2/*.py files (not yet moved) that import the 5 moved modules.**
+- [x] 3.8 Run contract suite (Layer 0 still skips on the new paths since those don't exist yet; Layer 1+ stays green). **Done: `python -m pytest tests/test_bcf/test_contract.py -m "not gpu"` — 8 passed, 7 xfailed (6.34s); `./scripts/run-tests.sh fast` — 623 passed, 31 deselected, 7 xfailed (13.37s). All green.**
+- [x] 3.9 Commit: `establish-canonical-api/A: Flatten top-level modules + tests` **Done: see commit SHA in stage summary.**
 
 ## 4. Stage B — Create `bcf/` subpackage with renames
 

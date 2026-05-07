@@ -15,7 +15,7 @@ import dataclasses
 
 import pandas as pd
 
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     BetweenRule,
     ComparisonRule,
     EqRule,
@@ -24,7 +24,7 @@ from pytyche.v2.contracts import (
     RuleClause,
     SegmentRule,
 )
-from pytyche.v2.validation import validate_observed_data, validate_rule
+from pytyche.validation import validate_observed_data, validate_rule
 
 
 # ---------------------------------------------------------------------------

@@ -319,7 +319,7 @@ class TestGenerateV2CoreEntrypoint:
 
     def test_generate_v2_core_returns_calibration_bundle(self) -> None:
         """Entrypoint runs the full pipeline and returns a CalibrationBundle."""
-        from pytyche.v2.contracts import CalibrationBundle
+        from pytyche.contracts import CalibrationBundle
         cfg = self._make_minimal_config()
         result = generate_v2_core(cfg)
         assert isinstance(result, CalibrationBundle)

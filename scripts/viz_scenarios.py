@@ -22,7 +22,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from pytyche.v2.contracts import CalibrationTruth, ObservedExperimentData, VariantData
+from pytyche.contracts import CalibrationTruth, ObservedExperimentData, VariantData
 from pytyche.v2.generate_core import V2GeneratorConfig, generate_v2_core
 from pytyche.v2.generate_scenarios import TEMPLATES, CartRevenueConfig
 
@@ -250,7 +250,7 @@ SWEEPS: list[dict[str, Any]] = [
 
 def _make_cart_config() -> CartRevenueConfig:
     """Default cart config for sweep testing."""
-    from pytyche.v2.contracts import ProductCategory
+    from pytyche.contracts import ProductCategory
 
     return CartRevenueConfig(
         categories=[

@@ -14,7 +14,7 @@ import pytest
 from tests.conftest import EXACT
 
 from pytyche.v2.calibrate import OracleConfig, _decision_correct, _oracle_decision, _regret, calibrate_v2
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     AlignedVisitorArray,
     AnalysisResult,
     CalibrationTruth,

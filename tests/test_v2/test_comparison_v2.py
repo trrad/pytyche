@@ -15,7 +15,7 @@ from pytyche.v2.comparison import (
     compare_variants_v2,
     monitoring_recommendation_v2,
 )
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     ComparisonResult,
     Decision,
     DecompositionSamples,

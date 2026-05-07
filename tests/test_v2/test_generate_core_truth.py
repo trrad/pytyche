@@ -767,7 +767,7 @@ class TestThresholdBinarySurface:
 # ---------------------------------------------------------------------------
 
 from pytyche.v2.generate_core import build_truth  # type: ignore[attr-defined]
-from pytyche.v2.contracts import CalibrationTruth, MetricFamily
+from pytyche.contracts import CalibrationTruth, MetricFamily
 
 
 class TestBuildTruthBinary:

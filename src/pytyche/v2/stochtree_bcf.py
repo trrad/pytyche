@@ -30,7 +30,7 @@ from scipy.stats import norm
 from stochtree import BCFModel
 from stochtree.hurdle_bcf import HurdleBCFModel
 
-from pytyche.v2.contracts import ObservedExperimentData
+from pytyche.contracts import ObservedExperimentData
 
 
 # ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ import dataclasses
 
 import numpy as np
 
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     ComparisonResult,
     Decision,
     DecompositionSamples,

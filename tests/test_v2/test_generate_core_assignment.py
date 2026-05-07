@@ -29,7 +29,7 @@ from pytyche.v2.generate_core import (
     sample_features,
 )
 from pytyche.v2.generate_core import assign_and_observe  # type: ignore[attr-defined]
-from pytyche.v2.contracts import AlignedVisitorArray
+from pytyche.contracts import AlignedVisitorArray
 
 
 # ---------------------------------------------------------------------------

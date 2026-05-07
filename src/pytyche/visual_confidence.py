@@ -17,8 +17,8 @@ import dataclasses
 
 import numpy as np
 
-from pytyche.v2.contracts import CalibrationBundle, MetricFamily
-from pytyche.v2.summarize import summarize_hurdle_components
+from pytyche.contracts import CalibrationBundle, MetricFamily
+from pytyche.summarize import summarize_hurdle_components
 
 # ---------------------------------------------------------------------------
 # Truth-leakage column names — observed DataFrames must not contain these.

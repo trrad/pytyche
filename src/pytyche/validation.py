@@ -19,7 +19,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     AlignedVisitorArray,
     BetweenRule,
     ComparisonRule,

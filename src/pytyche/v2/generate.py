@@ -18,7 +18,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     AlignedVisitorArray,
     CalibrationBundle,
     CalibrationTruth,
@@ -26,7 +26,7 @@ from pytyche.v2.contracts import (
     ObservedExperimentData,
     VariantData,
 )
-from pytyche.v2.validation import validate_observed_data
+from pytyche.validation import validate_observed_data
 
 _VALID_METRICS = ("conversion_rate", "revenue_per_visitor")
 

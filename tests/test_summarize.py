@@ -14,7 +14,7 @@ import pytest
 
 from tests.conftest import EXACT, TIGHT
 
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     BetweenRule,
     ComparisonRule,
     EqRule,
@@ -23,7 +23,7 @@ from pytyche.v2.contracts import (
     SegmentRule,
     VariantData,
 )
-from pytyche.v2.summarize import (
+from pytyche.summarize import (
     EmpiricalSummary,
     LiftSummary,
     SegmentSummary,
@@ -32,7 +32,7 @@ from pytyche.v2.summarize import (
     summarize_hurdle_components,
     summarize_v2,
 )
-from pytyche.v2.validation import SchemaViolation
+from pytyche.validation import SchemaViolation
 
 
 # ---------------------------------------------------------------------------

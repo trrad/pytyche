@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     AlignedVisitorArray,
     BetweenRule,
     ComparisonRule,
@@ -20,7 +20,7 @@ from pytyche.v2.contracts import (
     SegmentRule,
     VariantData,
 )
-from pytyche.v2.validation import (
+from pytyche.validation import (
     AlignmentViolation,
     RuleViolation,
     SchemaViolation,

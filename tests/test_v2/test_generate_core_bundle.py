@@ -32,7 +32,7 @@ from pytyche.v2.generate_core import (  # type: ignore[attr-defined]
     assign_and_observe,
     build_bundle,
 )
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     AlignedVisitorArray,
     CalibrationBundle,
     CalibrationTruth,
@@ -40,7 +40,7 @@ from pytyche.v2.contracts import (
     VISITOR_SCHEMA,
     VariantData,
 )
-from pytyche.v2.validation import (
+from pytyche.validation import (
     AlignmentViolation,
     validate_observed_data,
 )

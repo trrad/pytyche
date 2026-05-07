@@ -7,7 +7,7 @@ import math
 import statistics
 from collections import defaultdict
 
-from pytyche.v2.contracts import CalibrationRecord, ClaimLevel, Decision
+from pytyche.contracts import CalibrationRecord, ClaimLevel, Decision
 
 
 @dataclasses.dataclass(frozen=True)

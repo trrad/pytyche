@@ -11,7 +11,7 @@ import math
 import pytest
 
 from tests.conftest import EXACT
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     CalibrationRecord,
     ClaimLevel,
     Decision,

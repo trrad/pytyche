@@ -32,7 +32,7 @@ from typing import Any, Callable
 import numpy as np
 from scipy.special import expit, logit
 
-from pytyche.v2.contracts import CartRevenueConfig, ProductCategory
+from pytyche.contracts import CartRevenueConfig, ProductCategory
 from pytyche.v2.generate_core import (
     AssignmentConfig,
     CopulaConfig,

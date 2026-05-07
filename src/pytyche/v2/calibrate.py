@@ -10,14 +10,14 @@ import dataclasses
 
 import numpy as np
 
-from pytyche.v2.contracts import (
+from pytyche.contracts import (
     AnalysisResult,
     CalibrationRecord,
     CalibrationTruth,
     ClaimLevel,
     Decision,
 )
-from pytyche.v2.metrics import get_metric_config
+from pytyche.metrics import get_metric_config
 
 
 @dataclasses.dataclass(frozen=True)

@@ -10,8 +10,7 @@ Tasks:
         reproducible given same bootstrap_seed, different with different seed;
         default n_bootstrap=200.
 
-RED-phase tests.  ``pytyche.v2.visual_confidence`` does not yet exist.
-These MUST fail with ImportError — not test logic errors.
+Tests for ``pytyche.visual_confidence`` (moved from pytyche.v2).
 """
 
 from __future__ import annotations
@@ -32,11 +31,8 @@ from pytyche.v2.generate_core import (
     V2GeneratorConfig,
     generate_v2_core,
 )
-from pytyche.v2.contracts import CalibrationBundle
-
-# The module under test — does not exist yet.  All tests MUST fail with
-# ImportError until visual_confidence.py is created.
-from pytyche.v2.visual_confidence import (  # type: ignore[import]
+from pytyche.contracts import CalibrationBundle
+from pytyche.visual_confidence import (
     VisualConfidencePayload,
     build_visual_confidence_payload,
 )

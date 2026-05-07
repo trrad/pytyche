@@ -26,7 +26,7 @@ from rich.console import Console
 from scipy.stats import norm as sp_norm
 from scipy.stats import spearmanr
 
-from pytyche.v2.contracts import VISITOR_SCHEMA
+from pytyche.contracts import VISITOR_SCHEMA
 from pytyche.v2.generate_core import generate_v2_core
 from pytyche.v2.generate_scenarios import PROFILES, TEMPLATES, build_catalog
 from pytyche.v2.hurdle_proto import HurdleProtoConfig, fit_hurdle_bcf_proto
