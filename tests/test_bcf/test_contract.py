@@ -430,10 +430,6 @@ def test_postrename_canonical_submodule_helpers_resolve() -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="enabled at Stage L (14.5) once src/pytyche/v2/ is removed",
-)
 def test_postrename_v2_namespace_is_gone() -> None:
     """`pytyche.v2.*` MUST NOT be importable after the namespace flatten.
 

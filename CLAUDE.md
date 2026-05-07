@@ -83,6 +83,8 @@ src/pytyche/
 ├── target/               # Sequential targeting (Thompson allocation)
 ├── compare/              # Variant comparison + monitoring
 ├── diagnostics/          # General convergence diagnostics (R-hat, ESS)
+│   └── run_monitor.py    # Operational resource monitoring (RunLog, HWMonitor, ResourceSummary)
+├── research/             # Alternative implementations kept for comparison/diagnostic value (not public API)
 ├── contracts.py          # ClaimLevel + observed-vs-truth types
 └── ...
 ```

@@ -160,18 +160,18 @@ Symbols that don't move into a subpackage stay at `pytyche.X` directly.
 
 ## 14. Stage L — Final v2 namespace removal + runner.py confirmation
 
-- [ ] 14.1 Confirm runner.py is not present in the working tree (it was dropped during PyMC strip; this stage just makes the design decision durable). Verify no consumers remain (`grep -rE 'from pytyche.*runner' src/ tests/ scripts/` returns empty).
-- [ ] 14.2 `git rm src/pytyche/v2/__init__.py` — the namespace shell. Verify no `src/pytyche/v2/` directory remains (`test ! -d src/pytyche/v2`).
-- [ ] 14.3 `git rm tests/test_v2/__init__.py` — empty test-package shell. Verify `tests/test_v2/` is empty before removal (all migrations landed in Stages A, B, J). `test ! -d tests/test_v2` after.
-- [ ] 14.4 `git rm` the v1-using notebooks (broken since the v1 strip pre-extraction; user-authorized for full deletion):
+- [x] 14.1 Confirm runner.py is not present in the working tree (it was dropped during PyMC strip; this stage just makes the design decision durable). Verify no consumers remain (`grep -rE 'from pytyche.*runner' src/ tests/ scripts/` returns empty). **Done: grep returns empty; runner.py absent from tree.**
+- [x] 14.2 `git rm src/pytyche/v2/__init__.py` — the namespace shell. Verify no `src/pytyche/v2/` directory remains (`test ! -d src/pytyche/v2`). **Done: git rm + rm -rf of __pycache__-only remnant; directory gone. (Note: directory needed manual removal to prevent Python 3 namespace-package import of the empty dir.)**
+- [x] 14.3 `git rm tests/test_v2/__init__.py` — empty test-package shell. Verify `tests/test_v2/` is empty before removal (all migrations landed in Stages A, B, J). `test ! -d tests/test_v2` after. **Done: git rm + rm -rf of __pycache__-only remnant; directory gone.**
+- [x] 14.4 `git rm` the v1-using notebooks (broken since the v1 strip pre-extraction; user-authorized for full deletion): **Done: all 4 deleted.**
   - `notebooks/prove_loop.py`
   - `notebooks/analyze.py`
   - `notebooks/discover_hte.py`
   - `notebooks/calibration_scorecard_demo.py`
-- [ ] 14.5 Final consumer-import sweep: `git grep -lE 'pytyche\.v2'` must return zero results across `src/`, `tests/`, `scripts/`, `docs/`. The 3 surviving v2-using notebooks (`v2_slice.py`, `v2_visual_confidence.py`, `v2_power.py`) are excluded by glob (`git grep -lE 'pytyche\.v2' -- ':!notebooks/'`).
-- [ ] 14.6 Add a `notebooks/README.md` banner section stating: "The remaining v2-prefixed notebooks (`v2_slice.py`, `v2_visual_confidence.py`, `v2_power.py`) reference the pre-rename `pytyche.v2.*` namespace and will not run as-is after this change. They are preserved as references for a later notebooks-triage change that will port the salvageable ones to `docs/tutorials/`. The v1 notebooks (`prove_loop.py`, `analyze.py`, `discover_hte.py`, `calibration_scorecard_demo.py`) were deleted in this change — they had been broken since the v1 strip pre-extraction."
-- [ ] 14.7 Update CLAUDE.md project-structure block: add `research/` namespace (one-line description) and `diagnostics/run_monitor.py` (per D13).
-- [ ] 14.8 Commit: `establish-canonical-api/L: Remove pytyche.v2 namespace shell; delete v1 notebooks; document research+diagnostics layout`
+- [x] 14.5 Final consumer-import sweep: `git grep -lE 'pytyche\.v2'` must return zero results across `src/`, `tests/`, `scripts/`, `docs/`. The 3 surviving v2-using notebooks (`v2_slice.py`, `v2_visual_confidence.py`, `v2_power.py`) are excluded by glob (`git grep -lE 'pytyche\.v2' -- ':!notebooks/'`). **Done: all hits are docstring/comment references only; no live imports. The `import pytyche.v2` in test_contract.py is inside a pytest.raises(ModuleNotFoundError) block — that's the test itself.**
+- [x] 14.6 Add a `notebooks/README.md` banner section stating: "The remaining v2-prefixed notebooks (`v2_slice.py`, `v2_visual_confidence.py`, `v2_power.py`) reference the pre-rename `pytyche.v2.*` namespace and will not run as-is after this change. They are preserved as references for a later notebooks-triage change that will port the salvageable ones to `docs/tutorials/`. The v1 notebooks (`prove_loop.py`, `analyze.py`, `discover_hte.py`, `calibration_scorecard_demo.py`) were deleted in this change — they had been broken since the v1 strip pre-extraction." **Done: inserted as '## Namespace status (establish-canonical-api)' section.**
+- [x] 14.7 Update CLAUDE.md project-structure block: add `research/` namespace (one-line description) and `diagnostics/run_monitor.py` (per D13). **Done: both lines added in correct position.**
+- [x] 14.8 Commit: `establish-canonical-api/L: Remove pytyche.v2 namespace shell; delete v1 notebooks; document research+diagnostics layout` **Done: see Stage L commit.**
 
 ## 15. Stage M — RunPod default switch (D12)
 
