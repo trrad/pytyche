@@ -55,6 +55,8 @@ See `CLAUDE.md` for project principles and `AGENTS.md` for implementation subage
 
 MIT — see `LICENSE`. Built on [bartz](https://github.com/Gattocrucco/bartz) (MIT) by Petrillo.
 
+Source: https://gitlab.com/tradcliffe2/tyche  (package name `pytyche` on PyPI; repo name `tyche` on GitLab)
+
 ## Citation
 
 *(Will be filled in once a methodology paper is up.)*

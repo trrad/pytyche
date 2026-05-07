@@ -72,9 +72,9 @@ docs = [
 ]
 
 [project.urls]
-Homepage = "https://gitlab.com/tradcliffe2/pytyche"
-Repository = "https://gitlab.com/tradcliffe2/pytyche"
-Issues = "https://gitlab.com/tradcliffe2/pytyche/-/issues"
+Homepage = "https://gitlab.com/tradcliffe2/tyche"
+Repository = "https://gitlab.com/tradcliffe2/tyche"
+Issues = "https://gitlab.com/tradcliffe2/tyche/-/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

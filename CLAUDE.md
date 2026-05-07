@@ -109,7 +109,7 @@ Treat SBC sweeps as something you check after every significant change, not as a
 
 ## Git
 
-- Repo: GitLab — `tradcliffe2/pytyche` (open-source)
+- Repo: GitLab — `tradcliffe2/tyche` (the package is `pytyche` on PyPI; the GitLab project is `tyche` for URL brevity)
 - License: MIT — chosen to match bartz's license (the GPU BART implementation pytyche builds on)
 - Commits read as if written by the human developer
 - No Co-Authored-By lines, no AI signatures
@@ -130,4 +130,4 @@ GitLab CI:
 - On MR: full test suite (CPU); GPU tier on self-hosted runner if available
 - On tag (e.g. `v0.1.0`): build sdist + wheel, build GPU container, publish to PyPI + GitLab container registry
 
-GPU container at `containers/Containerfile.gpu`. Published as `registry.gitlab.com/tradcliffe2/pytyche:gpu-<tag>`.
+GPU container at `containers/Containerfile.gpu`. Published as `registry.gitlab.com/tradcliffe2/tyche:gpu-<tag>`.
