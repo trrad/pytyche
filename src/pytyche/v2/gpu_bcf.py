@@ -24,12 +24,7 @@ Public API
 
 from __future__ import annotations
 
-import dataclasses
-import json
-import math
 import time
-import warnings
-from collections import deque
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -37,12 +32,8 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
-from dataclasses import replace
 from jax import lax, random
 from scipy.stats import norm as sp_norm
-
-from scipy.optimize import brentq
-from scipy.special import digamma, polygamma
 
 from bartz import prepcovars
 from bartz.grove import evaluate_forest
