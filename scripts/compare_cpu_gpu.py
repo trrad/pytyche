@@ -55,8 +55,8 @@ def generate_data(
     seed: int,
 ) -> dict:
     """Generate features, truth, treatment assignment, and outcomes."""
-    from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.generate.core import compute_potential_outcomes, sample_features
+    from pytyche.generate.scenarios import TEMPLATES
     import pandas as pd
 
     template_fn = TEMPLATES[template_name]

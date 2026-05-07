@@ -467,8 +467,8 @@ def generate_and_fit(
     severity_sigma: float = 0.5,
 ) -> BCFDiagnosticData:
     """Generate data, fit model, extract diagnostics."""
-    from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.generate.core import compute_potential_outcomes, sample_features
+    from pytyche.generate.scenarios import TEMPLATES
 
     t0 = time.perf_counter()
 
@@ -594,7 +594,7 @@ def generate_and_fit(
         )
 
     elif estimator == "proto":
-        from pytyche.v2.hurdle_proto import HurdleProtoConfig, fit_hurdle_bcf_proto
+        from pytyche.research.hurdle_proto import HurdleProtoConfig, fit_hurdle_bcf_proto
 
         Y_conv = (Y_rev > 0).astype(float)
         proto_config = HurdleProtoConfig(

@@ -38,8 +38,8 @@ NUM_TREES_TAU = 50
 
 def generate_data():
     """Generate shared data for all configs."""
-    from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.generate.core import compute_potential_outcomes, sample_features
+    from pytyche.generate.scenarios import TEMPLATES
 
     console.print(f"Generating {N:,d} visitors...")
     template_fn = TEMPLATES["clustered_realistic"]

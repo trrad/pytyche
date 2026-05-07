@@ -112,8 +112,8 @@ def main():
     parser.add_argument("--out", type=str, default=None)
     args = parser.parse_args()
 
-    from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.generate.core import compute_potential_outcomes, sample_features
+    from pytyche.generate.scenarios import TEMPLATES
     from stochtree.hurdle_bcf import HurdleBCFModel
 
     num_gfr, num_burnin, num_mcmc = args.num_gfr, args.num_burnin, args.num_mcmc

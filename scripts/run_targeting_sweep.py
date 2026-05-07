@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from pytyche.v2.sequential_targeting import (
+from pytyche.target.sequential import (
     SimulationResult,
     TargetingSimConfig,
     run_sequential_targeting,

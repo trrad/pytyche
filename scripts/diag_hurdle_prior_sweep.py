@@ -16,7 +16,7 @@ import numpy as np
 from scipy.special import ndtri
 from scipy.stats import norm as sp_norm
 
-from pytyche.v2.hurdle_proto import HurdleProtoConfig, fit_hurdle_bcf_proto
+from pytyche.research.hurdle_proto import HurdleProtoConfig, fit_hurdle_bcf_proto
 
 # ---------------------------------------------------------------------------
 # DGP (identical to diag_hurdle_simple.py)

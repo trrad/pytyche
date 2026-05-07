@@ -38,7 +38,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
+from pytyche.generate.core import compute_potential_outcomes, sample_features
 
 from run_dgp_sweep import (
     SweepConfig,

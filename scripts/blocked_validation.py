@@ -39,8 +39,8 @@ console = Console(width=100)
 
 def generate_data(n_visitors: int, seed: int = 42, template: str = "clustered_realistic"):
     """Generate scenario with known ground truth."""
-    from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.generate.core import compute_potential_outcomes, sample_features
+    from pytyche.generate.scenarios import TEMPLATES
 
     template_fn = TEMPLATES[template]
     gen_config, _meta = template_fn(

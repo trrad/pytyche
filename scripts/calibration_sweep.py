@@ -377,7 +377,7 @@ def fit_and_summarize(
     summary.json for resource observability.
     """
     from pytyche.bcf.diagnostics import compute_slim_diagnostics
-    from pytyche.v2.run_monitor import (
+    from pytyche.diagnostics.run_monitor import (
         HWMonitor, RunLog, build_resource_summary, probe_jax_peak_memory_mb,
     )
 

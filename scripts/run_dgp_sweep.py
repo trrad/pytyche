@@ -26,13 +26,13 @@ from pathlib import Path
 
 import numpy as np
 
-from pytyche.v2.generate_core import (
+from pytyche.generate.core import (
     MixtureConfig,
     V2GeneratorConfig,
     compute_potential_outcomes,
     sample_features,
 )
-from pytyche.v2.generate_scenarios import (
+from pytyche.generate.scenarios import (
     ClusterEffectProfile,
     SignalTerm,
     _build_4cluster_ecommerce,
@@ -41,7 +41,7 @@ from pytyche.v2.generate_scenarios import (
     _build_scenario,
     _collect_driver_info_for_profiles,
 )
-from pytyche.v2.sequential_targeting import (
+from pytyche.target.sequential import (
     SimulationResult,
     TargetingSimConfig,
     run_sequential_targeting,
@@ -475,7 +475,7 @@ def run_one(
     t0 = time.perf_counter()
 
     # Register our custom template temporarily
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.generate.scenarios import TEMPLATES
 
     # Build the generator config for this DGP
     gen_config, _meta = build_generator_config(sc)
