@@ -14,7 +14,7 @@ is the latent-z step.
 
 Public API
 ----------
-``fit_binary_bcf_gpu`` — entry point returning ``BinaryGPUBCFResult``.
+``fit_binary_bcf`` — entry point returning ``BinaryGPUBCFResult``.
 
 Internal helpers
 ----------------
@@ -57,7 +57,7 @@ from bartz.jaxext import truncated_normal_onesided
 from bartz.mcmcstep import init, make_p_nonterminal
 from bartz.mcmcstep._step import step_trees
 
-from pytyche.v2.gpu_bcf_config import GPUBCFConfig, BinaryGPUBCFResult
+from pytyche.bcf.config import GPUBCFConfig, BinaryGPUBCFResult
 
 
 # ---------------------------------------------------------------------------
@@ -65,7 +65,7 @@ from pytyche.v2.gpu_bcf_config import GPUBCFConfig, BinaryGPUBCFResult
 # ---------------------------------------------------------------------------
 
 
-def fit_binary_bcf_gpu(
+def fit_binary_bcf(
     X: np.ndarray,
     Z: np.ndarray,
     y_binary: np.ndarray,
@@ -83,7 +83,7 @@ def fit_binary_bcf_gpu(
     config : GPUBCFConfig
     """
     # Late import: breaks the otherwise-circular module load — ``gpu_bcf``
-    # re-exports ``fit_binary_bcf_gpu`` from here.
+    # re-exports ``fit_binary_bcf`` from here and defines these helpers.
     from pytyche.v2.gpu_bcf import _compute_basis, _preprocess_covariates
 
     start = time.time()

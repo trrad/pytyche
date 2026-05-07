@@ -35,7 +35,7 @@ from jax import random
 
 from bartz.grove import traverse_forest as _traverse_forest
 
-from pytyche.v2.gpu_bcf_config import GPUBCFConfig, _leaf_index_dtype
+from pytyche.bcf.config import GPUBCFConfig, _leaf_index_dtype
 
 try:
     from stochtree.hurdle_bcf import HurdleBCFModel

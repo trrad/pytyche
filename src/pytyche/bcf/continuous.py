@@ -11,7 +11,7 @@ Python dispatch between iterations.
 
 Public API
 ----------
-``fit_continuous_bcf_gpu`` — entry point returning ``ContinuousGPUBCFResult``.
+``fit_continuous_bcf`` — entry point returning ``ContinuousGPUBCFResult``.
 
 Internal helpers
 ----------------
@@ -48,7 +48,7 @@ from bartz.grove import evaluate_forest
 from bartz.mcmcstep import init, make_p_nonterminal
 from bartz.mcmcstep._step import step_error_cov_inv, step_trees
 
-from pytyche.v2.gpu_bcf_config import GPUBCFConfig, ContinuousGPUBCFResult
+from pytyche.bcf.config import GPUBCFConfig, ContinuousGPUBCFResult
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +56,7 @@ from pytyche.v2.gpu_bcf_config import GPUBCFConfig, ContinuousGPUBCFResult
 # ---------------------------------------------------------------------------
 
 
-def fit_continuous_bcf_gpu(
+def fit_continuous_bcf(
     X: np.ndarray,
     Z: np.ndarray,
     y: np.ndarray,
@@ -77,7 +77,7 @@ def fit_continuous_bcf_gpu(
     config : GPUBCFConfig
     """
     # Late import: breaks the otherwise-circular module load — ``gpu_bcf``
-    # re-exports ``fit_continuous_bcf_gpu`` from here.
+    # re-exports ``fit_continuous_bcf`` from here and defines these helpers.
     from pytyche.v2.gpu_bcf import _compute_basis, _preprocess_covariates
 
     start = time.time()

@@ -39,15 +39,16 @@ from bartz import prepcovars
 from bartz.mcmcstep import init, make_p_nonterminal
 from bartz.jaxext import truncated_normal_onesided
 
-# Re-exports from sibling ``gpu_bcf_*`` modules — preserve the public/private
+# Re-exports from canonical ``pytyche.bcf.*`` modules — preserve the public/private
 # import surface so existing call sites can keep using `from pytyche.v2.gpu_bcf
-# import X` regardless of where X is now defined.
-from pytyche.v2.gpu_bcf_kernels import (
+# import X` regardless of where X is now defined. This facade stays in place
+# through Stage I of establish-canonical-api.
+from pytyche.bcf.kernels import (
     _DEFAULT_NUM_BATCHES,
     _fused_scatter_add,
     _hurdle_evaluate_dual_forest,
 )
-from pytyche.v2.gpu_bcf_lml import (
+from pytyche.bcf.lml import (
     _solve_gamma_prior,
     _hurdle_sufficient_stats,
     _hurdle_sufficient_stats_ng,
@@ -56,7 +57,7 @@ from pytyche.v2.gpu_bcf_lml import (
     _log_marginal_hurdle_tree,
     _log_marginal_hurdle_tree_ng,
 )
-from pytyche.v2.gpu_bcf_config import (
+from pytyche.bcf.config import (
     GPUBCFConfig,
     ContinuousGPUBCFResult,
     BinaryGPUBCFResult,
@@ -64,20 +65,20 @@ from pytyche.v2.gpu_bcf_config import (
     compute_num_trees_tau,
     _leaf_index_dtype,
 )
-from pytyche.v2.gpu_bcf_diagnostics import (
+from pytyche.diagnostics.convergence import (
     _split_rhat,
     _bulk_ess,
     _tau_hat_quantiles_from_carry,
     _between_chunk_diagnostics,
     _compile_diagnostics,
 )
-from pytyche.v2.gpu_bcf_cpu_gfr import (
+from pytyche.bcf.cpu_gfr import (
     _HAS_STOCHTREE,
     _convert_stochtree_forest_to_bartz,
     _run_cpu_gfr,
     _assemble_carry_from_cpu_gfr,
 )
-from pytyche.v2.gpu_bcf_gfr import _gfr_warmstart
+from pytyche.bcf.gfr import _gfr_warmstart
 
 
 # ---------------------------------------------------------------------------
@@ -106,9 +107,16 @@ def _compute_basis(Z: np.ndarray) -> np.ndarray:
 
 
 # Late re-exports: must come after ``_compute_basis`` / ``_preprocess_covariates``
-# are defined above — both submodules import them at fit time.
-from pytyche.v2.gpu_bcf_continuous import fit_continuous_bcf_gpu
-from pytyche.v2.gpu_bcf_binary import fit_binary_bcf_gpu
+# are defined above — both submodules import them at fit time via the lazy-import
+# dance (Stage C will replace this with module-top imports from bcf/preprocess.py).
+from pytyche.bcf.continuous import fit_continuous_bcf
+from pytyche.bcf.binary import fit_binary_bcf
+
+# Backward-compat aliases so existing consumers that call ``fit_continuous_bcf_gpu``
+# and ``fit_binary_bcf_gpu`` keep working through Stage I (when the facade is
+# removed). The _gpu suffix was stripped by D5 at Stage B.
+fit_continuous_bcf_gpu = fit_continuous_bcf
+fit_binary_bcf_gpu = fit_binary_bcf
 
 
 # ---------------------------------------------------------------------------

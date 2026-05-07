@@ -32,11 +32,11 @@ from jax import lax, random
 
 from bartz.jaxext import truncated_normal_onesided
 
-from pytyche.v2.gpu_bcf_kernels import (
+from pytyche.bcf.kernels import (
     _fused_scatter_add,
     _hurdle_evaluate_dual_forest,
 )
-from pytyche.v2.gpu_bcf_lml import (
+from pytyche.bcf.lml import (
     _hurdle_sufficient_stats,
     _log_marginal_leaves,
 )

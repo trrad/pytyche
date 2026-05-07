@@ -8,17 +8,16 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
-from pytyche.v2.gpu_bcf import (
+from pytyche.bcf.config import (
     ContinuousGPUBCFResult,
     BinaryGPUBCFResult,
     GPUBCFConfig,
     JointGPUBCFResult,
-    _fused_scatter_add,
-    fit_binary_bcf_gpu,
-    fit_continuous_bcf_gpu,
-    fit_hurdle_bcf_gpu,
-    fit_joint_hurdle_bcf_gpu,
 )
+from pytyche.bcf.kernels import _fused_scatter_add
+from pytyche.bcf.continuous import fit_continuous_bcf
+from pytyche.bcf.binary import fit_binary_bcf
+from pytyche.v2.gpu_bcf import fit_hurdle_bcf_gpu, fit_joint_hurdle_bcf_gpu
 
 
 def _generate_continuous_data(n=2000, p=5, seed=42):
@@ -111,7 +110,7 @@ class TestContinuousGPUBCF:
             num_trees_tau=30,
             random_seed=42,
         )
-        result = fit_continuous_bcf_gpu(X, Z, y, propensity, config)
+        result = fit_continuous_bcf(X, Z, y, propensity, config)
 
         assert isinstance(result, ContinuousGPUBCFResult)
 
@@ -138,7 +137,7 @@ class TestContinuousGPUBCF:
             num_trees_tau=30,
             random_seed=42,
         )
-        result = fit_continuous_bcf_gpu(X, Z, y, propensity, config)
+        result = fit_continuous_bcf(X, Z, y, propensity, config)
 
         # True sigma = 0.5, so true sigma² = 0.25
         # On standardized scale: sigma²_std = 0.25 / y_std²
@@ -163,7 +162,7 @@ class TestBinaryGPUBCF:
             num_trees_tau=30,
             random_seed=42,
         )
-        result = fit_binary_bcf_gpu(X, Z, y_binary, propensity, config)
+        result = fit_binary_bcf(X, Z, y_binary, propensity, config)
 
         assert isinstance(result, BinaryGPUBCFResult)
 

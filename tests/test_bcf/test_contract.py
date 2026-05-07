@@ -715,7 +715,7 @@ def test_solve_gamma_prior_fingerprint() -> None:
     - the returned `(a, b)` matches `GAMMA_PRIOR_SNAPSHOT` within `0.05` per element
     - the invariant `b ≈ exp(digamma(a))` holds within `1e-4`
     """
-    from pytyche.v2.gpu_bcf import _solve_gamma_prior
+    from pytyche.bcf.lml import _solve_gamma_prior
 
     a, b = _solve_gamma_prior(num_trees_total=50, var_tau=0.5)
     expected_a, expected_b = GAMMA_PRIOR_SNAPSHOT
@@ -755,7 +755,7 @@ def test_compute_num_trees_tau_table() -> None:
       function, so equality is the right comparison)
     - values are monotone non-decreasing in `n`
     """
-    from pytyche.v2.gpu_bcf import compute_num_trees_tau
+    from pytyche.bcf.config import compute_num_trees_tau
 
     mismatches: list[str] = []
     for n, expected in NUM_TREES_TAU_SNAPSHOT.items():
@@ -796,7 +796,7 @@ def test_hurdle_sufficient_stats_basis_linearity() -> None:
     import jax.numpy as jnp
     import numpy as np
 
-    from pytyche.v2.gpu_bcf import _hurdle_sufficient_stats
+    from pytyche.bcf.lml import _hurdle_sufficient_stats
 
     # Hand-constructed scenario: 8 observations across 4 leaves, deterministic
     # values. Mask is all-True so every observation contributes (matches the
@@ -873,7 +873,7 @@ def test_log_marginal_leaves_closed_form_fingerprint() -> None:
     """
     import jax.numpy as jnp
 
-    from pytyche.v2.gpu_bcf import _log_marginal_leaves
+    from pytyche.bcf.lml import _log_marginal_leaves
 
     # Per-leaf vectorized inputs (length 2 — one entry per leaf).
     sum_hr = jnp.array([4.0, -1.0], dtype=jnp.float32)

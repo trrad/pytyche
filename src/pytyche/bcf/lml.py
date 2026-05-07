@@ -36,7 +36,7 @@ import numpy as np
 from scipy.optimize import brentq
 from scipy.special import digamma, polygamma
 
-from pytyche.v2.gpu_bcf_kernels import _fused_scatter_add
+from pytyche.bcf.kernels import _fused_scatter_add
 
 
 # ---------------------------------------------------------------------------
