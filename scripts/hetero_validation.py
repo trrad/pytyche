@@ -1,23 +1,32 @@
-"""Heteroscedastic severity model validation at production scale.
+"""Homo-vs-hetero BCF diagnostic at production scale.
 
-Compare homoscedastic (freeze_gamma=True) vs heteroscedastic (freeze_gamma=False)
-BCF at 250k×4ch with GFR warm-start on clustered_realistic scenario.
+Compare homoscedastic (freeze_gamma=True) vs heteroscedastic
+(freeze_gamma=False) BCF at 250k×4ch with GFR warm-start. Validates
+the freeze_gamma switch — not "blocked tree updates" (the old
+blocked_validation.py name was misleading).
 
-Prints wall time, tau_0/sigma2, tau_hat quantiles, acceptance rates,
-CATE RMSE, and VRAM usage.
+Produces a summary table (pass/fail decision gate) and, by default, detailed
+CATE diagnostics: decile-level RMSE/rank/coverage, posterior interval width,
+shrinkage ratio, and tail-recovery breakdown. Results saved as JSON.
 
 Usage:
-  # Default: 250k, 4 chains, heteroscedastic vs homoscedastic
-  python scripts/blocked_validation.py
+  # Default: 250k visitors, 4 chains, full diagnostic comparison
+  python scripts/hetero_validation.py
 
   # Quick smoke test
-  python scripts/blocked_validation.py --n 5000 --num-burnin 50 --num-mcmc 50
+  python scripts/hetero_validation.py --n 5000 --num-burnin 50 --num-mcmc 50
 
-  # Only heteroscedastic (skip baseline)
-  python scripts/blocked_validation.py --skip-baseline
+  # Only heteroscedastic (skip homoscedastic baseline)
+  python scripts/hetero_validation.py --skip-baseline
+
+  # Suppress detailed CATE analytics (summary table only)
+  python scripts/hetero_validation.py --no-detail
 
   # Choose template
-  python scripts/blocked_validation.py --template monotone_gradient
+  python scripts/hetero_validation.py --template monotone_gradient
+
+  # Write results to a specific path
+  python scripts/hetero_validation.py --output runs/my_validation.json
 """
 
 from __future__ import annotations
@@ -106,6 +115,180 @@ def get_vram_stats() -> dict:
         return {}
 
 
+def compute_detailed_metrics(rpv_cate_samples: np.ndarray, true_tau: np.ndarray) -> dict:
+    """Compute detailed CATE diagnostics from posterior samples.
+
+    Returns a dict covering: CATE quantile comparison, overall RMSE and rank
+    correlation, decile-level RMSE/rank/coverage, posterior interval coverage
+    and width, shrinkage ratio, and tail recovery (top/bottom 10%).
+    """
+    cate_hat = rpv_cate_samples.mean(axis=1)
+
+    pcts = [5, 25, 50, 75, 95]
+    true_qs = np.percentile(true_tau, pcts)
+    hat_qs = np.percentile(cate_hat, pcts)
+
+    rmse_all = float(np.sqrt(np.mean((cate_hat - true_tau) ** 2)))
+    rank_all = float(spearmanr(cate_hat, true_tau).statistic)
+
+    # Decile analysis by |true CATE|
+    abs_tau = np.abs(true_tau)
+    decile_edges = np.percentile(abs_tau, np.arange(0, 110, 10))
+    decile_edges[-1] += 1e-6
+    decile_labels = [f"D{i}" for i in range(1, 11)]
+    decile_rmse = []
+    decile_rank = []
+    decile_n = []
+    decile_coverage = []
+
+    q05_pi = np.quantile(rpv_cate_samples, 0.05, axis=1)
+    q95_pi = np.quantile(rpv_cate_samples, 0.95, axis=1)
+    covered = (true_tau >= q05_pi) & (true_tau <= q95_pi)
+
+    for i in range(10):
+        mask = (abs_tau >= decile_edges[i]) & (abs_tau < decile_edges[i + 1])
+        n_in = int(mask.sum())
+        decile_n.append(n_in)
+        if n_in < 10:
+            decile_rmse.append(float("nan"))
+            decile_rank.append(float("nan"))
+            decile_coverage.append(float("nan"))
+        else:
+            decile_rmse.append(float(np.sqrt(np.mean((cate_hat[mask] - true_tau[mask]) ** 2))))
+            decile_rank.append(float(spearmanr(cate_hat[mask], true_tau[mask]).statistic))
+            decile_coverage.append(float(covered[mask].mean()))
+
+    coverage_90 = float(covered.mean())
+    interval_widths = q95_pi - q05_pi
+    median_width = float(np.median(interval_widths))
+
+    post_std = float(cate_hat.std())
+    true_std = float(true_tau.std())
+    shrinkage_ratio = post_std / true_std if true_std > 0 else float("nan")
+
+    # Tail recovery (top/bottom 10%)
+    top10_mask = true_tau >= np.percentile(true_tau, 90)
+    bot10_mask = true_tau <= np.percentile(true_tau, 10)
+    tail_mask = top10_mask | bot10_mask
+
+    tail_rmse = float(np.sqrt(np.mean((cate_hat[tail_mask] - true_tau[tail_mask]) ** 2)))
+    tail_rank = float(spearmanr(cate_hat[tail_mask], true_tau[tail_mask]).statistic)
+    top_rmse = float(np.sqrt(np.mean((cate_hat[top10_mask] - true_tau[top10_mask]) ** 2)))
+    top_rank = float(spearmanr(cate_hat[top10_mask], true_tau[top10_mask]).statistic)
+    bot_rmse = float(np.sqrt(np.mean((cate_hat[bot10_mask] - true_tau[bot10_mask]) ** 2)))
+    bot_rank = float(spearmanr(cate_hat[bot10_mask], true_tau[bot10_mask]).statistic)
+
+    return {
+        "pcts": pcts,
+        "true_qs": true_qs.tolist(),
+        "hat_qs": hat_qs.tolist(),
+        "rmse_all": rmse_all,
+        "rank_all": rank_all,
+        "decile_labels": decile_labels,
+        "decile_rmse": decile_rmse,
+        "decile_rank": decile_rank,
+        "decile_n": decile_n,
+        "decile_coverage": decile_coverage,
+        "coverage_90": coverage_90,
+        "median_width": median_width,
+        "shrinkage_ratio": shrinkage_ratio,
+        "post_std": post_std,
+        "true_std": true_std,
+        "tail_rmse": tail_rmse,
+        "tail_rank": tail_rank,
+        "top_rmse": top_rmse,
+        "top_rank": top_rank,
+        "bot_rmse": bot_rmse,
+        "bot_rank": bot_rank,
+    }
+
+
+def print_detailed_metrics(label: str, m: dict, wall: float) -> None:
+    """Print detailed CATE metrics in tabular format."""
+    print(f"\n{'=' * 80}")
+    print(f"  {label}  (wall: {wall:.1f}s)")
+    print(f"{'=' * 80}")
+
+    print(f"\n  CATE Quantiles (posterior mean vs true):")
+    print(f"  {'Pct':>6}  {'True':>10}  {'Estimated':>10}  {'Ratio':>8}")
+    print(f"  {'-'*6}  {'-'*10}  {'-'*10}  {'-'*8}")
+    for i, p in enumerate(m["pcts"]):
+        t, h = m["true_qs"][i], m["hat_qs"][i]
+        ratio = h / t if abs(t) > 1e-8 else float("nan")
+        print(f"  {p:>5}%  {t:>10.4f}  {h:>10.4f}  {ratio:>8.3f}")
+
+    print(f"\n  Overall: RMSE={m['rmse_all']:.4f}, Rank corr={m['rank_all']:.4f}")
+
+    print(f"\n  Shrinkage Diagnostic:")
+    print(f"    True CATE std:      {m['true_std']:.4f}")
+    print(f"    Posterior CATE std: {m['post_std']:.4f}")
+    print(f"    Shrinkage ratio:    {m['shrinkage_ratio']:.4f}  (<1 = over-regularized)")
+
+    print(f"\n  Posterior Interval (90%):")
+    print(f"    Coverage:     {m['coverage_90']:.4f}  (nominal: 0.90)")
+    print(f"    Median width: {m['median_width']:.4f}")
+
+    print(f"\n  Group-level by |true CATE| decile:")
+    print(f"  {'Decile':>6}  {'N':>7}  {'RMSE':>8}  {'Rank':>8}  {'Cov90':>8}")
+    print(f"  {'-'*6}  {'-'*7}  {'-'*8}  {'-'*8}  {'-'*8}")
+    for i in range(10):
+        print(
+            f"  {m['decile_labels'][i]:>6}  {m['decile_n'][i]:>7}  "
+            f"{m['decile_rmse'][i]:>8.4f}  {m['decile_rank'][i]:>8.4f}  "
+            f"{m['decile_coverage'][i]:>8.4f}",
+        )
+
+    print(f"\n  Tail Recovery (top/bottom 10% of true CATE):")
+    print(f"    Combined: RMSE={m['tail_rmse']:.4f}, Rank corr={m['tail_rank']:.4f}")
+    print(f"    Top 10%:  RMSE={m['top_rmse']:.4f}, Rank corr={m['top_rank']:.4f}")
+    print(f"    Bot 10%:  RMSE={m['bot_rmse']:.4f}, Rank corr={m['bot_rank']:.4f}")
+
+
+def print_detailed_comparison(m_homo: dict, m_hetero: dict) -> None:
+    """Print side-by-side detailed comparison of homo vs hetero CATE diagnostics."""
+    print(f"\n{'=' * 80}")
+    print(f"  DETAILED COMPARISON: Heteroscedastic vs Homoscedastic")
+    print(f"{'=' * 80}")
+
+    print(f"\n  {'Metric':<30}  {'Homo':>10}  {'Hetero':>10}  {'Delta':>10}  {'%Chg':>8}")
+    print(f"  {'-'*30}  {'-'*10}  {'-'*10}  {'-'*10}  {'-'*8}")
+
+    rows = [
+        ("Overall RMSE", m_homo["rmse_all"], m_hetero["rmse_all"], False),
+        ("Overall Rank Corr", m_homo["rank_all"], m_hetero["rank_all"], True),
+        ("Shrinkage Ratio", m_homo["shrinkage_ratio"], m_hetero["shrinkage_ratio"], True),
+        ("90% Coverage", m_homo["coverage_90"], m_hetero["coverage_90"], True),
+        ("90% Median Width", m_homo["median_width"], m_hetero["median_width"], False),
+        ("Tail RMSE", m_homo["tail_rmse"], m_hetero["tail_rmse"], False),
+        ("Tail Rank Corr", m_homo["tail_rank"], m_hetero["tail_rank"], True),
+        ("Top 10% RMSE", m_homo["top_rmse"], m_hetero["top_rmse"], False),
+        ("Top 10% Rank Corr", m_homo["top_rank"], m_hetero["top_rank"], True),
+        ("Bot 10% RMSE", m_homo["bot_rmse"], m_hetero["bot_rmse"], False),
+        ("Bot 10% Rank Corr", m_homo["bot_rank"], m_hetero["bot_rank"], True),
+    ]
+
+    for name, v_h, v_het, higher_better in rows:
+        delta = v_het - v_h
+        pct = 100 * delta / abs(v_h) if abs(v_h) > 1e-8 else float("nan")
+        if higher_better:
+            marker = " +" if delta > 0 else " -" if delta < 0 else ""
+        else:
+            marker = " +" if delta < 0 else " -" if delta > 0 else ""
+        print(f"  {name:<30}  {v_h:>10.4f}  {v_het:>10.4f}  {delta:>+10.4f}  {pct:>+7.1f}%{marker}")
+
+    print(f"\n  Decile RMSE comparison:")
+    print(f"  {'Decile':>6}  {'Homo':>8}  {'Hetero':>8}  {'Delta':>8}")
+    print(f"  {'-'*6}  {'-'*8}  {'-'*8}  {'-'*8}")
+    for i in range(10):
+        d = m_hetero["decile_rmse"][i] - m_homo["decile_rmse"][i]
+        print(
+            f"  {m_homo['decile_labels'][i]:>6}  "
+            f"{m_homo['decile_rmse'][i]:>8.4f}  "
+            f"{m_hetero['decile_rmse'][i]:>8.4f}  "
+            f"{d:>+8.4f}",
+        )
+
+
 def run_fit(
     X, Z, Y_rev, pi, true_tau,
     *,
@@ -119,7 +302,7 @@ def run_fit(
     seed: int,
     freeze_gamma: bool = False,
 ) -> dict:
-    """Run a single BCF fit and collect metrics."""
+    """Run a single BCF fit and return summary metrics."""
     from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
@@ -145,7 +328,6 @@ def run_fit(
     result = fit_joint_hurdle_bcf(X, Z, Y_rev, pi, config)
     wall = time.perf_counter() - t0
 
-    # Extract metrics
     cate_hat = result.rpv_cate_samples.mean(axis=1)
     rmse = float(np.sqrt(np.mean((cate_hat - true_tau) ** 2)))
     rho = float(spearmanr(cate_hat, true_tau).statistic)
@@ -161,12 +343,10 @@ def run_fit(
     mu_ar = diag.get("mu_accept_rate", float("nan"))
     tau_ar = diag.get("tau_accept_rate", float("nan"))
 
-    # Phase timing
     timing = result.phase_timing or {}
     gfr_sec = timing.get("gfr_seconds", 0)
     mcmc_sec = timing.get("mcmc_seconds", 0)
 
-    # tau_hat quantiles
     th_qs = result.tau_hat_quantiles
     th_str = "N/A"
     th_data = {}
@@ -202,7 +382,6 @@ def run_fit(
         **th_data,
     }
 
-    # Print summary
     console.print(f"  Wall: {wall:.1f}s (GFR {gfr_sec:.1f}s, MCMC {mcmc_sec:.1f}s)")
     console.print(f"  tau_0: {tau0_mean:.4f} +/- {tau0_std:.4f}  (sigma2={sigma2_mean:.4f})")
     console.print(f"  tau_hat [q05,q50,q95]: {th_str}")
@@ -211,12 +390,15 @@ def run_fit(
     if vram:
         console.print(f"  VRAM peak: {vram.get('peak_gb', 0):.2f} GB")
 
+    # Attach raw samples for detailed diagnostics (not serialised to JSON)
+    metrics["_rpv_cate_samples"] = result.rpv_cate_samples
+
     return metrics
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Heteroscedastic severity validation",
+        description="Homo-vs-hetero BCF diagnostic (validates freeze_gamma switch)",
     )
     parser.add_argument("--n", type=int, default=250_000, help="Number of visitors")
     parser.add_argument("--num-chains", type=int, default=4)
@@ -229,22 +411,22 @@ def main():
     parser.add_argument("--template", type=str, default="clustered_realistic",
                         help="DGP template name")
     parser.add_argument("--skip-baseline", action="store_true",
-                        help="Skip homoscedastic baseline")
+                        help="Skip homoscedastic baseline (fit hetero only)")
+    parser.add_argument("--no-detail", action="store_true",
+                        help="Suppress detailed CATE analytics (summary table only)")
     parser.add_argument("--output", type=str, default=None,
-                        help="Path to write JSON results")
+                        help="Path to write JSON results (default: auto-named in runs/)")
     args = parser.parse_args()
 
-    console.rule("[bold]Heteroscedastic Severity Validation[/]")
+    console.rule("[bold]Hetero Validation[/]")
     console.print(f"n={args.n:,}, chains={args.num_chains}, seed={args.seed}")
     console.print(f"GFR={args.num_gfr}, burnin={args.num_burnin}, mcmc={args.num_mcmc}")
     console.print(f"Trees: mu={args.num_trees_mu}, tau={args.num_trees_tau}")
     console.print(f"Template: {args.template}")
 
-    # Detect GPU
     devs = jax.devices()
     console.print(f"JAX devices: {[str(d) for d in devs]}")
 
-    # Generate data once
     console.rule("Data Generation")
     t0 = time.perf_counter()
     X, Z, Y_rev, pi, true_tau = generate_data(
@@ -255,7 +437,6 @@ def main():
     console.print(f"  Conv rate: {(Y_rev > 0).mean():.1%}")
     console.print(f"  True CATE: mean={true_tau.mean():.4f}, std={true_tau.std():.4f}")
 
-    # Common fit kwargs
     common = dict(
         X=X, Z=Z, Y_rev=Y_rev, pi=pi, true_tau=true_tau,
         num_trees_mu=args.num_trees_mu,
@@ -269,20 +450,18 @@ def main():
 
     results = []
 
-    # 1. Homoscedastic baseline (freeze_gamma=True)
     if not args.skip_baseline:
         console.rule("Homoscedastic Baseline (freeze_gamma=True)")
         r = run_fit(**common, label="Homoscedastic", freeze_gamma=True)
         results.append(r)
 
-    # 2. Sequential heteroscedastic (freeze_gamma=False, block=1)
-    console.rule("Sequential Heteroscedastic (freeze_gamma=False)")
+    console.rule("Heteroscedastic (freeze_gamma=False)")
     r = run_fit(**common, label="Seq Hetero", freeze_gamma=False)
     results.append(r)
 
     # Summary table
     console.rule("Summary")
-    table = Table(title="Heteroscedastic Severity Comparison")
+    table = Table(title="Heteroscedastic Validation")
     table.add_column("Config", style="bold")
     table.add_column("Wall (s)", justify="right")
     table.add_column("MCMC (s)", justify="right")
@@ -318,7 +497,7 @@ def main():
 
     console.print(table)
 
-    # Decision gate — check each non-baseline result
+    # Decision gate
     if len(results) >= 2:
         base = results[0]
         console.rule("Decision Gate")
@@ -328,7 +507,6 @@ def main():
             stable = hetero["sigma2_finite"] and hetero["tau0_mean"] > 0
             cate_ok = hetero["cate_finite"]
 
-            # tau_hat divergence check
             th_ok = True
             if "tau_hat_q05" in hetero and "tau_hat_q95" in hetero:
                 q05, q95 = hetero["tau_hat_q05"], hetero["tau_hat_q95"]
@@ -341,7 +519,6 @@ def main():
                         )
 
             passed = stable and cate_ok and th_ok
-
             if passed:
                 console.print(f"  [green bold]PASS[/] — {hetero['label']} stable")
                 rmse_delta = hetero["cate_rmse"] - base["cate_rmse"]
@@ -351,14 +528,42 @@ def main():
             else:
                 console.print(f"  [red bold]FAIL[/] — {hetero['label']} unstable")
 
-    # Save results
+    # Detailed CATE analytics (default: on)
+    detail_data: dict[str, dict] = {}
+    if not args.no_detail and len(results) >= 1:
+        console.rule("Detailed CATE Analytics")
+        for r in results:
+            samples = r.get("_rpv_cate_samples")
+            if samples is None:
+                continue
+            m = compute_detailed_metrics(samples, true_tau)
+            detail_data[r["label"]] = m
+            print_detailed_metrics(r["label"], m, r["wall_seconds"])
+
+        if len(detail_data) == 2:
+            labels = [r["label"] for r in results]
+            print_detailed_comparison(detail_data[labels[0]], detail_data[labels[1]])
+
+    # Strip non-serialisable fields before JSON output
+    serialisable_results = [
+        {k: v for k, v in r.items() if not k.startswith("_")}
+        for r in results
+    ]
+
     output_path = args.output or f"runs/hetero_validation_{args.n}_{args.seed}.json"
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w") as f:
         json.dump({
             "args": vars(args),
             "data_gen_seconds": round(t_data, 1),
-            "results": results,
+            "results": serialisable_results,
+            "detailed": {
+                k: {
+                    dk: (dv if not isinstance(dv, np.ndarray) else dv.tolist())
+                    for dk, dv in v.items()
+                }
+                for k, v in detail_data.items()
+            },
         }, f, indent=2)
     console.print(f"\nResults saved to {output_path}")
 

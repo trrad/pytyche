@@ -185,11 +185,11 @@ Symbols that don't move into a subpackage stay at `pytyche.X` directly.
 
 ## 16. Stage N — Hetero validation merge (D10)
 
-- [ ] 16.1 Read `scripts/blocked_validation.py` and `scripts/hetero_comparison.py`. Identify the homo-vs-hetero diagnostic at 250k scale that's the union content.
-- [ ] 16.2 Write `scripts/hetero_validation.py` capturing both responsibilities cleanly. Drop the misnamed "blocked" framing (per D10, it actually validates `freeze_gamma`).
-- [ ] 16.3 `git rm scripts/blocked_validation.py scripts/hetero_comparison.py`
-- [ ] 16.4 Verify no other script imports the old names (`grep -rE 'blocked_validation|hetero_comparison' scripts/`).
-- [ ] 16.5 Commit: `establish-canonical-api/N: Merge blocked + hetero into hetero_validation.py`
+- [x] 16.1 Read `scripts/blocked_validation.py` and `scripts/hetero_comparison.py`. Identify the homo-vs-hetero diagnostic at 250k scale that's the union content. **Done: blocked_validation.py is the full argparse driver (configurable n/chains/seeds/template/output, decision gate, rich console, JSON output, generate_data() function); hetero_comparison.py imports generate_data from blocked_validation + adds compute_detailed_metrics (decile, coverage, shrinkage, tail analytics) and print_comparison. Clean merge: argparse from blocked_validation + detailed analytics from hetero_comparison.**
+- [x] 16.2 Write `scripts/hetero_validation.py` capturing both responsibilities cleanly. Drop the misnamed "blocked" framing (per D10, it actually validates `freeze_gamma`). **Done: hetero_validation.py unifies both — full argparse (--no-detail suppresses extended analytics), all detailed metrics from hetero_comparison, decision gate from blocked_validation, JSON output includes detailed section. Attaches _rpv_cate_samples in run_fit return for in-process reuse; strips before serialisation.**
+- [x] 16.3 `git rm scripts/blocked_validation.py scripts/hetero_comparison.py` **Done.**
+- [x] 16.4 Verify no other script imports the old names (`grep -rE 'blocked_validation|hetero_comparison' scripts/`). **Done: only reference is a docstring mention in hetero_validation.py explaining the rename; zero live imports.**
+- [x] 16.5 Commit: `establish-canonical-api/N: Merge blocked + hetero into hetero_validation.py` **Done: see commit SHA below.**
 
 ## 17. Stage O — Spec migration (5 deltas at canonical paths)
 
