@@ -614,10 +614,6 @@ def test_postrename_result_dataclass_field_inventories() -> None:
     assert "1" in src and "tau0_samples" in src
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="enabled at Stage K (12.18) once bcf/preprocess.py + bcf/hurdle/* are extracted",
-)
 def test_postrename_canonical_submodule_helpers_resolve() -> None:
     """Underscore helpers resolve at their canonical submodule paths (D2 + D6).
 
