@@ -1,0 +1,11 @@
+#!/bin/bash
+# Block pushes to protected branches (soft guardrail, bypassable with --no-verify)
+protected_branches='^(main|master)$'
+while read local_ref local_sha remote_ref remote_sha; do
+  remote_branch=${remote_ref#refs/heads/}
+  if [[ $remote_branch =~ $protected_branches ]]; then
+    echo "ERROR: Cannot push directly to '$remote_branch'. Use a merge request."
+    exit 1
+  fi
+done
+exit 0

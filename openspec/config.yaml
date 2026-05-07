@@ -1,0 +1,64 @@
+schema: spec-driven
+
+context: |
+  Pytyche: Bayesian causal inference library for zero-inflated outcomes.
+  Stack: JAX (bartz) + NumPy + SciPy + scikit-learn + arviz. Optional: StochTree (CPU BCF backend).
+  Target: pip-installable Python library (3.11+). Optional GPU container for SBC sweeps.
+  License: MIT (matches bartz). Open-source on GitLab.
+  TDD is mandatory — subagents follow AGENTS.md which enforces test-first development.
+  The four-layer contract suite (public surface / pure-math / fingerprint / invariants)
+  from `gpu-bcf-public-api` is the canonical regression contract for the BCF code.
+
+rules:
+  specs:
+    - |
+      Each scenario IS a test case. Write scenarios as concrete test descriptions:
+      WHEN <setup>, THEN <observable outcome>. If you can't describe how to verify it,
+      the scenario isn't concrete enough. Vague scenarios produce vague tests.
+    - |
+      Requirements describe observable behaviors, not implementation details.
+      "fit_X SHALL return a result with field tau_samples shape (n, n_mcmc)" is testable.
+      "fit_X SHALL use jax.vmap for chains" is a design decision that belongs in design.md.
+    - |
+      Numerical contracts must specify tolerance. "matches baseline" is not testable;
+      "matches baseline within 1e-3 absolute tolerance" is.
+  design:
+    - |
+      Address testability for each module:
+      - Can it be tested in isolation?
+      - Does it take dependencies as arguments, or reach for module globals?
+      - Are boundaries clear enough to write tests without standing up the full pipeline?
+      Tests that need a full BCF fit are expensive — designs that make components
+      testable in isolation save real wall-clock minutes.
+    - |
+      Decompose by behavior, not by file. The design's module boundaries should map to
+      spec requirements, not to an arbitrary file tree. Say what each module DOES and
+      what contract it fulfills.
+    - |
+      For BCF / MCMC code: explicitly call out JIT compilation boundaries. A function
+      that is JIT'd has a static-argument signature that becomes part of its contract;
+      changing it forces all callers to recompile. Make that visible in the design.
+  tasks:
+    - |
+      Tasks are behavior-oriented, not file-oriented.
+
+      BAD: "Create bcf/preprocess.py with quantilize() function"
+      GOOD: "Quantilize covariates — given X (n, p), return binned X plus splits array.
+              Determinism: same input → same output. Edge case: ties handled by midpoint."
+
+      Reference file paths parenthetically for navigation, not as the task itself.
+    - |
+      Group tasks into Test and Implementation phases per module:
+
+        ## N. <Module> — Tests
+        - [ ] N.1 <Behavior> tests — <key scenarios from spec> (<test file path>)
+
+        ## N+1. <Module> — Implementation
+        - [ ] (N+1).1 <Behavior> — <what it does> (<production file paths>)
+
+      Test phase: write failing tests (RED). Implementation phase: make them pass (GREEN).
+    - |
+      Exceptions to the test/implementation split:
+        - Setup (dependencies, config, directory) — standalone group at start
+        - Pure refactor — covered by the four-layer contract suite, not new tests
+        - Verification (full suite run, line-count audit) — standalone group at end

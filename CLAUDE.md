@@ -1,0 +1,133 @@
+# Pytyche
+
+Bayesian causal inference library for zero-inflated outcomes — GPU-accelerated joint hurdle BCF, simulation-based calibration, sequential targeting.
+
+**Stack:** JAX (bartz) + NumPy + SciPy + scikit-learn + arviz. Optional: StochTree (CPU BCF backend), pyyaml (config).
+
+**Target:** Pip-installable Python library (3.11+). Optional GPU container for SBC sweeps. Open-source under MIT.
+
+## Development Principles
+
+- **Start with WHY.** Before any change, articulate why it's needed. Surfaces alternatives, catches shortcuts, prevents rabbit-holing.
+- **When in doubt, ask.** Don't guess at requirements or invent behavior.
+- **One correct path.** No fallback chains, no "try A then B then C". If the correct path fails, surface the error — don't silently degrade. Multiple code paths require explicit spec justification.
+- **Errors must be visible.** Never swallow exceptions. Especially during research and sweep work, failures should be loud.
+- **Types are contracts.** No `cast(Any, x)` to dodge the type checker. If types don't fit, the design needs to change — not the type checker.
+- **YAGNI.** Don't build until you need it. Three uses before you refactor or standardize.
+- **SOLID / DRY / KISS.** Simplicity wins.
+- **Use battle-tested libraries.** Prefer JAX/NumPy/SciPy idioms. Build on bartz for BART/BCF kernels rather than reimplementing.
+- **Read the docs first.** Before using a library, framework, or API — check the actual documentation. Don't guess at API shapes, CLI flags, or behavior.
+- **Write maintainable software.** Readable code, minimum-needed abstraction, good docstrings on public symbols.
+
+## Documentation
+
+Documentation is a first-class output of the development process, not an afterthought. Pytyche is open-source — its docs are part of its product surface.
+
+- **Diátaxis framework:** Separate tutorials, how-to guides, reference, and explanation. Don't mix.
+- **Reference (auto-generated):** Sphinx + sphinx-autodoc + myst-parser from docstrings on every public symbol.
+- **Concept docs (`docs/concepts/`):** Why BCF for hurdle outcomes, what SBC is, the contracts.py honest-uncertainty system, the GPU/CPU backend split rationale.
+- **Tutorials & how-to guides — written alongside use, not upfront.** "How to run an SBC sweep" gets written WHILE we design and run the first sweep. Captures what actually worked, not what was planned.
+- **Specs vs concepts:** If it has testable scenarios → OpenSpec spec. If it explains *why* and *how things relate* → concept doc.
+- **Runnable examples:** Code samples in docs should just work. If an example can be tested, it should be.
+
+## OpenSpec
+
+Spec-driven changes to library behavior go through OpenSpec.
+
+- **Standing specs** (`openspec/specs/`): Source of truth for what the library does.
+- **Changes** (`openspec/changes/`): Proposal → specs → design → tasks → apply → verify → sync → archive.
+- **When to use:** New capabilities (a new generator template, a new MCMC proposal type), behavior changes, public API additions, anything needing design decisions.
+- **When to skip:** Trivial fixes, internal refactors, doc tweaks, performance work without behavior change.
+- **Commands:** `/opsx:new <name>`, `/opsx:ff <name>`, `/opsx:apply <name>`, `/opsx:verify <name>`, `/opsx:sync <name>`, `/opsx:archive <name>`.
+
+### Mandatory gates
+
+```
+/opsx:ff → /opsx:apply → openspec validate → /opsx:verify → /opsx:sync → openspec validate → /opsx:archive
+```
+
+- Never archive without verifying.
+- Never sync without validating.
+- If `openspec validate` fails, fix it before proceeding.
+
+### Spec format
+
+- Requirements: `### Requirement: Descriptive Name`
+- Scenarios: `#### Scenario: Name` under their requirement
+- Delta specs use `## ADDED/MODIFIED/REMOVED Requirements`
+- Standing specs use `## Requirements`
+
+## Project Structure
+
+```
+src/pytyche/
+├── bcf/                  # Hurdle BCF inference
+│   ├── kernels.py        # GPU primitives (fused scatter-add, dual-forest evaluation)
+│   ├── lml.py            # Sufficient statistics, log-marginals, gamma prior
+│   ├── config.py         # GPUBCFConfig + result dataclasses
+│   ├── preprocess.py     # Covariate quantilization, basis encoding
+│   ├── diagnostics.py    # BCF-specific (between-chunk, tau quantiles)
+│   ├── continuous.py     # Phase 1 — continuous BCF
+│   ├── binary.py         # Phase 2 — binary/probit BCF
+│   ├── cpu_gfr.py        # StochTree CPU GFR fallback
+│   ├── gfr.py            # GPU GFR warm-start
+│   └── hurdle/           # Joint hurdle BCF (Phase 4)
+│       ├── compose.py        # fit_hurdle_bcf, _compose_hurdle_cates
+│       ├── correction.py     # compute_channel_correction
+│       ├── model.py          # fit_joint_hurdle_bcf, single-chain step
+│       ├── orchestration.py  # Chunk machinery, multi-chain dispatch
+│       ├── proposals.py      # Hurdle grow/prune, init_hurdle_forest
+│       └── step.py           # _hurdle_step_forest
+├── generate/             # Programmatic DGP generators
+├── calibrate/            # SBC + isotonic R(p) recalibration
+├── target/               # Sequential targeting (Thompson allocation)
+├── compare/              # Variant comparison + monitoring
+├── diagnostics/          # General convergence diagnostics (R-hat, ESS)
+├── contracts.py          # ClaimLevel + observed-vs-truth types
+└── ...
+```
+
+Tests in `tests/` matching source structure. Contract suite for the BCF public API at `tests/test_bcf/test_contract.py`.
+
+## Testing
+
+- **Fast tier:** Layer 0/1 contract tests + unit tests (CPU-only, no MCMC).
+- **Standard tier:** Statistical tests (MCMC, ML model fits, CPU JAX). Default for CI.
+- **GPU tier:** Layer 2/3 contract tests + end-to-end (requires CUDA-capable JAX). `@pytest.mark.gpu`.
+- **Calibration tier:** SBC sweep regression checks. On-demand.
+
+Entry point: `./scripts/run-tests.sh [tier]`. GPU tier wraps `podman run` against the pytyche-gpu container.
+
+## SBC as a Regression Metric
+
+Treat SBC sweeps as something you check after every significant change, not as a one-shot publication artifact. The cheap-sweep cadence:
+
+- **100 seeds × 3-4 well-chosen DGPs**, runs in ~1-2 hours on a single GPU
+- After every BCF / calibration / methodology change
+- Compares against prior R(p) calibration curves to catch regression
+- The 1000-seed publication sweep is the *final commit*, not the gating one
+
+## Git
+
+- Repo: GitLab — `tradcliffe2/pytyche` (open-source)
+- License: MIT — chosen to match bartz's license (the GPU BART implementation pytyche builds on)
+- Commits read as if written by the human developer
+- No Co-Authored-By lines, no AI signatures
+- Branch protection on `main` — all changes via merge request
+- Pre-push hook: `.githooks/pre-push` blocks direct push to main. Set up with `git config core.hooksPath .githooks`
+- One MR per change. Commit during implementation (orchestrator commits after each batch), not at the end.
+
+## Subagent Context
+
+`AGENTS.md` — implementation subagent guide (TDD methodology, JAX/JIT testing patterns, reporting format). Referenced by `/opsx:apply` when dispatching implementers.
+
+Worktree isolation supported — subagents can run with `isolation: "worktree"` for parallel dispatch.
+
+## CI / Publishing
+
+GitLab CI:
+- On push to any branch: fast + standard tier tests
+- On MR: full test suite (CPU); GPU tier on self-hosted runner if available
+- On tag (e.g. `v0.1.0`): build sdist + wheel, build GPU container, publish to PyPI + GitLab container registry
+
+GPU container at `containers/Containerfile.gpu`. Published as `registry.gitlab.com/tradcliffe2/pytyche:gpu-<tag>`.
