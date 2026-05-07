@@ -13,11 +13,27 @@
 stages:
   - lint
   - test
+  - security
+
+include:
+  # GitLab security scanners (added at project init; kept for OSS hygiene)
+  - template: Security/SAST.gitlab-ci.yml
+  - template: Security/Secret-Detection.gitlab-ci.yml
+
+variables:
+  SECRET_DETECTION_ENABLED: 'true'
 
 default:
   image: python:3.11-slim
   before_script:
     - python -m pip install --upgrade pip
+
+# Pin scanner stages to the security stage (templates default to 'test')
+sast:
+  stage: security
+
+secret_detection:
+  stage: security
 
 # ── Lint: ruff ─────────────────────────────────────────────────────────
 ruff:
