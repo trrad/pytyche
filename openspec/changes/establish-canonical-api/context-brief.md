@@ -28,9 +28,10 @@ Out of scope: Sphinx framework + concept-doc curation (`pytyche-docs-bootstrap` 
 ## Stage protocol (for every stage)
 
 1. Do the moves / edits per the tasks
-2. Run fast-tier tests (`./scripts/run-tests.sh fast`) — must stay green between stages
-3. (When stage touches BCF code) run Layer 1 contract subset: `python -m pytest tests/test_bcf/test_contract.py -m "not gpu"` — 8 passed + 7 xfailed expected
-4. Commit with message `establish-canonical-api/<Stage>: <description>`
+2. **No-shim principle**: when a stage extracts code that consumers import from a v2 path, the SAME stage commit updates those consumers to canonical paths. Do NOT introduce re-export shims at v2 paths as a "transitional" workaround. The end-state has zero `pytyche.v2.*` references; pulling consumer updates forward, stage by stage, is what gets us there cleanly. Stage J's "update all consumer imports" task becomes a residual cleanup, not a bulk dump. Exception: `v2/gpu_bcf.py` itself stays as the orchestrator with hurdle code through Stages D-I; at Stage I when it's empty, the same commit updates its consumers and `git rm`s it.
+3. Run fast-tier tests (`./scripts/run-tests.sh fast`) — must stay green between stages
+4. (When stage touches BCF code) run Layer 1 contract subset: `python -m pytest tests/test_bcf/test_contract.py -m "not gpu"` — 8 passed + 7 xfailed expected
+5. Commit with message `establish-canonical-api/<Stage>: <description>`. DO NOT bundle unrelated working-tree state (e.g., `.claude/settings.json` modifications) into stage commits — `git add` only files this stage actually touches.
 
 GPU Layer 2/3 contract verification happens at Stage P (full suite) — running it at every stage costs ~5 min/run × 10 stages = too much wall-clock. Layer 1 (CPU JAX) catches symbol-resolution + math regressions.
 
