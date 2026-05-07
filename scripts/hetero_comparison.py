@@ -205,7 +205,8 @@ def print_comparison(m_homo: dict, m_hetero: dict):
 
 
 def main():
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
     N = 250_000
     SEED = 42
@@ -243,7 +244,7 @@ def main():
     print("=" * 80)
     config_homo = GPUBCFConfig(**common_config, freeze_gamma=True)
     t0 = time.perf_counter()
-    res_homo = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, config_homo)
+    res_homo = fit_joint_hurdle_bcf(X, Z, Y_rev, pi, config_homo)
     wall_homo = time.perf_counter() - t0
     print(f"  Done in {wall_homo:.1f}s")
     print(f"  tau0: {res_homo.tau0_samples.mean():.4f} +/- {res_homo.tau0_samples.std():.4f}")
@@ -257,7 +258,7 @@ def main():
     print("=" * 80)
     config_hetero = GPUBCFConfig(**common_config, freeze_gamma=False)
     t0 = time.perf_counter()
-    res_hetero = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, config_hetero)
+    res_hetero = fit_joint_hurdle_bcf(X, Z, Y_rev, pi, config_hetero)
     wall_hetero = time.perf_counter() - t0
     print(f"  Done in {wall_hetero:.1f}s")
     print(f"  tau0: {res_hetero.tau0_samples.mean():.4f} +/- {res_hetero.tau0_samples.std():.4f}")

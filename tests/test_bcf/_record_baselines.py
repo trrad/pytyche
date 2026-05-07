@@ -229,8 +229,9 @@ def record_hurdle() -> None:
 
 
 def record_joint_single() -> None:
-    """Record BASELINE_JOINT_SINGLE — fit_joint_hurdle_bcf_gpu, num_chains=1."""
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    """Record BASELINE_JOINT_SINGLE — fit_joint_hurdle_bcf, num_chains=1."""
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
     X, Z, Y_rev, propensity = _generate_hurdle_data()
     config = GPUBCFConfig(
@@ -242,7 +243,7 @@ def record_joint_single() -> None:
         num_chains=1,
         retain_channel_samples=True,
     )
-    result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
     entries = {
         "rpv_cate_mean": float(np.asarray(result.rpv_cate_samples).mean()),
@@ -260,8 +261,9 @@ def record_joint_single() -> None:
 
 
 def record_joint_multi() -> None:
-    """Record BASELINE_JOINT_MULTI — fit_joint_hurdle_bcf_gpu, num_chains=4."""
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    """Record BASELINE_JOINT_MULTI — fit_joint_hurdle_bcf, num_chains=4."""
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
     X, Z, Y_rev, propensity = _generate_hurdle_data()
     config = GPUBCFConfig(
@@ -273,7 +275,7 @@ def record_joint_multi() -> None:
         num_chains=4,
         retain_channel_samples=True,
     )
-    result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     rpv_samples = np.asarray(result.rpv_cate_samples)
 
     entries = {

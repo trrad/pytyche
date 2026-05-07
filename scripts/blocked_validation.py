@@ -120,7 +120,8 @@ def run_fit(
     freeze_gamma: bool = False,
 ) -> dict:
     """Run a single BCF fit and collect metrics."""
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
     config = GPUBCFConfig(
         num_burnin=num_burnin,
@@ -141,7 +142,7 @@ def run_fit(
     console.print(f"  GFR={num_gfr}, burnin={num_burnin}, mcmc={num_mcmc}, chains={num_chains}")
 
     t0 = time.perf_counter()
-    result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, config)
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, pi, config)
     wall = time.perf_counter() - t0
 
     # Extract metrics

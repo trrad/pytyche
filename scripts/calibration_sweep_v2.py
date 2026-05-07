@@ -72,7 +72,8 @@ def fit_and_diagnose(
         compute_slim_diagnostics,
         extract_diagnostics_gpu,
     )
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
     t0 = time.perf_counter()
 
@@ -134,7 +135,7 @@ def fit_and_diagnose(
     )
 
     t_fit = time.perf_counter()
-    result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, gpu_config)
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
     fit_time = time.perf_counter() - t_fit
     gfr_s = result.phase_timing.get("gfr_seconds", 0) if result.phase_timing else 0
     log_fn(f"BCF fit {fit_time:.1f}s (gfr={gfr_s:.1f}s, sweeps={gpu_config.num_gfr_sweeps})")

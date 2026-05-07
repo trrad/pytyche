@@ -111,7 +111,8 @@ def fit_bcf(
     cfg: OracleTestConfig,
 ):
     """Fit BCF with channel sample retention. Returns JointGPUBCFResult."""
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
     gpu_config = GPUBCFConfig(
         num_burnin=cfg.num_burnin,
@@ -126,7 +127,7 @@ def fit_bcf(
         retain_channel_samples=True,
     )
 
-    return fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, gpu_config)
+    return fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
 
 
 # ---------------------------------------------------------------------------

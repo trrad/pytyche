@@ -7,9 +7,9 @@ The module-level ``_chunk_fn_cache`` dict holds JIT-compiled chunk functions
 keyed by (n, hyperparams, freeze_gamma, sev_weight) tuples. Keyed lookups
 avoid re-tracing the JAX scan across chunks with identical config.
 
-Note: ``_make_chunk_fn`` imports ``_single_chain_step`` from
-``pytyche.v2.gpu_bcf`` at call time; that symbol moves to
-``pytyche.bcf.hurdle.model`` at Stage G.
+``_single_chain_step`` lives at ``pytyche.bcf.hurdle.model`` (moved at Stage G);
+imported lazily inside ``_make_chunk_fn`` to avoid a circular import
+(model.py imports orchestration.py for ``_run_chunk`` / ``_run_sampling_chunk``).
 """
 
 from __future__ import annotations
@@ -145,8 +145,10 @@ def _make_chunk_fn(
          tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
          z, tau_0, tau_hat, key)
     """
-    # Import here to avoid circular import; moves to pytyche.bcf.hurdle.model at Stage G.
-    from pytyche.v2.gpu_bcf import _single_chain_step  # noqa: PLC0415
+    # Import lazily to avoid circular import: model.py imports orchestration.py
+    # for _run_chunk/_run_sampling_chunk; orchestration.py needs _single_chain_step
+    # from model.py. Lazy import breaks the cycle.
+    from pytyche.bcf.hurdle.model import _single_chain_step  # noqa: PLC0415
 
     # Convert NG hyperparams to JAX scalars once (captured in closure)
     _a_gamma = jnp.float32(a_gamma)

@@ -619,7 +619,8 @@ def generate_and_fit(
         )
 
     elif estimator == "gpu":
-        from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+        from pytyche.bcf.config import GPUBCFConfig
+        from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
         gpu_config = GPUBCFConfig(
             num_burnin=num_burnin,
@@ -631,7 +632,7 @@ def generate_and_fit(
             num_gfr_sweeps=num_gfr,
             gfr_backend=gfr_backend,
         )
-        gpu_result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, gpu_config)
+        gpu_result = fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
         fit_time = time.perf_counter() - t_fit
         console.print(f"  Fit complete in {fit_time:.1f}s")
 

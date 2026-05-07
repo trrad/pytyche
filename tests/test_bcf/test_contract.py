@@ -1146,7 +1146,8 @@ def test_joint_hurdle_bcf_single_chain_fingerprint() -> None:
 
     import numpy as np
 
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
@@ -1156,7 +1157,7 @@ def test_joint_hurdle_bcf_single_chain_fingerprint() -> None:
     config = GPUBCFConfig(
         **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
     )
-    result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
     rpv_samples = np.asarray(result.rpv_cate_samples)
 
@@ -1242,7 +1243,8 @@ def test_joint_hurdle_bcf_multi_chain_fingerprint() -> None:
 
     import numpy as np
 
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
@@ -1252,7 +1254,7 @@ def test_joint_hurdle_bcf_multi_chain_fingerprint() -> None:
     config = GPUBCFConfig(
         **_SMALL_FIT_KWARGS, num_chains=4, retain_channel_samples=True
     )
-    result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
     rpv_samples = np.asarray(result.rpv_cate_samples)
 
@@ -1326,8 +1328,9 @@ def test_chunk_function_cache_hits_on_identical_config() -> None:
     Unlike the Layer 2 fingerprint tests, this test does not depend on the
     `BASELINE_*` dicts — it exercises module-level invariants on real fits.
     """
-    import pytyche.v2.gpu_bcf as gpu_bcf
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    import pytyche.bcf.hurdle.orchestration as _orch
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
@@ -1338,11 +1341,11 @@ def test_chunk_function_cache_hits_on_identical_config() -> None:
         **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
     )
 
-    fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
-    size_after_first = len(gpu_bcf._chunk_fn_cache)
+    fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    size_after_first = len(_orch._chunk_fn_cache)
 
-    fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
-    size_after_second = len(gpu_bcf._chunk_fn_cache)
+    fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    size_after_second = len(_orch._chunk_fn_cache)
 
     assert size_after_second == size_after_first, (
         f"chunk function cache grew on the second fit with identical config "
@@ -1374,7 +1377,8 @@ def _joint_hurdle_with_channels():  # pyright: ignore  # pytest fixture discover
     can assert on `p0_samples`, `p1_samples`, `sev0_samples`, `sev1_samples` in
     addition to `rpv_cate_samples` and `tau0_samples`.
     """
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
@@ -1385,7 +1389,7 @@ def _joint_hurdle_with_channels():  # pyright: ignore  # pytest fixture discover
     config = GPUBCFConfig(
         **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
     )
-    return fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+    return fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
 
 @pytest.mark.gpu

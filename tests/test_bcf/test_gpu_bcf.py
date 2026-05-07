@@ -17,7 +17,8 @@ from pytyche.bcf.config import (
 from pytyche.bcf.kernels import _fused_scatter_add
 from pytyche.bcf.continuous import fit_continuous_bcf
 from pytyche.bcf.binary import fit_binary_bcf
-from pytyche.v2.gpu_bcf import fit_hurdle_bcf_gpu, fit_joint_hurdle_bcf_gpu
+from pytyche.v2.gpu_bcf import fit_hurdle_bcf_gpu
+from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
 
 def _generate_continuous_data(n=2000, p=5, seed=42):
@@ -240,7 +241,7 @@ class TestJointHurdleGPUBCF:
             random_seed=42,
             diagnostic_interval=10,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert isinstance(result, JointGPUBCFResult)
         n = len(X)
@@ -264,7 +265,7 @@ class TestJointHurdleGPUBCF:
             num_trees_tau=10,
             random_seed=42,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert np.all(np.isfinite(result.rpv_cate_samples))
         assert np.all(np.isfinite(result.p0_mean))
@@ -284,7 +285,7 @@ class TestJointHurdleGPUBCF:
             num_trees_tau=30,
             random_seed=42,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         # RPV CATEs already composed on GPU
         rpv_hat = result.rpv_cate_samples.mean(axis=1)
@@ -312,7 +313,7 @@ class TestMultiChainGPUBCF:
             num_chains=num_chains,
             diagnostic_interval=10,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         n = len(X)
         S_total = num_mcmc * num_chains
@@ -334,7 +335,7 @@ class TestMultiChainGPUBCF:
             num_chains=2,
             diagnostic_interval=10,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert np.all(np.isfinite(result.rpv_cate_samples))
         assert np.all(np.isfinite(result.p0_mean))
@@ -356,7 +357,7 @@ class TestMultiChainGPUBCF:
             num_chains=2,
             diagnostic_interval=10,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert result.diagnostics is not None
         assert "rhat_sigma2" in result.diagnostics
@@ -380,7 +381,7 @@ class TestMultiChainGPUBCF:
             diagnostic_interval=10,
             thin_factor=thin,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         S_expected = num_mcmc // thin
         assert result.sigma2_samples.shape == (S_expected,)
@@ -403,7 +404,7 @@ class TestGFRWarmStart:
             diagnostic_interval=10,
             num_gfr_sweeps=2,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert isinstance(result, JointGPUBCFResult)
         n = len(X)
@@ -425,7 +426,7 @@ class TestGFRWarmStart:
             diagnostic_interval=10,
             num_gfr_sweeps=3,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert np.all(np.isfinite(result.rpv_cate_samples))
         assert np.all(np.isfinite(result.p0_mean))
@@ -454,8 +455,8 @@ class TestGFRWarmStart:
             diagnostic_interval=10,
             num_gfr_sweeps=0,  # default flipped 0→5 in ab9b719; pin explicitly so the test keeps testing what its name says
         )
-        result_no_gfr = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config_no_gfr)
-        result_default = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config_default)
+        result_no_gfr = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config_no_gfr)
+        result_default = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config_default)
 
         # Same seed, same config → numerically identical (up to JIT tolerance)
         np.testing.assert_allclose(
@@ -554,7 +555,7 @@ class TestHeteroscedasticPrecision:
             random_seed=42,
             diagnostic_interval=10,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert result.diagnostics is not None
         assert "mu_accept_rate" in result.diagnostics
@@ -570,7 +571,7 @@ class TestHeteroscedasticPrecision:
             num_trees_tau=10,
             random_seed=42,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert np.all(result.tau0_samples > 0), "tau_0 must be positive"
         assert np.all(np.isfinite(result.tau0_samples))
@@ -585,7 +586,7 @@ class TestHeteroscedasticPrecision:
             num_trees_tau=10,
             random_seed=42,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         np.testing.assert_allclose(
             result.sigma2_samples, 1.0 / result.tau0_samples,
@@ -602,7 +603,7 @@ class TestHeteroscedasticPrecision:
             num_trees_tau=10,
             random_seed=42,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert result.tau_hat_quantiles is not None
         q05, q50, q95 = (
@@ -628,7 +629,7 @@ class TestHeteroscedasticPrecision:
             random_seed=42,
             freeze_gamma=True,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert np.all(np.isfinite(result.rpv_cate_samples))
         assert np.all(np.isfinite(result.tau0_samples))
@@ -645,7 +646,7 @@ class TestHeteroscedasticPrecision:
             random_seed=42,
             diagnostic_interval=10,
         )
-        result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert result.diagnostics is not None
         trajectory = result.diagnostics.get("trajectory", [])
