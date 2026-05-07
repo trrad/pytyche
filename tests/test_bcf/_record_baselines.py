@@ -175,12 +175,13 @@ def _print_baseline_dict(
 
 
 def record_continuous() -> None:
-    """Record BASELINE_CONTINUOUS — fit_continuous_bcf_gpu fingerprint."""
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_continuous_bcf_gpu
+    """Record BASELINE_CONTINUOUS — fit_continuous_bcf fingerprint."""
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.continuous import fit_continuous_bcf
 
     X, Z, y, propensity = _generate_continuous_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_continuous_bcf_gpu(X, Z, y, propensity, config)
+    result = fit_continuous_bcf(X, Z, y, propensity, config)
 
     entries = {
         "tau_mean": float(result.tau_samples.mean()),
@@ -192,12 +193,13 @@ def record_continuous() -> None:
 
 
 def record_binary() -> None:
-    """Record BASELINE_BINARY — fit_binary_bcf_gpu fingerprint."""
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_binary_bcf_gpu
+    """Record BASELINE_BINARY — fit_binary_bcf fingerprint."""
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.binary import fit_binary_bcf
 
     X, Z, y_binary, propensity = _generate_binary_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_binary_bcf_gpu(X, Z, y_binary, propensity, config)
+    result = fit_binary_bcf(X, Z, y_binary, propensity, config)
 
     entries = {
         "tau_mean": float(result.tau_samples.mean()),
@@ -208,16 +210,17 @@ def record_binary() -> None:
 
 
 def record_hurdle() -> None:
-    """Record BASELINE_HURDLE — fit_hurdle_bcf_gpu (composed) fingerprint.
+    """Record BASELINE_HURDLE — fit_hurdle_bcf (composed) fingerprint.
 
-    `fit_hurdle_bcf_gpu` returns a dict with keys `rpv_cates` and
+    `fit_hurdle_bcf` returns a dict with keys `rpv_cates` and
     `rpv_cate_samples` (not a dataclass); we read the samples directly.
     """
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
 
     X, Z, Y_rev, propensity = _generate_hurdle_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+    result = fit_hurdle_bcf(X, Z, Y_rev, propensity, config)
     rpv_samples = np.asarray(result["rpv_cate_samples"])
 
     entries = {

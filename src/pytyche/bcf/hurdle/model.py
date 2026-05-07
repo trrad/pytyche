@@ -416,9 +416,7 @@ def fit_joint_hurdle_bcf(
         trace_dir = Path(config.trace_path)
         trace_dir.mkdir(parents=True, exist_ok=True)
 
-    # _compose_rpv_cate_jax lives in gpu_bcf.py through Stage H; moves to
-    # pytyche.bcf.hurdle.compose at Stage I (same commit updates this import).
-    from pytyche.v2.gpu_bcf import _compose_rpv_cate_jax  # noqa: PLC0415
+    from pytyche.bcf.hurdle.compose import _compose_rpv_cate_jax  # noqa: PLC0415
 
     def _process_sampling_chunk(
         carry, chunk_length, chunk_idx, trace_chunk_idx,

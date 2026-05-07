@@ -17,7 +17,7 @@ from pytyche.bcf.config import (
 from pytyche.bcf.kernels import _fused_scatter_add
 from pytyche.bcf.continuous import fit_continuous_bcf
 from pytyche.bcf.binary import fit_binary_bcf
-from pytyche.v2.gpu_bcf import fit_hurdle_bcf_gpu
+from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
 from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
 
@@ -194,7 +194,7 @@ class TestHurdleGPUBCF:
             num_trees_tau=30,
             random_seed=42,
         )
-        result = fit_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert "rpv_cates" in result
         assert "rpv_cate_samples" in result
@@ -215,7 +215,7 @@ class TestHurdleGPUBCF:
             num_trees_tau=10,
             random_seed=42,
         )
-        result = fit_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+        result = fit_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert isinstance(result, dict)
         assert "rpv_cates" in result

@@ -83,42 +83,6 @@ BASELINE_JOINT_MULTI: dict = {
 }
 
 
-# ============== Snapshot constants — captured at change-start ==============
-# These pin the public API shape: callable signatures (parameter names, kinds,
-# defaults, annotations) and the GPUBCFConfig dataclass field inventory (name,
-# type, default, ordering). Captured by introspecting current code in the
-# pytyche-gpu container before any extraction begins. Layer 0 tests in this
-# file assert the post-refactor introspection matches these snapshots verbatim.
-
-SIGNATURE_SNAPSHOTS: dict[str, str] = {
-    "fit_continuous_bcf_gpu": (
-        "(X: 'np.ndarray', Z: 'np.ndarray', y: 'np.ndarray', "
-        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'ContinuousGPUBCFResult'"
-    ),
-    "fit_binary_bcf_gpu": (
-        "(X: 'np.ndarray', Z: 'np.ndarray', y_binary: 'np.ndarray', "
-        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'BinaryGPUBCFResult'"
-    ),
-    "fit_hurdle_bcf_gpu": (
-        "(X: 'np.ndarray', Z: 'np.ndarray', Y_rev: 'np.ndarray', "
-        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'dict'"
-    ),
-    "fit_joint_hurdle_bcf_gpu": (
-        "(X: 'np.ndarray', Z: 'np.ndarray', Y_rev: 'np.ndarray', "
-        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'JointGPUBCFResult'"
-    ),
-    "compute_channel_correction_gpu": (
-        "(p0: 'jax.Array', p1: 'jax.Array', sev0: 'jax.Array', sev1: 'jax.Array', "
-        "Y: 'jax.Array', Z: 'jax.Array', pi: 'jax.Array', leaf_ids: 'jax.Array', "
-        "key: 'jax.Array', num_segments: 'int', sigma2: 'jax.Array | None' = None)"
-        " -> 'dict[str, jax.Array]'"
-    ),
-    "compute_num_trees_tau": (
-        "(n: 'int', d_tau: 'float' = 3.0, sigma_tau: 'float' = 0.5, "
-        "coverage: 'float' = 0.9, floor: 'int' = 50, ceiling: 'int' = 400) -> 'int'"
-    ),
-}
-
 # Each entry is (name, str(field.type), repr(field.default)) in the order
 # `dataclasses.fields(GPUBCFConfig)` returns them. Matches the non-exhaustive
 # snapshot in the spec (gpu-bcf-public-api line 39).
@@ -234,184 +198,11 @@ LOG_MARGINAL_LEAVES_SNAPSHOT: float = -5.236022472381592
 # ============== Layer 0: Public Surface ==============
 # Pure import / attribute / signature / dataclass-field checks. CPU only, no JAX.
 # Tests added in group 2 of the change.
-
-
-# Names that `pytyche.v2.gpu_bcf` must expose after decomposition. Defined by the
-# "Public symbol surface preservation" requirement in the gpu-bcf-public-api spec.
-_PUBLIC_SYMBOLS: tuple[str, ...] = (
-    # Configuration and result dataclasses
-    "GPUBCFConfig",
-    "ContinuousGPUBCFResult",
-    "BinaryGPUBCFResult",
-    "JointGPUBCFResult",
-    # Public callables
-    "compute_num_trees_tau",
-    "compute_channel_correction_gpu",
-    "fit_continuous_bcf_gpu",
-    "fit_binary_bcf_gpu",
-    "fit_hurdle_bcf_gpu",
-    "fit_joint_hurdle_bcf_gpu",
-    # Underscore-prefixed helpers consumed externally (tests, ad-hoc scripts)
-    "_fused_scatter_add",
-    "_compute_basis",
-    "_preprocess_covariates",
-    "_init_hurdle_forest",
-)
-
-
-def test_public_symbols_importable() -> None:
-    """Every locked-in public symbol is reachable via `pytyche.v2.gpu_bcf`.
-
-    Catches missing re-exports after a module move. Imports the module lazily
-    inside the test body so a broken import does not prevent collection of the
-    other Layer 0/1 tests in this file.
-    """
-    import pytyche.v2.gpu_bcf as gpu_bcf
-
-    missing: list[str] = []
-    for name in _PUBLIC_SYMBOLS:
-        if not hasattr(gpu_bcf, name):
-            missing.append(name)
-    assert not missing, (
-        f"pytyche.v2.gpu_bcf is missing {len(missing)} public symbol(s): {missing}. "
-        "These names must be re-exported from gpu_bcf.py per the "
-        "gpu-bcf-public-api spec."
-    )
-
-
-def test_exported_callable_signatures() -> None:
-    """Exported callables retain their pre-refactor signatures bit-for-bit.
-
-    Compares `str(inspect.signature(f))` (which encodes parameter names, kinds,
-    defaults, and annotations) against snapshots captured at change-start. On
-    mismatch, the failure message shows both snapshot and current signature so
-    the regression diagnostic is one read away.
-    """
-    import pytyche.v2.gpu_bcf as gpu_bcf
-
-    mismatches: list[str] = []
-    for name, expected in SIGNATURE_SNAPSHOTS.items():
-        f = getattr(gpu_bcf, name)
-        actual = str(inspect.signature(f))
-        if actual != expected:
-            mismatches.append(
-                f"\n  {name}:\n    expected: {expected}\n    actual:   {actual}"
-            )
-    assert not mismatches, (
-        "Exported callable signature(s) drifted from change-start snapshot:"
-        + "".join(mismatches)
-    )
-
-
-def test_gpubcf_config_field_inventory() -> None:
-    """`GPUBCFConfig` retains every field with the same name, type, default, ordering.
-
-    The dataclass remains `frozen=True` per the spec. On mismatch, the failure
-    message highlights the first differing index plus both tuples to localize
-    the regression.
-    """
-    import pytyche.v2.gpu_bcf as gpu_bcf
-
-    config_cls = gpu_bcf.GPUBCFConfig
-    # `__dataclass_params__` is set by dataclasses on every dataclass class but is
-    # not in the public type stubs — access via getattr to keep pyright quiet.
-    dc_params = getattr(config_cls, "__dataclass_params__")
-    assert dc_params.frozen is True, (
-        "GPUBCFConfig must remain frozen=True per the gpu-bcf-public-api spec."
-    )
-
-    actual = [
-        (f.name, str(f.type), repr(f.default))
-        for f in dataclasses.fields(config_cls)
-    ]
-
-    if actual != CONFIG_FIELDS_SNAPSHOT:
-        # Find first divergence for a focused error message.
-        diff_lines: list[str] = []
-        max_len = max(len(actual), len(CONFIG_FIELDS_SNAPSHOT))
-        for i in range(max_len):
-            exp = CONFIG_FIELDS_SNAPSHOT[i] if i < len(CONFIG_FIELDS_SNAPSHOT) else None
-            act = actual[i] if i < len(actual) else None
-            if exp != act:
-                diff_lines.append(f"  index {i}: expected={exp!r}  actual={act!r}")
-                if len(diff_lines) >= 3:  # show at most 3 diffs
-                    break
-        pytest.fail(
-            "GPUBCFConfig field inventory drifted from change-start snapshot "
-            f"(expected {len(CONFIG_FIELDS_SNAPSHOT)} fields, got {len(actual)}):\n"
-            + "\n".join(diff_lines)
-        )
-
-
-def test_result_dataclass_field_inventories() -> None:
-    """The three GPU BCF result dataclasses retain field shape and sigma2 property.
-
-    Locks in: every field's name, type, default, and ordering for
-    `ContinuousGPUBCFResult`, `BinaryGPUBCFResult`, and `JointGPUBCFResult`;
-    each remains `frozen=True`; `JointGPUBCFResult.sigma2_samples` is still a
-    property whose body computes `1 / tau0_samples`. The runtime equality
-    `result.sigma2_samples == 1.0 / result.tau0_samples` is verified in
-    Layer 3 (group 5) when joint hurdle fits actually run; here we only
-    assert the descriptor exists and its source mentions `1` and
-    `tau0_samples` so a refactor can't silently swap the formula.
-    """
-    import pytyche.v2.gpu_bcf as gpu_bcf
-
-    # Per-class field-inventory check, with focused diff diagnostics.
-    for cls_name, expected_fields in RESULT_FIELDS_SNAPSHOTS.items():
-        cls = getattr(gpu_bcf, cls_name)
-        dc_params = getattr(cls, "__dataclass_params__")
-        assert dc_params.frozen is True, (
-            f"{cls_name} must remain frozen=True per the gpu-bcf-public-api spec."
-        )
-
-        actual = [
-            (
-                f.name,
-                str(f.type),
-                "<no_default>" if f.default is dataclasses.MISSING else repr(f.default),
-            )
-            for f in dataclasses.fields(cls)
-        ]
-
-        if actual != expected_fields:
-            diff_lines: list[str] = []
-            max_len = max(len(actual), len(expected_fields))
-            for i in range(max_len):
-                exp = expected_fields[i] if i < len(expected_fields) else None
-                act = actual[i] if i < len(actual) else None
-                if exp != act:
-                    diff_lines.append(
-                        f"  index {i}: expected={exp!r}  actual={act!r}"
-                    )
-                    if len(diff_lines) >= 3:
-                        break
-            pytest.fail(
-                f"{cls_name} field inventory drifted from change-start snapshot "
-                f"(expected {len(expected_fields)} fields, got {len(actual)}):\n"
-                + "\n".join(diff_lines)
-            )
-
-    # `sigma2_samples` is a property/descriptor on JointGPUBCFResult.
-    sigma2_descriptor = inspect.getattr_static(
-        gpu_bcf.JointGPUBCFResult, "sigma2_samples"
-    )
-    assert isinstance(sigma2_descriptor, property), (
-        "JointGPUBCFResult.sigma2_samples must be a `property` per the spec — "
-        f"got {type(sigma2_descriptor).__name__}."
-    )
-    assert sigma2_descriptor.fget is not None, (
-        "JointGPUBCFResult.sigma2_samples property must have a getter."
-    )
-
-    # Structural source check: the getter body computes 1/tau0_samples. The
-    # Layer 3 invariant test verifies the runtime equality on real fits; here
-    # we only guard against a refactor that silently swaps the formula.
-    src = inspect.getsource(sigma2_descriptor.fget)
-    assert "1" in src and "tau0_samples" in src, (
-        "JointGPUBCFResult.sigma2_samples getter must compute 1/tau0_samples "
-        f"per the gpu-bcf-public-api spec; got:\n{src}"
-    )
+#
+# The 4 original orchestrator-walking Layer 0 tests (test_public_symbols_importable,
+# test_exported_callable_signatures, test_gpubcf_config_field_inventory,
+# test_result_dataclass_field_inventories) were deleted at Stage I when
+# pytyche.v2.gpu_bcf was removed. The post-rename equivalents below replace them.
 
 
 # ============== Layer 0 (post-rename): canonical shape lock ==============
@@ -429,9 +220,8 @@ def test_result_dataclass_field_inventories() -> None:
 # isn't blocked by the missing post-rename shape — xfail catches the ImportError
 # at run time, marking the test as expected-to-fail (i.e., suite-passing).
 
-# Suffix-stripped public-symbol set (per D5). Mirrors `_PUBLIC_SYMBOLS` above
-# with `_gpu` removed from callable names; result/config dataclasses retain
-# their `GPU` qualifier (snapshot types — see D5 asymmetry note).
+# Suffix-stripped public-symbol set (per D5). Callable names have `_gpu` removed;
+# result/config dataclasses retain their `GPU` qualifier (snapshot types — D5).
 _POSTRENAME_PUBLIC_SYMBOLS: tuple[str, ...] = (
     # Configuration and result dataclasses (retain GPU per D5)
     "GPUBCFConfig",
@@ -451,12 +241,32 @@ _POSTRENAME_PUBLIC_SYMBOLS: tuple[str, ...] = (
 # to the `_gpu`-suffixed originals (per D5: rename is name-only); same string
 # snapshots, just rekeyed.
 _POSTRENAME_SIGNATURE_SNAPSHOTS: dict[str, str] = {
-    "fit_continuous_bcf": SIGNATURE_SNAPSHOTS["fit_continuous_bcf_gpu"],
-    "fit_binary_bcf": SIGNATURE_SNAPSHOTS["fit_binary_bcf_gpu"],
-    "fit_hurdle_bcf": SIGNATURE_SNAPSHOTS["fit_hurdle_bcf_gpu"],
-    "fit_joint_hurdle_bcf": SIGNATURE_SNAPSHOTS["fit_joint_hurdle_bcf_gpu"],
-    "compute_channel_correction": SIGNATURE_SNAPSHOTS["compute_channel_correction_gpu"],
-    "compute_num_trees_tau": SIGNATURE_SNAPSHOTS["compute_num_trees_tau"],
+    "fit_continuous_bcf": (
+        "(X: 'np.ndarray', Z: 'np.ndarray', y: 'np.ndarray', "
+        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'ContinuousGPUBCFResult'"
+    ),
+    "fit_binary_bcf": (
+        "(X: 'np.ndarray', Z: 'np.ndarray', y_binary: 'np.ndarray', "
+        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'BinaryGPUBCFResult'"
+    ),
+    "fit_hurdle_bcf": (
+        "(X: 'np.ndarray', Z: 'np.ndarray', Y_rev: 'np.ndarray', "
+        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'dict'"
+    ),
+    "fit_joint_hurdle_bcf": (
+        "(X: 'np.ndarray', Z: 'np.ndarray', Y_rev: 'np.ndarray', "
+        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'JointGPUBCFResult'"
+    ),
+    "compute_channel_correction": (
+        "(p0: 'jax.Array', p1: 'jax.Array', sev0: 'jax.Array', sev1: 'jax.Array', "
+        "Y: 'jax.Array', Z: 'jax.Array', pi: 'jax.Array', leaf_ids: 'jax.Array', "
+        "key: 'jax.Array', num_segments: 'int', sigma2: 'jax.Array | None' = None)"
+        " -> 'dict[str, jax.Array]'"
+    ),
+    "compute_num_trees_tau": (
+        "(n: 'int', d_tau: 'float' = 3.0, sigma_tau: 'float' = 0.5, "
+        "coverage: 'float' = 0.9, floor: 'int' = 50, ceiling: 'int' = 400) -> 'int'"
+    ),
 }
 
 # Per-canonical-module home for each underscore-prefixed helper (per
@@ -953,7 +763,8 @@ def test_continuous_bcf_fingerprint() -> None:
 
     import numpy as np
 
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_continuous_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.continuous import fit_continuous_bcf
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_continuous_data,
@@ -961,7 +772,7 @@ def test_continuous_bcf_fingerprint() -> None:
 
     X, Z, y, propensity = _generate_continuous_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_continuous_bcf_gpu(X, Z, y, propensity, config)
+    result = fit_continuous_bcf(X, Z, y, propensity, config)
 
     actual_tau_mean = float(result.tau_samples.mean())
     expected_tau_mean = BASELINE_CONTINUOUS["tau_mean"]
@@ -1018,7 +829,8 @@ def test_binary_bcf_fingerprint() -> None:
 
     import numpy as np
 
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_binary_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.binary import fit_binary_bcf
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_binary_data,
@@ -1026,7 +838,7 @@ def test_binary_bcf_fingerprint() -> None:
 
     X, Z, y_binary, propensity = _generate_binary_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_binary_bcf_gpu(X, Z, y_binary, propensity, config)
+    result = fit_binary_bcf(X, Z, y_binary, propensity, config)
 
     actual_tau_mean = float(result.tau_samples.mean())
     expected_tau_mean = BASELINE_BINARY["tau_mean"]
@@ -1080,7 +892,8 @@ def test_hurdle_bcf_composed_fingerprint() -> None:
 
     import numpy as np
 
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
@@ -1088,7 +901,7 @@ def test_hurdle_bcf_composed_fingerprint() -> None:
 
     X, Z, Y_rev, propensity = _generate_hurdle_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_hurdle_bcf_gpu(X, Z, Y_rev, propensity, config)
+    result = fit_hurdle_bcf(X, Z, Y_rev, propensity, config)
     rpv_samples = np.asarray(result["rpv_cate_samples"])
 
     actual_mean = float(rpv_samples.mean())
