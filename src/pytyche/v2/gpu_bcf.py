@@ -82,35 +82,15 @@ from pytyche.bcf.gfr import _gfr_warmstart
 
 
 # ---------------------------------------------------------------------------
-# Data preprocessing
+# Data preprocessing — moved to pytyche.bcf.preprocess at Stage C; re-exported
+# here for backward compatibility with consumers that imported from the
+# orchestrator. The lazy-import dance in bcf/{continuous,binary}.py is gone.
 # ---------------------------------------------------------------------------
 
+from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates  # noqa: E402
 
-def _preprocess_covariates(
-    X: np.ndarray, num_cuts: int = 100
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Quantilize and bin covariates for bartz.
-
-    Returns (X_binned, max_split, splits) with X_binned shape (p, n).
-    The splits array is needed for CPU GFR → GPU threshold mapping.
-    """
-    X_t = jnp.asarray(X.T, dtype=jnp.float32)  # bartz wants (p, n)
-    splits, max_split = prepcovars.quantilized_splits_from_matrix(X_t, num_cuts)
-    X_binned = prepcovars.bin_predictors(X_t, splits)
-    return X_binned, max_split, splits
-
-
-def _compute_basis(Z: np.ndarray) -> np.ndarray:
-    """Adaptive coding basis: b0=-0.5 (control), b1=+0.5 (treated)."""
-    b0, b1 = -0.5, 0.5
-    return np.where(Z > 0.5, b1, b0).astype(np.float32)
-
-
-# Late re-exports: must come after ``_compute_basis`` / ``_preprocess_covariates``
-# are defined above — both submodules import them at fit time via the lazy-import
-# dance (Stage C will replace this with module-top imports from bcf/preprocess.py).
-from pytyche.bcf.continuous import fit_continuous_bcf
-from pytyche.bcf.binary import fit_binary_bcf
+from pytyche.bcf.continuous import fit_continuous_bcf  # noqa: E402
+from pytyche.bcf.binary import fit_binary_bcf  # noqa: E402
 
 # Backward-compat aliases so existing consumers that call ``fit_continuous_bcf_gpu``
 # and ``fit_binary_bcf_gpu`` keep working through Stage I (when the facade is

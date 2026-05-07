@@ -63,11 +63,11 @@ Symbols that don't move into a subpackage stay at `pytyche.X` directly.
 
 ## 5. Stage C — Extract `bcf/preprocess.py` (kills the lazy-import dance)
 
-- [ ] 5.1 Create `src/pytyche/bcf/preprocess.py`. Move `_compute_basis` and `_preprocess_covariates` from `gpu_bcf.py` to this module.
-- [ ] 5.2 Update `bcf/continuous.py` and `bcf/binary.py` imports — replace lazy imports of `_compute_basis` / `_preprocess_covariates` with `from pytyche.bcf.preprocess import ...` at module top
-- [ ] 5.3 Verify the lazy-import dance is gone (`grep -nE "(_compute_basis|_preprocess_covariates)" src/pytyche/bcf/{continuous,binary}.py` shows only the top-level import, no lazy `from ... import` inside functions)
-- [ ] 5.4 Layer 1 contract test stays green; new test asserts `pytyche.bcf.preprocess._compute_basis` and `_preprocess_covariates` resolve
-- [ ] 5.5 Commit: `establish-canonical-api/C: Extract bcf/preprocess.py`
+- [x] 5.1 Create `src/pytyche/bcf/preprocess.py`. Move `_compute_basis` and `_preprocess_covariates` from `gpu_bcf.py` to this module. **Done: 36L module, two functions extracted verbatim.**
+- [x] 5.2 Update `bcf/continuous.py` and `bcf/binary.py` imports — replace lazy imports with `from pytyche.bcf.preprocess import ...` at module top. **Done: lazy import block removed from both modules; replaced with module-top import. Updated docstring "Import graph" sections to reflect Stage C state.**
+- [x] 5.3 Verify the lazy-import dance is gone. **Done: grep shows exactly 1 module-top import in each of continuous.py:51 and binary.py:60; no `from ... import` inside function bodies.**
+- [x] 5.4 Layer 1 contract test stays green; new test asserts `pytyche.bcf.preprocess._compute_basis` and `_preprocess_covariates` resolve. **Done: existing `test_postrename_canonical_submodule_helpers_resolve` already covers `_compute_basis` and `_preprocess_covariates` at `pytyche.bcf.preprocess` (currently xfailed; will pass once Stage K writes __init__.py and v2 namespace stays). Contract subset green: 8 passed + 7 xfailed in 6.10s.**
+- [x] 5.5 Commit: `establish-canonical-api/C: Extract bcf/preprocess.py` **Done: see commit SHA in stage summary.**
 
 ## 6. Stage D — Create `bcf/hurdle/` subpackage; extract proposals
 

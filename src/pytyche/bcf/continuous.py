@@ -25,12 +25,11 @@ Internal helpers
 
 Import graph
 ------------
-``gpu_bcf_continuous`` imports configuration types from
-``pytyche.v2.gpu_bcf_config`` and the shared preprocessing helpers
-``_compute_basis`` / ``_preprocess_covariates`` from the orchestrator
-``pytyche.v2.gpu_bcf``. The orchestrator re-exports ``fit_continuous_bcf_gpu``
-from this module after those preprocessing helpers are defined to avoid the
-otherwise-circular module load.
+``pytyche.bcf.continuous`` imports configuration types from
+``pytyche.bcf.config`` and the shared preprocessing helpers
+``_compute_basis`` / ``_preprocess_covariates`` from ``pytyche.bcf.preprocess``.
+After the preprocess extraction at Stage C, the lazy-import dance is gone:
+both helpers are imported at module top and there is no circular dependency.
 """
 
 from __future__ import annotations
@@ -49,6 +48,7 @@ from bartz.mcmcstep import init, make_p_nonterminal
 from bartz.mcmcstep._step import step_error_cov_inv, step_trees
 
 from pytyche.bcf.config import GPUBCFConfig, ContinuousGPUBCFResult
+from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
 
 
 # ---------------------------------------------------------------------------
@@ -76,10 +76,6 @@ def fit_continuous_bcf(
     propensity : (n,) propensity scores (unused by bartz, reserved for interface compat)
     config : GPUBCFConfig
     """
-    # Late import: breaks the otherwise-circular module load — ``gpu_bcf``
-    # re-exports ``fit_continuous_bcf`` from here and defines these helpers.
-    from pytyche.v2.gpu_bcf import _compute_basis, _preprocess_covariates
-
     start = time.time()
     basis = _compute_basis(Z)
 
