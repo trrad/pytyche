@@ -11,7 +11,7 @@ The generator stack produces synthetic experiment data with known ground truth, 
 The DGP generator API SHALL be reachable at canonical paths after this change:
 
 - `pytyche.generate.api.generate` (renamed from `generate_v2`) — high-level DGP synthesis from a config dict
-- `pytyche.generate.scenarios.TEMPLATES` — the registry of named DGP templates (`"constant_baseline"`, `"reversal"`, `"sparse_benefit"`, `"interaction_only"`, `"nonlinear"`, `"clustered"`, `"clustered_realistic"`, `"clustered_complex"`, `"monotone_gradient"`, `"4cluster_ecommerce"`, `"6cluster_ecommerce"`)
+- `pytyche.generate.scenarios.TEMPLATES` — the registry of named DGP templates (`"constant"`, `"reversal"`, `"sparse_benefit"`, `"interaction_only"`, `"nonlinear"`, `"clustered"`, `"clustered_realistic"`, `"clustered_complex"`, `"monotone_gradient"`)
 - `pytyche.generate.scenarios.PROFILES` — the registry of named cluster effect profiles
 - `pytyche.generate.scenarios.build_catalog` — produces a catalog of (config, metadata) tuples for a profile
 - `pytyche.generate.core.V2GeneratorConfig` — the typed root config (frozen dataclass)
@@ -60,7 +60,7 @@ The `TEMPLATES` and `PROFILES` dicts SHALL be the canonical registries; new temp
 
 #### Scenario: Locked template names exist
 - **WHEN** `set(TEMPLATES.keys())` is inspected
-- **THEN** it contains at minimum: `"constant_baseline"`, `"reversal"`, `"sparse_benefit"`, `"interaction_only"`, `"nonlinear"`, `"clustered"`, `"clustered_realistic"`, `"clustered_complex"`, `"monotone_gradient"`, `"4cluster_ecommerce"`, `"6cluster_ecommerce"`
+- **THEN** it contains at minimum: `"constant"`, `"reversal"`, `"sparse_benefit"`, `"interaction_only"`, `"nonlinear"`, `"clustered"`, `"clustered_realistic"`, `"clustered_complex"`, `"monotone_gradient"`
 
 #### Scenario: Each template returns a (V2GeneratorConfig, dict) tuple
 - **GIVEN** any `template_fn = TEMPLATES[name]`
