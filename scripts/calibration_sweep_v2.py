@@ -1,15 +1,21 @@
-"""Segment-mean SBC calibration sweep.
+"""Variable-DGP SBC calibration sweep — production default for R(p) training.
 
-Generates diverse DGPs (variable cluster structure), fits BCF (4ch GPU),
-then computes both individual-level AND segment-level diagnostics for
-SBC correction training.
+Generates diverse DGPs (variable cluster structure, cluster count, positive
+fraction, effect contrast, signal complexity, cluster weights), fits BCF
+(4ch GPU), then computes both individual-level AND segment-level diagnostics
+for SBC R(p) correction training.
+
+This is the RunPod default sweep script (calibration_sweep_v2.py). It
+produces the R(p) artifact consumed by pytyche.target.sequential at deployment
+time via TargetingSimConfig.sbc_correction_path.
 
 Unlike calibration_sweep.py (fixed templates), this uses run_dgp_sweep.py's
-random DGP generation. Unlike run_dgp_sweep.py (sequential targeting rounds),
-this does a single BCF fit per config (no rounds, no allocation — just
-calibration metrics).
+random DGP generation — variable-DGP topology sampling is the
+methodologically correct sampling for SBC theory, avoiding overfit to known
+DGP shapes. It also adds segment-level diagnostics on top of
+individual-level, relevant for Thompson allocation gates.
 
-Reliability features (matching v1):
+Reliability features:
   --resume         Skip configs with existing summary.json
   --aggregate-only Re-aggregate from disk without fitting
   Error isolation  Failed configs get error stubs, sweep continues

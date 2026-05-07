@@ -1,11 +1,17 @@
-"""SBC calibration sweep: random search over DGP space.
+"""Fixed-template SBC sweep + prior-sensitivity specialist.
 
 Generates a manifest of BCF fit configurations via random sampling (default)
-or Latin Hypercube Sampling, runs each fit sequentially, collects slim
-diagnostics (coverage, rank, RMSE, miscalibration), and produces an
-aggregate summary.
+or Latin Hypercube Sampling over fixed DGP templates (constant,
+monotone_gradient, clustered_realistic, clustered_complex), runs each fit
+sequentially, collects slim diagnostics (coverage, rank, RMSE,
+miscalibration), and produces an aggregate summary.
 
-Designed to run locally for smoke tests and on RunPod GPUs for production sweeps.
+Role: prior-sensitivity specialist. Use --sweep-hyperparams to jointly vary
+DGP × BCF prior knobs (alpha_tau, beta_tau, num_trees_*, focal_severity) for
+prior-sensitivity research. Also the fallback for LHS sampling.
+
+For production SBC R(p) training (variable-DGP topology sampling), use
+calibration_sweep_v2.py instead — it is the RunPod default.
 
 Usage:
   # Dry run — generate manifest, print summary, exit
@@ -14,17 +20,18 @@ Usage:
   # Smoke test — 4 fast fits
   python scripts/calibration_sweep.py --n-configs 4 --scales 5000 --num-mcmc 50 --num-burnin 50
 
-  # Production sweep on 3090
-  python scripts/calibration_sweep.py --n-configs 100 --scales 250000,500000,1000000
-
-  # Sweep with per-config hyperparameter variation
+  # Prior-sensitivity sweep (joint DGP × BCF hyperparameter variation)
   python scripts/calibration_sweep.py --n-configs 100 --scales 250000 --sweep-hyperparams
 
-  # LHS backward compat
+  # LHS sampling (backward compat)
   python scripts/calibration_sweep.py --sampling lhs --n-configs 10 --seeds 42,123,456
 
   # Resume interrupted sweep
   python scripts/calibration_sweep.py --output-dir runs/cal_sweep_20260310_120000 --resume
+
+  # RunPod: explicitly request this script instead of the v2 default
+  python runpod_sweep.py launch --sweep-script calibration_sweep.py \\
+    --sweep-args "--n-configs 100 --scales 250000 --sweep-hyperparams"
 """
 
 from __future__ import annotations

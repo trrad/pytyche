@@ -175,13 +175,13 @@ Symbols that don't move into a subpackage stay at `pytyche.X` directly.
 
 ## 15. Stage M — RunPod default switch (D12)
 
-- [ ] 15.1 Update `scripts/runpod_sweep.py` — change `--sweep-script` argparse default from `"calibration_sweep.py"` to `"calibration_sweep_v2.py"` (line 902 area).
-- [ ] 15.2 Flip the `SWEEP_SCRIPT` env var conditional in `cmd_launch` to gate on the new default (currently `!= "calibration_sweep.py"`; should become `!= "calibration_sweep_v2.py"`, line 391 area).
-- [ ] 15.3 Update the docstring at the top of `runpod_sweep.py` to reflect the new default and document the `--sweep-script calibration_sweep.py` fallback for prior-sensitivity studies.
-- [ ] 15.4 Update `scripts/calibration_sweep.py` docstring to reframe its role as "fixed-template SBC sweep + prior-sensitivity specialist (`--sweep-hyperparams`)" rather than "default production SBC sweep".
-- [ ] 15.5 Update `scripts/calibration_sweep_v2.py` docstring to reflect its new role as the production default.
-- [ ] 15.6 Verify `cmd_collect` dispatches to the right `--aggregate-only` invocation by reading `pods.json` metadata or the explicit run-dir. (May be no-op if it already dispatches correctly via stored sweep_script.)
-- [ ] 15.7 Commit: `establish-canonical-api/M: Switch RunPod default to calibration_sweep_v2.py`
+- [x] 15.1 Update `scripts/runpod_sweep.py` — change `--sweep-script` argparse default from `"calibration_sweep.py"` to `"calibration_sweep_v2.py"` (line 902 area). **Done: default and help text updated.**
+- [x] 15.2 Flip the `SWEEP_SCRIPT` env var conditional in `cmd_launch` to gate on the new default (currently `!= "calibration_sweep.py"`; should become `!= "calibration_sweep_v2.py"`, line 391 area). **Done: conditional flipped at line ~391.**
+- [x] 15.3 Update the docstring at the top of `runpod_sweep.py` to reflect the new default and document the `--sweep-script calibration_sweep.py` fallback for prior-sensitivity studies. **Done: module docstring updated.**
+- [x] 15.4 Update `scripts/calibration_sweep.py` docstring to reframe its role as "fixed-template SBC sweep + prior-sensitivity specialist (`--sweep-hyperparams`)" rather than "default production SBC sweep". **Done: docstring rewritten; added RunPod fallback usage example.**
+- [x] 15.5 Update `scripts/calibration_sweep_v2.py` docstring to reflect its new role as the production default. **Done: docstring rewritten as "production default for R(p) training".**
+- [x] 15.6 Verify `cmd_collect` dispatches to the right `--aggregate-only` invocation by reading `pods.json` metadata or the explicit run-dir. (May be no-op if it already dispatches correctly via stored sweep_script.) **Done: `cmd_collect` (single-run) already used v2; `_cmd_collect_multi_s3` was hardcoded to v1 — updated to v2. Neither path is metadata-driven (pods.json doesn't store sweep_script); both now default to v2.**
+- [x] 15.7 Commit: `establish-canonical-api/M: Switch RunPod default to calibration_sweep_v2.py` **Done: see commit SHA below.**
 
 ## 16. Stage N — Hetero validation merge (D10)
 
