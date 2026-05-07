@@ -1,0 +1,51 @@
+# Pytyche CI
+#
+# Skeleton pipeline established at bootstrap. Will expand as code lands:
+# - test job runs the standard tier on push
+# - lint job runs ruff
+# - typecheck job runs pyright
+# - (future) build + publish jobs on tag
+#
+# GPU tests live behind @pytest.mark.gpu and require a self-hosted runner with
+# CUDA. Skipped when no GPU is available; will be re-introduced as a separate
+# manual job once the gpu runner is wired up.
+
+stages:
+  - lint
+  - test
+
+default:
+  image: python:3.11-slim
+  before_script:
+    - python -m pip install --upgrade pip
+
+# ── Lint: ruff ─────────────────────────────────────────────────────────
+ruff:
+  stage: lint
+  script:
+    - pip install ruff
+    - ruff check src tests
+
+# ── Lint: pyright ──────────────────────────────────────────────────────
+pyright:
+  stage: lint
+  allow_failure: true   # allow until first real code lands
+  script:
+    - pip install pyright
+    - pyright src
+
+# ── Test: import smoke ─────────────────────────────────────────────────
+# At bootstrap there's nothing to test functionally; just verify the package
+# is importable as installed. Replace with `pytest` once src/ has real code.
+import-smoke:
+  stage: test
+  script:
+    - pip install -e .
+    - python -c "import pytyche; print(f'pytyche {pytyche.__version__} importable')"
+
+# ── Test: standard tier (will activate as code lands) ─────────────────
+# pytest:
+#   stage: test
+#   script:
+#     - pip install -e '.[dev]'
+#     - python -m pytest -m "not gpu and not slow and not calibration"
