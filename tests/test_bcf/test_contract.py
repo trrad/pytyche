@@ -286,10 +286,6 @@ _POSTRENAME_CANONICAL_HELPERS: tuple[tuple[str, str], ...] = (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="enabled at Stage K (12.18) once top-level __init__.py exports are written per D6",
-)
 def test_postrename_top_level_public_imports_resolve() -> None:
     """Every name from the verified D6 export list resolves via top-level pytyche.
 
@@ -334,10 +330,6 @@ def test_postrename_top_level_public_imports_resolve() -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="enabled at Stage K (12.18) once top-level __init__.py exports are written per D6",
-)
 def test_postrename_top_level_callable_signatures() -> None:
     """Suffix-stripped callables retain their pre-rename signatures bit-for-bit.
 
@@ -361,10 +353,6 @@ def test_postrename_top_level_callable_signatures() -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="enabled at Stage K (12.18) once top-level __init__.py exports are written per D6",
-)
 def test_postrename_gpubcf_config_field_inventory() -> None:
     """`GPUBCFConfig` keeps its frozen-dataclass field inventory at the top level.
 
@@ -386,10 +374,6 @@ def test_postrename_gpubcf_config_field_inventory() -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="enabled at Stage K (12.18) once top-level __init__.py exports are written per D6",
-)
 def test_postrename_result_dataclass_field_inventories() -> None:
     """Three result dataclasses keep field inventories + sigma2 property.
 
@@ -459,10 +443,6 @@ def test_postrename_v2_namespace_is_gone() -> None:
         import pytyche.v2  # noqa: F401
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="enabled at Stage K (12.18) once top-level __init__.py declares __all__ per D6",
-)
 def test_postrename_top_level_dunder_all_matches_d6() -> None:
     """`pytyche.__all__` matches the D6 export list with no orphan entries.
 

@@ -152,11 +152,11 @@ Symbols that don't move into a subpackage stay at `pytyche.X` directly.
 
 ## 13. Stage K — Public `__init__.py`
 
-- [ ] 13.1 Write `src/pytyche/__init__.py` with the verified D6 export list, including the explicit `__all__` declaration per D6. Keep the layer comments (`# FIT`, `# COMPARE`, `# GENERATE`, `# CALIBRATE`, `# TARGET`, `# CONTRACTS`).
-- [ ] 13.2 Add Layer 0 test: `import pytyche; pytyche.__all__` resolves and matches the expected set captured at change-start. Cross-check that every name in `__all__` is also a real attribute on the `pytyche` module (no orphan entries).
-- [ ] 13.3 Add Layer 0 test: `inspect.signature` for each public callable matches the snapshot from task 1.2.
-- [ ] 13.4 Verify no symbol in `__init__.py` resolves to a name that ends in `_v2` or `_gpu` (suffix-strip enforcement, per D5). `DecisionSummary` and `CellRegretStats` MUST NOT be in `__all__` per D6 (submodule-only by design).
-- [ ] 13.5 Commit: `establish-canonical-api/K: Write public __init__.py`
+- [x] 13.1 Write `src/pytyche/__init__.py` with the verified D6 export list, including the explicit `__all__` declaration per D6. Keep the layer comments (`# FIT`, `# COMPARE`, `# GENERATE`, `# CALIBRATE`, `# TARGET`, `# CONTRACTS`). **Done: 33-entry __all__ (__version__ + 31 D6 symbols + TargetingSimConfig); all imports resolve; no _v2/_gpu suffixes; DecisionSummary/CellRegretStats absent.**
+- [x] 13.2 Add Layer 0 test: `import pytyche; pytyche.__all__` resolves and matches the expected set captured at change-start. Cross-check that every name in `__all__` is also a real attribute on the `pytyche` module (no orphan entries). **Done: test_postrename_top_level_dunder_all_matches_d6 covers this; 0 orphan entries confirmed.**
+- [x] 13.3 Add Layer 0 test: `inspect.signature` for each public callable matches the snapshot from task 1.2. **Done: test_postrename_top_level_callable_signatures passes with exact signature strings.**
+- [x] 13.4 Verify no symbol in `__init__.py` resolves to a name that ends in `_v2` or `_gpu` (suffix-strip enforcement, per D5). `DecisionSummary` and `CellRegretStats` MUST NOT be in `__all__` per D6 (submodule-only by design). **Done: grep confirmed 0 _v2/_gpu suffixes; both absent from __all__.**
+- [x] 13.5 Commit: `establish-canonical-api/K: Write public __init__.py` **Done: see Stage K commit.**
 
 ## 14. Stage L — Final v2 namespace removal + runner.py confirmation
 
