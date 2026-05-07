@@ -4,17 +4,19 @@ Lightweight pointer to the current state and active work. Detailed plans live in
 
 ## Current State (2026-05-07)
 
-**Status:** alpha, 0.1.0.dev0. API not yet stable.
+**Status:** alpha, 0.1.0.dev0. API surface canonical and locked.
 
-The library was just extracted from stoa-stack with development history preserved. Source code is at `pytyche.v2.*` (the namespace it had in stoa); the canonical shape is being established now via the active OpenSpec change.
+`establish-canonical-api` is archived ([archive](openspec/changes/archive/2026-05-07-establish-canonical-api/)). The public surface is `pytyche.*` (flat namespace), the orchestrator is decomposed into `bcf/preprocess.py` + `bcf/hurdle/{compose,correction,model,orchestration,proposals,step}.py` siblings, suffix-stripped callables (`fit_continuous_bcf`, `compare_variants`, `generate`, `calibrate`, etc.), explicit `__all__` with 33 entries. 5 standing specs at `openspec/specs/{bcf-public-api,calibration-dashboard,generator-core,power-loop,test-performance}/spec.md`.
+
+Behavior locked by the four-layer BCF contract suite at `tests/test_bcf/test_contract.py` (Layer 0+1 CPU, Layer 2+3 GPU): 20/20 passing in 291.70s, Layer 2 fingerprints within 1e-3 of pre-refactor baselines. Standard tier: 657/657 in 17:23.
 
 ## Active Work
 
-- **`establish-canonical-api`** ([proposal](openspec/changes/establish-canonical-api/proposal.md), [design](openspec/changes/establish-canonical-api/design.md), [tasks](openspec/changes/establish-canonical-api/tasks.md)) — establishes the canonical public API: namespace flatten (`pytyche.v2.*` → `pytyche.*`), orchestrator sub-decomposition into `bcf/hurdle/*`, suffix drops on public API (`_v2`, `_gpu`), public `__init__.py`, 5 spec migrations from stoa, RunPod default switch to variable-DGP sweep, research/diagnostics module relocation. Concept doc curation and Sphinx framework split out to `pytyche-docs-bootstrap` to keep this change focused on structural rename + spec migration.
+(none — `establish-canonical-api` archived; queue ready for the next change to be lifted from `Next-Direction Queue` into active work.)
 
 ## Next-Direction Queue
 
-After `establish-canonical-api` lands, the queue splits into immediate follow-ups (sequencing-dependent) and longer-horizon items (no committed sequencing). Detailed scope for each lives in the corresponding `openspec/changes/<name>/` folder once scaffolded; the entries below are pointers + one-line context to keep the durable plan visible without re-reading every change folder.
+The queue splits into immediate follow-ups (sequencing-dependent) and longer-horizon items (no committed sequencing). Detailed scope for each lives in the corresponding `openspec/changes/<name>/` folder once scaffolded; the entries below are pointers + one-line context to keep the durable plan visible without re-reading every change folder.
 
 **Immediate follow-ups (in priority order):**
 

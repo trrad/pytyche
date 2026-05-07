@@ -219,7 +219,7 @@ Symbols that don't move into a subpackage stay at `pytyche.X` directly.
 - [x] 18.12 Run `/opsx:verify establish-canonical-api`. **Done: verification report clean — 122/126 tasks done at the time of verify (the remaining 4 are the verify→sync→archive ceremony itself); all spec deltas covered; 1 minor spec mismatch found (`generator-core` TEMPLATES inventory) and fixed at commit `eba4ad6`. Stage J fix-up `254cfaf` already applied during P verification. No CRITICAL issues.**
 - [x] 18.13 Run `/opsx:sync establish-canonical-api`. **Done: 5 main specs created at `openspec/specs/{bcf-public-api, calibration-dashboard, generator-core, power-loop, test-performance}/spec.md`. Each delta's "## ADDED Requirements" → "## Requirements" with a brief Purpose section synthesizing the delta's leading description.**
 - [x] 18.14 `openspec validate --all` again post-sync. **Done: 6 passed, 0 failed (5 main specs + the change itself).**
-- [ ] 18.15 Run `/opsx:archive establish-canonical-api`.
+- [x] 18.15 Run `/opsx:archive establish-canonical-api`. **Done: archived as `openspec/changes/archive/2026-05-07-establish-canonical-api/` per the experimental-workflow archive convention.**
 
 ## Out of scope (separate changes — flagged for follow-up tracking)
 
