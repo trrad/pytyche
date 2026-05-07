@@ -1,115 +1,235 @@
 # Tasks
 
-**Status:** ROUGH DRAFT — to be refined in the fresh session inside the pytyche repo. Section headers and high-level groupings are sketched; specific behavioral test/implementation tasks need to be filled in before `/opsx:apply`.
+Stage-by-stage execution. Each stage is one commit; all four contract layers green between stages. Mirror the gpu-bcf-decomposition discipline.
+
+Test-first throughout: the contract suite is the lock. Layer 0 (public surface) gets extended **before** structural moves so import/symbol changes fail loudly at the right boundary. Layer 1/2/3 stay green by construction (we're moving symbols, not changing math).
 
 ## 1. Setup
 
-- [ ] 1.1 Verify the contract suite at `tests/test_v2/test_gpu_bcf_contract.py` runs green at the current shape (baseline confirmation before structural moves)
-- [ ] 1.2 Decide naming: `bcf/lml.py` vs `bcf/marginals.py` (D2). Recommend `lml.py` per design.
-- [ ] 1.3 Decide D4 runner.py path (refactor / drop / generator-only). Recommend refactor.
+- [ ] 1.1 Verify the contract suite at `tests/test_v2/test_gpu_bcf_contract.py` runs green at the current shape on the canonical dev GPU. Capture wall-time per layer.
+- [ ] 1.2 Snapshot Layer 2 fingerprints (the `BASELINE_*` dicts) — these are the values everything else has to match through the refactor. Document any drift from prior baselines so the move can be distinguished from numerical drift.
+- [ ] 1.3 Confirm `git log --follow src/pytyche/v2/gpu_bcf.py` shows the gpu-bcf-decomposition history (extraction preserved it). This is the inheritance we'll preserve through the moves.
 
-## 2. Namespace flatten — Tests
+## 2. Public surface lock — Tests first (Layer 0 extension)
 
-- [ ] 2.1 Update contract suite imports from `pytyche.v2.*` to `pytyche.*` (Layer 0 surface tests must reflect the new paths)
-- [ ] 2.2 Update spec/recovery test imports (`tests/test_v2/test_gpu_bcf.py` and siblings)
-- [ ] 2.3 Update test data baselines manifest if any path references
+These tests describe the post-change shape. They target post-move paths and would FAIL if run before the moves land — so they're added with `@pytest.mark.xfail(strict=True, reason="enabled at Stage I once moves complete")` initially and the markers are removed in Stage I when the relevant moves land. This preserves the "all four contract layers green at every commit" invariant: xfail-marked tests count as passing when they fail (strict=True flips to fail if they unexpectedly pass).
 
-## 3. Namespace flatten — Implementation
+The four existing Layer 0 tests in `test_gpu_bcf_contract.py` (lines 261, 281, 305, 345) currently anchor on `import pytyche.v2.gpu_bcf as gpu_bcf` and walk `getattr(gpu_bcf, name)` against `_PUBLIC_SYMBOLS`. After the rename there is no single facade module — the new anchor pattern is **two-layer**: top-level `pytyche` for the suffix-stripped public names (per D6's `__init__.py`), plus a per-canonical-module walk for the underscore-prefixed helpers per the spec's mapping table (`bcf-public-api/spec.md` lines 21-27). The xfail tests below establish the two-layer anchor; task 4.11 + tasks 12.x re-point Layer 1 imports as the symbols move.
 
-- [ ] 3.1 `git mv src/pytyche/v2/* src/pytyche/` for symbols that stay top-level
-- [ ] 3.2 Create `src/pytyche/bcf/` and move `gpu_bcf*.py` files into it (renaming to drop `gpu_bcf_` prefix)
-- [ ] 3.3 Update all internal imports (gpu_bcf imports lml, etc.) to use the new paths
-- [ ] 3.4 Verify contract suite + spec suite still green
+- [ ] 2.1 Add `tests/test_bcf/test_contract.py` (new path) — initially a stub that re-imports the existing v2 contract suite, so we can run it at the new path without rewriting yet. Co-locate `tests/test_bcf/_record_baselines.py` (renamed from `tests/test_v2/_record_gpu_bcf_baselines.py`); update the relative imports in test_contract.py from `from ._record_gpu_bcf_baselines import ...` to `from ._record_baselines import ...`. Move `tests/test_v2/baselines/` → `tests/test_bcf/baselines/` (manifest.json + sweep_pre_refactor.csv).
+- [ ] 2.2 Extend Layer 0 with `xfail(strict=True)`: assert importability of every name in the verified `__init__.py` (D6) — `from pytyche import fit_continuous_bcf, fit_binary_bcf, fit_hurdle_bcf, fit_joint_hurdle_bcf, GPUBCFConfig, ContinuousGPUBCFResult, BinaryGPUBCFResult, JointGPUBCFResult, compute_num_trees_tau, compute_channel_correction, compare_variants, monitoring_recommendation, MonitoringThresholds, generate, build_catalog, TEMPLATES, PROFILES, calibrate, OracleConfig, ScenarioScorecard, compute_scorecard, run_sequential_targeting, TargetingSimConfig, ClaimLevel, Decision, ObservedExperimentData, AnalysisResult, CalibrationRecord, CalibrationTruth, CalibrationBundle, ComparisonResult, MonitoringRecommendation`. Each name resolves; each callable's `inspect.signature` matches the snapshot captured at change-start.
+- [ ] 2.3 Extend Layer 0 with `xfail(strict=True)`: assert every symbol in `pytyche.bcf.preprocess` exists (`_compute_basis`, `_preprocess_covariates`) at the new path. Same for `pytyche.bcf.hurdle.{compose,correction,model,orchestration,proposals,step}`. Also assert per-canonical-module: `_fused_scatter_add` at `pytyche.bcf.kernels`; `_solve_gamma_prior`, `_log_marginal_leaves`, `_hurdle_sufficient_stats*` at `pytyche.bcf.lml`; `_init_hurdle_forest`, `_hurdle_propose_grow`, `_hurdle_propose_prune`, `_propose_single_tree` at `pytyche.bcf.hurdle.proposals`; `_hurdle_step_forest` at `pytyche.bcf.hurdle.step`.
+- [ ] 2.4 Extend Layer 0 with `xfail(strict=True)`: assert `pytyche.v2` does NOT exist after migration (`ModuleNotFoundError` expected). Catches v2-shaped imports remaining anywhere.
+- [ ] 2.5 Rewrite the four orchestrator-walking Layer 0 tests (`test_public_symbols_importable`, `test_exported_callable_signatures`, `test_gpubcf_config_field_inventory`, `test_result_dataclass_field_inventories`) to anchor on `pytyche` (top-level) for the public symbols and on the canonical submodule path for each underscore helper. Update `_PUBLIC_SYMBOLS` to use suffix-stripped names per D5 (`fit_continuous_bcf` not `fit_continuous_bcf_gpu`, etc.). Re-snapshot `SIGNATURE_SNAPSHOTS` if signatures changed during the suffix strip (they shouldn't; the strip is name-only). Marked `xfail(strict=True)` until Stage I removes the orchestrator.
+- [ ] 2.6 Verify `./scripts/run-tests.sh fast tests/test_bcf/` runs the contract stub + the four xfail-marked tests + the new xfail-marked submodule walks, all reporting "xfailed" — none "failed" or "xpassed".
 
-## 4. Orchestrator sub-decomposition — Tests
+## 3. Stage A — Namespace flatten (`pytyche.v2.*` → `pytyche.*`)
 
-- [ ] 4.1 Extend Layer 0 surface test to assert new paths (preprocess.py, hurdle/ subpackage public symbols)
-- [ ] 4.2 Add invariant: every public symbol in old `pytyche.v2.gpu_bcf` is now reachable through new paths
+Symbols that don't move into a subpackage stay at `pytyche.X` directly.
 
-## 5. Orchestrator sub-decomposition — Implementation
+- [ ] 3.1 `git mv src/pytyche/v2/contracts.py src/pytyche/contracts.py`
+- [ ] 3.2 `git mv src/pytyche/v2/metrics.py src/pytyche/metrics.py`
+- [ ] 3.3 `git mv src/pytyche/v2/validation.py src/pytyche/validation.py`
+- [ ] 3.4 `git mv src/pytyche/v2/summarize.py src/pytyche/summarize.py`
+- [ ] 3.5 `git mv src/pytyche/v2/visual_confidence.py src/pytyche/visual_confidence.py`
+- [ ] 3.6 Update internal imports across the codebase (`pytyche.v2.contracts` → `pytyche.contracts`, etc.). `grep -rE 'from pytyche\.v2\.' src/ tests/ scripts/` must return no results for the moved modules.
+- [ ] 3.7 Migrate corresponding tests in lockstep so they don't break:
+  - `git mv tests/test_v2/test_contracts.py tests/test_contracts.py`
+  - `git mv tests/test_v2/test_summarize.py tests/test_summarize.py`
+  - `git mv tests/test_v2/test_validation.py tests/test_validation.py`
+  - `git mv tests/test_v2/test_visual_confidence_payload.py tests/test_visual_confidence.py` (drop `_payload` suffix; matches `pytyche.visual_confidence`)
+  - `git mv tests/test_v2/test_metrics_v2.py tests/test_metrics.py` (drop `_v2` suffix per D5 spirit; tracks `pytyche.metrics`)
+  - Update each moved test file's imports to point at the new source paths.
+- [ ] 3.8 Run contract suite (Layer 0 still skips on the new paths since those don't exist yet; Layer 1+ stays green).
+- [ ] 3.9 Commit: `establish-canonical-api/A: Flatten top-level modules + tests`
 
-(Mirror the gpu-bcf-decomposition stage pattern. One commit per stage, contract suite + spec suite green between each.)
+## 4. Stage B — Create `bcf/` subpackage with renames
 
-- [ ] 5.1 Stage A — Extract `bcf/preprocess.py` (`_compute_basis`, `_preprocess_covariates`); kill the lazy-import dance in continuous + binary
-- [ ] 5.2 Stage B — Create `bcf/hurdle/` subpackage; extract `hurdle/proposals.py` (`_init_hurdle_forest`, `_hurdle_propose_grow/prune`)
-- [ ] 5.3 Stage C — Extract `hurdle/step.py` (`_hurdle_step_forest`)
-- [ ] 5.4 Stage D — Extract `hurdle/orchestration.py` (chunk machinery)
-- [ ] 5.5 Stage E — Extract `hurdle/model.py` (`fit_joint_hurdle_bcf`, `_single_chain_step`)
-- [ ] 5.6 Stage F — Extract `hurdle/correction.py` (`compute_channel_correction`)
-- [ ] 5.7 Stage G — Extract `hurdle/compose.py` (`fit_hurdle_bcf`, `_compose_hurdle_cates`, `_compose_rpv_cate_jax`)
-- [ ] 5.8 Verify orchestrator (`pytyche.bcf.gpu_bcf` if any residual) is < 200 lines or eliminated
+- [ ] 4.1 `mkdir src/pytyche/bcf/` and `touch src/pytyche/bcf/__init__.py`
+- [ ] 4.2 `git mv src/pytyche/v2/gpu_bcf_kernels.py src/pytyche/bcf/kernels.py`
+- [ ] 4.3 `git mv src/pytyche/v2/gpu_bcf_lml.py src/pytyche/bcf/lml.py` (D2)
+- [ ] 4.4 `git mv src/pytyche/v2/gpu_bcf_config.py src/pytyche/bcf/config.py`
+- [ ] 4.5 Split `src/pytyche/v2/bcf_diagnostics.py`: BCF-specific symbols (between-chunk, tau quantiles, `compute_segment_diagnostics`, `compute_slim_diagnostics`, `extract_diagnostics_gpu`, `compute_channel_attribution`) → `src/pytyche/bcf/diagnostics.py`; general convergence/coverage utilities → `src/pytyche/diagnostics/{convergence,coverage}.py`. Inventory each function before split — include the inventory in the commit message.
+- [ ] 4.6 `git mv src/pytyche/v2/gpu_bcf_continuous.py src/pytyche/bcf/continuous.py`; rename `fit_continuous_bcf_gpu` → `fit_continuous_bcf` (D5)
+- [ ] 4.7 `git mv src/pytyche/v2/gpu_bcf_binary.py src/pytyche/bcf/binary.py`; rename `fit_binary_bcf_gpu` → `fit_binary_bcf` (D5)
+- [ ] 4.8 `git mv src/pytyche/v2/gpu_bcf_cpu_gfr.py src/pytyche/bcf/cpu_gfr.py` (internal, no rename)
+- [ ] 4.9 `git mv src/pytyche/v2/gpu_bcf_gfr.py src/pytyche/bcf/gfr.py` (internal, no rename)
+- [ ] 4.10 Update internal imports inside `bcf/` modules to reference siblings via `pytyche.bcf.X`
+- [ ] 4.11 Update Layer 1 imports in `tests/test_bcf/test_contract.py` — change `from pytyche.v2.gpu_bcf import _solve_gamma_prior, compute_num_trees_tau, _log_marginal_leaves, _hurdle_sufficient_stats` (and similar) to import from the new canonical paths: `_solve_gamma_prior`, `_log_marginal_leaves`, `_hurdle_sufficient_stats*` from `pytyche.bcf.lml`; `compute_num_trees_tau` from `pytyche.bcf.config`. Run the suite to confirm Layer 1 green.
+- [ ] 4.12 `git mv tests/test_v2/test_gpu_bcf.py tests/test_bcf/test_gpu_bcf.py`. Update its imports: `from pytyche.v2.gpu_bcf import GPUBCFConfig, ContinuousGPUBCFResult, BinaryGPUBCFResult, JointGPUBCFResult` → top-level `from pytyche import ...` (or per-canonical-submodule); rename invocations of `fit_continuous_bcf_gpu` → `fit_continuous_bcf`, `fit_binary_bcf_gpu` → `fit_binary_bcf` per D5.
+- [ ] 4.13 Run contract suite at OLD path (`pytyche.v2.gpu_bcf_*`) one last time — they must pass post-rename via temporary shim or be deleted-and-rewritten in tandem with Stage C
+- [ ] 4.14 Commit: `establish-canonical-api/B: Create bcf/ subpackage with renames + test migration`
 
-## 6. Other module restructure — Tests
+## 5. Stage C — Extract `bcf/preprocess.py` (kills the lazy-import dance)
 
-- [ ] 6.1 Update tests for `generate/`, `target/`, `compare/`, `calibrate/`, `diagnostics/` subpackages
+- [ ] 5.1 Create `src/pytyche/bcf/preprocess.py`. Move `_compute_basis` and `_preprocess_covariates` from `gpu_bcf.py` to this module.
+- [ ] 5.2 Update `bcf/continuous.py` and `bcf/binary.py` imports — replace lazy imports of `_compute_basis` / `_preprocess_covariates` with `from pytyche.bcf.preprocess import ...` at module top
+- [ ] 5.3 Verify the lazy-import dance is gone (`grep -nE "(_compute_basis|_preprocess_covariates)" src/pytyche/bcf/{continuous,binary}.py` shows only the top-level import, no lazy `from ... import` inside functions)
+- [ ] 5.4 Layer 1 contract test stays green; new test asserts `pytyche.bcf.preprocess._compute_basis` and `_preprocess_covariates` resolve
+- [ ] 5.5 Commit: `establish-canonical-api/C: Extract bcf/preprocess.py`
 
-## 7. Other module restructure — Implementation
+## 6. Stage D — Create `bcf/hurdle/` subpackage; extract proposals
 
-- [ ] 7.1 `generate_core.py` + `generate_scenarios.py` + `generate.py` → `generate/{core,scenarios,api}.py`
-- [ ] 7.2 `sequential_targeting.py` → `target/sequential.py`
-- [ ] 7.3 `comparison.py` → `compare/variants.py` + drop `_v2` suffixes (D5)
-- [ ] 7.4 `calibrate.py` → `calibrate/sbc.py`; `scorecard.py` → `calibrate/scorecard.py`
-- [ ] 7.5 Split `bcf_diagnostics.py` into `bcf/diagnostics.py` + `diagnostics/{convergence,coverage}.py`
+- [ ] 6.1 `mkdir src/pytyche/bcf/hurdle/` + `touch __init__.py`
+- [ ] 6.2 Extract `_init_hurdle_forest`, `_hurdle_propose_grow`, `_hurdle_propose_prune`, `_propose_single_tree` from `gpu_bcf.py` into `src/pytyche/bcf/hurdle/proposals.py`
+- [ ] 6.3 Update `gpu_bcf.py` (still at old name, will be split further) to import from new location
+- [ ] 6.4 Layer 0/1/2/3 all stay green (this is a pure code move; no math changes)
+- [ ] 6.5 Commit: `establish-canonical-api/D: Extract hurdle/proposals.py`
 
-## 8. Public `__init__.py`
+## 7. Stage E — Extract `hurdle/step.py`
 
-- [ ] 8.1 Verify every name in design D6 export list is importable; flag missing ones
-- [ ] 8.2 Write `pytyche/__init__.py` with the 5-tier exports
-- [ ] 8.3 Add Layer 0 test: `python -c "from pytyche import *"` succeeds
+- [ ] 7.1 Move `_hurdle_step_forest` → `src/pytyche/bcf/hurdle/step.py`
+- [ ] 7.2 Update orchestrator imports
+- [ ] 7.3 Layer 2 fingerprint must match baseline (1e-3 tolerance)
+- [ ] 7.4 Commit: `establish-canonical-api/E: Extract hurdle/step.py`
 
-## 9. Runner resolution
+## 8. Stage F — Extract `hurdle/orchestration.py` (chunk machinery)
 
-(Per D4 decision)
-- [ ] 9.1 If refactor: restore from filter-repo history; replace `analyze_v2` call with `fit_joint_hurdle_bcf`; update result shape mapping
-- [ ] 9.2 If drop: remove from extraction plan; update consumers (none in pytyche; stoa's frozen mirror unaffected)
+- [ ] 8.1 Move `_make_chunk_fn`, `_get_chunk_fns`, `_run_chunk`, `_run_sampling_chunk`, the `_chunk_fn_cache` module-level state, `_compute_ppc_summary` → `src/pytyche/bcf/hurdle/orchestration.py`
+- [ ] 8.2 Layer 3 invariant: `test_chunk_function_cache_hits_on_identical_config` must still pass (the cache lives at the new module path)
+- [ ] 8.3 Commit: `establish-canonical-api/F: Extract hurdle/orchestration.py`
 
-## 10. Spec migration
+## 9. Stage G — Extract `hurdle/model.py`
 
-- [ ] 10.1 `gpu-bcf-public-api` → `bcf-public-api` delta spec (paths + symbol relocations)
-- [ ] 10.2 `v2-generator-core` → `generator-core` delta spec
-- [ ] 10.3 `v2-power-loop` → `power-loop` delta spec
-- [ ] 10.4 `pytyche-test-performance` → `test-performance` delta spec
-- [ ] 10.5 `calibration-dashboard` delta spec
-- [ ] 10.6 Run `openspec validate` on all 5
+- [ ] 9.1 Move `fit_joint_hurdle_bcf_gpu` (renamed `fit_joint_hurdle_bcf` per D5) and `_single_chain_step` → `src/pytyche/bcf/hurdle/model.py`
+- [ ] 9.2 Layer 2: `test_joint_hurdle_bcf_single_chain_fingerprint` and `test_joint_hurdle_bcf_multi_chain_fingerprint` match baseline
+- [ ] 9.3 Commit: `establish-canonical-api/G: Extract hurdle/model.py`
 
-## 11. Concept doc curation (D8)
+## 10. Stage H — Extract `hurdle/correction.py`
 
-- [ ] 11.1 `bcf-calibration-at-scale.md` — light cleanup (drop file:line refs, drop stoa script refs)
-- [ ] 11.2 `sequential-targeting.md` — light cleanup
-- [ ] 11.3 Move `sharedforest-research-agent.md` → `docs/research/`
-- [ ] 11.4 Move `severity-calibration-research.md` → `docs/research/`
-- [ ] 11.5 Move `synthetic-pre-optimization.md` → `docs/vision/` with reframing
-- [ ] 11.6 Substantial rewrite: `statistical-honesty.md` (BCF current, not future)
-- [ ] 11.7 Substantial rewrite: `hurdle-bcf-research.md` (keep lit review; drop publication strategy + obsolete StochTree path)
-- [ ] 11.8 Substantial rewrite: `bartz-bcf-gpu-plan.md` ("Why bartz + what we built")
-- [ ] 11.9 Medium cleanup: `severity-calibration-decision-framework.md` (resolve open questions)
+- [ ] 10.1 Move `compute_channel_correction_gpu` (renamed `compute_channel_correction` per D5) → `src/pytyche/bcf/hurdle/correction.py`
+- [ ] 10.2 Add Layer 0 test: `from pytyche.bcf.hurdle.correction import compute_channel_correction` resolves
+- [ ] 10.3 Commit: `establish-canonical-api/H: Extract hurdle/correction.py`
 
-## 12. Sphinx docs framework
+## 11. Stage I — Extract `hurdle/compose.py` and verify orchestrator is gone
 
-- [ ] 12.1 `docs/conf.py` — myst-parser, autodoc, furo theme
-- [ ] 12.2 `docs/index.rst` — navigation
-- [ ] 12.3 `docs/reference/` — autodoc on public surface
-- [ ] 12.4 Verify `sphinx-build docs docs/_build` succeeds locally
+- [ ] 11.1 Move `fit_hurdle_bcf_gpu` (renamed `fit_hurdle_bcf` per D5), `_compose_hurdle_cates`, `_compose_rpv_cate_jax` → `src/pytyche/bcf/hurdle/compose.py`
+- [ ] 11.2 Verify `src/pytyche/v2/gpu_bcf.py` (and any residual `src/pytyche/bcf/gpu_bcf.py`) is deleted or reduced to zero non-import content. The orchestrator splits cleanly into the 7 hurdle siblings + preprocess.
+- [ ] 11.3 Layer 2: `test_hurdle_bcf_composed_fingerprint` matches baseline
+- [ ] 11.4 Commit: `establish-canonical-api/I: Extract hurdle/compose.py and remove orchestrator`
 
-## 13. Hetero validation merge (D10)
+## 12. Stage J — Other module restructure
 
-- [ ] 13.1 Merge `scripts/blocked_validation.py` + `scripts/hetero_comparison.py` → `scripts/hetero_validation.py`
-- [ ] 13.2 Verify no other script imports from the old names
+- [ ] 12.1 `mkdir src/pytyche/generate/` + create `__init__.py` re-exporting public surface
+- [ ] 12.2 `git mv src/pytyche/v2/generate_core.py src/pytyche/generate/core.py`
+- [ ] 12.3 `git mv src/pytyche/v2/generate_scenarios.py src/pytyche/generate/scenarios.py`
+- [ ] 12.4 `git mv src/pytyche/v2/generate.py src/pytyche/generate/api.py`; rename `generate_v2` → `generate` (D5)
+- [ ] 12.5 `mkdir src/pytyche/target/` + `__init__.py`; `git mv src/pytyche/v2/sequential_targeting.py src/pytyche/target/sequential.py`
+- [ ] 12.6 `mkdir src/pytyche/compare/` + `__init__.py`; `git mv src/pytyche/v2/comparison.py src/pytyche/compare/variants.py`; rename `compare_variants_v2` → `compare_variants` and `monitoring_recommendation_v2` → `monitoring_recommendation` (D5)
+- [ ] 12.7 `mkdir src/pytyche/calibrate/` + `__init__.py`; `git mv src/pytyche/v2/calibrate.py src/pytyche/calibrate/sbc.py`; rename `calibrate_v2` → `calibrate` (D5)
+- [ ] 12.8 `git mv src/pytyche/v2/scorecard.py src/pytyche/calibrate/scorecard.py`
+- [ ] 12.9 `mkdir src/pytyche/research/` + create `__init__.py` with a top-of-module docstring stating: "Alternative implementations kept for comparison/profiling/historical reference. Not part of the public API; do not import from production code paths in `pytyche.bcf.*`, `pytyche.target.*`, or `pytyche.calibrate.*`."
+- [ ] 12.10 `git mv src/pytyche/v2/hurdle_proto.py src/pytyche/research/hurdle_proto.py`. Update internal imports inside the moved module (if any). Update consumer scripts: `scripts/run_bcf_diagnostics.py`, `scripts/diag_hurdle_prior_sweep.py`, `scripts/run_hte_calibration.py` — change `from pytyche.v2.hurdle_proto import ...` to `from pytyche.research.hurdle_proto import ...`.
+- [ ] 12.11 Excise the proto-estimator path from `pytyche.target.sequential` (per D13): remove the `from pytyche.v2.hurdle_proto import ...` block at top of file, remove `_fit_bcf_proto` function (line ~363), remove the `if config.estimator == "proto"` dispatch branch from `_fit_bcf` (line ~292-293). The function `_fit_bcf` retains its other estimator branches (`gpu`, `joint`, etc.) unchanged.
+- [ ] 12.12 Move `tests/test_v2/test_hurdle_proto.py` → `tests/test_research/test_hurdle_proto.py`; update its imports from `pytyche.v2.hurdle_proto` → `pytyche.research.hurdle_proto`.
+- [ ] 12.13 `git mv src/pytyche/v2/stochtree_bcf.py src/pytyche/research/stochtree_bcf.py`. Update consumer scripts: `scripts/test_stochtree_bcf.py`, `scripts/run_hte_calibration.py` — change imports to `pytyche.research.stochtree_bcf`.
+- [ ] 12.14 `mkdir -p src/pytyche/diagnostics/`, ensure `__init__.py`. `git mv src/pytyche/v2/run_monitor.py src/pytyche/diagnostics/run_monitor.py` (per D13). Update `scripts/calibration_sweep.py:380` import: `from pytyche.v2.run_monitor import (...)` → `from pytyche.diagnostics.run_monitor import (...)`.
+- [ ] 12.15 Verify the proto dispatch path is gone: `grep -rnE 'config\.estimator\s*==\s*"proto"' src/ scripts/ tests/` returns no matches. (The string tag `estimator="proto"` set on `BCFDiagnosticData` by `extract_diagnostics_proto` in `bcf/diagnostics.py` is unrelated to the dispatch path and stays — that's a metadata label on records produced from research-namespace fits.)
+- [ ] 12.16 Migrate the remaining tests to canonical paths in lockstep with the source moves above:
+  - `mkdir -p tests/test_calibrate/` + ensure `__init__.py`
+  - `git mv tests/test_v2/test_calibrate.py tests/test_calibrate/test_sbc.py` (matches `pytyche.calibrate.sbc`)
+  - `git mv tests/test_v2/test_scorecard.py tests/test_calibrate/test_scorecard.py`
+  - `mkdir -p tests/test_compare/` + ensure `__init__.py`
+  - `git mv tests/test_v2/test_comparison_v2.py tests/test_compare/test_variants.py` (drop `_v2` suffix per D5; tracks `pytyche.compare.variants`)
+  - `mkdir -p tests/test_generate/` + ensure `__init__.py`
+  - `git mv tests/test_v2/test_generate.py tests/test_generate/test_api.py` (tracks `pytyche.generate.api`)
+  - `git mv tests/test_v2/test_generate_core_assignment.py tests/test_generate/test_core_assignment.py`
+  - `git mv tests/test_v2/test_generate_core_bundle.py tests/test_generate/test_core_bundle.py`
+  - `git mv tests/test_v2/test_generate_core_config.py tests/test_generate/test_core_config.py`
+  - `git mv tests/test_v2/test_generate_core_features.py tests/test_generate/test_core_features.py`
+  - `git mv tests/test_v2/test_generate_core_stress.py tests/test_generate/test_core_stress.py`
+  - `git mv tests/test_v2/test_generate_core_truth.py tests/test_generate/test_core_truth.py`
+  - `git mv tests/test_v2/test_clustered_templates.py tests/test_generate/test_clustered_templates.py`
+  - `mkdir -p tests/test_research/` + ensure `__init__.py` (already created in 12.12)
+  - Update each moved file's imports: `pytyche.v2.X` → canonical paths; `_v2`-suffixed callable invocations (`generate_v2`, `compare_variants_v2`, `monitoring_recommendation_v2`, `calibrate_v2`) → suffix-stripped names per D5.
+  - Where a generator-config field-inventory snapshot is needed by `generator-core/spec.md`, create `tests/test_generate/baselines/__init__.py` + `tests/test_generate/baselines/generator_config_fields.py` (no `v2_` prefix) capturing the locked field list.
+- [ ] 12.17 Update all remaining consumer-side imports across `src/`, `tests/`, `scripts/`. Use `git grep -lE 'pytyche\.v2'` to find every occurrence (notebooks excluded — handled in Stage L).
+- [ ] 12.18 Layer 0 contract suite at `tests/test_bcf/test_contract.py` now resolves all the new symbol paths; remove the `xfail` markers added in tasks 2.2-2.5 (Stage B–I have landed by this point).
+- [ ] 12.19 `git rm scripts/diag_save_fit.py` — orphaned (zero references, never imported the canonical kernel, used the CPU stochtree baseline). Verify no other script references it: `grep -rE 'diag_save_fit' scripts/ src/ tests/` returns nothing.
+- [ ] 12.20 Commit: `establish-canonical-api/J: Restructure generate/ target/ compare/ calibrate/ + research namespace + diagnostics relocation + test migration`
 
-## 14. Verification
+## 13. Stage K — Public `__init__.py`
 
-- [ ] 14.1 All four contract test layers green
-- [ ] 14.2 `openspec validate --all` passes
-- [ ] 14.3 `python -c "from pytyche import *"` succeeds
-- [ ] 14.4 Fast tier < 30s, standard tier passes, GPU tier matches baselines at 1e-3
-- [ ] 14.5 `git log --follow` preserves history through the moves
-- [ ] 14.6 Sphinx docs build cleanly
+- [ ] 13.1 Write `src/pytyche/__init__.py` with the verified D6 export list, including the explicit `__all__` declaration per D6. Keep the layer comments (`# FIT`, `# COMPARE`, `# GENERATE`, `# CALIBRATE`, `# TARGET`, `# CONTRACTS`).
+- [ ] 13.2 Add Layer 0 test: `import pytyche; pytyche.__all__` resolves and matches the expected set captured at change-start. Cross-check that every name in `__all__` is also a real attribute on the `pytyche` module (no orphan entries).
+- [ ] 13.3 Add Layer 0 test: `inspect.signature` for each public callable matches the snapshot from task 1.2.
+- [ ] 13.4 Verify no symbol in `__init__.py` resolves to a name that ends in `_v2` or `_gpu` (suffix-strip enforcement, per D5). `DecisionSummary` and `CellRegretStats` MUST NOT be in `__all__` per D6 (submodule-only by design).
+- [ ] 13.5 Commit: `establish-canonical-api/K: Write public __init__.py`
 
-## Out of scope (separate changes)
+## 14. Stage L — Final v2 namespace removal + runner.py confirmation
 
-- `simulation-framework` split (paired stoa+pytyche change)
-- Notebook triage
+- [ ] 14.1 Confirm runner.py is not present in the working tree (it was dropped during PyMC strip; this stage just makes the design decision durable). Verify no consumers remain (`grep -rE 'from pytyche.*runner' src/ tests/ scripts/` returns empty).
+- [ ] 14.2 `git rm src/pytyche/v2/__init__.py` — the namespace shell. Verify no `src/pytyche/v2/` directory remains (`test ! -d src/pytyche/v2`).
+- [ ] 14.3 `git rm tests/test_v2/__init__.py` — empty test-package shell. Verify `tests/test_v2/` is empty before removal (all migrations landed in Stages A, B, J). `test ! -d tests/test_v2` after.
+- [ ] 14.4 `git rm` the v1-using notebooks (broken since the v1 strip pre-extraction; user-authorized for full deletion):
+  - `notebooks/prove_loop.py`
+  - `notebooks/analyze.py`
+  - `notebooks/discover_hte.py`
+  - `notebooks/calibration_scorecard_demo.py`
+- [ ] 14.5 Final consumer-import sweep: `git grep -lE 'pytyche\.v2'` must return zero results across `src/`, `tests/`, `scripts/`, `docs/`. The 3 surviving v2-using notebooks (`v2_slice.py`, `v2_visual_confidence.py`, `v2_power.py`) are excluded by glob (`git grep -lE 'pytyche\.v2' -- ':!notebooks/'`).
+- [ ] 14.6 Add a `notebooks/README.md` banner section stating: "The remaining v2-prefixed notebooks (`v2_slice.py`, `v2_visual_confidence.py`, `v2_power.py`) reference the pre-rename `pytyche.v2.*` namespace and will not run as-is after this change. They are preserved as references for a later notebooks-triage change that will port the salvageable ones to `docs/tutorials/`. The v1 notebooks (`prove_loop.py`, `analyze.py`, `discover_hte.py`, `calibration_scorecard_demo.py`) were deleted in this change — they had been broken since the v1 strip pre-extraction."
+- [ ] 14.7 Update CLAUDE.md project-structure block: add `research/` namespace (one-line description) and `diagnostics/run_monitor.py` (per D13).
+- [ ] 14.8 Commit: `establish-canonical-api/L: Remove pytyche.v2 namespace shell; delete v1 notebooks; document research+diagnostics layout`
+
+## 15. Stage M — RunPod default switch (D12)
+
+- [ ] 15.1 Update `scripts/runpod_sweep.py` — change `--sweep-script` argparse default from `"calibration_sweep.py"` to `"calibration_sweep_v2.py"` (line 902 area).
+- [ ] 15.2 Flip the `SWEEP_SCRIPT` env var conditional in `cmd_launch` to gate on the new default (currently `!= "calibration_sweep.py"`; should become `!= "calibration_sweep_v2.py"`, line 391 area).
+- [ ] 15.3 Update the docstring at the top of `runpod_sweep.py` to reflect the new default and document the `--sweep-script calibration_sweep.py` fallback for prior-sensitivity studies.
+- [ ] 15.4 Update `scripts/calibration_sweep.py` docstring to reframe its role as "fixed-template SBC sweep + prior-sensitivity specialist (`--sweep-hyperparams`)" rather than "default production SBC sweep".
+- [ ] 15.5 Update `scripts/calibration_sweep_v2.py` docstring to reflect its new role as the production default.
+- [ ] 15.6 Verify `cmd_collect` dispatches to the right `--aggregate-only` invocation by reading `pods.json` metadata or the explicit run-dir. (May be no-op if it already dispatches correctly via stored sweep_script.)
+- [ ] 15.7 Commit: `establish-canonical-api/M: Switch RunPod default to calibration_sweep_v2.py`
+
+## 16. Stage N — Hetero validation merge (D10)
+
+- [ ] 16.1 Read `scripts/blocked_validation.py` and `scripts/hetero_comparison.py`. Identify the homo-vs-hetero diagnostic at 250k scale that's the union content.
+- [ ] 16.2 Write `scripts/hetero_validation.py` capturing both responsibilities cleanly. Drop the misnamed "blocked" framing (per D10, it actually validates `freeze_gamma`).
+- [ ] 16.3 `git rm scripts/blocked_validation.py scripts/hetero_comparison.py`
+- [ ] 16.4 Verify no other script imports the old names (`grep -rE 'blocked_validation|hetero_comparison' scripts/`).
+- [ ] 16.5 Commit: `establish-canonical-api/N: Merge blocked + hetero into hetero_validation.py`
+
+## 17. Stage O — Spec migration (5 deltas at canonical paths)
+
+- [ ] 17.1 `bcf-public-api/spec.md` — port the 6 requirements / 14 scenarios from stoa's `gpu-bcf-public-api`, paths and names updated for canonical pytyche shape.
+- [ ] 17.2 `generator-core/spec.md` — port from `v2-generator-core`; module paths to `pytyche.generate.*`; `generate_v2` → `generate`.
+- [ ] 17.3 `power-loop/spec.md` — port from `v2-power-loop`; reframe as "scripts orchestrate sweeps" per D4; canonical kernel reference is `scripts/run_bcf_diagnostics.py::generate_and_fit`.
+- [ ] 17.4 `test-performance/spec.md` — port from `pytyche-test-performance`; tier definitions match `scripts/run-tests.sh`.
+- [ ] 17.5 `calibration-dashboard/spec.md` — paths to `pytyche.calibrate.*`.
+- [ ] 17.6 Run `openspec validate establish-canonical-api` and fix any failures.
+- [ ] 17.7 Commit: `establish-canonical-api/O: Spec migration deltas`
+
+## 18. Stage P — Final verification + sync
+
+(Stages P + Q in the original draft — concept-doc curation + Sphinx framework — moved to sibling change `pytyche-docs-bootstrap`. This stage was previously labeled R; relabeled to P to keep the stage-letter sequence contiguous: A B C D E F G H I J K L M N O P. Commit message conventions follow the new letter.)
+
+- [ ] 18.1 `python -c "import pytyche; from pytyche import *"` succeeds with no ImportError.
+- [ ] 18.2 `pytest tests/test_bcf/test_contract.py` passes all 4 layers (Layer 0+1 cheap; Layer 2+3 GPU on the canonical dev GPU).
+- [ ] 18.3 Re-record Layer 2 baselines if any structural-move-induced numerical jitter is observed (must justify any drift > 0). Commit baselines atomically with the move that introduces them.
+- [ ] 18.4 `./scripts/run-tests.sh fast` runs in < 30s on the dev machine.
+- [ ] 18.5 `./scripts/run-tests.sh standard` passes.
+- [ ] 18.6 GPU tier on the canonical dev GPU passes; fingerprints match within 1e-3.
+- [ ] 18.7 `openspec validate --all` passes for all 5 migrated specs.
+- [ ] 18.8 `git log --follow src/pytyche/bcf/hurdle/model.py` (and equivalents for other moved modules) shows the gpu-bcf-decomposition history transparently.
+- [ ] 18.9 Verify `pytyche-docs-bootstrap` follow-up change is scaffolded (placeholder proposal exists in `openspec/changes/pytyche-docs-bootstrap/` so the docs work doesn't get lost) — but DO NOT execute it as part of this change.
+- [ ] 18.10 Verify `bcf-benchmark-suite` follow-up change is scaffolded (placeholder proposal exists in `openspec/changes/bcf-benchmark-suite/` so the publication-prep runtime-comparison artifact doesn't get lost) — but DO NOT execute it as part of this change.
+- [ ] 18.11 Verify `tests/test_v2` does not exist; verify `git grep -lE 'pytyche\.v2' -- ':!notebooks/'` returns nothing; verify `notebooks/{prove_loop,analyze,discover_hte,calibration_scorecard_demo}.py` are all gone.
+- [ ] 18.12 Run `/opsx:verify establish-canonical-api`.
+- [ ] 18.13 Run `/opsx:sync establish-canonical-api`.
+- [ ] 18.14 `openspec validate --all` again post-sync.
+- [ ] 18.15 Run `/opsx:archive establish-canonical-api`.
+
+## Out of scope (separate changes — flagged for follow-up tracking)
+
+- `pytyche-docs-bootstrap` (immediate follow-up — placeholder scaffolded in 18.9) — Sphinx framework setup + mechanical concept-doc curation; runs after this change lands so paths are stable. Was Stages P + Q here.
+- `concept-doc-rewrites` (later follow-up) — 3 substantial doc rewrites; runs after `pytyche-docs-bootstrap`. Design D8 captures rationale.
+- `bcf-benchmark-suite` (publication-prep follow-up — placeholder scaffolded in 18.10) — produces the README runtime-comparison artifact: pytyche hurdle vs custom HurdleBCFModel (CPU); pytyche binary/continuous vs upstream stochtree native binary/continuous. The non-hurdle comparisons rule out "speedup is an artifact of hurdle composition".
+- `simulation-framework` split (paired stoa+pytyche change; design D7)
+- `experiment-reporting` partial migration (paired; design D7)
+- `v2-hte` evaluation (review parked stoa change, decide migration scope; design D7)
+- Notebook triage of the surviving v2-prefixed notebooks (port to `docs/tutorials/` or archive — separate change)
+- Port v1 calibration sweep's `--sweep-hyperparams` mechanism into v2 (would let v1 be deprecated)
 - VALOR focal weighting / MCMC change-swap proposals
 - CPU heteroscedastic parity
 - Deterministic-ops investigation (`bcf-deterministic-sweeps`)
-- PyPI release
+- PyPI release (0.1.0)

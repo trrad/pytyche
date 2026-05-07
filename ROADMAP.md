@@ -10,17 +10,29 @@ The library was just extracted from stoa-stack with development history preserve
 
 ## Active Work
 
-- **`establish-canonical-api`** ([proposal](openspec/changes/establish-canonical-api/proposal.md), [design](openspec/changes/establish-canonical-api/design.md), [tasks](openspec/changes/establish-canonical-api/tasks.md)) — establishes the canonical public API: namespace flatten (`pytyche.v2.*` → `pytyche.*`), orchestrator sub-decomposition into `bcf/hurdle/*`, `_v2` suffix drops, public `__init__.py`, spec migration from stoa, concept doc curation, Sphinx framework setup.
+- **`establish-canonical-api`** ([proposal](openspec/changes/establish-canonical-api/proposal.md), [design](openspec/changes/establish-canonical-api/design.md), [tasks](openspec/changes/establish-canonical-api/tasks.md)) — establishes the canonical public API: namespace flatten (`pytyche.v2.*` → `pytyche.*`), orchestrator sub-decomposition into `bcf/hurdle/*`, suffix drops on public API (`_v2`, `_gpu`), public `__init__.py`, 5 spec migrations from stoa, RunPod default switch to variable-DGP sweep, research/diagnostics module relocation. Concept doc curation and Sphinx framework split out to `pytyche-docs-bootstrap` to keep this change focused on structural rename + spec migration.
 
 ## Next-Direction Queue
 
-After `establish-canonical-api` lands, in rough priority:
+After `establish-canonical-api` lands, the queue splits into immediate follow-ups (sequencing-dependent) and longer-horizon items (no committed sequencing). Detailed scope for each lives in the corresponding `openspec/changes/<name>/` folder once scaffolded; the entries below are pointers + one-line context to keep the durable plan visible without re-reading every change folder.
 
-1. **`simulation-framework` split** — paired stoa-side + pytyche-side change to divide the simulation-framework spec between integration scenarios (stoa) and statistical-core scenarios (pytyche).
-2. **Notebooks triage** — `notebooks/` contains a mix of v1 + v2 demos; many won't run after the canonical-API change. Triage: port useful ones to `docs/tutorials/`, archive the rest.
-3. **`bcf-deterministic-sweeps`** — opt-in deterministic XLA flag + multi-seed averaging investigation. Surfaced during gpu-bcf-decomposition; matters for SBC R(p) training data quality.
-4. **CPU backend heteroscedastic parity** — StochTree path needs Normal-Gamma per-leaf precision to match GPU path. Without parity, CPU mode silently produces different posteriors at the same config.
-5. **0.1.0 PyPI release** — separate decision once `establish-canonical-api` lands and the public surface stabilizes.
+**Immediate follow-ups (in priority order):**
+
+1. **`pytyche-docs-bootstrap`** — Sphinx framework + mechanical concept-doc curation (autodoc on the public surface, `docs/research/` and `docs/vision/` tier scaffolds, light cleanup of stoa-ported file:line refs that won't survive the path/name changes). Split out from `establish-canonical-api` to keep scope manageable. Runs after structural moves so doc paths are stable.
+2. **`bcf-benchmark-suite`** — Publication-prep runtime-comparison artifact for the README, alongside the SBC calibration graph and e2e sequential-scenario proof-of-function plots. Compares pytyche hurdle (joint, GPU) vs custom `stochtree.hurdle_bcf.HurdleBCFModel` (CPU implementation of same algorithmic shape), AND pytyche binary/continuous vs upstream stochtree native binary/continuous, side-by-side. Non-hurdle comparisons rule out "speedup is an artifact of hurdle composition." Citation chain: pytyche → stochtree (Krantsevich-He-Hahn AISTATS 2023, the 15-100x-over-original-`bcf` baseline).
+3. **`concept-doc-rewrites`** — 3 substantial rewrites: `statistical-honesty.md` (reframe BCF as current state, not future direction), `hurdle-bcf-research.md` (drop publication strategy + obsolete StochTree pre-implementation framing; integrate prototype validation findings), `bartz-bcf-gpu-plan.md` (rewrite as "why bartz + what we built"). Runs after `pytyche-docs-bootstrap`.
+4. **`simulation-framework` split** — Paired stoa+pytyche change. Pytyche-side: statistical-core scenarios (binary with segments, revenue with lognormal AOV, reproducibility-via-seed, CausalML integration, revenue HTE via dual effect functions, semantic-label invariants). Stoa-side: "Umami-shaped event rows that flow through the full dbt pipeline" — the integration adapter contract.
+5. **`experiment-reporting` partial migration** — Paired. Pytyche-side: `ExperimentReport` dataclass contract (numpy arrays, `ComparisonResult`, `SegmentComparison`, `DecompositionSamples`, `cate_distribution`, monitoring metadata), `export_report()` JSON serialization, data-shape invariants. Stoa-side: Plotly visualizations + marimo notebook integration patterns.
+6. **`v2-hte` evaluation** — Review parked stoa change. `BcfEstimator` wrapper concept + HTE-discovery contract are pytyche-natural; integration glue (analyze → persist) stays stoa.
+
+**Longer-horizon (no committed sequencing):**
+
+- **Notebooks triage** — `notebooks/` has 3 v2-prefixed notebooks surviving with a banner after `establish-canonical-api` (the v1 notebooks were deleted there). Triage: port salvageable v2 ones to `docs/tutorials/`, archive the rest.
+- **`bcf-deterministic-sweeps`** — Opt-in deterministic XLA flag + multi-seed averaging investigation. Surfaced during gpu-bcf-decomposition; matters for SBC R(p) training data quality.
+- **CPU backend heteroscedastic parity** — StochTree path needs Normal-Gamma per-leaf precision to match GPU path. Without parity, CPU mode silently produces different posteriors at the same config.
+- **Port v1 calibration sweep's `--sweep-hyperparams` mechanism into v2** — Would let v1 (`calibration_sweep.py`) be deprecated; v1 currently stays alive as the prior-sensitivity specialist (per `establish-canonical-api` D11/D12).
+- **VALOR focal weighting / MCMC change-swap proposals** — Algorithmic improvements in the BCF kernel.
+- **0.1.0 PyPI release** — Separate decision once the public surface stabilizes after `establish-canonical-api` + `pytyche-docs-bootstrap` + `bcf-benchmark-suite` land.
 
 ## Background Strategy
 
