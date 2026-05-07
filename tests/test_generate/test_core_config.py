@@ -12,7 +12,7 @@ from typing import Callable
 import numpy as np
 import pytest
 
-from pytyche.v2.generate_core import (
+from pytyche.generate.core import (
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,

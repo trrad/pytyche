@@ -19,7 +19,7 @@ from pytyche.contracts import (
     VariantData,
     VISITOR_SCHEMA,
 )
-from pytyche.v2.generate import generate_v2
+from pytyche.generate.api import generate
 from pytyche.validation import validate_observed_data
 
 
@@ -70,7 +70,7 @@ class TestGenerateBinary:
 
     @pytest.fixture(scope="class")
     def bundle(self) -> CalibrationBundle:
-        return generate_v2(
+        return generate(
             n_visitors=10_000,
             segments=BINARY_SEGMENTS,
             metric="conversion_rate",
@@ -194,7 +194,7 @@ class TestGenerateRPV:
 
     @pytest.fixture(scope="class")
     def bundle(self) -> CalibrationBundle:
-        return generate_v2(
+        return generate(
             n_visitors=10_000,
             segments=RPV_SEGMENTS,
             metric="revenue_per_visitor",
@@ -247,14 +247,14 @@ class TestGenerateRPV:
 
 class TestDeterminism:
     def test_same_seed_same_output(self):
-        b1 = generate_v2(n_visitors=200, segments=BINARY_SEGMENTS, seed=99)
-        b2 = generate_v2(n_visitors=200, segments=BINARY_SEGMENTS, seed=99)
+        b1 = generate(n_visitors=200, segments=BINARY_SEGMENTS, seed=99)
+        b2 = generate(n_visitors=200, segments=BINARY_SEGMENTS, seed=99)
         for v1, v2 in zip(b1.observed.variants, b2.observed.variants):
             assert v1.visitors.equals(v2.visitors)
 
     def test_different_seeds_different_output(self):
-        b1 = generate_v2(n_visitors=200, segments=BINARY_SEGMENTS, seed=1)
-        b2 = generate_v2(n_visitors=200, segments=BINARY_SEGMENTS, seed=2)
+        b1 = generate(n_visitors=200, segments=BINARY_SEGMENTS, seed=1)
+        b2 = generate(n_visitors=200, segments=BINARY_SEGMENTS, seed=2)
         ctrl1 = b1.observed.variants[0].visitors
         ctrl2 = b2.observed.variants[0].visitors
         assert not ctrl1["converted"].equals(ctrl2["converted"])
@@ -268,10 +268,10 @@ class TestDeterminism:
 class TestInputValidation:
     def test_unknown_metric_raises(self):
         with pytest.raises(ValueError, match="Unknown metric"):
-            generate_v2(n_visitors=100, segments=BINARY_SEGMENTS, metric="bogus")
+            generate(n_visitors=100, segments=BINARY_SEGMENTS, metric="bogus")
 
     def test_custom_experiment_id(self):
-        bundle = generate_v2(
+        bundle = generate(
             n_visitors=100,
             segments=BINARY_SEGMENTS,
             experiment_id="my-exp-42",
@@ -282,26 +282,26 @@ class TestInputValidation:
 
     def test_empty_segments_raises(self):
         with pytest.raises(ValueError, match="non-empty"):
-            generate_v2(n_visitors=100, segments={})
+            generate(n_visitors=100, segments={})
 
     def test_missing_required_key_raises(self):
         bad = {"seg": {"pct": 0.5, "base_conv": 0.1}}  # no treatment_effect
         with pytest.raises(ValueError, match="missing required keys.*treatment_effect"):
-            generate_v2(n_visitors=100, segments=bad)
+            generate(n_visitors=100, segments=bad)
 
     def test_negative_pct_raises(self):
         bad = {"seg": {"pct": -0.5, "base_conv": 0.1, "treatment_effect": 0.01}}
         with pytest.raises(ValueError, match="pct must be positive"):
-            generate_v2(n_visitors=100, segments=bad)
+            generate(n_visitors=100, segments=bad)
 
     def test_zero_pct_raises(self):
         bad = {"seg": {"pct": 0.0, "base_conv": 0.1, "treatment_effect": 0.01}}
         with pytest.raises(ValueError, match="pct must be positive"):
-            generate_v2(n_visitors=100, segments=bad)
+            generate(n_visitors=100, segments=bad)
 
     def test_rpv_missing_aov_keys_raises(self):
         bad = {"seg": {"pct": 1.0, "base_conv": 0.1, "treatment_effect": 0.01}}
         with pytest.raises(ValueError, match="requires keys.*aov_mu"):
-            generate_v2(
+            generate(
                 n_visitors=100, segments=bad, metric="revenue_per_visitor"
             )

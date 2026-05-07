@@ -33,7 +33,7 @@ import numpy as np
 from scipy.special import expit, logit
 
 from pytyche.contracts import CartRevenueConfig, ProductCategory
-from pytyche.v2.generate_core import (
+from pytyche.generate.core import (
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,

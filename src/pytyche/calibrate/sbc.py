@@ -1,6 +1,6 @@
 """v2 calibration evaluator.
 
-OracleConfig, oracle decision logic, and the ``calibrate_v2`` function
+OracleConfig, oracle decision logic, and the ``calibrate`` function
 that bridges analysis output to calibration records.
 """
 
@@ -98,7 +98,7 @@ def _regret(effect: float, oracle: Decision, actual: Decision) -> float:
     return max(effect, 0.0)
 
 
-def calibrate_v2(
+def calibrate(
     result: AnalysisResult,
     truth: CalibrationTruth,
     oracle: OracleConfig,
@@ -126,14 +126,14 @@ def calibrate_v2(
     # Check 1: single comparison (2-arm contract)
     if len(result.comparisons) != 1:
         raise ValueError(
-            f"calibrate_v2 requires a single comparison (2-arm contract), "
+            f"calibrate requires a single comparison (2-arm contract), "
             f"got {len(result.comparisons)}"
         )
 
     # Check 2: metric match
     if result.metric != truth.metric_id:
         raise ValueError(
-            f"calibrate_v2: metric mismatch — result.metric={result.metric!r} "
+            f"calibrate: metric mismatch — result.metric={result.metric!r} "
             f"does not match truth.metric_id={truth.metric_id!r}"
         )
 
@@ -142,28 +142,28 @@ def calibrate_v2(
     # Check 3: non-empty lift samples
     if len(comparison.lift_samples) == 0:
         raise ValueError(
-            "calibrate_v2: comparison.lift_samples is empty — "
+            "calibrate: comparison.lift_samples is empty — "
             "cannot compute estimated_lift from zero samples"
         )
 
     # Check 4: valid CI ordering
     if comparison.lift_ci[0] > comparison.lift_ci[1]:
         raise ValueError(
-            f"calibrate_v2: invalid CI ordering — lift_ci[0]={comparison.lift_ci[0]} "
+            f"calibrate: invalid CI ordering — lift_ci[0]={comparison.lift_ci[0]} "
             f"> lift_ci[1]={comparison.lift_ci[1]}; CI low must be <= high"
         )
 
     # Check 5: scenario_id must be a non-empty string
     if not isinstance(scenario_id, str) or not scenario_id.strip():
         raise ValueError(
-            f"calibrate_v2: scenario_id must be a non-empty, non-whitespace string, "
+            f"calibrate: scenario_id must be a non-empty, non-whitespace string, "
             f"got {scenario_id!r}"
         )
 
     # Check 6: integer seed (bool excluded — bool is a subclass of int)
     if not isinstance(seed, int) or isinstance(seed, bool):
         raise ValueError(
-            f"calibrate_v2: seed must be an int, got {type(seed).__name__!r} ({seed!r})"
+            f"calibrate: seed must be an int, got {type(seed).__name__!r} ({seed!r})"
         )
 
     # D6: Field mapping

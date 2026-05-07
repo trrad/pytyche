@@ -32,17 +32,13 @@ from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 from stochtree.hurdle_bcf import HurdleBCFModel
 
-from pytyche.v2.hurdle_proto import (
-    HurdleProtoConfig,
-    fit_hurdle_bcf_proto,
-)
-from pytyche.v2.generate_core import (
+from pytyche.generate.core import (
     MetricMode,
     V2GeneratorConfig,
     compute_potential_outcomes,
     sample_features,
 )
-from pytyche.v2.generate_scenarios import TEMPLATES
+from pytyche.generate.scenarios import TEMPLATES
 
 
 # ---------------------------------------------------------------------------
@@ -68,7 +64,7 @@ class TargetingSimConfig:
     n_correlated: int = 0
     # Scheduling: "fixed" or "geometric" (visitors double each round)
     visitor_schedule: str = "fixed"
-    # Estimator: "joint" (C++ HurdleBCFModel) or "proto" (Python hurdle)
+    # Estimator: "joint" (C++ HurdleBCFModel) or "gpu" (JAX GPU hurdle)
     estimator: str = "joint"
     # BCF params (joint hurdle defaults)
     num_trees_mu: int = 200
@@ -282,16 +278,14 @@ def _fit_bcf(
 
     Branches on config.estimator:
         "joint" — C++ HurdleBCFModel (shared tree structure, Z-weighted tau)
-        "proto" — Python prototype (adaptive coding, basis-weighted suff stats)
+        "gpu"   — JAX GPU joint hurdle BCF (adaptive coding, basis-weighted suff stats)
 
     Returns dict with:
         rpv_cates: (n,) posterior mean CATE
         rpv_cate_samples: (n, S) full posterior samples for Thompson rule
         model: (optional) fitted model object, only if return_model=True
     """
-    if config.estimator == "proto":
-        return _fit_bcf_proto(X, Z, Y_rev, config, return_model=return_model)
-    elif config.estimator == "joint":
+    if config.estimator == "joint":
         return _fit_bcf_joint(X, Z, Y_rev, pi_train, config, return_model=return_model)
     elif config.estimator == "gpu":
         return _fit_bcf_gpu(
@@ -358,41 +352,6 @@ def _fit_bcf_joint(
     if return_model:
         result["model"] = model
     return result
-
-
-def _fit_bcf_proto(
-    X: np.ndarray,
-    Z: np.ndarray,
-    Y_rev: np.ndarray,
-    config: TargetingSimConfig,
-    *,
-    return_model: bool = False,
-) -> dict[str, Any]:
-    """Fit proto hurdle BCF (Python, adaptive coding, basis-weighted).
-
-    Uses fewer trees + shorter chains than the joint model since the proto
-    is ~20-50x slower in Python. Tree counts are scaled down proportionally.
-    """
-    Y_conv = (Y_rev > 0).astype(float)
-
-    proto_config = HurdleProtoConfig(
-        num_trees_mu=min(config.num_trees_mu, 50),
-        num_trees_tau=min(config.num_trees_tau, 25),
-        num_gfr=min(config.num_gfr, 5),
-        num_mcmc=min(config.num_burnin + config.num_mcmc, 50),
-        random_seed=config.seed,
-    )
-
-    result = fit_hurdle_bcf_proto(X, Z, Y_conv, Y_rev, proto_config)
-
-    out: dict[str, Any] = {
-        "rpv_cates": result.rpv_cates,
-        "rpv_cate_samples": result.rpv_cate_samples,
-    }
-    if return_model:
-        out["proto_result"] = result
-        out["proto_config"] = proto_config
-    return out
 
 
 def _fit_bcf_gpu(

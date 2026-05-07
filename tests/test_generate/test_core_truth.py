@@ -20,14 +20,14 @@ import pytest
 
 from tests.conftest import EXACT
 
-from pytyche.v2.generate_core import (
+from pytyche.generate.core import (
     CopulaConfig,
     FeatureSpec,
     MetricMode,
     SurfaceConfig,
     sample_features,
 )
-from pytyche.v2.generate_core import compute_potential_outcomes  # type: ignore[attr-defined]
+from pytyche.generate.core import compute_potential_outcomes  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
@@ -766,7 +766,7 @@ class TestThresholdBinarySurface:
 # Task 5.3 — Typed truth construction (build_truth)
 # ---------------------------------------------------------------------------
 
-from pytyche.v2.generate_core import build_truth  # type: ignore[attr-defined]
+from pytyche.generate.core import build_truth  # type: ignore[attr-defined]
 from pytyche.contracts import CalibrationTruth, MetricFamily
 
 
@@ -911,7 +911,7 @@ class TestBuildTruthHurdle:
 # Task 5.4 — Composable surface helpers
 # ---------------------------------------------------------------------------
 
-from pytyche.v2.generate_core import (  # type: ignore[attr-defined]
+from pytyche.generate.core import (  # type: ignore[attr-defined]
     add_surfaces,
     multiply_surfaces,
     sigmoid_surface,

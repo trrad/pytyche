@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pytyche.v2.generate_core import (
+from pytyche.generate.core import (
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,
@@ -28,7 +28,7 @@ from pytyche.v2.generate_core import (
     compute_potential_outcomes,
     sample_features,
 )
-from pytyche.v2.generate_core import (  # type: ignore[attr-defined]
+from pytyche.generate.core import (  # type: ignore[attr-defined]
     assign_and_observe,
     build_bundle,
 )

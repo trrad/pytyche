@@ -13,7 +13,7 @@ import pytest
 
 from tests.conftest import EXACT
 
-from pytyche.v2.calibrate import OracleConfig, _decision_correct, _oracle_decision, _regret, calibrate_v2
+from pytyche.calibrate.sbc import OracleConfig, _decision_correct, _oracle_decision, _regret, calibrate
 from pytyche.contracts import (
     AlignedVisitorArray,
     AnalysisResult,
@@ -341,7 +341,7 @@ _DEFAULT_ORACLE = OracleConfig(ship_threshold=0.01, null_epsilon=0.005)
 
 
 class TestInputValidation:
-    """calibrate_v2 raises ValueError for all 6 fail-closed checks (8 tests)."""
+    """calibrate raises ValueError for all 6 fail-closed checks (8 tests)."""
 
     def test_multi_comparison_raises(self) -> None:
         # Check 1: len(result.comparisons) == 1 (2-arm contract)
@@ -350,7 +350,7 @@ class TestInputValidation:
         )
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="single.comparison|2-arm|one comparison"):
-            calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+            calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
     def test_metric_mismatch_raises(self) -> None:
         # Check 2: result.metric == truth.metric_id
@@ -366,7 +366,7 @@ class TestInputValidation:
             ),
         )
         with pytest.raises(ValueError, match="metric"):
-            calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+            calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
     def test_empty_lift_samples_raises(self) -> None:
         # Check 3: len(comparison.lift_samples) > 0
@@ -375,7 +375,7 @@ class TestInputValidation:
         )
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="lift_samples|empty"):
-            calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+            calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
     def test_invalid_ci_ordering_raises(self) -> None:
         # Check 4: comparison.lift_ci[0] <= comparison.lift_ci[1]
@@ -384,49 +384,49 @@ class TestInputValidation:
         )
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="lift_ci|CI|interval"):
-            calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+            calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
     def test_whitespace_only_scenario_id_raises(self) -> None:
         # Check 5: scenario_id.strip() is non-empty
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="scenario_id"):
-            calibrate_v2(result, truth, _DEFAULT_ORACLE, "   ", 42)
+            calibrate(result, truth, _DEFAULT_ORACLE, "   ", 42)
 
     def test_empty_scenario_id_raises(self) -> None:
         # Check 5 (empty string variant): scenario_id.strip() is non-empty
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="scenario_id"):
-            calibrate_v2(result, truth, _DEFAULT_ORACLE, "", 42)
+            calibrate(result, truth, _DEFAULT_ORACLE, "", 42)
 
     def test_float_seed_raises(self) -> None:
         # Check 6: isinstance(seed, int)
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="seed"):
-            calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42.0)  # type: ignore[arg-type]
+            calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42.0)  # type: ignore[arg-type]
 
     def test_string_seed_raises(self) -> None:
         # Check 6 (string variant): isinstance(seed, int)
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="seed"):
-            calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", "42")  # type: ignore[arg-type]
+            calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", "42")  # type: ignore[arg-type]
 
     def test_bool_seed_raises(self) -> None:
         # Check 6 (bool variant): bool is subclass of int but not a valid seed
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="seed"):
-            calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", True)  # type: ignore[arg-type]
+            calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", True)  # type: ignore[arg-type]
 
     def test_non_string_scenario_id_raises(self) -> None:
         # Check 5 (type variant): non-string scenario_id raises ValueError, not AttributeError
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="scenario_id"):
-            calibrate_v2(result, truth, _DEFAULT_ORACLE, 123, 42)  # type: ignore[arg-type]
+            calibrate(result, truth, _DEFAULT_ORACLE, 123, 42)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -435,7 +435,7 @@ class TestInputValidation:
 
 
 class TestBinaryFieldMapping:
-    """calibrate_v2 with conversion_rate — all CalibrationRecord fields mapped correctly."""
+    """calibrate with conversion_rate — all CalibrationRecord fields mapped correctly."""
 
     def test_all_fields_from_expected_sources(self) -> None:
         comparison = _make_binary_comparison()
@@ -443,7 +443,7 @@ class TestBinaryFieldMapping:
         truth = _make_binary_truth()
         oracle = OracleConfig(ship_threshold=0.01, null_epsilon=0.005)
 
-        record = calibrate_v2(result, truth, oracle, "binary-scenario", 123)
+        record = calibrate(result, truth, oracle, "binary-scenario", 123)
 
         # Parameters
         assert record.scenario_id == "binary-scenario"
@@ -486,14 +486,14 @@ class TestBinaryFieldMapping:
 
 
 class TestHurdleFieldMapping:
-    """calibrate_v2 with revenue_per_visitor — hurdle-specific fields."""
+    """calibrate with revenue_per_visitor — hurdle-specific fields."""
 
     def test_hurdle_specific_fields(self) -> None:
         result = _make_hurdle_result()
         truth = _make_hurdle_truth()
         oracle = OracleConfig(ship_threshold=0.10, null_epsilon=0.05)
 
-        record = calibrate_v2(result, truth, oracle, "hurdle-scenario", 7)
+        record = calibrate(result, truth, oracle, "hurdle-scenario", 7)
 
         # Effect components decomposition preserved from truth
         assert record.effect_components == {"conv_effect": 0.02, "aov_effect": 0.10}
@@ -536,7 +536,7 @@ class TestPosteriorSummaryFields:
         result = _make_binary_result(comparisons=[comparison])
         truth = _make_binary_truth()
 
-        record = calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+        record = calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
         assert record.probability_better == 0.85
 
@@ -562,7 +562,7 @@ class TestPosteriorSummaryFields:
         result = _make_binary_result(comparisons=[comparison])
         truth = _make_binary_truth()
 
-        record = calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+        record = calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
         assert record.probability_harmful == 0.03
 
@@ -587,7 +587,7 @@ class TestPosteriorSummaryFields:
         result = _make_binary_result(comparisons=[comparison])
         truth = _make_binary_truth()
 
-        record = calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+        record = calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
         assert isinstance(record.probability_better, float)
 
@@ -612,6 +612,6 @@ class TestPosteriorSummaryFields:
         result = _make_binary_result(comparisons=[comparison])
         truth = _make_binary_truth()
 
-        record = calibrate_v2(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+        record = calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
         assert isinstance(record.probability_harmful, float)

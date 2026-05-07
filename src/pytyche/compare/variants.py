@@ -1,6 +1,6 @@
 """v2 comparison and monitoring — pure numpy, no v1 dependency.
 
-Provides ``compare_variants_v2()`` and ``monitoring_recommendation_v2()``
+Provides ``compare_variants()`` and ``monitoring_recommendation()``
 for 2-arm compare-to-control experiments. All functions are pure (no I/O,
 no PyMC imports).
 """
@@ -142,7 +142,7 @@ def _lift_ci(
 # ---------------------------------------------------------------------------
 
 
-def compare_variants_v2(
+def compare_variants(
     samples_baseline: np.ndarray,
     samples_comparison: np.ndarray,
     baseline_name: str,
@@ -228,7 +228,7 @@ def compare_variants_v2(
     )
 
 
-def monitoring_recommendation_v2(
+def monitoring_recommendation(
     comparison: ComparisonResult,
     thresholds: MonitoringThresholds | None = None,
 ) -> MonitoringRecommendation:
@@ -241,7 +241,7 @@ def monitoring_recommendation_v2(
     4. CONTINUE: default
 
     Args:
-        comparison: Result from ``compare_variants_v2()``.
+        comparison: Result from ``compare_variants()``.
         thresholds: Decision thresholds. Defaults to ``MonitoringThresholds()``.
 
     Returns:

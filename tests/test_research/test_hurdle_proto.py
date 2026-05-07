@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from pytyche.v2.hurdle_proto import (
+from pytyche.research.hurdle_proto import (
     HurdleProtoConfig,
     fit_hurdle_bcf_proto,
 )

@@ -37,8 +37,8 @@ from scipy.special import expit, logit
 
 from tests.conftest import NUMERICAL
 
-from pytyche.v2.generate_core import MixtureConfig, sample_features
-from pytyche.v2.generate_scenarios import (
+from pytyche.generate.core import MixtureConfig, sample_features
+from pytyche.generate.scenarios import (
     ClusterEffectProfile,
     DriverInfo,
     SignalTerm,

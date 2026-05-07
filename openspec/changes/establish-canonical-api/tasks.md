@@ -193,13 +193,13 @@ Symbols that don't move into a subpackage stay at `pytyche.X` directly.
 
 ## 17. Stage O — Spec migration (5 deltas at canonical paths)
 
-- [ ] 17.1 `bcf-public-api/spec.md` — port the 6 requirements / 14 scenarios from stoa's `gpu-bcf-public-api`, paths and names updated for canonical pytyche shape.
-- [ ] 17.2 `generator-core/spec.md` — port from `v2-generator-core`; module paths to `pytyche.generate.*`; `generate_v2` → `generate`.
-- [ ] 17.3 `power-loop/spec.md` — port from `v2-power-loop`; reframe as "scripts orchestrate sweeps" per D4; canonical kernel reference is `scripts/run_bcf_diagnostics.py::generate_and_fit`.
-- [ ] 17.4 `test-performance/spec.md` — port from `pytyche-test-performance`; tier definitions match `scripts/run-tests.sh`.
-- [ ] 17.5 `calibration-dashboard/spec.md` — paths to `pytyche.calibrate.*`.
-- [ ] 17.6 Run `openspec validate establish-canonical-api` and fix any failures.
-- [ ] 17.7 Commit: `establish-canonical-api/O: Spec migration deltas`
+- [x] 17.1 `bcf-public-api/spec.md` — port the 6 requirements / 14 scenarios from stoa's `gpu-bcf-public-api`, paths and names updated for canonical pytyche shape. **Done at proposal stage; refined per review at commit `0f8ef6a`.**
+- [x] 17.2 `generator-core/spec.md` — port from `v2-generator-core`; module paths to `pytyche.generate.*`; `generate_v2` → `generate`. **Done at proposal stage.**
+- [x] 17.3 `power-loop/spec.md` — port from `v2-power-loop`; reframe as "scripts orchestrate sweeps" per D4; canonical kernel reference is `scripts/run_bcf_diagnostics.py::generate_and_fit`. **Done at proposal stage; review caught false `diag_save_fit.py` consumer claim and fixed it.**
+- [x] 17.4 `test-performance/spec.md` — port from `pytyche-test-performance`; tier definitions match `scripts/run-tests.sh`. **Done at proposal stage.**
+- [x] 17.5 `calibration-dashboard/spec.md` — paths to `pytyche.calibrate.*`. **Done at proposal stage.**
+- [x] 17.6 Run `openspec validate establish-canonical-api` and fix any failures. **Done: `openspec validate establish-canonical-api` passes; `--strict` also passes.**
+- [x] 17.7 Commit: `establish-canonical-api/O: Spec migration deltas` **N/A — the deltas were committed at the proposal-revision baseline (`0f8ef6a`); no Stage-O-specific commit needed since no new content. Validation gate cleared at this stage.**
 
 ## 18. Stage P — Final verification + sync
 

@@ -136,7 +136,7 @@ def _validate_segments(segments: dict[str, dict], metric: str) -> None:
         )
 
 
-def generate_v2(
+def generate(
     n_visitors: int,
     segments: dict[str, dict],
     metric: str = "conversion_rate",

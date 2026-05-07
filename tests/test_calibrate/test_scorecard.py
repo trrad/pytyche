@@ -17,7 +17,7 @@ from pytyche.contracts import (
     Decision,
     MetricFamily,
 )
-from pytyche.v2.scorecard import CellRegretStats, DecisionSummary, ScenarioScorecard, compute_scorecard
+from pytyche.calibrate.scorecard import CellRegretStats, DecisionSummary, ScenarioScorecard, compute_scorecard
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +66,7 @@ def _make_record(
 
 def _build_decision_summary_all_correct(total: int = 3) -> DecisionSummary:
     """DecisionSummary where all decisions are correct."""
-    from pytyche.v2.scorecard import CellRegretStats
+    from pytyche.calibrate.scorecard import CellRegretStats
     matrix = {
         Decision.SHIP.value: {Decision.SHIP.value: total},
     }
@@ -84,7 +84,7 @@ def _build_decision_summary_all_correct(total: int = 3) -> DecisionSummary:
 
 def _build_decision_summary_mixed() -> DecisionSummary:
     """DecisionSummary with a mix of correct, false_ship, missed_win."""
-    from pytyche.v2.scorecard import CellRegretStats
+    from pytyche.calibrate.scorecard import CellRegretStats
     # 2 correct (SHIP→SHIP), 1 false_ship (CONTINUE→SHIP), 1 missed_win (SHIP→CONTINUE)
     matrix = {
         Decision.SHIP.value: {

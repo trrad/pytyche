@@ -20,7 +20,7 @@ import pytest
 
 from tests.conftest import RECOVERY, STATISTICAL
 
-from pytyche.v2.generate_core import (
+from pytyche.generate.core import (
     CopulaConfig,
     FeatureSpec,
     MixtureConfig,
