@@ -1,6 +1,7 @@
 """
-Contract tests for `pytyche.v2.gpu_bcf` — locks in the public surface and numerical
-behavior of the GPU BCF inference engine across the gpu-bcf-decomposition refactor.
+Contract tests for the BCF public surface — locks in the public symbols and numerical
+behavior of the GPU BCF inference engine across the establish-canonical-api refactor
+(originally written for gpu-bcf-decomposition; migrated here at change-start).
 
 Tests are organized into four layers, each catching a different class of regression:
 
@@ -39,7 +40,7 @@ import pytest
 from scipy.special import digamma
 
 # ============== BASELINE constants — populated by Stage 0 (group 6 of the change) ==============
-# These dicts are filled in by `_record_gpu_bcf_baselines.py` (or its fixture form,
+# These dicts are filled in by `_record_baselines.py` (or its fixture form,
 # activated by `RECORD_BASELINES=1`) running on the canonical dev GPU. Each dict holds
 # the aggregate statistics and first-five-element fingerprints captured from a single
 # seeded fit; the Layer 2 tests assert post-refactor results match within `1e-3`.
@@ -413,6 +414,292 @@ def test_result_dataclass_field_inventories() -> None:
     )
 
 
+# ============== Layer 0 (post-rename): canonical shape lock ==============
+# Tests for the establish-canonical-api refactor — describe the post-rename
+# canonical shape per design D5/D6 (no `_v2` or `_gpu` suffix on public callables;
+# bcf/ subpackage with hurdle/ substructure; suffix-stripped names; explicit
+# __all__ in the top-level __init__.py).
+#
+# These tests are marked `xfail(strict=True)` until the rename lands. They xfail
+# now (the canonical paths don't exist yet — the v2/* shape is still live).
+# After Stages B–I land the source moves and Stage K writes __init__.py, the
+# xfail markers are removed in task 12.18.
+#
+# Imports MUST live inside the test bodies (not at module top) so collection
+# isn't blocked by the missing post-rename shape — xfail catches the ImportError
+# at run time, marking the test as expected-to-fail (i.e., suite-passing).
+
+# Suffix-stripped public-symbol set (per D5). Mirrors `_PUBLIC_SYMBOLS` above
+# with `_gpu` removed from callable names; result/config dataclasses retain
+# their `GPU` qualifier (snapshot types — see D5 asymmetry note).
+_POSTRENAME_PUBLIC_SYMBOLS: tuple[str, ...] = (
+    # Configuration and result dataclasses (retain GPU per D5)
+    "GPUBCFConfig",
+    "ContinuousGPUBCFResult",
+    "BinaryGPUBCFResult",
+    "JointGPUBCFResult",
+    # Public callables (suffix-stripped per D5)
+    "compute_num_trees_tau",
+    "compute_channel_correction",
+    "fit_continuous_bcf",
+    "fit_binary_bcf",
+    "fit_hurdle_bcf",
+    "fit_joint_hurdle_bcf",
+)
+
+# Signature snapshots keyed by suffix-stripped names. Bodies are bit-identical
+# to the `_gpu`-suffixed originals (per D5: rename is name-only); same string
+# snapshots, just rekeyed.
+_POSTRENAME_SIGNATURE_SNAPSHOTS: dict[str, str] = {
+    "fit_continuous_bcf": SIGNATURE_SNAPSHOTS["fit_continuous_bcf_gpu"],
+    "fit_binary_bcf": SIGNATURE_SNAPSHOTS["fit_binary_bcf_gpu"],
+    "fit_hurdle_bcf": SIGNATURE_SNAPSHOTS["fit_hurdle_bcf_gpu"],
+    "fit_joint_hurdle_bcf": SIGNATURE_SNAPSHOTS["fit_joint_hurdle_bcf_gpu"],
+    "compute_channel_correction": SIGNATURE_SNAPSHOTS["compute_channel_correction_gpu"],
+    "compute_num_trees_tau": SIGNATURE_SNAPSHOTS["compute_num_trees_tau"],
+}
+
+# Per-canonical-module home for each underscore-prefixed helper (per
+# bcf-public-api/spec.md "Underscore-prefixed helpers" requirement).
+_POSTRENAME_CANONICAL_HELPERS: tuple[tuple[str, str], ...] = (
+    ("_compute_basis", "pytyche.bcf.preprocess"),
+    ("_preprocess_covariates", "pytyche.bcf.preprocess"),
+    ("_fused_scatter_add", "pytyche.bcf.kernels"),
+    ("_solve_gamma_prior", "pytyche.bcf.lml"),
+    ("_log_marginal_leaves", "pytyche.bcf.lml"),
+    ("_hurdle_sufficient_stats", "pytyche.bcf.lml"),
+    ("_init_hurdle_forest", "pytyche.bcf.hurdle.proposals"),
+    ("_hurdle_propose_grow", "pytyche.bcf.hurdle.proposals"),
+    ("_hurdle_propose_prune", "pytyche.bcf.hurdle.proposals"),
+    ("_propose_single_tree", "pytyche.bcf.hurdle.proposals"),
+    ("_hurdle_step_forest", "pytyche.bcf.hurdle.step"),
+)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="enabled at Stage K (12.18) once top-level __init__.py exports are written per D6",
+)
+def test_postrename_top_level_public_imports_resolve() -> None:
+    """Every name from the verified D6 export list resolves via top-level pytyche.
+
+    Anchors on `pytyche` (not the dead `pytyche.v2.gpu_bcf` orchestrator) per
+    bcf-public-api/spec.md scenario "Top-level package imports succeed" and
+    design D6's `__init__.py` shape. After the rename lands, this is the
+    primary public-surface lock.
+    """
+    from pytyche import (  # noqa: F401  # pyright: ignore[reportAttributeAccessIssue]
+        fit_continuous_bcf,
+        fit_binary_bcf,
+        fit_hurdle_bcf,
+        fit_joint_hurdle_bcf,
+        GPUBCFConfig,
+        ContinuousGPUBCFResult,
+        BinaryGPUBCFResult,
+        JointGPUBCFResult,
+        compute_num_trees_tau,
+        compute_channel_correction,
+        compare_variants,
+        monitoring_recommendation,
+        MonitoringThresholds,
+        generate,
+        build_catalog,
+        TEMPLATES,
+        PROFILES,
+        calibrate,
+        OracleConfig,
+        ScenarioScorecard,
+        compute_scorecard,
+        run_sequential_targeting,
+        TargetingSimConfig,
+        ClaimLevel,
+        Decision,
+        ObservedExperimentData,
+        AnalysisResult,
+        CalibrationRecord,
+        CalibrationTruth,
+        CalibrationBundle,
+        ComparisonResult,
+        MonitoringRecommendation,
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="enabled at Stage K (12.18) once top-level __init__.py exports are written per D6",
+)
+def test_postrename_top_level_callable_signatures() -> None:
+    """Suffix-stripped callables retain their pre-rename signatures bit-for-bit.
+
+    Anchored on top-level `pytyche` per the D6 export shape. Signatures are the
+    same as `SIGNATURE_SNAPSHOTS`'s `_gpu`-suffixed entries — D5's strip is
+    name-only, no parameter changes.
+    """
+    import pytyche
+
+    mismatches: list[str] = []
+    for name, expected in _POSTRENAME_SIGNATURE_SNAPSHOTS.items():
+        f = getattr(pytyche, name)
+        actual = str(inspect.signature(f))
+        if actual != expected:
+            mismatches.append(
+                f"\n  {name}:\n    expected: {expected}\n    actual:   {actual}"
+            )
+    assert not mismatches, (
+        "Post-rename suffix-stripped callable signature(s) drifted from "
+        "change-start snapshot:" + "".join(mismatches)
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="enabled at Stage K (12.18) once top-level __init__.py exports are written per D6",
+)
+def test_postrename_gpubcf_config_field_inventory() -> None:
+    """`GPUBCFConfig` keeps its frozen-dataclass field inventory at the top level.
+
+    Same shape as the orchestrator-anchored test, anchored on `pytyche` instead.
+    """
+    import pytyche
+
+    config_cls = pytyche.GPUBCFConfig
+    dc_params = getattr(config_cls, "__dataclass_params__")
+    assert dc_params.frozen is True, (
+        "GPUBCFConfig must remain frozen=True per the bcf-public-api spec."
+    )
+    actual = [
+        (f.name, str(f.type), repr(f.default))
+        for f in dataclasses.fields(config_cls)
+    ]
+    assert actual == CONFIG_FIELDS_SNAPSHOT, (
+        "GPUBCFConfig field inventory drifted from change-start snapshot."
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="enabled at Stage K (12.18) once top-level __init__.py exports are written per D6",
+)
+def test_postrename_result_dataclass_field_inventories() -> None:
+    """Three result dataclasses keep field inventories + sigma2 property.
+
+    Anchored on `pytyche` (top-level). Same content as the orchestrator-anchored
+    version; just resolves the classes from the new entry point.
+    """
+    import pytyche
+
+    for cls_name, expected_fields in RESULT_FIELDS_SNAPSHOTS.items():
+        cls = getattr(pytyche, cls_name)
+        dc_params = getattr(cls, "__dataclass_params__")
+        assert dc_params.frozen is True, f"{cls_name} must remain frozen=True."
+
+        actual = [
+            (
+                f.name,
+                str(f.type),
+                "<no_default>" if f.default is dataclasses.MISSING else repr(f.default),
+            )
+            for f in dataclasses.fields(cls)
+        ]
+        assert actual == expected_fields, (
+            f"{cls_name} field inventory drifted from change-start snapshot."
+        )
+
+    sigma2_descriptor = inspect.getattr_static(
+        pytyche.JointGPUBCFResult, "sigma2_samples"
+    )
+    assert isinstance(sigma2_descriptor, property)
+    assert sigma2_descriptor.fget is not None
+    src = inspect.getsource(sigma2_descriptor.fget)
+    assert "1" in src and "tau0_samples" in src
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="enabled at Stage K (12.18) once bcf/preprocess.py + bcf/hurdle/* are extracted",
+)
+def test_postrename_canonical_submodule_helpers_resolve() -> None:
+    """Underscore helpers resolve at their canonical submodule paths (D2 + D6).
+
+    Per bcf-public-api/spec.md scenario "Canonical submodule paths resolve".
+    """
+    import importlib
+
+    missing: list[str] = []
+    for sym, mod_path in _POSTRENAME_CANONICAL_HELPERS:
+        try:
+            mod = importlib.import_module(mod_path)
+        except ImportError:
+            missing.append(f"{mod_path} (module not importable)")
+            continue
+        if not hasattr(mod, sym):
+            missing.append(f"{mod_path}.{sym} (attribute missing)")
+    assert not missing, (
+        "Canonical submodule paths missing expected helpers:\n  "
+        + "\n  ".join(missing)
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="enabled at Stage L (14.5) once src/pytyche/v2/ is removed",
+)
+def test_postrename_v2_namespace_is_gone() -> None:
+    """`pytyche.v2.*` MUST NOT be importable after the namespace flatten.
+
+    Per bcf-public-api/spec.md scenario "Old namespace is gone".
+    """
+    with pytest.raises(ModuleNotFoundError):
+        import pytyche.v2  # noqa: F401
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="enabled at Stage K (12.18) once top-level __init__.py declares __all__ per D6",
+)
+def test_postrename_top_level_dunder_all_matches_d6() -> None:
+    """`pytyche.__all__` matches the D6 export list with no orphan entries.
+
+    Every name in `__all__` MUST also be a real attribute on the `pytyche`
+    module (no orphan entries pointing nowhere). Per design D6 + tasks 13.1/13.2.
+    """
+    import pytyche
+
+    expected_in_all = {
+        # FIT
+        "fit_continuous_bcf", "fit_binary_bcf", "fit_hurdle_bcf",
+        "fit_joint_hurdle_bcf", "GPUBCFConfig", "ContinuousGPUBCFResult",
+        "BinaryGPUBCFResult", "JointGPUBCFResult", "compute_num_trees_tau",
+        "compute_channel_correction",
+        # COMPARE
+        "compare_variants", "monitoring_recommendation", "MonitoringThresholds",
+        # GENERATE
+        "generate", "TEMPLATES", "PROFILES", "build_catalog",
+        # CALIBRATE
+        "calibrate", "OracleConfig", "ScenarioScorecard", "compute_scorecard",
+        # TARGET
+        "run_sequential_targeting", "TargetingSimConfig",
+        # CONTRACTS
+        "ClaimLevel", "Decision", "ObservedExperimentData", "AnalysisResult",
+        "CalibrationRecord", "CalibrationTruth", "CalibrationBundle",
+        "ComparisonResult", "MonitoringRecommendation",
+    }
+    actual = set(pytyche.__all__)
+    missing = expected_in_all - actual
+    extra = actual - expected_in_all - {"__version__"}
+    assert not missing, f"D6-required exports missing from __all__: {sorted(missing)}"
+    # `DecisionSummary` and `CellRegretStats` are submodule-only by D6 design.
+    assert "DecisionSummary" not in actual, (
+        "DecisionSummary must NOT be in pytyche.__all__ — submodule-only per D6."
+    )
+    assert "CellRegretStats" not in actual, (
+        "CellRegretStats must NOT be in pytyche.__all__ — submodule-only per D6."
+    )
+    # Every entry in __all__ must resolve as a module attribute.
+    orphan = [name for name in pytyche.__all__ if not hasattr(pytyche, name)]
+    assert not orphan, f"`__all__` entries with no corresponding attribute: {orphan}"
+
+
 # ============== Layer 1: Pure-Math Characterization ==============
 # CPU-runnable JAX tests for `_solve_gamma_prior`, `compute_num_trees_tau`,
 # `_log_marginal_*`, `_hurdle_sufficient_stats*`. Import JAX inside the test body.
@@ -640,7 +927,7 @@ def test_log_marginal_leaves_closed_form_fingerprint() -> None:
 # `1e-3` tolerance. Tests added in group 4 of the change.
 #
 # Single source of truth for synthetic data: each test imports the canonical
-# `_generate_*_data` helpers from `_record_gpu_bcf_baselines.py`. Stage 0 uses
+# `_generate_*_data` helpers from `_record_baselines.py`. Stage 0 uses
 # the same helpers when capturing baselines, so the post-refactor fits below
 # are seeded identically to whatever the BASELINE_* dicts captured.
 #
@@ -663,7 +950,7 @@ def test_continuous_bcf_fingerprint() -> None:
     if not BASELINE_CONTINUOUS:
         pytest.fail(
             "BASELINE_CONTINUOUS is empty — run Stage 0 (task 6.1) to capture "
-            "baselines via `_record_gpu_bcf_baselines.py` and paste the output "
+            "baselines via `_record_baselines.py` and paste the output "
             "into BASELINE_CONTINUOUS at the top of this file before this test "
             "can verify against the lock."
         )
@@ -671,7 +958,7 @@ def test_continuous_bcf_fingerprint() -> None:
     import numpy as np
 
     from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_continuous_bcf_gpu
-    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_continuous_data,
     )
@@ -728,7 +1015,7 @@ def test_binary_bcf_fingerprint() -> None:
     if not BASELINE_BINARY:
         pytest.fail(
             "BASELINE_BINARY is empty — run Stage 0 (task 6.1) to capture "
-            "baselines via `_record_gpu_bcf_baselines.py` and paste the output "
+            "baselines via `_record_baselines.py` and paste the output "
             "into BASELINE_BINARY at the top of this file before this test "
             "can verify against the lock."
         )
@@ -736,7 +1023,7 @@ def test_binary_bcf_fingerprint() -> None:
     import numpy as np
 
     from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_binary_bcf_gpu
-    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_binary_data,
     )
@@ -790,7 +1077,7 @@ def test_hurdle_bcf_composed_fingerprint() -> None:
     if not BASELINE_HURDLE:
         pytest.fail(
             "BASELINE_HURDLE is empty — run Stage 0 (task 6.1) to capture "
-            "baselines via `_record_gpu_bcf_baselines.py` and paste the output "
+            "baselines via `_record_baselines.py` and paste the output "
             "into BASELINE_HURDLE at the top of this file before this test "
             "can verify against the lock."
         )
@@ -798,7 +1085,7 @@ def test_hurdle_bcf_composed_fingerprint() -> None:
     import numpy as np
 
     from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_hurdle_bcf_gpu
-    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
     )
@@ -849,14 +1136,14 @@ def test_joint_hurdle_bcf_single_chain_fingerprint() -> None:
     against the pinned `BASELINE_JOINT_SINGLE` value within absolute tolerance
     `1e-3`.
 
-    Config matches `record_joint_single` in `_record_gpu_bcf_baselines.py`:
+    Config matches `record_joint_single` in `_record_baselines.py`:
     `num_chains=1`, `retain_channel_samples=True` (the latter is required so
     `p*_mean` / `sev*_mean` are populated on the result).
     """
     if not BASELINE_JOINT_SINGLE:
         pytest.fail(
             "BASELINE_JOINT_SINGLE is empty — run Stage 0 (task 6.1) to capture "
-            "baselines via `_record_gpu_bcf_baselines.py` and paste the output "
+            "baselines via `_record_baselines.py` and paste the output "
             "into BASELINE_JOINT_SINGLE at the top of this file before this test "
             "can verify against the lock."
         )
@@ -864,7 +1151,7 @@ def test_joint_hurdle_bcf_single_chain_fingerprint() -> None:
     import numpy as np
 
     from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
-    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
     )
@@ -946,13 +1233,13 @@ def test_joint_hurdle_bcf_multi_chain_fingerprint() -> None:
     - `rpv_cate_samples.mean()`, `rpv_cate_samples.std()`, and
       `rpv_cate_samples[:5, 0]` match `BASELINE_JOINT_MULTI` within `1e-3`.
 
-    Config matches `record_joint_multi` in `_record_gpu_bcf_baselines.py`:
+    Config matches `record_joint_multi` in `_record_baselines.py`:
     same as the single-chain fingerprint above but with `num_chains=4`.
     """
     if not BASELINE_JOINT_MULTI:
         pytest.fail(
             "BASELINE_JOINT_MULTI is empty — run Stage 0 (task 6.1) to capture "
-            "baselines via `_record_gpu_bcf_baselines.py` and paste the output "
+            "baselines via `_record_baselines.py` and paste the output "
             "into BASELINE_JOINT_MULTI at the top of this file before this test "
             "can verify against the lock."
         )
@@ -960,7 +1247,7 @@ def test_joint_hurdle_bcf_multi_chain_fingerprint() -> None:
     import numpy as np
 
     from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
-    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
     )
@@ -1045,7 +1332,7 @@ def test_chunk_function_cache_hits_on_identical_config() -> None:
     """
     import pytyche.v2.gpu_bcf as gpu_bcf
     from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
-    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
     )
@@ -1076,7 +1363,7 @@ def test_chunk_function_cache_hits_on_identical_config() -> None:
 # invariants. Module-scoped fixture amortizes one fit across the three tests.
 #
 # The fit is configured to mirror `record_joint_single` in
-# `_record_gpu_bcf_baselines.py` (single chain, retain_channel_samples=True) so
+# `_record_baselines.py` (single chain, retain_channel_samples=True) so
 # the channel-sample fields used by tests 5.2 and 5.3 are populated.
 #
 # Fixtures don't inherit pytest markers, so this fixture is "GPU-only" by
@@ -1093,7 +1380,7 @@ def _joint_hurdle_with_channels():  # pyright: ignore  # pytest fixture discover
     """
     from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
 
-    from ._record_gpu_bcf_baselines import (  # pyright: ignore[reportMissingImports]
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
     )
