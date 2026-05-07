@@ -27,9 +27,8 @@ import pandas as pd
 from rich.console import Console
 from scipy.stats import norm
 
-from pytyche.v2.bcf_diagnostics import (
-    BCFDiagnosticData, compute_ess, compute_rhat, compute_scorecard,
-)
+from pytyche.bcf.diagnostics import BCFDiagnosticData, compute_scorecard
+from pytyche.diagnostics.convergence import compute_ess, compute_rhat
 
 console = Console(stderr=True)
 

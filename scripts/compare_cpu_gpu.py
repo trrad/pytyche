@@ -27,7 +27,7 @@ from rich.table import Table
 from rich.text import Text
 from scipy.stats import spearmanr
 
-from pytyche.v2.bcf_diagnostics import (
+from pytyche.bcf.diagnostics import (
     BCFDiagnosticData,
     compute_channel_attribution,
     compute_coverage,

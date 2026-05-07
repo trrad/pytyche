@@ -30,7 +30,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from pytyche.v2.bcf_diagnostics import (
+from pytyche.bcf.diagnostics import (
     BCFDiagnosticData,
     compute_calibration_curve,
     compute_chain_diagnostics,
@@ -38,7 +38,6 @@ from pytyche.v2.bcf_diagnostics import (
     compute_channel_calibration,
     compute_coverage,
     compute_decile_calibration,
-    compute_ess,
     compute_miscalibration_area,
     compute_ppc_binary,
     compute_ppc_continuous,
@@ -46,11 +45,12 @@ from pytyche.v2.bcf_diagnostics import (
     compute_scorecard,
     compute_selection_bias,
     compute_sigma2_trace,
-    extract_diagnostics_joint,
     extract_diagnostics_gpu,
+    extract_diagnostics_joint,
     extract_diagnostics_proto,
     presort_samples,
 )
+from pytyche.diagnostics.convergence import compute_ess
 
 
 # --- Chart dimensions (80-col terminal constraint) ---

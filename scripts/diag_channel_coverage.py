@@ -20,7 +20,7 @@ from rich.console import Console
 from rich.table import Table
 from scipy.stats import norm, spearmanr
 
-from pytyche.v2.bcf_diagnostics import BCFDiagnosticData
+from pytyche.bcf.diagnostics import BCFDiagnosticData
 
 console = Console(stderr=True)
 

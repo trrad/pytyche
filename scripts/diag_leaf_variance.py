@@ -15,10 +15,10 @@ import numpy as np
 import pandas as pd
 from rich.console import Console
 
-from pytyche.v2.bcf_diagnostics import (
+from pytyche.bcf.diagnostics import (
     BCFDiagnosticData,
-    compute_scorecard,
     compute_channel_attribution,
+    compute_scorecard,
     extract_diagnostics_joint,
 )
 

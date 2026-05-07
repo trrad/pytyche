@@ -376,7 +376,7 @@ def fit_and_summarize(
     Writes hw_metrics.csv, cpu_metrics.csv, and run_log.jsonl alongside
     summary.json for resource observability.
     """
-    from pytyche.v2.bcf_diagnostics import compute_slim_diagnostics
+    from pytyche.bcf.diagnostics import compute_slim_diagnostics
     from pytyche.v2.run_monitor import (
         HWMonitor, RunLog, build_resource_summary, probe_jax_peak_memory_mb,
     )

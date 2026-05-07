@@ -67,7 +67,7 @@ def fit_and_diagnose(
     num_gfr_sweeps: int = 5,
 ) -> dict:
     """Generate data, fit BCF, compute individual + segment diagnostics."""
-    from pytyche.v2.bcf_diagnostics import (
+    from pytyche.bcf.diagnostics import (
         compute_segment_diagnostics,
         compute_slim_diagnostics,
         extract_diagnostics_gpu,
