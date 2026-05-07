@@ -1,0 +1,294 @@
+"""Pure-math sufficient statistics and log-marginal likelihoods for the GPU BCF.
+
+This module holds the closed-form pieces of the joint hurdle BCF posterior:
+basis-weighted sufficient statistics aggregated per leaf, the matching
+log-marginal likelihoods (Normal-Normal and Normal-Gamma conjugacy), and the
+moment-matched gamma prior used to set ``(a_tau, b_tau)``.
+
+It is "pure math" in the sense that every function here depends only on its
+arguments and on JAX/numpy/scipy primitives — no module-level state, no GPU
+device handles, no JIT-compiled kernels of its own.
+
+Import graph
+------------
+``gpu_bcf_lml`` imports from ``pytyche.v2.gpu_bcf_kernels`` (for
+``_fused_scatter_add``) and nothing else from sibling ``gpu_bcf_*`` modules.
+The orchestrator and the GFR module import FROM here, never the other way
+around — see ``gpu_bcf_kernels`` for the same convention applied at the
+bottom of the import graph.
+
+Contents
+--------
+``_solve_gamma_prior`` — Linero moment-matching for ``(a_gamma, b_gamma)``.
+``_hurdle_sufficient_stats`` — basis-weighted (Normal-Normal) per-leaf stats.
+``_hurdle_sufficient_stats_ng`` — precision-weighted (Normal-Gamma) per-leaf stats.
+``_log_marginal_leaves`` — per-leaf log-marginal under Normal-Normal conjugacy.
+``_log_marginal_leaves_ng`` — per-leaf log-marginal under Normal-Gamma conjugacy.
+``_log_marginal_hurdle_tree`` — total joint log-marginal for a hurdle tree (NN severity).
+``_log_marginal_hurdle_tree_ng`` — total joint log-marginal for a hurdle tree (NG severity).
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from scipy.optimize import brentq
+from scipy.special import digamma, polygamma
+
+from pytyche.v2.gpu_bcf_kernels import _fused_scatter_add
+
+
+# ---------------------------------------------------------------------------
+# Joint hurdle: sufficient statistics (scatter-add into leaf-indexed arrays)
+# ---------------------------------------------------------------------------
+
+
+def _hurdle_sufficient_stats(
+    leaf_indices: jax.Array,
+    resid: jax.Array,
+    mask: jax.Array,
+    basis: jax.Array,
+    tree_size: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute basis-weighted sufficient statistics per leaf node.
+
+    For each leaf, accumulates:
+        sum_hr  = sum(h_i * r_i)   — basis-weighted residual
+        sum_h2  = sum(h_i^2)       — basis precision
+        sum_r2  = sum(r_i^2)       — raw SSE (for log-marginal)
+        count   = sum(mask_i)      — number of contributing observations
+
+    Parameters
+    ----------
+    leaf_indices : (n,) which leaf each observation falls into
+    resid : (n,) residuals for this channel
+    mask : (n,) bool — which observations contribute (all True for conversion,
+           converter_mask for severity)
+    basis : (n,) basis weights (1.0 for mu forest, b0/b1 for tau forest)
+    tree_size : total nodes in the tree heap (2^d)
+
+    Returns
+    -------
+    (sum_hr, sum_h2, sum_r2, count) each of shape (tree_size,)
+    """
+    mask_f = mask.astype(jnp.float32)
+    r_masked = resid * mask_f
+    h_masked = basis * mask_f
+    stack = jnp.stack([
+        h_masked * resid,   # sum_hr
+        h_masked * basis,   # sum_h2
+        r_masked * resid,   # sum_r2
+        mask_f,             # count
+    ])  # (4, n)
+    results = _fused_scatter_add(leaf_indices, stack, tree_size)  # (4, tree_size)
+    return results[0], results[1], results[2], results[3]
+
+
+# ---------------------------------------------------------------------------
+# Gamma prior moment-matching (Linero et al. 2020)
+# ---------------------------------------------------------------------------
+
+
+def _solve_gamma_prior(
+    num_trees_total: int,
+    var_tau: float = 0.5,
+) -> tuple[float, float]:
+    """Solve for (a_gamma, b_gamma) via Linero's moment-matching.
+
+    Target: trigamma(a) = var_tau / num_trees_total
+    Then:   b = exp(digamma(a))  [ensures E[log(gamma)] = 0]
+
+    Uses brentq on f(a) = trigamma(a) - target (monotone decreasing, unique root).
+    """
+    target_var = var_tau / num_trees_total
+    def f(a):
+        return float(polygamma(1, a) - target_var)
+    a_gamma = float(brentq(f, 1e-4, 1e6))
+    b_gamma = float(np.exp(digamma(a_gamma)))
+    return a_gamma, b_gamma
+
+
+# ---------------------------------------------------------------------------
+# Joint hurdle: precision-weighted sufficient statistics (Normal-Gamma)
+# ---------------------------------------------------------------------------
+
+
+def _hurdle_sufficient_stats_ng(
+    leaf_indices: jax.Array,
+    resid: jax.Array,
+    mask: jax.Array,
+    basis: jax.Array,
+    precision: jax.Array,
+    tree_size: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Precision-weighted sufficient statistics per leaf for Normal-Gamma model.
+
+    For each leaf, accumulates:
+        sum_vr  = Σ(v_i * h_i * r_i)   — precision-weighted basis×residual
+        sum_vh2 = Σ(v_i * h_i²)        — precision-weighted basis²
+        sum_vr2 = Σ(v_i * r_i²)        — precision-weighted residual² (SSE)
+        sum_logv= Σ(log(v_i))          — log-precision (LogLT normalizer)
+        count   = Σ(mask_i)
+
+    Where v_i = tau_0 * tau_hat_i (per-observation precision).
+    """
+    mask_f = mask.astype(jnp.float32)
+    v = precision * mask_f
+    h = basis * mask_f
+    r = resid * mask_f
+    stack = jnp.stack([
+        v * h * resid,          # sum_vr
+        v * h * basis,          # sum_vh2 (note: h already has mask, so v*h*basis = v*mask*h²)
+        v * r * resid,          # sum_vr2
+        jnp.log(jnp.maximum(precision, 1e-30)) * mask_f,  # sum_logv
+        mask_f,                 # count
+    ])  # (5, n)
+    results = _fused_scatter_add(leaf_indices, stack, tree_size)  # (5, tree_size)
+    return results[0], results[1], results[2], results[3], results[4]
+
+
+# ---------------------------------------------------------------------------
+# Joint hurdle: log-marginal likelihood
+# ---------------------------------------------------------------------------
+
+
+def _log_marginal_leaves_ng(
+    sum_vr: jax.Array,
+    sum_vh2: jax.Array,
+    sum_vr2: jax.Array,
+    sum_logv: jax.Array,
+    count: jax.Array,
+    a_tau: jax.Array,
+    b_tau: jax.Array,
+    kappa: jax.Array,
+) -> jax.Array:
+    """Per-leaf log-marginal likelihood for Normal-Gamma conjugacy.
+
+    Model:  r_i | beta, gamma ~ N(h_i * beta, 1 / (tau_0 * tau_hat_i))
+    Prior:  beta | gamma ~ N(0, 1/(kappa * gamma))
+            gamma ~ Gamma(a_tau, b_tau)
+
+    Returns per-leaf scalar; sum over active leaves for tree total.
+    """
+    w = sum_vh2
+    Y_bar = sum_vr / jnp.maximum(w, 1e-10)
+    SSE = jnp.maximum(sum_vr2 - w * Y_bar ** 2, 0.0)
+
+    kappa_post = kappa + w
+    a_post = a_tau + 0.5 * count
+    b_post = b_tau + 0.5 * SSE + 0.5 * kappa * w * Y_bar ** 2 / jnp.maximum(kappa_post, 1e-10)
+    b_post = jnp.maximum(b_post, 1e-10)
+
+    lml = (0.5 * sum_logv
+           - count * 0.5 * jnp.log(2 * jnp.pi)
+           + 0.5 * jnp.log(kappa / jnp.maximum(kappa_post, 1e-10))
+           + jax.lax.lgamma(a_post)
+           - a_post * jnp.log(b_post)
+           + a_tau * jnp.log(b_tau) - jax.lax.lgamma(a_tau))
+
+    return jnp.where(count > 0, lml, 0.0)
+
+
+def _log_marginal_leaves(
+    sum_hr: jax.Array,
+    sum_h2: jax.Array,
+    sum_r2: jax.Array,
+    count: jax.Array,
+    sigma2: jax.Array,
+    tau_prior: jax.Array,
+) -> jax.Array:
+    """Per-leaf log-marginal likelihood for Normal-Normal conjugacy.
+
+    Model:  r_i | theta ~ N(h_i * theta, sigma2)
+    Prior:  theta ~ N(0, tau_prior)
+
+    Returns a per-leaf scalar; sum over active leaves for the tree total.
+
+    Uses the integrated marginal (theta analytically marginalized):
+        precision = sum_h2 / sigma2 + 1/tau_prior
+        lml = -0.5*log(precision*tau_prior)
+              - sum_r2/(2*sigma2)
+              + sum_hr^2 / (2*sigma2^2*precision)
+              - count/2 * log(2*pi*sigma2)
+
+    For leaves with count=0, returns 0 (no data, no contribution).
+    """
+    precision = sum_h2 / sigma2 + 1.0 / tau_prior
+    log_det = -0.5 * jnp.log(precision * tau_prior)
+    data_fit = -sum_r2 / (2 * sigma2) + sum_hr ** 2 / (2 * sigma2 ** 2 * precision)
+    normalizer = -count / 2 * jnp.log(2 * jnp.pi * sigma2)
+    lml = log_det + data_fit + normalizer
+    # Zero out leaves with no data (avoid NaN from log(0))
+    return jnp.where(count > 0, lml, 0.0)
+
+
+def _log_marginal_hurdle_tree(
+    leaf_indices: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    sigma2_sev: jax.Array,
+    tau_conv: jax.Array,
+    tau_sev: jax.Array,
+    tree_size: int,
+    n: int,
+) -> jax.Array:
+    """Total joint log-marginal likelihood for a hurdle tree.
+
+    Sums lml_conv + lml_sev over all active leaves.
+    """
+    all_true = jnp.ones(n, dtype=bool)
+
+    # Conversion: all visitors contribute, known variance = 1.0 (probit)
+    ss_conv = _hurdle_sufficient_stats(
+        leaf_indices, resid_conv, all_true, basis, tree_size,
+    )
+    lml_conv = _log_marginal_leaves(*ss_conv, jnp.float32(1.0), tau_conv)
+
+    # Severity: only converters contribute
+    ss_sev = _hurdle_sufficient_stats(
+        leaf_indices, resid_sev, conv_mask, basis, tree_size,
+    )
+    lml_sev = _log_marginal_leaves(*ss_sev, sigma2_sev, tau_sev)
+
+    return jnp.sum(lml_conv) + jnp.sum(lml_sev)
+
+
+def _log_marginal_hurdle_tree_ng(
+    leaf_indices: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    precision: jax.Array,
+    tau_conv: jax.Array,
+    a_tau: jax.Array,
+    b_tau: jax.Array,
+    kappa: jax.Array,
+    tree_size: int,
+    n: int,
+    sev_weight: float = 1.0,
+) -> jax.Array:
+    """Joint log-marginal for a hurdle tree with Normal-Gamma severity.
+
+    Conversion channel: unchanged (Normal-Normal, probit sigma²=1).
+    Severity channel: Normal-Gamma with per-observation precision.
+    sev_weight: upweight severity LML in split decisions (1.0 = current).
+    """
+    all_true = jnp.ones(n, dtype=bool)
+
+    # Conversion: all visitors, known variance = 1.0 (probit)
+    ss_conv = _hurdle_sufficient_stats(
+        leaf_indices, resid_conv, all_true, basis, tree_size,
+    )
+    lml_conv = _log_marginal_leaves(*ss_conv, jnp.float32(1.0), tau_conv)
+
+    # Severity: Normal-Gamma, converters only, precision-weighted
+    ss_sev = _hurdle_sufficient_stats_ng(
+        leaf_indices, resid_sev, conv_mask, basis, precision, tree_size,
+    )
+    lml_sev = _log_marginal_leaves_ng(*ss_sev, a_tau, b_tau, kappa)
+
+    return jnp.sum(lml_conv) + sev_weight * jnp.sum(lml_sev)

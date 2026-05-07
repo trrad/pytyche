@@ -1,0 +1,10 @@
+{
+  "sweep_pre_refactor.csv": {
+    "sha256": "04f43bbc36e19f466013eb01141ee385d23ba48f55f97bdf734a26dc077425aa",
+    "size_bytes": 19321,
+    "captured_at": "2026-05-06",
+    "description": "Pre-refactor calibration sweep aggregate.csv. 5 configs sampled with master_seed=2026_0325, n_visitors=50000 each, default 100 burnin + 200 mcmc, 4 chains. Stage 9 (task 15.3) re-runs the same sweep against the refactored code and compares coverage and RMSE columns within 1e-2 absolute tolerance.",
+    "sweep_command": "python scripts/calibration_sweep_v2.py --n-configs 5 --scales 50000",
+    "sweep_runtime_seconds": 881.1
+  }
+}
