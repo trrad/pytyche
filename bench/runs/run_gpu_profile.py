@@ -59,7 +59,8 @@ BENCH = dict(num_gfr=0, num_burnin=100, num_mcmc=200)
 WARMUP = BENCH
 TRACE = BENCH
 
-OUT_DIR = REPO / "bench" / "runs" / "gpu_profile_2026-05-08"
+OUT_DIR_DEFAULT = REPO / "bench" / "runs" / "gpu_profile_2026-05-08"
+OUT_DIR = Path(os.environ.get("PYTYCHE_PROFILE_OUT", str(OUT_DIR_DEFAULT)))
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 

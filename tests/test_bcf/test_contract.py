@@ -812,6 +812,77 @@ def test_log_marginal_hurdle_ratio_ng_matches_dual_lml() -> None:
     )
 
 
+def test_hurdle_move_log_lk_ratio_grow_matches_full_lml_diff() -> None:
+    """`_hurdle_move_log_lk_ratio_grow` reproduces the per-channel lml diff for a known move.
+
+    Construct a synthetic two-leaf split: ``move.node`` is a parent leaf in
+    the current tree with all observations; in the proposed tree those
+    observations split into ``move.left`` and ``move.right``. The O(1)
+    move-aware ratio (using only counts at left/right/total + sum_hr at the
+    same three leaves) must agree within `1e-4` with the full
+    Normal-Normal lml diff computed via per-leaf scatter sums.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import (
+        _hurdle_move_log_lk_ratio_grow,
+        _hurdle_move_resids_and_counts,
+        _hurdle_sufficient_stats,
+        _log_marginal_leaves,
+    )
+
+    rng = np.random.default_rng(20260508)
+    n = 80
+    tree_size = 8
+    move_node = 1
+    move_left = 2
+    move_right = 3
+
+    # OLD tree: all observations at move.node.
+    old_li = np.full(n, move_node, dtype=np.uint8)
+    # PROPOSED tree: split into move_left vs move_right.
+    prop_li = np.where(rng.random(n) < 0.45, move_left, move_right).astype(np.uint8)
+    old_li_j = jnp.asarray(old_li)
+    prop_li_j = jnp.asarray(prop_li)
+
+    resid = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    basis = jnp.asarray(np.full(n, 0.5, dtype=np.float32))  # uniform-magnitude basis
+    all_true = jnp.ones(n, dtype=bool)
+
+    sigma2 = jnp.float32(1.0)
+    tau_prior = jnp.float32(0.05)
+    basis_sq = jnp.float32(0.25)  # 0.5²
+
+    # Full per-leaf lml diff via scatter-add.
+    sh_old, s2_old, sr_old, c_old = _hurdle_sufficient_stats(
+        old_li_j, resid, all_true, basis, tree_size,
+    )
+    sh_prop, s2_prop, sr_prop, c_prop = _hurdle_sufficient_stats(
+        prop_li_j, resid, all_true, basis, tree_size,
+    )
+    lml_old = float(jnp.sum(_log_marginal_leaves(sh_old, s2_old, sr_old, c_old, sigma2, tau_prior)))
+    lml_prop = float(jnp.sum(_log_marginal_leaves(sh_prop, s2_prop, sr_prop, c_prop, sigma2, tau_prior)))
+    expected_diff = lml_prop - lml_old
+
+    # O(1) move-aware ratio. Uses li_deep = prop_li (post-grow, deeper).
+    sum_hr_c, count_c, _, _ = _hurdle_move_resids_and_counts(
+        prop_li_j, resid, jnp.zeros(n, jnp.float32), all_true, basis, tree_size,
+    )
+    L = jnp.int32(move_left)
+    R = jnp.int32(move_right)
+    log_lk_grow = float(_hurdle_move_log_lk_ratio_grow(
+        sum_hr_c[L], sum_hr_c[R], sum_hr_c[L] + sum_hr_c[R],
+        count_c[L], count_c[R], count_c[L] + count_c[R],
+        sigma2, tau_prior, basis_sq,
+    ))
+
+    assert abs(log_lk_grow - expected_diff) < 1e-4, (
+        f"O(1) move-grow lml ratio ({log_lk_grow!r}) disagrees with full "
+        f"per-leaf lml diff ({expected_diff!r}); diff={log_lk_grow - expected_diff!r}."
+    )
+
+
 def test_log_marginal_hurdle_ratio_ng_zero_when_structures_match() -> None:
     """`_log_marginal_hurdle_ratio_ng` returns zero when prop_li == old_li.
 

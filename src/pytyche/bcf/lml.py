@@ -450,6 +450,97 @@ def _log_marginal_hurdle_ratio_nn(
     )
 
 
+def _hurdle_move_resids_and_counts(
+    leaf_indices_deep: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    tree_size: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Per-leaf basis-weighted resid sums + leaf counts for one tree.
+
+    Single fused 4-channel scatter-add into ``(tree_size,)`` bins, keyed by
+    the *deeper* leaf-indices for the tree (post-grow / pre-prune). The
+    bartz-style accept step extracts only ``move.{left, right}`` from these
+    arrays — O(1) per tree per channel — and forms ``total = left + right``.
+
+    Returns
+    -------
+    sum_hr_conv, count_conv : (tree_size,) — basis-weighted residual sum and
+        observation count for the conversion channel (all visitors).
+    sum_hr_sev, count_sev   : (tree_size,) — same but only converters
+        contribute (severity channel, mask = ``conv_mask``).
+    """
+    n = leaf_indices_deep.shape[0]
+    all_true_f = jnp.ones(n, jnp.float32)
+    mask_f = conv_mask.astype(jnp.float32)
+    h_sev = basis * mask_f
+
+    stack = jnp.stack([
+        basis * resid_conv,        # sum_hr_conv
+        all_true_f,                # count_conv
+        h_sev * resid_sev,         # sum_hr_sev (mask absorbed in h_sev)
+        mask_f,                    # count_sev
+    ])  # (4, n)
+    out = _fused_scatter_add(leaf_indices_deep, stack, tree_size)
+    return out[0], out[1], out[2], out[3]
+
+
+def _hurdle_move_log_lk_ratio_grow(
+    sum_hr_left: jax.Array,
+    sum_hr_right: jax.Array,
+    sum_hr_total: jax.Array,
+    count_left: jax.Array,
+    count_right: jax.Array,
+    count_total: jax.Array,
+    sigma2: jax.Array,
+    tau_prior: jax.Array,
+    basis_sq: jax.Array,
+) -> jax.Array:
+    """O(1) Normal-Normal log-lml ratio for one channel of one tree's GROW move.
+
+    Returns ``log p(r | tree.split) - log p(r | tree.unsplit)``. For PRUNE
+    moves negate this externally (bartz pattern: same formula computes
+    ``log_lml(deeper) - log_lml(shallower)``; PRUNE = shallower minus
+    deeper).
+
+    Closed-form Normal-Normal conjugate ratio derived from
+    ``_log_marginal_leaves`` summed at the three involved leaves; the
+    sum_r2 / count*log(2π σ²) terms drop out because
+    ``leaf_total_sum_r2 == sum_r2_left + sum_r2_right``.
+
+    Parameters
+    ----------
+    sum_hr_{left,right,total}: basis-weighted residual sums in the affected
+        leaves.
+    count_{left,right,total}: number of contributing observations.
+    sigma2: error variance (1.0 for the conversion / probit channel,
+        ``1/tau_0`` for severity on the per-leaf-gamma=False path).
+    tau_prior: leaf-mean prior variance.
+    basis_sq: ``basis²`` per observation, treated here as a constant. For
+        ±0.5 (tau forest) and 1.0 (mu forest) the basis is uniform over
+        contributing observations, so ``Σ h_i² = count × basis_sq``.
+    """
+    sum_h2_left = count_left * basis_sq
+    sum_h2_right = count_right * basis_sq
+    sum_h2_total = count_total * basis_sq
+
+    T_left = sigma2 + sum_h2_left * tau_prior
+    T_right = sigma2 + sum_h2_right * tau_prior
+    T_total = sigma2 + sum_h2_total * tau_prior
+
+    log_det_diff = 0.5 * jnp.log(
+        sigma2 * T_total / jnp.maximum(T_left * T_right, 1e-30)
+    )
+    data_fit_diff = (tau_prior / (2.0 * sigma2)) * (
+        sum_hr_left * sum_hr_left / jnp.maximum(T_left, 1e-30)
+        + sum_hr_right * sum_hr_right / jnp.maximum(T_right, 1e-30)
+        - sum_hr_total * sum_hr_total / jnp.maximum(T_total, 1e-30)
+    )
+    return log_det_diff + data_fit_diff
+
+
 def _log_marginal_hurdle_ratio_ng(
     old_li: jax.Array,
     prop_li: jax.Array,
