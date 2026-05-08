@@ -288,6 +288,75 @@ calibrated RPV? The product composition p·m is nonlinear — residual binary
 bias gets amplified through multiplication by severity. The per-channel
 correction doesn't account for cross-channel coupling in the product.
 
+#### Why IPW noise blows up under zero-inflation (theoretical, needs empirical re-confirmation)
+
+**Empirical anchors:**
+- DR pseudo-outcome variance ~39× CATE for zero-inflated revenue, ~1.4×
+  for continuous (`conformal_calibration.py` spike).
+- Naive RPV decomposition's scale factors 20–60×, leading to 100% overcoverage.
+- Yiu et al. semiparametric correction tried in 4 variants, all failed to
+  calibrate RPV.
+
+**Conjectured mechanism — the explanation below is a reasoned account
+of why we observed the empirical findings; the variance-decomposition steps
+have not been independently re-derived against fresh data and should be
+verified before being relied on.** The argument:
+
+1. **IPW weights blow up as π → 0 or 1.** The efficient influence function
+   has the form `φ_i = (R_i/π - (1-R_i)/(1-π))·(Y_i - μ̂(x_i, R_i)) + τ̂(x_i)`.
+   For non-converters (R=0), the weight is 1/(1-π) ≈ 1.1 at π=0.1 conversion
+   — fine. For converters (R=1), the weight is 1/π ≈ 10× at π=0.1. So
+   converters' residuals are amplified by 10× in the EIF.
+2. **Revenue is heavy-tailed.** Log-normal severity (or our approximate
+   log-normal generators) puts substantial mass in the tail. The residual
+   `Y_i - μ̂(x_i, R_i)` is itself large for converters, especially in
+   regions where the mean estimate is biased.
+3. **The product is multiplicative**: 10× weight amplification × 5–10×
+   residual amplitude gives ~50–100× contribution to the EIF variance for
+   converted observations. For continuous outcomes (no zero-inflation,
+   R≡1), this multiplier doesn't compound — π is constant, residuals are
+   bounded by Gaussian assumption — so the variance ratio stays near 1.
+4. **The Bayesian-bootstrap variance inflation step in Yiu's correction
+   uses this EIF.** When the EIF variance is itself unstable, the bootstrap
+   inflation adds noise faster than it adds calibration — wider intervals
+   that don't track truth.
+
+**Implications, also conjectural:**
+
+- **Any post-hoc estimator that consumes IPW or DR pseudo-outcomes** likely
+  has the same failure mode for zero-inflated semicontinuous outcomes:
+  conformal meta-learners (Alaa et al. 2023), augmented IPW, doubly-robust
+  ATE/CATE estimators. Our experiments only confirmed this for Yiu and
+  Alaa; we extrapolate to the class.
+- **Calibration corrections must operate on regression-based residuals,
+  not IPW residuals.** Candidates: causal isotonic calibration (van der
+  Laan et al. 2023, regression-based), GATE corrections that don't
+  reweight by propensity, or doing the inference better in the first place
+  (BCF prior structure, more tau trees).
+- **Channel-separated correction (gate_dp pattern) is structurally
+  promising but the cross-channel coupling at composition is unaccounted
+  for.** A correction that explicitly handled the product covariance might
+  work — has not been tried.
+
+**What needs empirical re-confirmation before this section can be cited:**
+
+- [ ] Replicate the 39× / 1.4× variance ratio with fresh `conformal_calibration.py`
+      run on the current hurdle DGPs.
+- [ ] Profile the EIF variance contribution per observation (converter vs
+      non-converter, by propensity bin) — the 1/π amplification claim is
+      mechanical but our actual implementation may use a different
+      EIF parameterization.
+- [ ] Test whether a regression-based calibration (e.g., causal isotonic)
+      avoids the failure mode we attribute to IPW.
+- [ ] Confirm that other DR estimators (not Yiu specifically) fail
+      similarly on the same DGPs — the "kills any IPW/DR method"
+      generalization is an extrapolation from our N=2 (Yiu, Alaa) sample.
+
+The summary lesson — "IPW residuals are too noisy in the zero-inflated
+hurdle regime to drive calibration corrections" — is empirically well-
+supported. The mechanistic story above is consistent with that observation
+but is not independently verified.
+
 ### More MCMC iterations: better estimates of the wrong thing
 
 Our MCMC shows R-hat ~1.0 and ESS 150-200+ per chain. We're well-mixed. The
