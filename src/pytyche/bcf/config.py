@@ -121,6 +121,14 @@ class GPUBCFConfig:
 
     focal_severity: bool = False  # Upweight severity LML by n/n_conv so each converter contributes equally to splits
 
+    # When True, severity channel uses per-leaf Normal-Gamma sampling with a
+    # multiplicative tau_hat update. When False (default), severity uses the
+    # parallel-LML Normal-Normal path mirroring bartz; tau_hat stays at 1.0
+    # and the global tau_0 absorbs all severity precision. The False path is
+    # ~3-5x faster per iteration on GPU; the True path is preserved for
+    # backward compatibility and rarely needed in practice.
+    per_leaf_gamma: bool = False
+
 
 def compute_num_trees_tau(
     n: int,

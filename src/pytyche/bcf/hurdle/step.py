@@ -46,6 +46,7 @@ def _hurdle_step_forest(
     min_samples_leaf: jax.Array = jnp.int32(5),
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
+    per_leaf_gamma: bool = True,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """One backfitting sweep via 3-stage parallel/sequential pattern.
 

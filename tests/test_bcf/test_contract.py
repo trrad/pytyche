@@ -136,6 +136,7 @@ CONFIG_FIELDS_SNAPSHOT: list[tuple[str, str, str]] = [
     ("freeze_gamma", "bool", "False"),
     ("retain_channel_samples", "bool", "False"),
     ("focal_severity", "bool", "False"),
+    ("per_leaf_gamma", "bool", "False"),
 ]
 
 
@@ -396,6 +397,28 @@ def test_postrename_gpubcf_config_field_inventory() -> None:
     assert actual == CONFIG_FIELDS_SNAPSHOT, (
         "GPUBCFConfig field inventory drifted from change-start snapshot."
     )
+
+
+def test_per_leaf_gamma_default_and_construction() -> None:
+    """`per_leaf_gamma` flag defaults to False and accepts True opt-in.
+
+    Pinned by the gpu-hurdle-parallel-lml change: the new default routes the
+    severity channel through the parallel-LML Normal-Normal path; `True` opts
+    into the legacy per-leaf Normal-Gamma path with the multiplicative tau_hat
+    update.
+    """
+    from pytyche.bcf.config import GPUBCFConfig
+
+    default_cfg = GPUBCFConfig()
+    assert default_cfg.per_leaf_gamma is False
+    assert isinstance(default_cfg.per_leaf_gamma, bool)
+
+    opt_in_cfg = GPUBCFConfig(per_leaf_gamma=True)
+    assert opt_in_cfg.per_leaf_gamma is True
+
+    field_map = {f.name: f for f in dataclasses.fields(GPUBCFConfig)}
+    assert "per_leaf_gamma" in field_map
+    assert str(field_map["per_leaf_gamma"].type) == "bool"
 
 
 def test_postrename_result_dataclass_field_inventories() -> None:

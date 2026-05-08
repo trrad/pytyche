@@ -128,6 +128,7 @@ def _make_chunk_fn(
     tau0_b_prior: float = 1.0,
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
+    per_leaf_gamma: bool = True,
 ):
     """Build JIT-compiled chunk functions for burnin and sampling.
 
@@ -181,7 +182,7 @@ def _make_chunk_fn(
                 mu_pnt, tau_pnt, msl,
                 _a_gamma, _b_gamma, _a_tau_ng, _b_tau_ng, _kappa_ng,
                 _tau0_a, _tau0_b,
-                freeze_gamma, sev_weight,
+                freeze_gamma, sev_weight, per_leaf_gamma,
             )
             return (mvt, mst, mat, mbt, mgt, mli,
                     tvt, tst, tat, tbt, tgt, tli,
@@ -222,7 +223,7 @@ def _make_chunk_fn(
                 mu_pnt, tau_pnt, msl,
                 _a_gamma, _b_gamma, _a_tau_ng, _b_tau_ng, _kappa_ng,
                 _tau0_a, _tau0_b,
-                freeze_gamma, sev_weight,
+                freeze_gamma, sev_weight, per_leaf_gamma,
             )
             return (
                 (mvt, mst, mat, mbt, mgt, mli,
@@ -280,16 +281,18 @@ def _get_chunk_fns(
     tau0_b_prior: float = 1.0,
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
+    per_leaf_gamma: bool = True,
 ):
     """Get or create cached chunk functions for given params."""
     cache_key = (n, a_gamma, b_gamma,
                  a_tau_ng, b_tau_ng, kappa_ng, tau0_a_prior, tau0_b_prior,
-                 freeze_gamma, sev_weight)
+                 freeze_gamma, sev_weight, per_leaf_gamma)
     if cache_key not in _chunk_fn_cache:
         _chunk_fn_cache[cache_key] = _make_chunk_fn(
             n,
             a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
             tau0_a_prior, tau0_b_prior, freeze_gamma, sev_weight,
+            per_leaf_gamma,
         )
     return _chunk_fn_cache[cache_key]
 
@@ -297,12 +300,13 @@ def _get_chunk_fns(
 def _run_chunk(carry, shared, chunk_length, n,
                a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
                kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
-               freeze_gamma=False, sev_weight=1.0):
+               freeze_gamma=False, sev_weight=1.0, per_leaf_gamma=True):
     """Run a burnin chunk, return (new_carry, tau0_trace, accept_traces)."""
     burnin_fn, _ = _get_chunk_fns(
         n,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         tau0_a_prior, tau0_b_prior, freeze_gamma, sev_weight,
+        per_leaf_gamma,
     )
     return burnin_fn(carry, shared, chunk_length)
 
@@ -310,11 +314,13 @@ def _run_chunk(carry, shared, chunk_length, n,
 def _run_sampling_chunk(carry, shared, chunk_length, thin, n,
                         a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
                         kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
-                        freeze_gamma=False, sev_weight=1.0):
+                        freeze_gamma=False, sev_weight=1.0,
+                        per_leaf_gamma=True):
     """Run a sampling chunk, return (carry, tau0_trace, samples..., accept_traces)."""
     _, sampling_fn = _get_chunk_fns(
         n,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         tau0_a_prior, tau0_b_prior, freeze_gamma, sev_weight,
+        per_leaf_gamma,
     )
     return sampling_fn(carry, shared, chunk_length, thin)

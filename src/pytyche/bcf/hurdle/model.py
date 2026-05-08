@@ -63,6 +63,7 @@ def _single_chain_step(
     tau0_a_prior, tau0_b_prior,
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
+    per_leaf_gamma: bool = True,
 ):
     """One MCMC iteration for a single chain (heteroscedastic Normal-Gamma model).
 
@@ -108,6 +109,7 @@ def _single_chain_step(
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         mu_pnt, n, min_samples_leaf,
         freeze_gamma, sev_weight,
+        per_leaf_gamma,
     )
 
     mu_conv_new, mu_sev_new = _hurdle_evaluate_dual_forest(
@@ -131,6 +133,7 @@ def _single_chain_step(
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         tau_pnt, n, min_samples_leaf,
         freeze_gamma, sev_weight,
+        per_leaf_gamma,
     )
 
     tau_conv_new, tau_sev_new = _hurdle_evaluate_dual_forest(
@@ -351,6 +354,7 @@ def fit_joint_hurdle_bcf(
         tau0_b_prior=float(config.tau0_b_prior),
         freeze_gamma=bool(config.freeze_gamma),
         sev_weight=1.0,  # Placeholder for future VALOR focal weighting
+        per_leaf_gamma=bool(config.per_leaf_gamma),
     )
 
     # --- Burn-in phase (discard samples) ---
