@@ -1,0 +1,13 @@
+# Transient run artifacts — raw logs, timings JSONL, HW samples, traces.
+# Do not check in. The committed artifacts are:
+#   - bench/results.csv  (publication CSV)
+#   - bench/results/chart.png  (rendered chart)
+#   - bench/runs/*.md  (summary write-ups)
+#   - bench/runs/*.py  (driver scripts)
+runs/__pycache__/
+runs/*.log
+runs/*.jsonl
+runs/hw_samples_*.csv
+runs/gpu_profile_*/
+runs/phase_profile_*.md
+__pycache__/

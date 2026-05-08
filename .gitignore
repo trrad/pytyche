@@ -47,6 +47,7 @@ ENV/
 
 # Sweep + experiment artifacts
 runs/
+!bench/runs/
 sweeps/
 calibration_runs/
 
