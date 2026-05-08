@@ -28,6 +28,9 @@ MANIFEST
 .pytype/
 .ruff_cache/
 
+# Claude Code scheduled-task lock (per-session ephemera)
+.claude/scheduled_tasks.lock
+
 # Test caches
 .pytest_cache/
 .coverage
