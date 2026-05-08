@@ -82,6 +82,30 @@ BASELINE_JOINT_MULTI: dict = {
     "rpv_cate_shape": (200, 120),
 }
 
+# Legacy Normal-Gamma (per_leaf_gamma=True) fingerprints — preserved across the
+# gpu-hurdle-parallel-lml refactor. Until step 6 of that change flips the default,
+# BASELINE_JOINT_*_NG and BASELINE_JOINT_* hold the same values; once the default
+# is flipped to per_leaf_gamma=False, BASELINE_JOINT_* will track the new path
+# and BASELINE_JOINT_*_NG will pin the legacy path that callers can opt into via
+# `GPUBCFConfig(per_leaf_gamma=True)`.
+BASELINE_JOINT_SINGLE_NG: dict = {
+    "rpv_cate_mean": 7.750570297,
+    "rpv_cate_std": 8.723360062,
+    "rpv_cate_first5": np.array([0.2808818817, 3.576171875, 9.403691292, 7.637253284, 18.60096169], dtype=np.float32),
+    "tau0_mean": 11.77742958,
+    "p0_first5": np.array([0.4408337474, 0.7006208301, 0.3916338086, 0.3978553414, 0.402248174], dtype=np.float32),
+    "p1_first5": np.array([0.4100252092, 0.7425776124, 0.4948867261, 0.4389463365, 0.4851101041], dtype=np.float32),
+    "sev0_first5": np.array([28.56898308, 29.77160454, 30.93128777, 27.93446732, 22.83191109], dtype=np.float32),
+    "sev1_first5": np.array([38.12156677, 37.53290558, 39.24950027, 40.11262131, 41.52558136], dtype=np.float32),
+}
+
+BASELINE_JOINT_MULTI_NG: dict = {
+    "rpv_cate_mean": 9.387649536,
+    "rpv_cate_std": 7.597405434,
+    "rpv_cate_first5": np.array([0.280921936, 3.576171875, 9.403690338, 7.637246132, 18.60095215], dtype=np.float32),
+    "rpv_cate_shape": (200, 120),
+}
+
 
 # Each entry is (name, str(field.type), repr(field.default)) in the order
 # `dataclasses.fields(GPUBCFConfig)` returns them. Matches the non-exhaustive
