@@ -292,3 +292,116 @@ def _log_marginal_hurdle_tree_ng(
     lml_sev = _log_marginal_leaves_ng(*ss_sev, a_tau, b_tau, kappa)
 
     return jnp.sum(lml_conv) + sev_weight * jnp.sum(lml_sev)
+
+
+def _hurdle_sufficient_stats_joint(
+    leaf_indices: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    precision: jax.Array,
+    tree_size: int,
+) -> jax.Array:
+    """Fused conv+sev sufficient stats per leaf with a single scatter-add.
+
+    Fuses ``_hurdle_sufficient_stats`` (4 conv stats) and
+    ``_hurdle_sufficient_stats_ng`` (5 sev stats) into one stack of nine
+    channels scattered with a single ``_fused_scatter_add`` call. Returns the
+    raw `(9, tree_size)` array so callers can index by stat:
+
+    Index 0..3 — conversion (Normal-Normal, all visitors):
+        0: sum_hr_c   = Σ h_i r_conv_i
+        1: sum_h2_c   = Σ h_i²
+        2: sum_r2_c   = Σ r_conv_i²
+        3: count_c    = n  (all visitors contribute)
+    Index 4..8 — severity (Normal-Gamma, converters only, precision-weighted):
+        4: sum_vr_s   = Σ v_i h_i r_sev_i  (v_i = precision_i * mask_i)
+        5: sum_vh2_s  = Σ v_i h_i²
+        6: sum_vr2_s  = Σ v_i r_sev_i²
+        7: sum_logv_s = Σ log(v_i)         (effective: log(precision_i)*mask_i)
+        8: count_s    = Σ mask_i
+
+    Halves the scatter-add launch count per tree per move evaluation
+    relative to the dual ``_hurdle_sufficient_stats*`` calls.
+    """
+    n = leaf_indices.shape[0]
+    all_true_f = jnp.ones(n, jnp.float32)
+    mask_f = conv_mask.astype(jnp.float32)
+    v = precision * mask_f      # zero on non-converters by mask
+    h_sev = basis * mask_f
+    r_sev_masked = resid_sev * mask_f
+    log_v = jnp.log(jnp.maximum(precision, 1e-30)) * mask_f
+
+    stack = jnp.stack([
+        # --- conversion channel (mask = all-true) ---
+        basis * resid_conv,       # sum_hr_c
+        basis * basis,            # sum_h2_c
+        resid_conv * resid_conv,  # sum_r2_c
+        all_true_f,               # count_c
+        # --- severity channel (mask = converter_mask) ---
+        v * h_sev * resid_sev,    # sum_vr_s
+        v * h_sev * basis,        # sum_vh2_s
+        v * r_sev_masked * resid_sev,  # sum_vr2_s
+        log_v,                    # sum_logv_s
+        mask_f,                   # count_s
+    ])  # (9, n)
+    return _fused_scatter_add(leaf_indices, stack, tree_size)
+
+
+def _log_marginal_hurdle_ratio_ng(
+    old_li: jax.Array,
+    prop_li: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    precision: jax.Array,
+    tau_conv: jax.Array,
+    a_tau: jax.Array,
+    b_tau: jax.Array,
+    kappa: jax.Array,
+    tree_size: int,
+    sev_weight: float = 1.0,
+) -> jax.Array:
+    """Log marginal-likelihood ratio between proposed and current tree structure.
+
+    Mathematically equivalent to::
+
+        _log_marginal_hurdle_tree_ng(prop_li, ...)
+        - _log_marginal_hurdle_tree_ng(old_li, ...)
+
+    but each tree-evaluation uses a single fused scatter-add over both
+    conversion and severity channels (9 stats), halving the per-tree
+    scatter-add launch count vs the dual ``_log_marginal_hurdle_tree_ng``
+    invocation. Returns a scalar log-ratio suitable for an MH accept step.
+    """
+    ss_old = _hurdle_sufficient_stats_joint(
+        old_li, resid_conv, resid_sev, conv_mask, basis, precision, tree_size,
+    )
+    ss_prop = _hurdle_sufficient_stats_joint(
+        prop_li, resid_conv, resid_sev, conv_mask, basis, precision, tree_size,
+    )
+
+    sigma2_one = jnp.float32(1.0)
+
+    lml_conv_old = jnp.sum(_log_marginal_leaves(
+        ss_old[0], ss_old[1], ss_old[2], ss_old[3], sigma2_one, tau_conv,
+    ))
+    lml_conv_prop = jnp.sum(_log_marginal_leaves(
+        ss_prop[0], ss_prop[1], ss_prop[2], ss_prop[3], sigma2_one, tau_conv,
+    ))
+
+    lml_sev_old = jnp.sum(_log_marginal_leaves_ng(
+        ss_old[4], ss_old[5], ss_old[6], ss_old[7], ss_old[8],
+        a_tau, b_tau, kappa,
+    ))
+    lml_sev_prop = jnp.sum(_log_marginal_leaves_ng(
+        ss_prop[4], ss_prop[5], ss_prop[6], ss_prop[7], ss_prop[8],
+        a_tau, b_tau, kappa,
+    ))
+
+    return (
+        (lml_conv_prop - lml_conv_old)
+        + sev_weight * (lml_sev_prop - lml_sev_old)
+    )

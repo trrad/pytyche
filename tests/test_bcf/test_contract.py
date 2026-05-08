@@ -750,6 +750,99 @@ def test_log_marginal_leaves_closed_form_fingerprint() -> None:
     )
 
 
+def test_log_marginal_hurdle_ratio_ng_matches_dual_lml() -> None:
+    """`_log_marginal_hurdle_ratio_ng` equals the dual `_log_marginal_hurdle_tree_ng`.
+
+    Pinned by the gpu-hurdle-parallel-lml change: the new ratio function fuses
+    conv+sev sufficient stats into one scatter-add per tree state, so it must
+    produce a value mathematically equivalent to::
+
+        _log_marginal_hurdle_tree_ng(prop_li, ...) - _log_marginal_hurdle_tree_ng(old_li, ...)
+
+    Tolerance `1e-4` (float32 ordering effects can introduce ~1e-5 drift on
+    the difference of two large lml sums; behavioural lock).
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import (
+        _log_marginal_hurdle_ratio_ng,
+        _log_marginal_hurdle_tree_ng,
+    )
+
+    rng = np.random.default_rng(20260508)
+    n = 64
+    tree_size = 8
+
+    # Synthetic forest: assign observations to leaves under two distinct
+    # structures (current vs proposed). Use distinct distributions so the
+    # ratio is non-trivial.
+    old_li = jnp.asarray(rng.integers(0, tree_size, size=n), dtype=jnp.uint8)
+    prop_li = jnp.asarray(rng.integers(0, tree_size, size=n), dtype=jnp.uint8)
+    resid_conv = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    resid_sev = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    conv_mask = jnp.asarray(rng.random(n) < 0.6, dtype=bool)
+    basis = jnp.asarray(np.where(rng.random(n) < 0.5, -0.5, 0.5), dtype=jnp.float32)
+    precision = jnp.asarray(np.exp(0.3 * rng.standard_normal(n)), dtype=jnp.float32)
+    tau_conv = jnp.float32(0.05)
+    a_tau = jnp.float32(2.5)
+    b_tau = jnp.float32(1.7)
+    kappa = jnp.float32(1.2)
+    sev_weight = 1.0
+
+    lml_old = _log_marginal_hurdle_tree_ng(
+        old_li, resid_conv, resid_sev, conv_mask, basis,
+        precision, tau_conv, a_tau, b_tau, kappa, tree_size, n, sev_weight,
+    )
+    lml_prop = _log_marginal_hurdle_tree_ng(
+        prop_li, resid_conv, resid_sev, conv_mask, basis,
+        precision, tau_conv, a_tau, b_tau, kappa, tree_size, n, sev_weight,
+    )
+    expected = float(lml_prop - lml_old)
+
+    actual = float(_log_marginal_hurdle_ratio_ng(
+        old_li, prop_li, resid_conv, resid_sev, conv_mask, basis,
+        precision, tau_conv, a_tau, b_tau, kappa, tree_size, sev_weight,
+    ))
+
+    assert abs(actual - expected) < 1e-4, (
+        f"_log_marginal_hurdle_ratio_ng ({actual!r}) disagrees with dual "
+        f"_log_marginal_hurdle_tree_ng difference ({expected!r}); "
+        f"diff={actual - expected!r}."
+    )
+
+
+def test_log_marginal_hurdle_ratio_ng_zero_when_structures_match() -> None:
+    """`_log_marginal_hurdle_ratio_ng` returns zero when prop_li == old_li.
+
+    Edge case: identity move. The lml(proposed) - lml(current) must be exactly
+    zero when the leaf assignments are identical.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _log_marginal_hurdle_ratio_ng
+
+    rng = np.random.default_rng(20260509)
+    n = 50
+    tree_size = 4
+    li = jnp.asarray(rng.integers(0, tree_size, size=n), dtype=jnp.uint8)
+    resid_conv = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    resid_sev = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    conv_mask = jnp.asarray(rng.random(n) < 0.5, dtype=bool)
+    basis = jnp.asarray(np.where(rng.random(n) < 0.5, -0.5, 0.5), dtype=jnp.float32)
+    precision = jnp.ones(n, dtype=jnp.float32)
+
+    actual = float(_log_marginal_hurdle_ratio_ng(
+        li, li, resid_conv, resid_sev, conv_mask, basis, precision,
+        jnp.float32(0.05), jnp.float32(2.0), jnp.float32(1.0), jnp.float32(1.0),
+        tree_size, sev_weight=1.0,
+    ))
+    assert abs(actual) < 1e-5, (
+        f"identity move should give zero log-ratio, got {actual!r}"
+    )
+
+
 # ============== Layer 2: End-to-End Numerical Fingerprints ==============
 # `@pytest.mark.gpu` — skipped at collection time when no CUDA-capable JAX backend
 # is present. Locks aggregate statistics from tiny seeded fits to BASELINE_* within

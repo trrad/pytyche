@@ -13,7 +13,7 @@ from jax import lax, random
 from pytyche.bcf.lml import (
     _hurdle_sufficient_stats,
     _hurdle_sufficient_stats_ng,
-    _log_marginal_hurdle_tree_ng,
+    _log_marginal_hurdle_ratio_ng,
 )
 from pytyche.bcf.hurdle.proposals import _propose_single_tree
 
@@ -107,22 +107,17 @@ def _hurdle_step_forest(
         # Per-observation precision (without this tree's gamma)
         precision = tau_0 * tau_hat_carry
 
-        # Current joint lml (Normal-Gamma severity)
-        lml_current = _log_marginal_hurdle_tree_ng(
-            old_li, r_conv, r_sev, conv_mask, basis,
-            precision, tau_conv, a_tau, b_tau, kappa, tree_size, n,
-            sev_weight,
-        )
-
-        # Proposed joint lml
-        lml_proposed = _log_marginal_hurdle_tree_ng(
-            prop_li, r_conv, r_sev, conv_mask, basis,
-            precision, tau_conv, a_tau, b_tau, kappa, tree_size, n,
+        # Joint log-marginal ratio: lml(proposed) - lml(current).
+        # Fused conv+sev scatter-add (9 stats) per tree, halving scatter
+        # launches vs the previous dual `_log_marginal_hurdle_tree_ng` call.
+        lml_diff = _log_marginal_hurdle_ratio_ng(
+            old_li, prop_li, r_conv, r_sev, conv_mask, basis,
+            precision, tau_conv, a_tau, b_tau, kappa, tree_size,
             sev_weight,
         )
 
         # Accept/reject
-        log_accept = log_ratio_struct + lml_proposed - lml_current
+        log_accept = log_ratio_struct + lml_diff
         accepted = allow & (lu < log_accept)
 
         # Select winning leaf indices
