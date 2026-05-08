@@ -141,11 +141,11 @@ def _single_chain_step(
     )
     tau_accept_rate = tau_acc.astype(jnp.float32).mean()
 
-    # === Geometric recentering of tau_hat (if not freeze_gamma) ===
+    # === Geometric recentering of tau_hat (NG path only) ===
     # Absorb the geometric mean of tau_hat into tau_0 to keep tau_hat centered.
-    # freeze_gamma is a Python bool resolved at trace time.
+    # No-op on the per_leaf_gamma=False path where tau_hat is fixed at 1.0.
     n_conv = jnp.sum(conv_float)
-    if not freeze_gamma:
+    if per_leaf_gamma and not freeze_gamma:
         log_tau_hat = jnp.log(jnp.maximum(tau_hat, 1e-30))
         log_mean = jnp.sum(jnp.where(conv_mask, log_tau_hat, 0.0)) / jnp.maximum(n_conv, 1.0)
         scale = jnp.exp(log_mean)
@@ -154,7 +154,11 @@ def _single_chain_step(
 
     # === Sample tau_0 (global precision, conjugate Gamma update) ===
     sev_combined = y_log - mu_sev_new - tau_sev_new * basis
-    weighted_sse = jnp.sum(jnp.where(conv_mask, tau_hat * sev_combined ** 2, 0.0))
+    if per_leaf_gamma:
+        weighted_sse = jnp.sum(jnp.where(conv_mask, tau_hat * sev_combined ** 2, 0.0))
+    else:
+        # tau_hat ≡ 1.0 on this branch — drop the per-obs reweighting kernel.
+        weighted_sse = jnp.sum(jnp.where(conv_mask, sev_combined ** 2, 0.0))
     a_post = tau0_a_prior + n_conv / 2.0
     b_post = tau0_b_prior + weighted_sse / 2.0
     b_post = jnp.maximum(b_post, 1e-10)

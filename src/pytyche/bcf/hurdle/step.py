@@ -14,6 +14,7 @@ from pytyche.bcf.lml import (
     _hurdle_sufficient_stats,
     _hurdle_sufficient_stats_ng,
     _log_marginal_hurdle_ratio_ng,
+    _log_marginal_hurdle_ratio_nn,
 )
 from pytyche.bcf.hurdle.proposals import _propose_single_tree
 
@@ -54,8 +55,19 @@ def _hurdle_step_forest(
         structures, pre-sample noise for leaf posteriors.
     Stage 2 (lax.scan over trees): For each tree — add back old contribution,
         compute joint lml for current & proposed, accept/reject, sample
-        leaves from posterior, backfit residuals. Per-leaf gamma is updated
-        via Normal-Gamma conjugate sampling.
+        leaves from posterior, backfit residuals.
+
+        Two body variants, selected by the static ``per_leaf_gamma`` flag:
+
+        - ``True`` (legacy): Normal-Gamma severity with per-leaf gamma
+          multipliers; per-obs precision = ``tau_0 * tau_hat``; tau_hat is
+          updated multiplicatively after each tree.
+        - ``False`` (new default): Normal-Normal severity with global
+          ``sigma²_sev = 1/tau_0`` and no per-leaf gamma; gamma_trees and
+          tau_hat are passed through untouched. Drops one scatter-add per
+          tree (no NG sufficient-stats kernel) and the per-tree gamma
+          sample, the largest sequential-stage cost reductions.
+
     Stage 3 (vmap over trees): Apply accepted structural moves to var_tree
         and split_tree arrays.
 
@@ -80,14 +92,16 @@ def _hurdle_step_forest(
     k_a, k_b, k_gamma_master = random.split(k_noise, 3)
     noise_alpha = random.normal(k_a, (num_trees, tree_size))
     noise_beta = random.normal(k_b, (num_trees, tree_size))
-    # Per-tree PRNG keys for gamma sampling (random.gamma needs explicit keys)
+    # Per-tree PRNG keys for gamma sampling. The False path doesn't sample
+    # gamma but we still consume one split to keep the PRNG stream identical
+    # in shape between the two branches; the keys go unused there.
     gamma_keys = random.split(k_gamma_master, num_trees)
 
     # === Stage 2: Accept + leaf sample + backfit ===
     all_true = jnp.ones(n, dtype=bool)
 
-    # --- Sequential path ---
-    def sequential_body(carry, per_tree):
+    # --- Sequential body (legacy Normal-Gamma severity, per-leaf gamma path) ---
+    def sequential_body_ng(carry, per_tree):
         r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry = carry
         (tree_idx, prop_li, log_ratio_struct,
          allow, lu, noise_a, noise_b, key_gamma) = per_tree
@@ -107,9 +121,7 @@ def _hurdle_step_forest(
         # Per-observation precision (without this tree's gamma)
         precision = tau_0 * tau_hat_carry
 
-        # Joint log-marginal ratio: lml(proposed) - lml(current).
-        # Fused conv+sev scatter-add (9 stats) per tree, halving scatter
-        # launches vs the previous dual `_log_marginal_hurdle_tree_ng` call.
+        # Joint log-marginal ratio (Normal-Gamma severity).
         lml_diff = _log_marginal_hurdle_ratio_ng(
             old_li, prop_li, r_conv, r_sev, conv_mask, basis,
             precision, tau_conv, a_tau, b_tau, kappa, tree_size,
@@ -123,7 +135,7 @@ def _hurdle_step_forest(
         # Select winning leaf indices
         final_li = jnp.where(accepted, prop_li, old_li)
 
-        # Sample alpha leaves (conversion: all visitors, sigma²=1, unchanged)
+        # Sample alpha leaves (conversion: all visitors, sigma²=1)
         ss_conv = _hurdle_sufficient_stats(
             final_li, r_conv, all_true, basis, tree_size,
         )
@@ -134,8 +146,7 @@ def _hurdle_step_forest(
         new_alpha = mean_alpha + std_alpha * noise_a
         new_alpha = jnp.where(count_c > 0, new_alpha, 0.0)
 
-        # Sample beta leaves (severity: Normal posterior, converters only)
-        # Using precision-weighted suff stats from Normal-Gamma model
+        # Sample beta leaves (severity: Normal posterior with NG suff stats)
         ss_sev = _hurdle_sufficient_stats_ng(
             final_li, r_sev, conv_mask, basis, precision, tree_size,
         )
@@ -148,20 +159,16 @@ def _hurdle_step_forest(
         new_beta = jnp.where(count_s > 0, new_beta, 0.0)
 
         # Sample gamma leaves from Gamma posterior (Normal-Gamma conjugacy)
-        # After sampling beta, per-leaf SSE = sum_vr2 - 2*beta*sum_vr + beta^2*sum_vh2
         leaf_sse = sum_vr2_s - 2.0 * new_beta * sum_vr_s + new_beta ** 2 * sum_vh2_s
         leaf_sse = jnp.maximum(leaf_sse, 0.0)
         a_gam_post = a_gamma + count_s / 2.0
         b_gam_post = b_gamma + 0.5 * leaf_sse
         b_gam_post = jnp.maximum(b_gam_post, 1e-10)
-        # Sample: gamma ~ Gamma(a_post, b_post) → JAX gives Gamma(a,1), scale by 1/b_post
-        raw_gamma = random.gamma(key_gamma, a_gam_post)  # (tree_size,)
+        raw_gamma = random.gamma(key_gamma, a_gam_post)
         new_gamma = raw_gamma / b_gam_post
         new_gamma = jnp.clip(new_gamma, 1e-4, 1e4)
-        # Uninhabited leaves: neutral multiplicative identity = 1.0
         new_gamma = jnp.where(count_s > 0, new_gamma, 1.0)
 
-        # If freeze_gamma, keep gamma at 1.0 (captured at trace time)
         if freeze_gamma:
             new_gamma = jnp.ones_like(new_gamma)
 
@@ -172,13 +179,76 @@ def _hurdle_step_forest(
         # Multiplicative backfit: multiply in this tree's new gamma
         tau_hat_carry = tau_hat_carry * new_gamma[final_li]
 
-        # Update arrays
         a_trees = a_trees.at[tree_idx].set(new_alpha)
         b_trees = b_trees.at[tree_idx].set(new_beta)
         g_trees = g_trees.at[tree_idx].set(new_gamma)
         li_all = li_all.at[tree_idx].set(final_li)
 
         return (r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry), accepted
+
+    # --- Sequential body (Normal-Normal severity, no per-leaf gamma) ---
+    def sequential_body_nn(carry, per_tree):
+        r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry = carry
+        (tree_idx, prop_li, log_ratio_struct,
+         allow, lu, noise_a, noise_b, _key_gamma) = per_tree
+
+        old_alpha = a_trees[tree_idx]
+        old_beta = b_trees[tree_idx]
+        old_li = li_all[tree_idx]
+
+        # Add back old tree contribution to residuals
+        r_conv = r_conv + old_alpha[old_li] * basis
+        r_sev = r_sev + old_beta[old_li] * basis
+
+        # Severity scale: sigma² = 1/tau_0 (homoscedastic across observations,
+        # same for all trees in this iteration). tau_hat / gamma carries are
+        # untouched on this branch.
+        sigma2_sev = jnp.float32(1.0) / jnp.maximum(tau_0, 1e-10)
+
+        # Joint log-marginal ratio (Normal-Normal severity).
+        lml_diff = _log_marginal_hurdle_ratio_nn(
+            old_li, prop_li, r_conv, r_sev, conv_mask, basis,
+            sigma2_sev, tau_conv, tau_sev, tree_size, sev_weight,
+        )
+
+        log_accept = log_ratio_struct + lml_diff
+        accepted = allow & (lu < log_accept)
+        final_li = jnp.where(accepted, prop_li, old_li)
+
+        # Sample alpha leaves (conversion: all visitors, sigma²=1)
+        ss_conv = _hurdle_sufficient_stats(
+            final_li, r_conv, all_true, basis, tree_size,
+        )
+        sum_hr_c, sum_h2_c, _, count_c = ss_conv
+        prec_alpha = sum_h2_c + 1.0 / tau_conv
+        mean_alpha = sum_hr_c / prec_alpha
+        std_alpha = jnp.sqrt(1.0 / prec_alpha)
+        new_alpha = mean_alpha + std_alpha * noise_a
+        new_alpha = jnp.where(count_c > 0, new_alpha, 0.0)
+
+        # Sample beta leaves (severity: Normal-Normal posterior, converters only)
+        ss_sev = _hurdle_sufficient_stats(
+            final_li, r_sev, conv_mask, basis, tree_size,
+        )
+        sum_hr_s, sum_h2_s, _, count_s = ss_sev
+        prec_beta = sum_h2_s / sigma2_sev + 1.0 / tau_sev
+        mean_beta = (sum_hr_s / sigma2_sev) / prec_beta
+        std_beta = jnp.sqrt(1.0 / prec_beta)
+        new_beta = mean_beta + std_beta * noise_b
+        new_beta = jnp.where(count_s > 0, new_beta, 0.0)
+
+        # Backfit: subtract new contribution
+        r_conv = r_conv - new_alpha[final_li] * basis
+        r_sev = r_sev - new_beta[final_li] * basis
+
+        a_trees = a_trees.at[tree_idx].set(new_alpha)
+        b_trees = b_trees.at[tree_idx].set(new_beta)
+        # g_trees and tau_hat_carry pass through unchanged on this branch.
+        li_all = li_all.at[tree_idx].set(final_li)
+
+        return (r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry), accepted
+
+    sequential_body = sequential_body_ng if per_leaf_gamma else sequential_body_nn
 
     tree_indices = jnp.arange(num_trees)
     scan_inputs = (

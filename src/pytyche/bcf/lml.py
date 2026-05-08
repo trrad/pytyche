@@ -349,6 +349,107 @@ def _hurdle_sufficient_stats_joint(
     return _fused_scatter_add(leaf_indices, stack, tree_size)
 
 
+def _hurdle_sufficient_stats_joint_nn(
+    leaf_indices: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    tree_size: int,
+) -> jax.Array:
+    """Fused conv+sev Normal-Normal sufficient stats per leaf.
+
+    Used by the ``per_leaf_gamma=False`` path: severity is Normal-Normal with
+    sigma² absorbed into the global ``tau_0`` (no per-obs precision weighting),
+    so the conv (4 stats) and sev (4 stats) sufficient stats can share an
+    8-channel fused scatter-add.
+
+    Index 0..3 — conversion (all visitors):
+        0: sum_hr_c   = Σ h_i r_conv_i
+        1: sum_h2_c   = Σ h_i²
+        2: sum_r2_c   = Σ r_conv_i²
+        3: count_c    = n
+    Index 4..7 — severity (converters only):
+        4: sum_hr_s   = Σ_{i: conv_i} h_i r_sev_i
+        5: sum_h2_s   = Σ_{i: conv_i} h_i²
+        6: sum_r2_s   = Σ_{i: conv_i} r_sev_i²
+        7: count_s    = Σ conv_mask_i
+    """
+    n = leaf_indices.shape[0]
+    all_true_f = jnp.ones(n, jnp.float32)
+    mask_f = conv_mask.astype(jnp.float32)
+    h_sev = basis * mask_f
+    r_sev_masked = resid_sev * mask_f
+
+    stack = jnp.stack([
+        # --- conversion channel (all visitors) ---
+        basis * resid_conv,       # sum_hr_c
+        basis * basis,            # sum_h2_c
+        resid_conv * resid_conv,  # sum_r2_c
+        all_true_f,               # count_c
+        # --- severity channel (converters only) ---
+        h_sev * resid_sev,        # sum_hr_s
+        h_sev * basis,            # sum_h2_s
+        r_sev_masked * resid_sev,  # sum_r2_s
+        mask_f,                   # count_s
+    ])  # (8, n)
+    return _fused_scatter_add(leaf_indices, stack, tree_size)
+
+
+def _log_marginal_hurdle_ratio_nn(
+    old_li: jax.Array,
+    prop_li: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    sigma2_sev: jax.Array,
+    tau_conv: jax.Array,
+    tau_sev: jax.Array,
+    tree_size: int,
+    sev_weight: float = 1.0,
+) -> jax.Array:
+    """Log marginal-likelihood ratio with Normal-Normal severity.
+
+    Fast-path used by ``per_leaf_gamma=False``: severity is Normal-Normal at
+    fixed scale ``sigma2_sev = 1/tau_0`` (no per-leaf gamma multiplier and no
+    per-observation precision weighting). Returns ``lml(prop) - lml(old)``
+    using one fused 8-channel scatter-add per leaf assignment.
+
+    Mathematically equivalent to::
+
+        _log_marginal_hurdle_tree(prop_li, ...)
+        - _log_marginal_hurdle_tree(old_li, ...)
+    """
+    ss_old = _hurdle_sufficient_stats_joint_nn(
+        old_li, resid_conv, resid_sev, conv_mask, basis, tree_size,
+    )
+    ss_prop = _hurdle_sufficient_stats_joint_nn(
+        prop_li, resid_conv, resid_sev, conv_mask, basis, tree_size,
+    )
+
+    sigma2_one = jnp.float32(1.0)
+
+    lml_conv_old = jnp.sum(_log_marginal_leaves(
+        ss_old[0], ss_old[1], ss_old[2], ss_old[3], sigma2_one, tau_conv,
+    ))
+    lml_conv_prop = jnp.sum(_log_marginal_leaves(
+        ss_prop[0], ss_prop[1], ss_prop[2], ss_prop[3], sigma2_one, tau_conv,
+    ))
+
+    lml_sev_old = jnp.sum(_log_marginal_leaves(
+        ss_old[4], ss_old[5], ss_old[6], ss_old[7], sigma2_sev, tau_sev,
+    ))
+    lml_sev_prop = jnp.sum(_log_marginal_leaves(
+        ss_prop[4], ss_prop[5], ss_prop[6], ss_prop[7], sigma2_sev, tau_sev,
+    ))
+
+    return (
+        (lml_conv_prop - lml_conv_old)
+        + sev_weight * (lml_sev_prop - lml_sev_old)
+    )
+
+
 def _log_marginal_hurdle_ratio_ng(
     old_li: jax.Array,
     prop_li: jax.Array,

@@ -65,29 +65,29 @@ BASELINE_HURDLE: dict = {
 }
 
 BASELINE_JOINT_SINGLE: dict = {
-    "rpv_cate_mean": 7.750570297,
-    "rpv_cate_std": 8.723360062,
-    "rpv_cate_first5": np.array([0.2808818817, 3.576171875, 9.403691292, 7.637253284, 18.60096169], dtype=np.float32),
-    "tau0_mean": 11.77742958,
-    "p0_first5": np.array([0.4408337474, 0.7006208301, 0.3916338086, 0.3978553414, 0.402248174], dtype=np.float32),
-    "p1_first5": np.array([0.4100252092, 0.7425776124, 0.4948867261, 0.4389463365, 0.4851101041], dtype=np.float32),
-    "sev0_first5": np.array([28.56898308, 29.77160454, 30.93128777, 27.93446732, 22.83191109], dtype=np.float32),
-    "sev1_first5": np.array([38.12156677, 37.53290558, 39.24950027, 40.11262131, 41.52558136], dtype=np.float32),
+    # Captured at default `per_leaf_gamma=False` — see the docstring on
+    # `BASELINE_JOINT_SINGLE_NG` below for the legacy `True` baseline.
+    "rpv_cate_mean": 8.991653442,
+    "rpv_cate_std": 8.68981266,
+    "rpv_cate_first5": np.array([-4.175003052, 7.721179962, 7.845097542, 5.859951019, 21.07295036], dtype=np.float32),
+    "tau0_mean": 12.13070679,
+    "p0_first5": np.array([0.4135223925, 0.6764889956, 0.4407669008, 0.3713783622, 0.4311722815], dtype=np.float32),
+    "p1_first5": np.array([0.4114254415, 0.676797092, 0.4715856016, 0.5030084848, 0.5805687308], dtype=np.float32),
+    "sev0_first5": np.array([28.82816696, 28.81012535, 31.62696075, 31.43951225, 22.4830246], dtype=np.float32),
+    "sev1_first5": np.array([34.04325867, 35.30105972, 36.32989883, 44.48461533, 39.91298294], dtype=np.float32),
 }
 
 BASELINE_JOINT_MULTI: dict = {
-    "rpv_cate_mean": 9.387649536,
-    "rpv_cate_std": 7.597405434,
-    "rpv_cate_first5": np.array([0.280921936, 3.576171875, 9.403690338, 7.637246132, 18.60095215], dtype=np.float32),
+    # Captured at default `per_leaf_gamma=False`.
+    "rpv_cate_mean": 9.411773682,
+    "rpv_cate_std": 8.292996407,
+    "rpv_cate_first5": np.array([-4.175003052, 7.721179962, 7.845090866, 5.859945297, 21.07294464], dtype=np.float32),
     "rpv_cate_shape": (200, 120),
 }
 
-# Legacy Normal-Gamma (per_leaf_gamma=True) fingerprints — preserved across the
-# gpu-hurdle-parallel-lml refactor. Until step 6 of that change flips the default,
-# BASELINE_JOINT_*_NG and BASELINE_JOINT_* hold the same values; once the default
-# is flipped to per_leaf_gamma=False, BASELINE_JOINT_* will track the new path
-# and BASELINE_JOINT_*_NG will pin the legacy path that callers can opt into via
-# `GPUBCFConfig(per_leaf_gamma=True)`.
+# Legacy Normal-Gamma (per_leaf_gamma=True) fingerprints — captured before the
+# gpu-hurdle-parallel-lml change. Preserves the per-leaf precision behaviour
+# accessible via `GPUBCFConfig(per_leaf_gamma=True)`.
 BASELINE_JOINT_SINGLE_NG: dict = {
     "rpv_cate_mean": 7.750570297,
     "rpv_cate_std": 8.723360062,
@@ -1227,6 +1227,92 @@ def test_joint_hurdle_bcf_multi_chain_fingerprint() -> None:
             f"joint multi rpv_cate_samples[:5, 0] drifted from baseline: "
             f"actual={actual_first5!r}, baseline={expected_first5!r}."
         ),
+    )
+
+
+@pytest.mark.gpu
+def test_joint_hurdle_bcf_legacy_per_leaf_gamma_single_chain() -> None:
+    """`fit_joint_hurdle_bcf` with explicit `per_leaf_gamma=True` matches the legacy NG baseline.
+
+    Pinned by the gpu-hurdle-parallel-lml change, scenario "Joint hurdle BCF
+    (legacy per_leaf_gamma=True path) fingerprint matches preserved baseline".
+    Same canonical fixture as the single-chain default test, but config sets
+    `per_leaf_gamma=True` so the result must reproduce `BASELINE_JOINT_SINGLE_NG`
+    (the pre-change Normal-Gamma per-leaf precision behaviour).
+    """
+    if not BASELINE_JOINT_SINGLE_NG:
+        pytest.fail("BASELINE_JOINT_SINGLE_NG is empty; capture via _record_baselines.py.")
+
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True,
+        per_leaf_gamma=True,
+    )
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    rpv_samples = np.asarray(result.rpv_cate_samples)
+
+    assert abs(float(rpv_samples.mean()) - BASELINE_JOINT_SINGLE_NG["rpv_cate_mean"]) < 1e-3
+    assert abs(float(rpv_samples.std()) - BASELINE_JOINT_SINGLE_NG["rpv_cate_std"]) < 1e-3
+    np.testing.assert_allclose(
+        np.asarray(rpv_samples[:5, 0], dtype=np.float32),
+        np.asarray(BASELINE_JOINT_SINGLE_NG["rpv_cate_first5"], dtype=np.float32),
+        atol=1e-3,
+    )
+    assert abs(float(np.asarray(result.tau0_samples).mean())
+               - BASELINE_JOINT_SINGLE_NG["tau0_mean"]) < 1e-3
+    for key, attr in (
+        ("p0_first5", "p0_mean"),
+        ("p1_first5", "p1_mean"),
+        ("sev0_first5", "sev0_mean"),
+        ("sev1_first5", "sev1_mean"),
+    ):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, attr)[:5], dtype=np.float32),
+            np.asarray(BASELINE_JOINT_SINGLE_NG[key], dtype=np.float32),
+            atol=1e-3,
+        )
+
+
+@pytest.mark.gpu
+def test_joint_hurdle_bcf_legacy_per_leaf_gamma_multi_chain() -> None:
+    """`fit_joint_hurdle_bcf` (4 chains) with `per_leaf_gamma=True` matches `BASELINE_JOINT_MULTI_NG`."""
+    if not BASELINE_JOINT_MULTI_NG:
+        pytest.fail("BASELINE_JOINT_MULTI_NG is empty; capture via _record_baselines.py.")
+
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=4, retain_channel_samples=True,
+        per_leaf_gamma=True,
+    )
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    rpv_samples = np.asarray(result.rpv_cate_samples)
+
+    assert tuple(rpv_samples.shape) == tuple(BASELINE_JOINT_MULTI_NG["rpv_cate_shape"])
+    assert result.num_chains == 4
+    assert abs(float(rpv_samples.mean()) - BASELINE_JOINT_MULTI_NG["rpv_cate_mean"]) < 1e-3
+    assert abs(float(rpv_samples.std()) - BASELINE_JOINT_MULTI_NG["rpv_cate_std"]) < 1e-3
+    np.testing.assert_allclose(
+        np.asarray(rpv_samples[:5, 0], dtype=np.float32),
+        np.asarray(BASELINE_JOINT_MULTI_NG["rpv_cate_first5"], dtype=np.float32),
+        atol=1e-3,
     )
 
 

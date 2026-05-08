@@ -231,8 +231,7 @@ def record_hurdle() -> None:
     _print_baseline_dict("BASELINE_HURDLE", entries)
 
 
-def record_joint_single() -> None:
-    """Record BASELINE_JOINT_SINGLE — fit_joint_hurdle_bcf, num_chains=1."""
+def _record_joint_single(name: str, per_leaf_gamma: bool) -> None:
     from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
@@ -245,6 +244,7 @@ def record_joint_single() -> None:
         random_seed=42,
         num_chains=1,
         retain_channel_samples=True,
+        per_leaf_gamma=per_leaf_gamma,
     )
     result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
@@ -260,11 +260,10 @@ def record_joint_single() -> None:
         "sev0_first5": np.asarray(result.sev0_mean[:5], dtype=np.float32),
         "sev1_first5": np.asarray(result.sev1_mean[:5], dtype=np.float32),
     }
-    _print_baseline_dict("BASELINE_JOINT_SINGLE", entries)
+    _print_baseline_dict(name, entries)
 
 
-def record_joint_multi() -> None:
-    """Record BASELINE_JOINT_MULTI — fit_joint_hurdle_bcf, num_chains=4."""
+def _record_joint_multi(name: str, per_leaf_gamma: bool) -> None:
     from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
@@ -277,6 +276,7 @@ def record_joint_multi() -> None:
         random_seed=42,
         num_chains=4,
         retain_channel_samples=True,
+        per_leaf_gamma=per_leaf_gamma,
     )
     result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     rpv_samples = np.asarray(result.rpv_cate_samples)
@@ -287,7 +287,27 @@ def record_joint_multi() -> None:
         "rpv_cate_first5": np.asarray(rpv_samples[:5, 0], dtype=np.float32),
         "rpv_cate_shape": tuple(int(d) for d in rpv_samples.shape),
     }
-    _print_baseline_dict("BASELINE_JOINT_MULTI", entries)
+    _print_baseline_dict(name, entries)
+
+
+def record_joint_single() -> None:
+    """Record BASELINE_JOINT_SINGLE — new default (per_leaf_gamma=False)."""
+    _record_joint_single("BASELINE_JOINT_SINGLE", per_leaf_gamma=False)
+
+
+def record_joint_multi() -> None:
+    """Record BASELINE_JOINT_MULTI — new default (per_leaf_gamma=False)."""
+    _record_joint_multi("BASELINE_JOINT_MULTI", per_leaf_gamma=False)
+
+
+def record_joint_single_ng() -> None:
+    """Record BASELINE_JOINT_SINGLE_NG — legacy per_leaf_gamma=True path."""
+    _record_joint_single("BASELINE_JOINT_SINGLE_NG", per_leaf_gamma=True)
+
+
+def record_joint_multi_ng() -> None:
+    """Record BASELINE_JOINT_MULTI_NG — legacy per_leaf_gamma=True path."""
+    _record_joint_multi("BASELINE_JOINT_MULTI_NG", per_leaf_gamma=True)
 
 
 def main() -> None:
@@ -310,6 +330,8 @@ def main() -> None:
     record_hurdle()
     record_joint_single()
     record_joint_multi()
+    record_joint_single_ng()
+    record_joint_multi_ng()
 
 
 if __name__ == "__main__":
