@@ -71,6 +71,7 @@ def fit_and_diagnose(
     num_burnin: int = 100,
     num_mcmc: int = 200,
     num_gfr_sweeps: int = 5,
+    num_chains: int = 4,
 ) -> dict:
     """Generate data, fit BCF, compute individual + segment diagnostics."""
     from pytyche.bcf.diagnostics import (
@@ -134,7 +135,7 @@ def fit_and_diagnose(
         num_burnin=num_burnin,
         num_mcmc=num_mcmc,
         num_gfr_sweeps=num_gfr_sweeps,
-        num_chains=4,
+        num_chains=num_chains,
         random_seed=sc.seed,
         retain_channel_samples=True,
         **bcf_overrides,
@@ -309,11 +310,20 @@ def main() -> None:
     parser.add_argument("--num-burnin", type=int, default=100)
     parser.add_argument("--num-mcmc", type=int, default=200)
     parser.add_argument("--num-gfr-sweeps", type=int, default=5)
+    parser.add_argument("--num-chains", type=int, default=4)
+    parser.add_argument("--patch-bartz", action="store_true",
+                        help="Apply pytyche.bcf._bartz_patch.apply_patch() before fitting "
+                             "(traverse_tree unroll=1; required for >=750k×4ch on 16 GB cards)")
     parser.add_argument("--worker-id", type=int, default=0,
                         help="Worker index for manifest partitioning (0-indexed)")
     parser.add_argument("--num-workers", type=int, default=1,
                         help="Total number of workers")
     args = parser.parse_args()
+
+    if args.patch_bartz:
+        from pytyche.bcf import _bartz_patch
+        _bartz_patch.apply_patch()
+        print("[cal_sweep_v2] applied pytyche.bcf._bartz_patch (unroll=1)", file=sys.stderr)
 
     # Aggregate-only mode: re-read from disk, no fitting
     if args.aggregate_only:
@@ -483,6 +493,7 @@ def main() -> None:
                 num_burnin=args.num_burnin,
                 num_mcmc=args.num_mcmc,
                 num_gfr_sweeps=args.num_gfr_sweeps,
+                num_chains=args.num_chains,
             )
 
             # Save per-config JSON
