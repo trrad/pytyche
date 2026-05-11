@@ -11,11 +11,14 @@ import jax.numpy as jnp
 from jax import lax, random
 
 from pytyche.bcf.lml import (
+    _hurdle_count_trees,
+    _hurdle_resid_sums,
     _hurdle_sufficient_stats,
     _hurdle_sufficient_stats_ng,
-    _hurdle_move_log_lk_ratio_grow,
-    _hurdle_move_resids_and_counts,
+    _log_marginal_hurdle_ratio,
     _log_marginal_hurdle_ratio_ng,
+    _precompute_leaf_terms_hurdle,
+    _precompute_likelihood_terms_hurdle,
 )
 from pytyche.bcf.hurdle.proposals import (
     _propose_single_tree,
@@ -107,7 +110,7 @@ def _hurdle_step_forest(
           p_nonterminal, min_samples_leaf)
         # Deeper leaf indices: post-grow for grow moves, current (= old_li)
         # for prune moves. Single fused scatter in the sequential body keys
-        # off this array, halving scatter count vs the dual old/prop scheme.
+        # off this array.
         leaf_indices_deep = jnp.where(
             moves.grow[:, None], prop_leaf_indices, leaf_indices_all,
         )
@@ -120,6 +123,52 @@ def _hurdle_step_forest(
     # gamma but we still consume one split to keep the PRNG stream identical
     # in shape between the two branches; the keys go unused there.
     gamma_keys = random.split(k_gamma_master, num_trees)
+
+    # === Stage 1b: Parallel pre-compute of structure-only factors (NN path only) ===
+    # On the False (NN) branch we hoist count_trees, prelkv (T_left/right/total
+    # + log_sqrt + exp_factor per tree) and prelf (per-leaf mean_factor +
+    # centered_leaves) out of the sequential body. Only sum_hr (residual-
+    # dependent) remains inside the per-tree scan.
+    if not per_leaf_gamma:
+        assert moves is not None  # for type checker
+        # Uniform basis² across observations: 0.25 (tau forest) or 1.0 (mu).
+        # Computed once at trace time from the (constant-magnitude) basis.
+        basis_sq = (basis * basis)[0]
+
+        # Count_trees per channel, vmap'd over trees. Keys off leaf_indices_deep
+        # so that for grow moves the children counts are populated and for
+        # prune moves the original (deeper) counts are used.
+        count_trees_conv, count_trees_sev = jax.vmap(
+            _hurdle_count_trees, in_axes=(0, None, None),
+        )(leaf_indices_deep, conv_mask, tree_size)
+
+        # Merge counts at move.node = left + right per tree, so leaf sampling
+        # at move.node uses the count_total posterior in the rejected-grow /
+        # accepted-prune cases.
+        def _merge_at_node(ct, ml, mr, mn):
+            total = ct[ml] + ct[mr]
+            return ct.at[mn].set(total)
+
+        count_trees_conv_merged = jax.vmap(_merge_at_node)(
+            count_trees_conv, moves.left, moves.right, moves.node,
+        )
+        count_trees_sev_merged = jax.vmap(_merge_at_node)(
+            count_trees_sev, moves.left, moves.right, moves.node,
+        )
+
+        # Severity scale on the NN path: sigma² = 1/tau_0 (homoscedastic).
+        sigma2_sev = jnp.float32(1.0) / jnp.maximum(tau_0, 1e-10)
+
+        prelkv_conv, prelkv_sev = _precompute_likelihood_terms_hurdle(
+            count_trees_conv, count_trees_sev,
+            moves.left, moves.right,
+            tau_conv, tau_sev, sigma2_sev, basis_sq,
+        )
+        prelf_alpha, prelf_beta = _precompute_leaf_terms_hurdle(
+            count_trees_conv_merged, count_trees_sev_merged,
+            tau_conv, tau_sev, sigma2_sev, basis_sq,
+            noise_alpha, noise_beta,
+        )
 
     # === Stage 2: Accept + leaf sample + backfit ===
     all_true = jnp.ones(n, dtype=bool)
@@ -210,16 +259,21 @@ def _hurdle_step_forest(
 
         return (r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry), accepted
 
-    # --- Sequential body (Normal-Normal severity, move-aware fast path) ---
-    # Uniform basis² across observations: 0.25 (tau forest, ±0.5) or 1.0
-    # (mu forest, +1.0). Computed once at trace time.
-    basis_sq = (basis * basis)[0]
-
+    # --- Sequential body (Normal-Normal severity, parallel-LML fast path) ---
+    # Element-wise arithmetic only: one residual scatter per tree per
+    # iteration, three O(1) lookups per channel for the lml ratio, and
+    # per-leaf alpha/beta sampling via pre-computed prelf factors.
     def sequential_body_nn(carry, per_tree):
         r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry = carry
         (tree_idx, prop_li, li_deep_t,
          move_grow, move_node, move_left, move_right,
-         log_ratio_struct, allow, lu, noise_a, noise_b, _key_gamma) = per_tree
+         log_ratio_struct, allow, lu,
+         prelkv_conv_T_left, prelkv_conv_T_right, prelkv_conv_T_total,
+         prelkv_conv_log_sqrt,
+         prelkv_sev_T_left, prelkv_sev_T_right, prelkv_sev_T_total,
+         prelkv_sev_log_sqrt,
+         prelf_alpha_mf, prelf_alpha_cl,
+         prelf_beta_mf, prelf_beta_cl) = per_tree
 
         old_alpha = a_trees[tree_idx]
         old_beta = b_trees[tree_idx]
@@ -229,69 +283,56 @@ def _hurdle_step_forest(
         r_conv = r_conv + old_alpha[old_li] * basis
         r_sev = r_sev + old_beta[old_li] * basis
 
-        # Severity scale: sigma² = 1/tau_0 (homoscedastic across observations,
-        # same for all trees in this iteration).
-        sigma2_one = jnp.float32(1.0)
-        sigma2_sev = jnp.float32(1.0) / jnp.maximum(tau_0, 1e-10)
-
-        # ONE fused scatter into the deeper structure's leaves.
-        sum_hr_c, count_c, sum_hr_s, count_s = _hurdle_move_resids_and_counts(
+        # ONE residual-only fused scatter into the deeper structure's leaves
+        # (2 channels). Counts and structure factors come from Stage 1.
+        sum_hr_c, sum_hr_s = _hurdle_resid_sums(
             li_deep_t, r_conv, r_sev, conv_mask, basis, tree_size,
         )
 
-        # Reconstruct sufficient stats at move.node = sum(left, right). This
-        # makes leaf sampling consistent whether the move is accepted or
-        # rejected: when grow rejected / prune accepted we sample using the
-        # merged value at move.node; when grow accepted / prune rejected we
-        # sample left/right individually from the same scatter.
+        # Merge sum_hr at move.node = left + right so leaf sampling at
+        # move.node consumes the merged sum (matches Stage 1's merged count).
         L = move_left
         R = move_right
         N = move_node
-        sum_hr_c_total = sum_hr_c[L] + sum_hr_c[R]
-        sum_hr_s_total = sum_hr_s[L] + sum_hr_s[R]
-        count_c_total = count_c[L] + count_c[R]
-        count_s_total = count_s[L] + count_s[R]
+        sum_hr_c_left = sum_hr_c[L]
+        sum_hr_c_right = sum_hr_c[R]
+        sum_hr_c_total = sum_hr_c_left + sum_hr_c_right
+        sum_hr_s_left = sum_hr_s[L]
+        sum_hr_s_right = sum_hr_s[R]
+        sum_hr_s_total = sum_hr_s_left + sum_hr_s_right
         sum_hr_c = sum_hr_c.at[N].set(sum_hr_c_total)
         sum_hr_s = sum_hr_s.at[N].set(sum_hr_s_total)
-        count_c = count_c.at[N].set(count_c_total)
-        count_s = count_s.at[N].set(count_s_total)
 
-        # O(1) lml ratios per channel — assume GROW direction.
-        log_lk_grow_conv = _hurdle_move_log_lk_ratio_grow(
-            sum_hr_c[L], sum_hr_c[R], sum_hr_c_total,
-            count_c[L], count_c[R], count_c_total,
-            sigma2_one, tau_conv, basis_sq,
+        # O(1) per-tree GROW-direction log-lml ratio (consumes Stage 1 prelkv).
+        # exp_factor is a scalar shared across trees; we receive prelkv fields
+        # unpacked from the Stage 1 vmap.
+        exp_factor_conv = tau_conv / 2.0  # sigma2_conv=1; matches Stage 1
+        exp_factor_sev = tau_sev / (
+            2.0 * (jnp.float32(1.0) / jnp.maximum(tau_0, 1e-10))
         )
-        log_lk_grow_sev = _hurdle_move_log_lk_ratio_grow(
-            sum_hr_s[L], sum_hr_s[R], sum_hr_s_total,
-            count_s[L], count_s[R], count_s_total,
-            sigma2_sev, tau_sev, basis_sq,
+        log_lk_conv = prelkv_conv_log_sqrt + exp_factor_conv * (
+            sum_hr_c_left * sum_hr_c_left / prelkv_conv_T_left
+            + sum_hr_c_right * sum_hr_c_right / prelkv_conv_T_right
+            - sum_hr_c_total * sum_hr_c_total / prelkv_conv_T_total
         )
-        log_lk_grow = log_lk_grow_conv + sev_weight * log_lk_grow_sev
-        # PRUNE: log lml(prune) - log lml(current) = -log lml_grow.
+        log_lk_sev = prelkv_sev_log_sqrt + exp_factor_sev * (
+            sum_hr_s_left * sum_hr_s_left / prelkv_sev_T_left
+            + sum_hr_s_right * sum_hr_s_right / prelkv_sev_T_right
+            - sum_hr_s_total * sum_hr_s_total / prelkv_sev_T_total
+        )
+        log_lk_grow = log_lk_conv + sev_weight * log_lk_sev
+        # PRUNE: ratio = -GROW result (deeper minus shallower).
         log_lk_ratio = jnp.where(move_grow, log_lk_grow, -log_lk_grow)
 
         log_accept = log_ratio_struct + log_lk_ratio
         accepted = allow & (lu < log_accept)
         final_li = jnp.where(accepted, prop_li, old_li)
 
-        # Sample leaves using the (modified) sum_hr/count arrays. sum_h2 is
-        # implicit: sum_h2[leaf] = count[leaf] * basis_sq because basis² is
-        # uniform across observations.
-        sum_h2_c = count_c * basis_sq
-        sum_h2_s = count_s * basis_sq
-
-        prec_alpha = sum_h2_c + 1.0 / tau_conv
-        mean_alpha = sum_hr_c / prec_alpha
-        std_alpha = jnp.sqrt(1.0 / prec_alpha)
-        new_alpha = mean_alpha + std_alpha * noise_a
-        new_alpha = jnp.where(count_c > 0, new_alpha, 0.0)
-
-        prec_beta = sum_h2_s / sigma2_sev + 1.0 / tau_sev
-        mean_beta = (sum_hr_s / sigma2_sev) / prec_beta
-        std_beta = jnp.sqrt(1.0 / prec_beta)
-        new_beta = mean_beta + std_beta * noise_b
-        new_beta = jnp.where(count_s > 0, new_beta, 0.0)
+        # Leaf sampling via element-wise multiply with Stage 1 prelf factors.
+        # mean_factor and centered_leaves are 0 at empty leaves, so empty-leaf
+        # alpha/beta come out 0 without an explicit mask.
+        new_alpha = prelf_alpha_mf * sum_hr_c + prelf_alpha_cl
+        new_beta = prelf_beta_mf * sum_hr_s + prelf_beta_cl
 
         # Backfit: subtract new contribution (uses FINAL structure).
         r_conv = r_conv - new_alpha[final_li] * basis
@@ -313,7 +354,7 @@ def _hurdle_step_forest(
         )
     else:
         sequential_body = sequential_body_nn
-        # moves and leaf_indices_deep are emitted only on this branch.
+        # moves, leaf_indices_deep, prelkv_*, prelf_* emitted only on this branch.
         assert moves is not None
         scan_inputs = (
             tree_indices,
@@ -326,9 +367,21 @@ def _hurdle_step_forest(
             log_ratios,
             allowed_all,
             log_u_all,
-            noise_alpha,
-            noise_beta,
-            gamma_keys,
+            # Per-tree prelkv_conv fields (T_left/right/total + log_sqrt).
+            prelkv_conv.T_left,
+            prelkv_conv.T_right,
+            prelkv_conv.T_total,
+            prelkv_conv.log_sqrt_term,
+            # Per-tree prelkv_sev fields.
+            prelkv_sev.T_left,
+            prelkv_sev.T_right,
+            prelkv_sev.T_total,
+            prelkv_sev.log_sqrt_term,
+            # Per-tree prelf factors (mean_factor, centered_leaves).
+            prelf_alpha.mean_factor,
+            prelf_alpha.centered_leaves,
+            prelf_beta.mean_factor,
+            prelf_beta.centered_leaves,
         )
     init_carry = (resid_conv, resid_sev, alpha_trees, beta_trees,
                   gamma_trees, leaf_indices_all, tau_hat)

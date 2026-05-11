@@ -883,6 +883,212 @@ def test_hurdle_move_log_lk_ratio_grow_matches_full_lml_diff() -> None:
     )
 
 
+def test_precompute_likelihood_terms_hurdle_matches_inline_formula() -> None:
+    """`_precompute_likelihood_terms_hurdle` reproduces the inline T/log_sqrt formulas.
+
+    Pinned by tasks.md §6.1: the parallel-stage prelkv factors must equal
+    what the per-tree sequential path would compute given the proposal
+    structure and hyperparameters. Tolerance `1e-5` (pure arithmetic
+    equivalence; no float-ordering noise expected).
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _precompute_likelihood_terms_hurdle
+
+    rng = np.random.default_rng(20260509)
+    num_trees = 5
+    tree_size = 8
+
+    count_conv = jnp.asarray(rng.integers(0, 30, size=(num_trees, tree_size)), dtype=jnp.float32)
+    count_sev = jnp.asarray(rng.integers(0, 15, size=(num_trees, tree_size)), dtype=jnp.float32)
+    moves_left = jnp.asarray(rng.integers(2, tree_size, size=num_trees), dtype=jnp.int32)
+    moves_right = jnp.asarray(rng.integers(2, tree_size, size=num_trees), dtype=jnp.int32)
+
+    tau_conv = jnp.float32(0.05)
+    tau_sev = jnp.float32(0.10)
+    sigma2_sev = jnp.float32(2.5)  # = 1/tau_0 for some tau_0
+    basis_sq = jnp.float32(0.25)
+
+    prelkv_conv, prelkv_sev = _precompute_likelihood_terms_hurdle(
+        count_conv, count_sev, moves_left, moves_right,
+        tau_conv, tau_sev, sigma2_sev, basis_sq,
+    )
+
+    for t in range(num_trees):
+        L = int(moves_left[t])
+        R = int(moves_right[t])
+        # Conv channel (sigma2 = 1.0)
+        cL = float(count_conv[t, L])
+        cR = float(count_conv[t, R])
+        sigma2 = 1.0
+        T_L = sigma2 + cL * 0.25 * 0.05
+        T_R = sigma2 + cR * 0.25 * 0.05
+        T_T = sigma2 + (cL + cR) * 0.25 * 0.05
+        log_sqrt = 0.5 * np.log(sigma2 * T_T / max(T_L * T_R, 1e-30))
+        exp_factor = 0.05 / (2.0 * sigma2)
+
+        assert abs(float(prelkv_conv.T_left[t]) - T_L) < 1e-5
+        assert abs(float(prelkv_conv.T_right[t]) - T_R) < 1e-5
+        assert abs(float(prelkv_conv.T_total[t]) - T_T) < 1e-5
+        assert abs(float(prelkv_conv.log_sqrt_term[t]) - log_sqrt) < 1e-5
+        assert abs(float(prelkv_conv.exp_factor) - exp_factor) < 1e-6
+
+        # Sev channel (sigma2 = sigma2_sev)
+        cL_s = float(count_sev[t, L])
+        cR_s = float(count_sev[t, R])
+        sigma2_s = 2.5
+        T_L_s = sigma2_s + cL_s * 0.25 * 0.10
+        T_R_s = sigma2_s + cR_s * 0.25 * 0.10
+        T_T_s = sigma2_s + (cL_s + cR_s) * 0.25 * 0.10
+        log_sqrt_s = 0.5 * np.log(sigma2_s * T_T_s / max(T_L_s * T_R_s, 1e-30))
+        exp_factor_s = 0.10 / (2.0 * sigma2_s)
+
+        assert abs(float(prelkv_sev.T_left[t]) - T_L_s) < 1e-5
+        assert abs(float(prelkv_sev.T_right[t]) - T_R_s) < 1e-5
+        assert abs(float(prelkv_sev.T_total[t]) - T_T_s) < 1e-5
+        assert abs(float(prelkv_sev.log_sqrt_term[t]) - log_sqrt_s) < 1e-5
+        assert abs(float(prelkv_sev.exp_factor) - exp_factor_s) < 1e-6
+
+
+def test_precompute_leaf_terms_hurdle_deterministic_and_correct() -> None:
+    """`_precompute_leaf_terms_hurdle` is deterministic and reproduces the per-leaf posterior.
+
+    Pinned by tasks.md §6.2: same `(noise, count_trees, priors)` inputs produce
+    bit-identical outputs; per-leaf factors satisfy
+    ``new_leaf = mean_factor * sum_hr + centered_leaves`` matching the
+    sequential body's posterior sample. Empty leaves get zero factors.
+    """
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _precompute_leaf_terms_hurdle
+
+    rng = np.random.default_rng(20260510)
+    num_trees = 3
+    tree_size = 8
+
+    # Some leaves zero on purpose to exercise the populated-mask branch.
+    count_conv_raw = rng.integers(0, 25, size=(num_trees, tree_size))
+    count_conv_raw[0, 0] = 0  # explicit empty
+    count_conv_raw[1, 4] = 0
+    count_conv = jnp.asarray(count_conv_raw, dtype=jnp.float32)
+    count_sev = jnp.asarray(
+        rng.integers(0, 12, size=(num_trees, tree_size)), dtype=jnp.float32,
+    )
+    noise_alpha = jax.random.normal(jax.random.key(7), (num_trees, tree_size))
+    noise_beta = jax.random.normal(jax.random.key(8), (num_trees, tree_size))
+
+    tau_conv = jnp.float32(0.05)
+    tau_sev = jnp.float32(0.10)
+    sigma2_sev = jnp.float32(2.5)
+    basis_sq = jnp.float32(0.25)
+
+    prelf_alpha_a, prelf_beta_a = _precompute_leaf_terms_hurdle(
+        count_conv, count_sev, tau_conv, tau_sev, sigma2_sev, basis_sq,
+        noise_alpha, noise_beta,
+    )
+    # Determinism: same inputs → same outputs.
+    prelf_alpha_b, prelf_beta_b = _precompute_leaf_terms_hurdle(
+        count_conv, count_sev, tau_conv, tau_sev, sigma2_sev, basis_sq,
+        noise_alpha, noise_beta,
+    )
+    np.testing.assert_array_equal(
+        np.asarray(prelf_alpha_a.mean_factor),
+        np.asarray(prelf_alpha_b.mean_factor),
+    )
+    np.testing.assert_array_equal(
+        np.asarray(prelf_alpha_a.centered_leaves),
+        np.asarray(prelf_alpha_b.centered_leaves),
+    )
+
+    # Empty leaves zero out.
+    assert float(prelf_alpha_a.mean_factor[0, 0]) == 0.0
+    assert float(prelf_alpha_a.centered_leaves[0, 0]) == 0.0
+    assert float(prelf_alpha_a.mean_factor[1, 4]) == 0.0
+    assert float(prelf_alpha_a.centered_leaves[1, 4]) == 0.0
+
+    # Spot-check populated-leaf formula on conv channel (sigma2 = 1).
+    for t, l in [(0, 1), (2, 5)]:
+        c = float(count_conv[t, l])
+        if c == 0:
+            continue
+        T = 1.0 + c * 0.25 * 0.05
+        var_post = 1.0 * 0.05 / T
+        expected_mf = 0.05 / T
+        expected_cl = float(noise_alpha[t, l]) * np.sqrt(var_post)
+        assert abs(float(prelf_alpha_a.mean_factor[t, l]) - expected_mf) < 1e-6
+        assert abs(float(prelf_alpha_a.centered_leaves[t, l]) - expected_cl) < 1e-5
+
+
+def test_log_marginal_hurdle_ratio_matches_inline_path() -> None:
+    """`_log_marginal_hurdle_ratio` (prelkv-driven) matches the inline-formula reference.
+
+    Verifies the spec'd ratio function (proposal.md:54-58, design.md:233-240)
+    composes prelkv_conv and prelkv_sev into the same scalar log-ratio that
+    the inline-arithmetic path produces.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import (
+        _hurdle_move_log_lk_ratio_grow,
+        _log_marginal_hurdle_ratio,
+        _precompute_lk_one_channel,
+    )
+
+    rng = np.random.default_rng(20260511)
+    sum_hr_c_L = jnp.float32(rng.standard_normal())
+    sum_hr_c_R = jnp.float32(rng.standard_normal())
+    sum_hr_c_T = sum_hr_c_L + sum_hr_c_R
+    sum_hr_s_L = jnp.float32(rng.standard_normal())
+    sum_hr_s_R = jnp.float32(rng.standard_normal())
+    sum_hr_s_T = sum_hr_s_L + sum_hr_s_R
+
+    count_c_L = jnp.float32(8.0)
+    count_c_R = jnp.float32(11.0)
+    count_s_L = jnp.float32(5.0)
+    count_s_R = jnp.float32(7.0)
+
+    sigma2_one = jnp.float32(1.0)
+    sigma2_sev = jnp.float32(2.5)
+    tau_conv = jnp.float32(0.05)
+    tau_sev = jnp.float32(0.10)
+    basis_sq = jnp.float32(0.25)
+
+    prelkv_conv = _precompute_lk_one_channel(
+        count_c_L, count_c_R, sigma2_one, tau_conv, basis_sq,
+    )
+    prelkv_sev = _precompute_lk_one_channel(
+        count_s_L, count_s_R, sigma2_sev, tau_sev, basis_sq,
+    )
+
+    composed = float(_log_marginal_hurdle_ratio(
+        sum_hr_c_L, sum_hr_c_R, sum_hr_c_T,
+        sum_hr_s_L, sum_hr_s_R, sum_hr_s_T,
+        prelkv_conv, prelkv_sev, sev_weight=1.0,
+    ))
+
+    # Reference: the inline-arithmetic ratio used by the existing per-tree body.
+    inline_conv = float(_hurdle_move_log_lk_ratio_grow(
+        sum_hr_c_L, sum_hr_c_R, sum_hr_c_T,
+        count_c_L, count_c_R, count_c_L + count_c_R,
+        sigma2_one, tau_conv, basis_sq,
+    ))
+    inline_sev = float(_hurdle_move_log_lk_ratio_grow(
+        sum_hr_s_L, sum_hr_s_R, sum_hr_s_T,
+        count_s_L, count_s_R, count_s_L + count_s_R,
+        sigma2_sev, tau_sev, basis_sq,
+    ))
+    expected = inline_conv + inline_sev
+
+    assert abs(composed - expected) < 1e-5, (
+        f"prelkv-driven ratio {composed!r} disagrees with inline ratio {expected!r}; "
+        f"diff={composed - expected!r}"
+    )
+
+
 def test_log_marginal_hurdle_ratio_ng_zero_when_structures_match() -> None:
     """`_log_marginal_hurdle_ratio_ng` returns zero when prop_li == old_li.
 

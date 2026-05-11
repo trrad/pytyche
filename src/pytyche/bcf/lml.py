@@ -30,6 +30,8 @@ Contents
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -37,6 +39,288 @@ from scipy.optimize import brentq
 from scipy.special import digamma, polygamma
 
 from pytyche.bcf.kernels import _fused_scatter_add
+
+
+# ---------------------------------------------------------------------------
+# Per-iteration parallel-stage factors (mirrors bartz's PreLkV / PreLk / PreLf)
+# ---------------------------------------------------------------------------
+
+
+class HurdlePreLkv(NamedTuple):
+    """Per-tree likelihood-ratio factors for one channel of the hurdle lml.
+
+    Mirrors bartz's ``PreLkV`` Module as a JAX-pytree NamedTuple. All fields
+    have shape ``(num_trees,)`` after the parallel pre-compute stage.
+
+    Fields T_left/T_right/T_total are the conjugate-Normal-Normal denominators
+    ``sigma2 + sum_h2 * tau_prior`` evaluated at the move's left, right, and
+    parent leaves; log_sqrt_term is the log-determinant ratio
+    ``0.5 * log(sigma2 * T_total / (T_left * T_right))``; exp_factor is the
+    shared scalar ``tau_prior / (2 * sigma2)`` that multiplies the residual
+    quadratic in the O(1) ratio.
+    """
+
+    T_left: jax.Array
+    T_right: jax.Array
+    T_total: jax.Array
+    log_sqrt_term: jax.Array
+    exp_factor: jax.Array
+
+
+class HurdlePreLf(NamedTuple):
+    """Per-tree leaf-posterior factors for one channel.
+
+    Mirrors bartz's ``PreLf``. For each tree's tree_size leaves:
+        new_leaf_value[t, l]
+            = mean_factor[t, l] * sum_resid_at_leaf[t, l] + centered_leaves[t, l]
+
+    Both fields zeroed where ``count_trees[t, l] == 0`` so empty leaves get
+    zero alpha (matches the existing ``jnp.where(count > 0, ..., 0)`` pattern).
+    """
+
+    mean_factor: jax.Array      # (num_trees, tree_size)
+    centered_leaves: jax.Array  # (num_trees, tree_size)
+
+
+def _precompute_lk_one_channel(
+    count_left: jax.Array,
+    count_right: jax.Array,
+    sigma2: jax.Array,
+    tau_prior: jax.Array,
+    basis_sq: jax.Array,
+) -> HurdlePreLkv:
+    """Build a ``HurdlePreLkv`` for one channel from per-tree leaf counts.
+
+    All inputs except ``sigma2``, ``tau_prior``, ``basis_sq`` are
+    ``(num_trees,)``. ``basis_sq`` is the uniform per-observation
+    ``basis²`` (1.0 for the mu forest, 0.25 for the tau forest's ±0.5 basis).
+    """
+    sum_h2_L = count_left * basis_sq
+    sum_h2_R = count_right * basis_sq
+    sum_h2_T = sum_h2_L + sum_h2_R
+
+    T_L = sigma2 + sum_h2_L * tau_prior
+    T_R = sigma2 + sum_h2_R * tau_prior
+    T_T = sigma2 + sum_h2_T * tau_prior
+
+    log_sqrt_term = 0.5 * jnp.log(sigma2 * T_T / jnp.maximum(T_L * T_R, 1e-30))
+    exp_factor = tau_prior / (2.0 * sigma2)
+    return HurdlePreLkv(
+        T_left=T_L, T_right=T_R, T_total=T_T,
+        log_sqrt_term=log_sqrt_term, exp_factor=exp_factor,
+    )
+
+
+def _precompute_leaf_one_channel(
+    count_trees: jax.Array,
+    sigma2: jax.Array,
+    tau_prior: jax.Array,
+    basis_sq: jax.Array,
+    noise: jax.Array,
+) -> HurdlePreLf:
+    """Build a ``HurdlePreLf`` for one channel from per-tree per-leaf counts.
+
+    The Normal-Normal posterior at a leaf with sufficient stat sum_hr and
+    integrated count is::
+
+        precision_post = sum_h2 / sigma2 + 1 / tau_prior = T / (sigma2 * tau_prior)
+        var_post       = sigma2 * tau_prior / T
+        mean_factor    = var_post / sigma2 = tau_prior / T
+        new_alpha      = mean_factor * sum_hr + noise * sqrt(var_post)
+
+    For uninhabited leaves (``count == 0``) we zero both factors so the
+    sampled alpha is exactly 0, matching the existing
+    ``jnp.where(count > 0, ..., 0.0)`` semantics.
+    """
+    sum_h2 = count_trees * basis_sq
+    T = sigma2 + sum_h2 * tau_prior
+    T_safe = jnp.maximum(T, 1e-30)
+    var_post = sigma2 * tau_prior / T_safe
+    populated = count_trees > 0
+    mean_factor = jnp.where(populated, tau_prior / T_safe, 0.0)
+    centered = jnp.where(populated, noise * jnp.sqrt(var_post), 0.0)
+    return HurdlePreLf(mean_factor=mean_factor, centered_leaves=centered)
+
+
+def _precompute_likelihood_terms_hurdle(
+    count_trees_conv: jax.Array,
+    count_trees_sev: jax.Array,
+    moves_left: jax.Array,
+    moves_right: jax.Array,
+    tau_conv: jax.Array,
+    tau_sev: jax.Array,
+    sigma2_sev: jax.Array,
+    basis_sq: jax.Array,
+) -> tuple[HurdlePreLkv, HurdlePreLkv]:
+    """Pre-compute per-tree likelihood-ratio factors for both channels.
+
+    Hoisted out of the sequential per-tree scan: T_left, T_right, T_total,
+    log_sqrt_term, and exp_factor depend only on the proposal structure
+    (counts at move.left / move.right) and the channel hyperparameters,
+    not on residuals. Computed once per iteration in the parallel pre-compute
+    stage; the per-tree sequential body then reads scalars per tree.
+
+    Conversion channel: Normal-Normal with sigma² = 1.0.
+    Severity channel: Normal-Normal with sigma² = 1/tau_0 (the
+    ``per_leaf_gamma=False`` path). The Normal-Gamma severity path keeps
+    its sequential dependency and does not consume these factors.
+
+    Parameters
+    ----------
+    count_trees_conv, count_trees_sev : (num_trees, tree_size)
+        Leaf counts (channel-specific mask) under the deeper-of-old-vs-prop
+        leaf-index assignment per tree.
+    moves_left, moves_right : (num_trees,) int
+        Heap indices of the two children involved in each tree's move.
+    tau_conv, tau_sev : scalars — leaf-mean prior variances per channel.
+    sigma2_sev : scalar — severity error variance ``1/tau_0`` for the NN path.
+    basis_sq : scalar — uniform ``basis²`` (1.0 mu / 0.25 tau).
+    """
+    sigma2_conv = jnp.float32(1.0)
+
+    count_left_conv = jnp.take_along_axis(
+        count_trees_conv, moves_left[:, None], axis=1,
+    ).squeeze(1)
+    count_right_conv = jnp.take_along_axis(
+        count_trees_conv, moves_right[:, None], axis=1,
+    ).squeeze(1)
+    prelkv_conv = _precompute_lk_one_channel(
+        count_left_conv, count_right_conv, sigma2_conv, tau_conv, basis_sq,
+    )
+
+    count_left_sev = jnp.take_along_axis(
+        count_trees_sev, moves_left[:, None], axis=1,
+    ).squeeze(1)
+    count_right_sev = jnp.take_along_axis(
+        count_trees_sev, moves_right[:, None], axis=1,
+    ).squeeze(1)
+    prelkv_sev = _precompute_lk_one_channel(
+        count_left_sev, count_right_sev, sigma2_sev, tau_sev, basis_sq,
+    )
+
+    return prelkv_conv, prelkv_sev
+
+
+def _precompute_leaf_terms_hurdle(
+    count_trees_conv_merged: jax.Array,
+    count_trees_sev_merged: jax.Array,
+    tau_conv: jax.Array,
+    tau_sev: jax.Array,
+    sigma2_sev: jax.Array,
+    basis_sq: jax.Array,
+    noise_alpha: jax.Array,
+    noise_beta: jax.Array,
+) -> tuple[HurdlePreLf, HurdlePreLf]:
+    """Pre-compute per-tree per-leaf posterior factors for both channels.
+
+    Operates on count_trees AFTER the per-tree merge at ``move.node``: the
+    parent-leaf bin holds ``count_left + count_right`` so that leaf sampling
+    at move.node uses the count_total posterior (matches the existing
+    sequential-body behaviour at the rejected-grow / accepted-prune cases).
+
+    Returns ``(prelf_alpha, prelf_beta)``. Factors at empty leaves are
+    zeroed, so ``new_leaf = mean_factor * sum_hr + centered_leaves`` reduces
+    to zero there, matching ``jnp.where(count > 0, ..., 0.0)`` semantics.
+    """
+    sigma2_conv = jnp.float32(1.0)
+    prelf_alpha = _precompute_leaf_one_channel(
+        count_trees_conv_merged, sigma2_conv, tau_conv, basis_sq, noise_alpha,
+    )
+    prelf_beta = _precompute_leaf_one_channel(
+        count_trees_sev_merged, sigma2_sev, tau_sev, basis_sq, noise_beta,
+    )
+    return prelf_alpha, prelf_beta
+
+
+def _hurdle_resid_sums(
+    leaf_indices: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    tree_size: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Per-leaf basis-weighted residual sums for both channels (one tree).
+
+    Single 2-channel fused scatter-add — the only residual-dependent
+    operation left in the sequential per-tree body once
+    ``_precompute_likelihood_terms_hurdle`` and
+    ``_precompute_leaf_terms_hurdle`` have hoisted the structure-only
+    factors into Stage 1.
+
+    Returns ``(sum_hr_conv, sum_hr_sev)`` each of shape ``(tree_size,)``.
+    Counts are NOT scattered here; they live in the parallel-stage
+    ``count_trees_*`` arrays.
+    """
+    n = leaf_indices.shape[0]
+    mask_f = conv_mask.astype(jnp.float32)
+    h_sev = basis * mask_f
+
+    stack = jnp.stack([
+        basis * resid_conv,    # sum_hr_conv (all visitors weighted by basis)
+        h_sev * resid_sev,     # sum_hr_sev (mask × basis × resid)
+    ])  # (2, n)
+    out = _fused_scatter_add(leaf_indices, stack, tree_size)
+    return out[0], out[1]
+
+
+def _hurdle_count_trees(
+    leaf_indices: jax.Array,
+    conv_mask: jax.Array,
+    tree_size: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Per-leaf observation counts, conv (all) and sev (converters), one tree.
+
+    Structure-only — depends on leaf assignments and the converter mask but
+    NOT on residuals. Lives in Stage 1's parallel pre-compute (vmap'd
+    across trees) so the sequential body never recomputes it.
+
+    Returns ``(count_conv, count_sev)`` each of shape ``(tree_size,)``.
+    """
+    n = leaf_indices.shape[0]
+    all_true_f = jnp.ones(n, jnp.float32)
+    mask_f = conv_mask.astype(jnp.float32)
+    stack = jnp.stack([all_true_f, mask_f])  # (2, n)
+    out = _fused_scatter_add(leaf_indices, stack, tree_size)
+    return out[0], out[1]
+
+
+def _log_marginal_hurdle_ratio(
+    sum_hr_left_conv: jax.Array,
+    sum_hr_right_conv: jax.Array,
+    sum_hr_total_conv: jax.Array,
+    sum_hr_left_sev: jax.Array,
+    sum_hr_right_sev: jax.Array,
+    sum_hr_total_sev: jax.Array,
+    prelkv_conv: HurdlePreLkv,
+    prelkv_sev: HurdlePreLkv,
+    sev_weight: float = 1.0,
+) -> jax.Array:
+    """O(1) per-tree joint log-lml ratio (proposed minus current, GROW direction).
+
+    Mirrors bartz's ``compute_likelihood_ratio_uv``
+    (``bartz-ref/src/bartz/mcmcstep/_step.py:1187-1199``) extended to the
+    hurdle two-channel model. Operates only on the move's three involved
+    leaves per tree per channel — no per-leaf sums over ``tree_size``.
+
+    For PRUNE moves negate externally (``log_lml(deep) - log_lml(shallow)``
+    becomes ``-result`` for the shallow → deep direction).
+
+    Inputs are scalars per tree (extracted from the sequential body's
+    per-tree sum_hr arrays at ``move.left/right`` and their sum); prelkv
+    values are also scalars per tree from the parallel pre-compute.
+    """
+    log_lk_conv = prelkv_conv.log_sqrt_term + prelkv_conv.exp_factor * (
+        sum_hr_left_conv * sum_hr_left_conv / prelkv_conv.T_left
+        + sum_hr_right_conv * sum_hr_right_conv / prelkv_conv.T_right
+        - sum_hr_total_conv * sum_hr_total_conv / prelkv_conv.T_total
+    )
+    log_lk_sev = prelkv_sev.log_sqrt_term + prelkv_sev.exp_factor * (
+        sum_hr_left_sev * sum_hr_left_sev / prelkv_sev.T_left
+        + sum_hr_right_sev * sum_hr_right_sev / prelkv_sev.T_right
+        - sum_hr_total_sev * sum_hr_total_sev / prelkv_sev.T_total
+    )
+    return log_lk_conv + sev_weight * log_lk_sev
 
 
 # ---------------------------------------------------------------------------
