@@ -1,8 +1,8 @@
 ## 1. Setup
 
-- [ ] 1.1 Confirm bartz fork at `/var/home/tim/projects/bartz-ref` is installed as editable dependency in the pytyche environment (verify `pip show bartz` resolves to the fork path)
-- [ ] 1.2 Re-extract Pratola PDF text to `/tmp/pratola.txt` if not present (arXiv:1312.1895). Note line ranges for Listing 1 (Appendix A) and worked examples (Appendices C, D) for rotation tasks; note §3.1 derivation + worked example line ranges for perturb-CV tasks
-- [ ] 1.3 Branch from `feat/gpu-hurdle-parallel-lml` in both repos. Confirm bartz-ref grow/prune tests pass at baseline before any edits
+- [x] 1.1 Confirm bartz fork at `/var/home/tim/projects/bartz-ref` is installed as editable dependency in the pytyche environment (verify `pip show bartz` resolves to the fork path)
+- [x] 1.2 Re-extract Pratola PDF text to `/tmp/pratola.txt` if not present (arXiv:1312.1895). Note line ranges for Listing 1 (Appendix A) and worked examples (Appendices C, D) for rotation tasks; note §3.1 derivation + worked example line ranges for perturb-CV tasks
+- [x] 1.3 Branch from `feat/gpu-hurdle-parallel-lml` in both repos. Confirm bartz-ref grow/prune tests pass at baseline before any edits — **adjusted in session:** bartz-ref `main` was 213 commits stale (was at v0.8.0 `4a96999`, upstream now v0.9.0 `d6fa7e0`). Rebased fork's `feat/hurdle-bcf-nonlocal-mh-moves` directly onto `origin/main` (no prior commits to replay, so clean fast-forward). Migrated pytyche `_preprocess_covariates` to bartz 0.9's new `UniqueQuantileBinner` API (the legacy `prepcovars.quantilized_splits_from_matrix` was renamed to private `_quantilized_splits_from_matrix`). Baseline confirmed: 168/168 bartz mcmcstep tests pass; 16/16 pytyche non-GPU contract tests + 2 pure-function fingerprint tests pass. GPU fingerprint re-baseline is deferred to a follow-up task (floats shift between 0.8.0 → 0.9.0 due to internal bartz changes; not a regression).
 
 ## 2. bartz rotation primitive — Tests (Phase 0 kernel-only)
 

@@ -24,9 +24,9 @@ def _preprocess_covariates(
     The splits array is needed for CPU GFR → GPU threshold mapping.
     """
     X_t = jnp.asarray(X.T, dtype=jnp.float32)  # bartz wants (p, n)
-    splits, max_split = prepcovars.quantilized_splits_from_matrix(X_t, num_cuts)
-    X_binned = prepcovars.bin_predictors(X_t, splits)
-    return X_binned, max_split, splits
+    binner = prepcovars.UniqueQuantileBinner(X_t, max_bins=num_cuts, max_subsample=None)
+    X_binned = binner.bin(X_t)
+    return X_binned, binner.max_split, binner._splits
 
 
 def _compute_basis(Z: np.ndarray) -> np.ndarray:
