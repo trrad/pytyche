@@ -27,9 +27,20 @@
 
 - **C2. Same-var fast path adds post-collapse reduce that OpenBT does NOT have (`_rotate.py:814-815`).** OpenBT's `brtmoves.cpp:360-374` is a pure structural collapse with `pm=ps=1.0`. Our path adds `_reduceleft`/`_reduceright` after collapse, which can drop subtrees OpenBT keeps, producing a different `n_rot_Tp` and log-ratio. Fix: drop the two extra reduce calls.
 
-- **C3. `propose_rotate` discards JAX key for merge randomization (`_rotate.py:888-917`).** Calls `_rotate_at_pivot(...)` with the default `rng_seed=0`. Type-3 leaf-pair randomization is therefore disabled in practice — the kernel is deterministic. This invalidates the "we relaxed tolerance because of randomization" justification: the residuals are from real structural bugs (probably C1). Fix: derive a numpy seed from the JAX key, e.g. `seed = int(random.bits(key2, (), jnp.uint32))`.
+- **~~C3~~. `propose_rotate` discards JAX key for merge randomization — FIXED (commit `96484ef`).** Now splits the input key with `random.split`, derives a numpy seed via `int(random.randint(k_merge, ...))`, and passes it to `_rotate_at_pivot(..., rng_seed=seed)`. Note: the `int(...)` is a host-sync, flagged below as part of the JAX-native rewrite work (M4/M5). Tests still pass (40/42) because the contract tests call `_rotate_at_pivot` directly with the default `rng_seed=0` — the fix only affects the MCMC integration path.
 
 - **C4. `_splitleft`/`_splitright` are no-ops (`_rotate.py:259-286`).** OpenBT's `brtfuns.cpp:574-643` are recursive — walk the entire subtree at the given root, collapse every internal node splitting on `v` with `c' >= c` (resp. `<= c`), recurse. Single-level `_reduceleft`/`_reduceright` only catches depth-1 conflicts. Rotations with deeper R_cut requirements produce inadmissible T'. Test `test_conflicting_variable_subtree_removed` doesn't catch this because its tree hits the same-var fast path. Fix: implement the recursive heap-layout port of splitleft/splitright.
+
+**Test design context discovered in session: OpenBT itself has NO automated per-call reversibility tests for rotation.**
+
+`test_brt.cpp:345` has a commented-out 5000-iteration MCMC convergence check (`/* tested b/d and rotate ... cout << bnv.size() ... */`). The rest of OpenBT's testing is empirical: long chains, observed posterior matches expected. There's no `log_fwd + log_inv == 0` assertion anywhere. Pratola validates rotation reversibility *empirically* over chain runs, not per-call. Our `1e-5 → 2.0` tolerance relaxation was directionally correct (per-call reversibility is not a property randomized MH kernels strictly guarantee) but arbitrary in magnitude.
+
+**Cleaner test design (apply after C1/C2/C4 fixes):**
+
+- Drop the tight `1e-5` per-call reversibility check (it's testing more than the algorithm guarantees).
+- For the *deterministic* portion of the kernel (structural rotation + reduce + mergecount on a fixed pivot), keep tight per-call assertions on the **mergecount values** themselves (e.g., "`_mergecount(tl, tr, v, c, hts)` returns 2 for type 3 leaf-pair"). These are deterministic computations and SHOULD have tight tolerances.
+- For the *randomized* portion (the actual rotation output structure + log_ratio), the right test is the **seed-pair existence form**: forward at pivot p with seed `k_f` → T'; for some inverse seed `k_i`, inverse rotation at sibling's-old-position produces T. For that (k_f, k_i) pair, `log_fwd + log_inv == 0` to 1e-5. The earlier orchestrator manually verified this for d3_3: seed pairs (2,2), (2,3), (3,2), (3,3) all gave sum=0 exactly. The reverted seed-pair test had this form; it failed because C1/C2/C4 made cycle recovery impossible for many topologies even with random seed exploration. After C1/C2/C4 are fixed, the seed-pair search should succeed.
+- Add a small **empirical convergence test** modeled on OpenBT's commented-out block: run 5000 rotation + grow/prune iterations on a fixed small DGP and verify the chain converges to π over a known statistic (e.g., median tree size matches grow/prune-only reference). This is the *real* correctness check Pratola uses.
 
 **Major issues for Phase 1 (should fix before Pratola Friedman replication):**
 
