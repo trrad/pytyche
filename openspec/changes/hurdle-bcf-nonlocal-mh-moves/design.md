@@ -14,7 +14,8 @@ Pratola introduces two new MH proposals as remedies:
 - **§3.1 perturb-within-change-of-variable** ("perturb-CV"): a preconditioned
   within-topology proposal that mutates a single internal node's rule
   (variable and/or cutpoint) using an empirical-correlation-derived kernel
-  on the covariate space. Improves within-topology rule mixing.
+  on the covariate space (Pratola eq (3); full-sample correlations on
+  raw X per §3.1 lines 974–975). Improves within-topology rule mixing.
 - **§4 tree rotation**: a non-local structural proposal that swaps an
   internal node's rule with its parent's, prunes inadmissible subtrees, and
   bookkeeps merge-count combinatorics for detailed balance. Improves cross-
@@ -100,7 +101,7 @@ The two proposals target complementary mechanisms:
   structures explaining the data equally well).
 - Perturb-CV: within-topology rule mixing (jitter the variable/cutpoint of
   a single internal node, preconditioned on empirical covariate correlation
-  per Pratola §3.1 eq (3.7)).
+  per Pratola §3.1 eq (3)).
 
 Implementing them in the same change is justified by infrastructure reuse:
 both change leaf assignments → both require the full-recompute path through
@@ -137,14 +138,18 @@ contributions).
 ### MH-ratio implementation strategy
 
 For rotation: port Pratola Listing 1 (Appendix A) line-by-line; validate
-against Appendices C and D worked examples. The merge-count combinatorics
-are non-trivial and the highest-risk correctness item.
+against the §4.3 "A Simple Rotation Example" (lines 1308–1328 of
+`/tmp/pratola.txt`) which gives reproducible numerics (`p_s^1 = 1/3`,
+`p_r(T) = 1/(|T_r|+|T_q|+5)`, etc.) and against the Figure 7 merge-type
+catalogue in Appendix C (the 7 unique merge-type diagrams). The
+merge-count combinatorics are non-trivial and the highest-risk
+correctness item.
 
 For perturb-CV: port Pratola §3.1 derivation. The proposal kernel for the
-change-of-variable variant is preconditioned on the empirical correlation
-matrix of the covariates (Pratola eq (3.7)) — this preconditioning is the
-piece most likely to be implemented incorrectly. Validate against
-Pratola §3.1 worked example.
+change-of-variable variant is preconditioned on the full-sample
+correlation matrix of the **raw covariates X** per Pratola eq (3) — this
+preconditioning is the piece most likely to be implemented incorrectly.
+Validate against Pratola §3.1 worked example.
 
 Both validations happen in **Phase 0** before any MCMC pipeline integration.
 The Phase 0 test batteries are kernel-only — they prove correctness in
@@ -182,6 +187,16 @@ Alternatives considered:
 | **Unified `move_type` enum, branch on `move_type >= 2`** | **Selected** — single dispatch boundary; both new proposals share the same slow-path code |
 | Add a second MCMC step path that's non-local-only, called separately | Rejected — splits the Gibbs cycle into asymmetric steps; complicates PRNG bookkeeping and the parallel-stage cache |
 
+### Mixture-sampler reversibility
+
+Detailed balance is preserved at the mixture level because each component
+proposal (grow/prune, rotation, perturb-CV) independently satisfies
+detailed balance with the same target posterior π, and the
+component-selection probabilities (`rotate_prob`, `perturb_cv_prob`,
+`1 - rotate_prob - perturb_cv_prob`) are config constants — state-
+independent. The forward and inverse moves use the same selection
+probabilities, so the mixture transition kernel is reversible.
+
 ### Per-tree per-iter three-tier Bernoulli dispatch
 
 Inside `_hurdle_step_forest` Stage 1, when either `rotate_prob > 0` or
@@ -205,8 +220,11 @@ remainder) requires only one uniform draw per tree.
 Python-level static guard skips the entire dispatch when both probabilities
 are zero — preserves byte-identity to HEAD.
 
-Constraint: `rotate_prob + perturb_cv_prob <= 1.0` is validated at config
-construction; violation raises `ValueError`.
+Constraint: `rotate_prob + perturb_cv_prob <= 1.0` is validated **at
+config construction only** (`GPUBCFConfig.__post_init__`); violation
+raises `ValueError`. The constraint is NOT re-checked inside
+`propose_moves` — that would be dead code under config-level enforcement
+and fragile inside a JIT boundary.
 
 ### Per-leaf γ NN-only restriction: rejected at config validation
 
@@ -242,11 +260,24 @@ Mitigations:
 - The Stage-1 dispatch is a Python-level static branch on
   `(rotate_prob > 0) or (perturb_cv_prob > 0)`, not a JAX-level
   `lax.cond` — when both zero, the rotation / perturb-CV code is never
-  traced, never compiled, never executed.
-- The cache key at `pytyche.bcf.hurdle.orchestration._make_chunk_fn`
-  (`orchestration.py:383`) includes both probabilities ONLY when at
-  least one is non-zero (Python-side guard before tuple construction).
-  At both-zero, the cache key tuple is unchanged from current HEAD.
+  traced, never compiled, never executed. This mirrors the existing
+  precedent for `freeze_gamma`, `per_leaf_gamma`, and
+  `retain_topology_history` at `orchestration.py:124–137` which are
+  closure-captured Python booleans used as static branches inside the
+  JIT'd `_get_chunk_fns` closure.
+- The cache key at `pytyche.bcf.hurdle.orchestration._get_chunk_fns`
+  (`orchestration.py:383`) includes both probabilities
+  **unconditionally** in the tuple. At `(0.0, 0.0)` the two extra
+  entries hash identically across calls, so the cache hits after the
+  first fit. Output byte-identity (which is what the Layer-3 contract
+  test enforces) is preserved because the static-Python branch elides
+  all rotation / perturb-CV code on the default path. Unconditional
+  inclusion is preferred over conditional inclusion because it
+  follows the existing codebase pattern (every other config flag is
+  unconditionally in the key) and avoids a novel fragile idiom.
+- `cov_correlation` is precomputed at fit start **only when**
+  `perturb_cv_prob > 0`; otherwise it is `None`. This avoids
+  allocating a p×p float32 matrix on the default path.
 
 Verified by a dedicated regression test
 (`test_zero_probs_match_existing_step`) that compares Layer-3
@@ -303,7 +334,7 @@ Each phase has a sharp pass criterion:
 | Phase | Gate |
 |-------|------|
 | 0 (kernel reversibility) | All Phase 0 tests pass for both rotation AND perturb-CV primitives |
-| 1 (bartz integration + Pratola Friedman replication) | All three Pratola cells reproduce within tolerance: grow/prune-only cov90 ≈ 0.53; +rotation cov90 ≥ 0.85 with accept ∈ [0.15, 0.40]; +rotation+perturb-CV cov90 closer to nominal than +rotation alone (e.g. |cov90 − 0.90| smaller) with accept rate ≥ 0.50 |
+| 1 (bartz integration + Pratola Friedman replication) | All three Pratola cells reproduce within tolerance: grow/prune-only cov90 ≈ 0.53 (Pratola anchor); +rotation cov90 ≥ 0.85 (minimum acceptable; Pratola target 0.96) with accept ∈ [0.15, 0.40]; +rotation+perturb-CV cov90 closer to nominal than +rotation alone (`|cov90 − 0.90|` smaller) with accept rate ≥ 0.50 (Pratola target 0.65) |
 | 2 (vanilla regression on pytyche DGPs) | DGP 0 at n=500k: best non-local mixture beats `(0.0, 0.0)` by Δcov90 ≥ 0.10 OR brings cov90 within 0.05 of nominal, whichever is more relevant for the empirical cell |
 | 3 (pytyche BCF port) | `(0, 0)` byte-identical to HEAD; smoke fits at the three non-zero corners complete; per_leaf_gamma=True ValueError fires for any non-zero |
 | 4 (microbench + sweep + decision) | Per-iter wall < 1.5× baseline at the maximum active mixture; decision doc written BEFORE viewing 200-fit sweep aggregates |
@@ -341,7 +372,7 @@ def propose_perturb_cv(
     var_tree: UInt[Array, 'tree_size'],
     split_tree: UInt[Array, 'tree_size'],
     max_split: UInt[Array, 'p'],
-    cov_correlation: Float32[Array, 'p p'],  # precomputed once at fit start
+    cov_correlation: Float32[Array, 'p p'],  # precomputed at fit start when perturb_cv_prob > 0; full-sample correlations on raw X
 ) -> tuple[
     UInt[Array, 'tree_size'],   # new_var_tree
     UInt[Array, 'tree_size'],   # new_split_tree
@@ -426,7 +457,7 @@ float | int]` return dict gains six keys per slice (`topology.*`,
 
 The following static-argument signatures are part of the JIT cache key:
 
-- `_make_chunk_fn` in `pytyche.bcf.hurdle.orchestration:383` —
+- `_get_chunk_fns` in `pytyche.bcf.hurdle.orchestration:383` —
   cache key tuple gains `(rotate_prob, perturb_cv_prob)` **only when
   either is non-zero**. At both-zero, the tuple is unchanged → no
   recompile triggered → byte-identical to HEAD.
@@ -448,9 +479,11 @@ The following static-argument signatures are part of the JIT cache key:
 ## Risks / Trade-offs
 
 - **MH-ratio correctness (rotation)** → Mitigated by Phase 0 kernel-only
-  reversibility battery against Pratola Appendix C/D worked examples.
+  reversibility battery against the Pratola §4.3 worked example
+  (`p_s^1`, `p_r(T)` numerics) and the Figure 7 merge-type catalogue
+  coverage.
 - **MH-ratio correctness (perturb-CV)** — second-highest risk; the
-  preconditioned change-of-variable kernel from Pratola §3.1 eq (3.7) is
+  preconditioned change-of-variable kernel from Pratola §3.1 eq (3) is
   novel and the empirical-correlation preconditioning is the piece most
   likely to be miscoded → Mitigated by Phase 0 worked-example
   reproduction.

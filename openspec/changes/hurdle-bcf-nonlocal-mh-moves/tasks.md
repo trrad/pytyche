@@ -7,12 +7,12 @@
 ## 2. bartz rotation primitive — Tests (Phase 0 kernel-only)
 
 - [ ] 2.1 `propose_rotate` root-excluded gating test — passing only a tree with the root as its only internal node returns `allowed=False` (file: `bartz-ref/tests/test_rotate.py`)
-- [ ] 2.2 `propose_rotate` forward × inverse log-proposal-ratio product equals 1 within 1e-5 — exhaustive enumeration of every 4-node tree topology and every internal-node pivot
-- [ ] 2.3 Same as 2.2 but for every 8-node tree topology
+- [ ] 2.2 `propose_rotate` reversibility consistency on 4-node trees — exhaustive enumeration of every 4-node tree topology and every internal-node pivot. Verifies `log_proposal_ratio_forward + log_proposal_ratio_inverse == 0` within 1e-5 absolute tolerance (consistency check; deep numerical validation lives in tasks 2.6/2.7)
+- [ ] 2.3 Same as 2.2 but for every 8-node tree topology — `log_proposal_ratio_forward + log_proposal_ratio_inverse == 0` within 1e-5
 - [ ] 2.4 `traverse_forest` consistency on 100 random 8-node trees — applied rotation produces leaf assignment matching an independently hand-walked reference
 - [ ] 2.5 R_cut admissibility test — trees with deliberately conflicting ancestor variables (parent `X1<5`, child `X1<3`) verify that R_cut removes inadmissible subtrees post-rotation
-- [ ] 2.6 Pratola Appendix C worked merge-count example reproduces — input tree + pivot from PDF, computed merge counts match the table exactly
-- [ ] 2.7 Pratola Appendix D worked merge-count example reproduces — same pattern, second worked example
+- [ ] 2.6 Pratola §4.3 "A Simple Rotation Example" reproduces — tree + pivot from `/tmp/pratola.txt` lines 1308–1328; `p_s^1 = 1/3`, `p_r(T) = 1/(|T_r|+|T_q|+5)`, merge count matches reference within 1e-5
+- [ ] 2.7 Figure 7 merge-type catalogue coverage — for each of the 7 unique merge-type diagrams in Pratola Figure 7 / Appendix C, construct a tree whose rotation triggers that merge type; verify the corresponding combinatorics branch fires
 - [ ] 2.8 Two-inverse-pivots multiplicity test — construct a tree where the inverse rotation could be proposed from two distinct pivots; verify proposal-prob denominator uses multiplicity 2 and matches hand-computed log ratio within 1e-5
 
 ## 3. bartz rotation primitive — Implementation
@@ -23,15 +23,15 @@
 
 ## 4. bartz perturb-CV primitive — Tests (Phase 0 kernel-only)
 
-- [ ] 4.1 `propose_perturb_cv` forward × inverse log-proposal-ratio product equals 1 within 1e-5 — exhaustive enumeration of every 4-node tree topology and every internal-node site, with fixed `cov_correlation` (file: `bartz-ref/tests/test_perturb_cv.py`)
-- [ ] 4.2 Same as 4.1 but for every 8-node tree topology
+- [ ] 4.1 `propose_perturb_cv` reversibility consistency on 4-node trees — exhaustive enumeration of every 4-node tree topology and every internal-node site, with fixed `cov_correlation`. Verifies `log_proposal_ratio_forward + log_proposal_ratio_inverse == 0` within 1e-5 absolute tolerance (consistency check that the proposal-density ratio is signed correctly; deep numerical validation lives in task 4.5) (file: `bartz-ref/tests/test_perturb_cv.py`)
+- [ ] 4.2 Same as 4.1 but for every 8-node tree topology — `log_proposal_ratio_forward + log_proposal_ratio_inverse == 0` within 1e-5
 - [ ] 4.3 Inadmissibility test — a perturb-CV candidate whose new `(var, split)` violates ancestor constraints returns `allowed=False`
 - [ ] 4.4 Preconditioning concentration test — with `cov_correlation` strongly favouring `{X1, X2}` over `X3`, sample `n=10_000` proposals from a tree currently splitting on `X1`; empirical distribution concentrates on `{X1, X2}`
 - [ ] 4.5 Pratola §3.1 worked example log-ratio reproduces within 1e-5 absolute tolerance
 
 ## 5. bartz perturb-CV primitive — Implementation
 
-- [ ] 5.1 `propose_perturb_cv` pure function — port Pratola §3.1 derivation. Implement the preconditioned change-of-variable kernel per eq (3.7) using `cov_correlation: Float32[p, p]` as the preconditioning matrix. Re-validate admissibility under ancestor variable set. Compute log proposal ratio accounting for the asymmetric kernel. Pure JAX, vmap-friendly (file: `bartz-ref/src/bartz/mcmcstep/_perturb_cv.py`)
+- [ ] 5.1 `propose_perturb_cv` pure function — port Pratola §3.1 derivation. Implement the preconditioned change-of-variable kernel per eq (3) using `cov_correlation: Float32[p, p]` as the preconditioning matrix. Re-validate admissibility under ancestor variable set. Compute log proposal ratio accounting for the asymmetric kernel. Pure JAX, vmap-friendly (file: `bartz-ref/src/bartz/mcmcstep/_perturb_cv.py`)
 - [ ] 5.2 Re-export `propose_perturb_cv` from `bartz.mcmcstep` package init
 - [ ] 5.3 Run perturb-CV Phase 0 test battery (`4.1`–`4.5`); all must pass. **Phase 0 gate fires only when BOTH rotation and perturb-CV batteries are green**
 
@@ -40,14 +40,14 @@
 - [ ] 6.1 `propose_moves(key, forest, rotate_prob=0.0, perturb_cv_prob=0.0)` produces byte-identical `Moves` to `propose_moves(key, forest)` test — every field equal modulo the `grow` bool → `move_type` uint8 reshape (file: `bartz-ref/tests/test_moves_nonlocal.py`)
 - [ ] 6.2 `propose_moves(..., rotate_prob=0.2, perturb_cv_prob=0.0)` test — with `num_trees=100` and fixed seed, `(move_type == 2).sum()` falls in Binomial(100, 0.2) high-prob interval `[12, 28]`, `(move_type == 3).sum() == 0`
 - [ ] 6.3 `propose_moves(..., rotate_prob=0.2, perturb_cv_prob=0.2)` test — both `(move_type == 2)` and `(move_type == 3)` counts fall in their Binomial intervals; `(move_type < 2).sum()` falls in Binomial(100, 0.6) interval
-- [ ] 6.4 `propose_moves(..., rotate_prob=0.6, perturb_cv_prob=0.5)` raises ValueError test — message names both fields and the sum constraint
+- [ ] 6.4 (Moved to task 12.5 — sum-constraint enforcement lives at `GPUBCFConfig.__post_init__`, not in `propose_moves`. No test needed here.)
 - [ ] 6.5 Existing bartz `Moves` and `propose_moves` tests still pass unchanged (modulo `grow` → `move_type` migration in any internal test fixtures)
 
 ## 7. bartz Moves dataclass extension — Implementation
 
 - [ ] 7.1 Extend `Moves` equinox Module: replace `grow: Bool` with `move_type: UInt`; add `prop_var_tree`, `prop_split_tree`, `prop_log_proposal_ratio` fields with proper `field(chains=True)` partitions (file: `bartz-ref/src/bartz/mcmcstep/_moves.py`)
 - [ ] 7.2 Update internal bartz callers of `move.grow` to read `move.move_type == 0`
-- [ ] 7.3 Extend `propose_moves` signature with `rotate_prob: float = 0.0` and `perturb_cv_prob: float = 0.0` keywords. Python-level short-circuit when both zero so `Moves` output stays byte-identical to HEAD partition (the `move_type` field then exactly encodes the same 0/1 grow/prune partition the old `grow` bool encoded). When at least one nonzero: per-tree single uniform draw + three-tier `where` selection. Raise `ValueError` if `rotate_prob + perturb_cv_prob > 1.0`
+- [ ] 7.3 Extend `propose_moves` signature with `rotate_prob: float = 0.0` and `perturb_cv_prob: float = 0.0` keywords. Python-level short-circuit when both zero so `Moves` output stays byte-identical to HEAD partition (the `move_type` field then exactly encodes the same 0/1 grow/prune partition the old `grow` bool encoded). When at least one nonzero: per-tree single uniform draw + three-tier `where` selection. Document `rotate_prob + perturb_cv_prob <= 1.0` as a precondition in the docstring (enforcement lives at `GPUBCFConfig.__post_init__`; no runtime check inside the JIT boundary)
 
 ## 8. bartz three-stage MCMC integration — Tests
 
@@ -68,9 +68,9 @@
 
 - [ ] 10.1 Add `--bartz-rotate-prob` and `--bartz-perturb-cv-prob` CLI flags to `scripts/expl/pratola_friedman_replication.py` (defaults 0.0). Add `fit_bartz_nonlocal(...)` threading both through `bartz.BART.gbart` → `propose_moves`
 - [ ] 10.2 Run all three Pratola cells (n=5000 train+5000 test, p=10, σ²=0.1, ntree=200, nskip=5000, ndpost=5000, seed=20260513):
-   (a) `--bartz-rotate-prob 0 --bartz-perturb-cv-prob 0` → cov90 ≈ 0.53
-   (b) `--bartz-rotate-prob 0.2 --bartz-perturb-cv-prob 0` → cov90 ≥ 0.85
-   (c) `--bartz-rotate-prob 0.2 --bartz-perturb-cv-prob 0.2` → cov90 closer to nominal 0.90 than cell (b), accept rate ≥ 0.50
+   (a) `--bartz-rotate-prob 0 --bartz-perturb-cv-prob 0` → cov90 ≈ 0.53 (Pratola reference)
+   (b) `--bartz-rotate-prob 0.2 --bartz-perturb-cv-prob 0` → cov90 ≥ 0.85 (minimum); Pratola target 0.96
+   (c) `--bartz-rotate-prob 0.2 --bartz-perturb-cv-prob 0.2` → cov90 closer to nominal 0.90 than cell (b) (i.e. `|cov90 − 0.90|` smaller), accept rate ≥ 0.50 (Pratola target 0.65, cov90 target 0.92)
    **Phase 1 gate:** all three within tolerance. If any fail, investigate before advancing
 
 ## 11. Vanilla regression bridge on pytyche DGPs — Implementation
@@ -98,23 +98,23 @@
 - [ ] 14.1 `HurdleMove` carries `move_type` uint8 — pytree round-trip preserves the field; grow/prune call sites populate `move_type ∈ {0, 1}`; rotation populates `2`; perturb-CV populates `3` (file: `tests/test_bcf/test_proposals_nonlocal.py`)
 - [ ] 14.2 `_propose_rotate_single_tree` proposal validity — no orphan nodes, all leaves reachable; traverse consistency on a 6-node tree
 - [ ] 14.3 `_propose_rotate_single_tree` min_samples_leaf rejection — sub-threshold proposals return `allowed=False`
-- [ ] 14.4 `_propose_rotate_single_tree` detailed balance on 4- and 8-node trees — forward × inverse log-ratio = 1 within 1e-5
-- [ ] 14.5 `_propose_rotate_single_tree` Appendix C log-ratio reproduces — hand-computed value matches within 1e-5
+- [ ] 14.4 `_propose_rotate_single_tree` reversibility consistency on 4- and 8-node trees — `log_ratio_forward + log_ratio_inverse == 0` within 1e-5
+- [ ] 14.5 `_propose_rotate_single_tree` Pratola §4.3 log-ratio reproduces — hand-computed value matches within 1e-5
 - [ ] 14.6 `_propose_perturb_cv_single_tree` proposal validity — traverse consistency on a 6-node tree
 - [ ] 14.7 `_propose_perturb_cv_single_tree` min_samples_leaf rejection — sub-threshold proposals return `allowed=False`
-- [ ] 14.8 `_propose_perturb_cv_single_tree` detailed balance on 4- and 8-node trees — forward × inverse log-ratio = 1 within 1e-5
+- [ ] 14.8 `_propose_perturb_cv_single_tree` reversibility consistency on 4- and 8-node trees — `log_ratio_forward + log_ratio_inverse == 0` within 1e-5
 
 ## 15. Pytyche HurdleMove + proposal wrappers — Implementation
 
-- [ ] 15.1 Replace `HurdleMove.grow: jax.Array` (bool) with `HurdleMove.move_type: jax.Array` (uint8). Update all internal `move.grow` readers to `move.move_type == 0`. Preserve pytree round-trip (file: `src/pytyche/bcf/hurdle/proposals.py`)
+- [ ] 15.1 Replace `HurdleMove.grow: jax.Array` (bool) with `HurdleMove.move_type: jax.Array` (uint8). Preserve pytree round-trip. Note: there are no current pytyche-internal readers of `HurdleMove.grow` to migrate (verified by grep on `src/pytyche/`); the only reads of "grow" in pytyche source are of the *bartz* `Moves.grow` field at `step.py:122, 280, 417`, which are migrated in task 19.1 as part of the Stage-1 / topology-tag rewrite (file: `src/pytyche/bcf/hurdle/proposals.py`)
 - [ ] 15.2 Implement `_propose_rotate_single_tree(key, var_tree, split_tree, X_binned, max_split, p_nonterminal, min_samples_leaf)` wrapping `bartz.mcmcstep.propose_rotate` plus `traverse_forest` plus `min_samples_leaf` gating; returns the same six-tuple shape as `_propose_single_tree_with_move` with `move.move_type = 2` (file: `src/pytyche/bcf/hurdle/proposals.py`)
 - [ ] 15.3 Implement `_propose_perturb_cv_single_tree(key, var_tree, split_tree, X_binned, max_split, p_nonterminal, min_samples_leaf, cov_correlation)` wrapping `bartz.mcmcstep.propose_perturb_cv` plus `traverse_forest` plus `min_samples_leaf` gating; returns the same six-tuple shape with `move.move_type = 3`
-- [ ] 15.4 Add `_compute_cov_correlation(X_binned)` helper that derives the empirical correlation matrix of the binned covariate features for perturb-CV's preconditioning. Called once at fit start; cached for the duration of the fit
+- [ ] 15.4 Add `_compute_cov_correlation(X)` helper that derives the **full-sample correlation matrix from the raw covariate matrix X** (per Pratola §3.1 lines 974–975: "in practice we have used the full sample correlations"). Called at fit start **only when `perturb_cv_prob > 0`** (None sentinel otherwise — preserves byte-identity at default by avoiding the p×p float32 allocation on the default code path); cached for the duration of the fit
 
 ## 16. Pytyche lml helper — Tests
 
 - [ ] 16.1 `_sample_leaves_full_recompute` output shape test — `alpha_new`, `beta_new` each `(tree_size,)` float32 (file: `tests/test_bcf/test_lml_nonlocal.py`)
-- [ ] 16.2 `_sample_leaves_full_recompute` agrees with prelf shortcut on grow/prune move — applied to the same post-accept leaf indices, both paths produce identical `(alpha, beta)` within 1e-5
+- [ ] 16.2 `_sample_leaves_full_recompute` matches a hand-computed Normal-Normal posterior reference — fixed leaf assignment, fixed residuals, fixed channel-prior precisions, fixed PRNG key; per-leaf `(mean, sd, sample)` computed in NumPy out-of-band and compared within 1e-5
 
 ## 17. Pytyche lml helper — Implementation
 
@@ -130,10 +130,10 @@
 
 ## 19. Pytyche step + orchestration dispatch — Implementation
 
-- [ ] 19.1 Implement Stage-1 Python-level static branch on `(rotate_prob > 0) or (perturb_cv_prob > 0)` in `_hurdle_step_forest` (file: `src/pytyche/bcf/hurdle/step.py`). When both zero, existing code path is the only code traced. When either nonzero, compute grow/prune + rotation + perturb-CV proposals under vmap and select per tree via single uniform draw + three-tier `where`
+- [ ] 19.1 Implement Stage-1 Python-level static branch on `(rotate_prob > 0) or (perturb_cv_prob > 0)` in `_hurdle_step_forest` (file: `src/pytyche/bcf/hurdle/step.py`). When both zero, existing code path is the only code traced. When either nonzero, compute grow/prune + rotation + perturb-CV proposals under vmap and select per tree via single uniform draw + three-tier `where`. Includes migrating the three existing `moves.grow` readers at step.py:122 (jnp.where mask for leaf_indices_deep), :280 (move_type topology tag — now reads `moves.move_type` directly since the enum already encodes 0/1/2/3), and :417 (scan input — use `moves.move_type` instead) to consume the new bartz `Moves.move_type` field
 - [ ] 19.2 Implement Stage-2 `lax.cond(move_type >= 2, full_recompute, prelkv_fast_path)` in `sequential_body_nn` — lml ratio path and leaf-sample path both branch (file: `src/pytyche/bcf/hurdle/step.py`)
 - [ ] 19.3 Thread `rotate_prob` and `perturb_cv_prob` through `_single_chain_step` to step forest (file: `src/pytyche/bcf/hurdle/model.py:56`)
-- [ ] 19.4 Update `_chunk_fn_cache` cache-key construction at `_make_chunk_fn` — include `(rotate_prob, perturb_cv_prob)` in the cache-key tuple ONLY when at least one is nonzero (Python-side guard before tuple construction) (file: `src/pytyche/bcf/hurdle/orchestration.py:383`)
+- [ ] 19.4 Update `_chunk_fn_cache` cache-key construction at `_get_chunk_fns` — include `(rotate_prob, perturb_cv_prob)` in the cache-key tuple **unconditionally** (follows the existing pattern for every other config flag — e.g. `freeze_gamma`, `per_leaf_gamma`, `retain_topology_history`). At `(0.0, 0.0)` the two extra entries hash identically across calls so the cache hits after the first fit, and output byte-identity to HEAD is preserved by the Stage-1 static-Python branch that elides rotation / perturb-CV code on the default path (file: `src/pytyche/bcf/hurdle/orchestration.py:383`)
 
 ## 20. Topology diagnostics extension — Tests
 
@@ -150,7 +150,7 @@
 ## 22. Phase 4 microbenchmark + sweep — Implementation
 
 - [ ] 22.1 Microbench at `(rotate_prob, perturb_cv_prob) ∈ {(0,0), (0.2,0), (0,0.2), (0.2,0.2)}` on a single n=500k fit. **Phase 4 gate:** per-iter wall < 1.5× baseline at the max-active mixture (0.2, 0.2); if ≥ 1.5× investigate (rotation cost, perturb-CV cost, full-recompute lml cost, full leaf-posterior cost) before launching sweep
-- [ ] 22.2 Write decision doc to `docs/scratch/nonlocal-mh-sweep-decision-2026-MM-DD.md` BEFORE running the sweep — capture pre-registered decision rule covering each of the four corner cells: (a) which mixture becomes new default, (b) what cov90 / accept rate / wallclock targets to gate the flip on, (c) what failure modes trigger "ship as opt-in" vs "kill the path"
+- [ ] 22.2 Write decision doc to `docs/scratch/nonlocal-mh-sweep-decision-2026-MM-DD.md` BEFORE running the sweep — capture pre-registered decision rule with **concrete numerical thresholds** covering each of the four corner cells. Example thresholds (adjust during draft): (a) "best mixture becomes new default if `|cov90 − 0.90| ≤ 0.03 across all paired DGPs AND per-iter wall < 1.3× baseline AND topology.accept_rate ∈ [0.40, 0.70]`"; (b) ship as opt-in if any DGP regresses cov90 by ≥ 0.05 vs `(0, 0)`; (c) kill the path if no mixture beats `(0, 0)` by Δcov90 ≥ 0.03 on the high-heterogeneity DGP. **No numerical thresholds after viewing aggregates** — pre-registration is the discipline
 - [ ] 22.3 Extend `scripts/calibration_sweep_v2.py` with `--rotate-prob 0.0,0.1,0.2,0.3` and `--perturb-cv-prob 0.0,0.1,0.2,0.3` CLI grid flags threading through to GPUBCFConfig
 - [ ] 22.4 Run sweep — 25 paired DGPs via `scripts/run_dgp_sweep.py`, n ∈ {250k, 500k}, 4 chains, master-seed=20260513, `per_leaf_gamma=False`, `retain_topology_history=True`, mixture grid covering the four corner cells (at minimum). Output to `runs/nonlocal_sweep_<date>/`
 - [ ] 22.5 Aggregate via `scripts/analyze_historical_pwts.py`. Apply pre-registered decision rule (without re-reading the rule until aggregation is computed). Update decision doc with outcome

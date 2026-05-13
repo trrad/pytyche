@@ -52,14 +52,18 @@ formulas differ.
 - **NEW capability `bcf-nonlocal-mh-moves`**: Pratola §4 tree-rotation AND
   §3.1 perturb-within-change-of-variable MH proposal primitives. Pure-
   function operators over bartz heap-layout trees with detailed-balance
-  MH ratios per Pratola eqs (4) and the §3.1 derivation, exhaustive
+  MH ratios per Pratola eq (4) and the §3.1 derivation (eq (3)), exhaustive
   reversibility tests, and integration through bartz's three-stage MCMC
   pipeline. Implementation home: our bartz fork at
   `/var/home/tim/projects/bartz-ref` (editable install), exposing
   `bartz.mcmcstep.propose_rotate` and `bartz.mcmcstep.propose_perturb_cv`
   primitives for pytyche to consume. Both proposals share a unified
   `move_type` enum (`0=grow, 1=prune, 2=rotate, 3=perturb_cv`) and a
-  single full-recompute dispatch path keyed at `move_type >= 2`.
+  single full-recompute dispatch path keyed at `move_type >= 2`. The
+  perturb-CV proposal uses **full-sample correlations on raw X** for
+  preconditioning per Pratola §3.1 (lines 974–975: "in practice we have
+  used the full sample correlations in forming our change-of-variable
+  proposal procedure").
 
 - **MODIFIED `bcf-public-api`**: `GPUBCFConfig` gains **two** new fields
   (28th and 29th): `rotate_prob: float = 0.0` and `perturb_cv_prob:
@@ -133,7 +137,7 @@ formulas differ.
 - `src/bartz/mcmcstep/_rotate.py` — **NEW** rotation primitive
   (Pratola §4, Listing 1 in Appendix A).
 - `src/bartz/mcmcstep/_perturb_cv.py` — **NEW** perturb-CV
-  primitive (Pratola §3.1 preconditioned change-of-variable).
+  primitive (Pratola §3.1 preconditioned change-of-variable, eq (3)).
 - `src/bartz/mcmcstep/_moves.py` — extend `Moves` equinox Module
   with a unified `move_type: UInt[Array, '*chains num_trees']`
   field plus `prop_var_tree` / `prop_split_tree` / `prop_log_ratio`
@@ -147,15 +151,16 @@ formulas differ.
   `traverse_forest`, full lml recompute, full leaf-posterior
   sampling, full structural apply.
 - `tests/test_rotate.py` — **NEW** kernel-only rotation
-  reversibility battery (root-excluded gating, forward × inverse
-  log-ratio = 1 on 4/8-node trees, traverse correctness, R_cut
-  admissibility, Appendix C/D merge-count reproduction, two-
-  inverse-pivots case).
+  reversibility battery (root-excluded gating, log-ratio sum to
+  zero on forward+inverse cycle for 4/8-node trees, traverse
+  correctness, R_cut admissibility, Pratola §4.3 worked-example
+  reproduction (`p_s^1`, `p_r(T)` numerics), Figure 7 merge-type
+  catalogue coverage, two-inverse-pivots case per Pratola §4.2).
 - `tests/test_perturb_cv.py` — **NEW** kernel-only perturb-CV
-  reversibility battery (forward × inverse log-ratio = 1 on 4/8-
-  node trees, admissibility re-check under ancestor constraints,
-  preconditioned change-of-variable correlation handling, Pratola
-  §3.1 worked-example reproduction).
+  reversibility battery (log-ratio sum to zero on forward+inverse
+  cycle for 4/8-node trees, admissibility re-check under ancestor
+  constraints, preconditioned change-of-variable correlation
+  handling, Pratola §3.1 (eq (3)) worked-example reproduction).
 - Optional follow-up: upstream PR to Petrillo's bartz once both
   Phase 1 cells succeed.
 
@@ -239,7 +244,8 @@ formulas differ.
 **Risks**:
 - MH ratio correctness for rotation — highest-risk item.
   Mitigated by Phase 0 kernel-only reversibility battery against
-  Pratola Appendix C/D worked examples.
+  the Pratola §4.3 worked example (`p_s^1`, `p_r(T)` numerics)
+  and the Figure 7 merge-type catalogue coverage.
 - MH ratio correctness for perturb-CV — second-highest risk
   item. Mitigated by Phase 0 kernel-only reversibility battery
   reproducing Pratola §3.1 worked example.
@@ -251,7 +257,8 @@ formulas differ.
   single biggest fragility risk for the default-off contract.
   Mitigated by explicit fingerprint regression test and static-
   false short-circuit avoiding PRNG splits and cache-key drift.
-- Perturb-CV preconditioning correctness — Pratola §3.1 derives
-  the proposal kernel from an empirical correlation matrix of
-  the covariates. Mitigated by reproducing Pratola's worked
-  example in the Phase 0 test battery before MCMC integration.
+- Perturb-CV preconditioning correctness — Pratola §3.1 eq (3)
+  derives the proposal kernel from the full-sample correlation
+  matrix of the **raw** covariates (line 974–975). Mitigated by
+  reproducing Pratola's §3.1 worked example in the Phase 0 test
+  battery before MCMC integration.

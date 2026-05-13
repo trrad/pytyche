@@ -82,6 +82,14 @@ Additionally, the returned dictionary MUST contain raw count fields per slice (p
   - `internal_node_count_mean` ≥ 0
   - all `*_proposal_count` and `*_accepted_count` fields are non-negative `int`
 
+#### Scenario: rotate_accept_rate is NaN at (rotate_prob=0, perturb_cv_prob=0) defaults
+- **GIVEN** a `TopologyHistory` produced by a fit at `GPUBCFConfig()` defaults — `rotate_prob == 0`, `perturb_cv_prob == 0`, `retain_topology_history=True`
+- **WHEN** `compute_topology_metrics(history)` is invoked
+- **THEN** `topology.rotate_accept_rate`, `topology.mu.rotate_accept_rate`, `topology.tau.rotate_accept_rate` are each `float('nan')`
+- **AND** `topology.perturb_cv_accept_rate`, `topology.mu.perturb_cv_accept_rate`, `topology.tau.perturb_cv_accept_rate` are each `float('nan')`
+- **AND** `topology.rotate_proposal_count`, `topology.perturb_cv_proposal_count` are each `0` (and likewise for mu / tau slices)
+- **AND** the grow/prune metrics remain populated with finite values (unchanged from HEAD behaviour for the default config)
+
 #### Scenario: Rate fields are NaN when no proposals of that type exist
 - **GIVEN** a `TopologyHistory` produced by a fit with `rotate_prob = 0` and `perturb_cv_prob = 0` (no rotation or perturb-CV proposals occur)
 - **WHEN** `compute_topology_metrics(history)` is invoked

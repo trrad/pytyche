@@ -55,7 +55,7 @@ BCF tau-forest credible intervals systematically undercover at large n; oracle b
 
 **pytyche library**:
 - `src/pytyche/bcf/config.py` — 28th field `rotate_prob: float = 0.0`, 29th field `perturb_cv_prob: float = 0.0`; `__post_init__` constraint sum ≤ 1.0
-- `src/pytyche/bcf/hurdle/proposals.py` — `HurdleMove.grow: bool` → `HurdleMove.move_type: uint8`; add `_propose_rotate_single_tree`, `_propose_perturb_cv_single_tree`, `_compute_cov_correlation`
+- `src/pytyche/bcf/hurdle/proposals.py` — `HurdleMove.grow: bool` → `HurdleMove.move_type: uint8`; add `_propose_rotate_single_tree`, `_propose_perturb_cv_single_tree`, `_compute_cov_correlation` (from raw X per Pratola §3.1 lines 974–975; precomputed only when `perturb_cv_prob > 0`)
 - `src/pytyche/bcf/hurdle/step.py` — Stage-1 static branch + Stage-2 `lax.cond(move_type >= 2)` + topology move_type tagging
 - `src/pytyche/bcf/hurdle/model.py:56` — thread both probs, validate per_leaf_gamma incompatibility
 - `src/pytyche/bcf/hurdle/orchestration.py:383` — cache-key short-circuit when both zero
