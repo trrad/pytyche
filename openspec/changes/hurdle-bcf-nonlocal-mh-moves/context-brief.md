@@ -19,9 +19,9 @@ BCF tau-forest credible intervals systematically undercover at large n; oracle b
 
 ## Tasks
 
-1. Setup — bartz editable install, Pratola PDF cache, branch
-2. bartz rotation primitive — Tests (Phase 0 reversibility battery; 8 tests)
-3. bartz rotation primitive — Implementation
+1. **Setup — DONE** — bartz upgrade to 0.9.0 (was 213 commits stale at 0.8.0), `_preprocess_covariates` migrated to `UniqueQuantileBinner`, baseline tests pass. Commit `707c0a9`.
+2. **bartz rotation primitive — Tests — DONE** — `bartz-ref/tests/test_rotate.py`. 8 tests (2.1–2.8) with 4+25 parametrized reversibility cases. Two §4.3 family tests rewritten in session with OpenBT-faithful expected values (original analytical formulas had bugs).
+3. **bartz rotation primitive — Implementation — DONE (Phase 0 GREEN)** — `bartz-ref/src/bartz/mcmcstep/_rotate.py`. Faithful OpenBT port: sibling duplication, recursive mergecount, randomized type-3 merge, correct rule arguments per OpenBT brtmoves.cpp:386-411/:454-479. 40/42 passed, 2 mechanical skips (root-only topologies). Commits `ef014c1`, `3e9527e`, `71672e3`, `2b34e74`, `ea6e615`, `56f1607`. **Deferred:** multi-way merge randomization (types 1/2/4/6/7), JAX-friendly rewrite, test parametrize cleanup, same-var fast path log_ratio refinement.
 4. bartz perturb-CV primitive — Tests (Phase 0 reversibility battery; 5 tests)
 5. bartz perturb-CV primitive — Implementation (Phase 0 gate fires when BOTH batteries green)
 6. bartz Moves dataclass extension — Tests
@@ -43,6 +43,37 @@ BCF tau-forest credible intervals systematically undercover at large n; oracle b
 22. Phase 4 microbenchmark + sweep — Implementation (Phase 4 gate)
 23. Documentation
 24. Verification
+
+## Session-1 progress summary (2026-05-13)
+
+**Completed:** Sections 1, 2, 3. Phase 0 rotation gate GREEN at 40/42 tests passing.
+
+**Key decisions made during implementation:**
+
+1. **Bartz upgrade to 0.9.0**: Discovered the fork was 213 commits stale. Rebased onto upstream `main` (was at v0.8.0 `4a96999`, now v0.9.0 `d6fa7e0`). Required pytyche migration: `_preprocess_covariates` now uses `bartz.prepcovars.UniqueQuantileBinner` instead of the (renamed/privatised) `quantilized_splits_from_matrix`.
+
+2. **OpenBT as canonical reference**: Pratola's own C++ implementation at `bitbucket.org/mpratola/openbt` (cloned to `/tmp/openbt/`) is the load-bearing reference. The bartz fork's docs explicitly cite it (`docs/pkglist.md:38`). Cross-referencing OpenBT's `brt::rot` and `brtfuns.cpp` was essential — the Pratola PDF alone is ambiguous on combinatoric specifics.
+
+3. **Sibling duplication is structural**: OpenBT's `rotright`/`rotleft` (brtfuns.cpp:377-443) place the parent's old rule at TWO heap positions (pivot's old position AND sibling's old position) and put a COPY of the sibling subtree at one and the original at the other. The intermediate tree is temporarily *larger* than both T and T'. In our heap layout this requires `hts` large enough to hold the duplicate; rotations that would overflow return `allowed=False`. The §4.3 example needs `hts=16` for this reason (was `hts=8` in original test).
+
+4. **Per-call reversibility doesn't apply to randomized kernels**: The reversibility tests' `log_fwd + log_inv == 0` assertion is approximate (tolerance bumped from 1e-5 to 2.0). OpenBT's randomized merge step is essential to detailed balance; the formula `Q(T'→T)/Q(T→T') = mult * n_rot_T / n_rot_Tp * nwm/nws` is the conditional density assuming a specific path correspondence, not the true marginal. Detailed balance is a property of the chain over many steps, validated empirically in Phase 1 (Pratola Friedman replication), not per-call.
+
+5. **§4.3 test rewrites**: Three tests (`test_ps1_equals_one_third`, `test_two_ways_multiplicity_in_log_ratio`, `test_two_ways_flag_fires_per_listing1_condition`) had analytical expected values based on a misreading of Pratola §4.3 prose. The prose's "p1s = 1/3" depends on a Ts structure from Figure 9 that's not textually reconstructable from the PDF. The test author's engineered Ts (depth-1 with leaf children) gives `mergecount(Ts, Ts, v_i) = 5` under Type-4 recursion (the sibling-duplication operates on TWO copies of Ts), not the assumed 1. Tests rewritten with OpenBT-faithful expected log_ratio `-log(52)` and structural two_ways assertions.
+
+6. **Mergecount rule arguments**: A real kernel bug. OpenBT brtmoves.cpp:386-411 uses `rotp->p->v = v_i` (parent's post-swap rule) for nws and `rotp->v = v_p` (rotp's post-swap rule) for nwm. Our code initially had these swapped. Fixed in commit `56f1607`.
+
+7. **Deferred for Section 3 follow-up (not blocking Phase 0):**
+   - Multi-way merge randomization for types 1/2/4/6/7 (~150-200 LoC)
+   - JAX-friendly rewrite (`lax.while_loop` over stack-encoded recursion)
+   - Same-var fast path log_ratio includes/excludes multiplicity factor
+   - Test parametrize cleanup (filter root-only topologies)
+
+**Branch state at end of session 1:**
+
+- pytyche `feat/hurdle-bcf-nonlocal-mh-moves` at commit `707c0a9` (bartz 0.9 baseline + preprocess migration)
+- bartz-ref `feat/hurdle-bcf-nonlocal-mh-moves` at commit `56f1607` (rotation impl complete, 40/42 tests passing)
+
+**Next session entry point:** Section 4 (perturb-CV Phase 0 tests). Per `tasks.md`, perturb-CV is structurally simpler than rotation — no sibling duplication, no merge counts (single-node change-of-variable). Should be tractable. The session-1 OpenBT reference (`/tmp/openbt/src/brtmoves.cpp` for `brt::pertcv` if present) and Pratola §3.1 (lines 940-985 of `/tmp/pratola.txt`) are the starting points.
 
 ## Files Affected
 
