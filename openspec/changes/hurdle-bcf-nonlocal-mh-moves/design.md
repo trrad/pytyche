@@ -175,16 +175,20 @@ same MCMC dispatch path:
 
 This identical dispatch motivates a unified `move_type ∈ {0=grow, 1=prune,
 2=rotate, 3=perturb_cv}` enum on the `Moves` Module and `HurdleMove`
-NamedTuple. The runtime branch is `move_type >= 2` (full-recompute) vs
-`move_type < 2` (existing fast path) — a single `lax.cond` covers both new
-proposal types.
+NamedTuple. The dispatch between fast and slow paths happens at the
+**chunk-fn builder level** as a Python-static branch on
+`(rotate_prob > 0 or perturb_cv_prob > 0)`, not as a per-tree `lax.cond`
+inside the sequential body. When opted in (either probability > 0), the
+slow path runs for **all trees** including grow/prune ones. See the
+"Sequential-body" section below for the rationale.
 
 Alternatives considered:
 
 | Approach | Verdict |
 |----------|---------|
-| Separate `is_rotate` and `is_perturb_cv` bool fields | Rejected — leads to nested `lax.cond` per stage; uglier dispatch; doesn't reflect the underlying "fast vs slow path" partition |
-| **Unified `move_type` enum, branch on `move_type >= 2`** | **Selected** — single dispatch boundary; both new proposals share the same slow-path code |
+| Separate `is_rotate` and `is_perturb_cv` bool fields | Rejected — leads to nested branching; uglier dispatch; doesn't reflect the underlying "fast vs slow path" partition |
+| **Unified `move_type` enum, static-Python branch at chunk-fn builder** | **Selected** — single dispatch boundary; both new proposals share the same slow-path code; avoids the vmap-of-`lax.cond` batched-predicate trap |
+| `lax.cond(move_type >= 2, full_path, fast_path)` per tree inside Stage 2 | Rejected — per JAX docs, vmap-batched `lax.cond` materialises both branches at runtime (becomes `select`). At our access pattern (vmap-over-chains with per-chain-per-tree PRNG-derived predicate), every tree-chain pair would pay BOTH fast and slow path costs regardless of `rotate_prob`. Constant cost in `rotate_prob` above zero; gating intent of the config flag broken |
 | Add a second MCMC step path that's non-local-only, called separately | Rejected — splits the Gibbs cycle into asymmetric steps; complicates PRNG bookkeeping and the parallel-stage cache |
 
 ### Mixture-sampler reversibility
@@ -283,8 +287,8 @@ Verified by a dedicated regression test
 (`test_zero_probs_match_existing_step`) that compares Layer-3
 fingerprints byte-for-byte against current baselines.
 
-### Sequential-body lml + leaf-sampling: full recompute on non-local
-moves, prelf shortcut on grow/prune
+### Sequential-body lml + leaf-sampling: static-Python branch at chunk-fn
+builder; slow-everywhere when opted in
 
 `sequential_body_nn` currently uses three grow/prune shortcuts that
 neither rotation nor perturb-CV can reuse:
@@ -307,9 +311,54 @@ For both new proposal types, all three need full recompute paths:
 - **leaf-posterior**: same `_sample_leaves_full_recompute` returns the
   per-leaf `(alpha, beta)` posterior draws.
 
-The shared full-recompute path is invoked via
-`lax.cond(move_type >= 2, full_path, fast_path)`. XLA elides the unused
-branch per element of the vmap.
+**Dispatch is a Python-static branch at the `_get_chunk_fns` builder
+level** (`orchestration.py:124-137` area, mirroring the existing
+precedent for `freeze_gamma`, `per_leaf_gamma`, `retain_topology_history`):
+
+```python
+use_nonlocal = (rotate_prob > 0.0) or (perturb_cv_prob > 0.0)
+# Python bool, captured at trace time.
+
+if use_nonlocal:
+    # Build chunk-fn with sequential_body_full_recompute (slow for ALL trees)
+    sequential_body = sequential_body_full_recompute
+    # No prelkv / prelf precompute in Stage 1 on this branch.
+else:
+    # Existing fast path, unchanged.
+    sequential_body = sequential_body_nn
+
+# Same lax.scan + vmap-over-chains wrapping. No lax.cond anywhere.
+```
+
+**Why not `lax.cond(move_type >= 2, full, fast)` per tree.** Per JAX docs
+on `jax.lax.cond`: *"when transformed with vmap() to operate over a
+batch of predicates, cond is converted to select(). Both branches will
+be traced in all cases."* And `jax.lax.select`: *"In general select()
+leads to evaluation of both branches."* In our access pattern the cond
+would be four layers deep under `vmap(over chains) → scan(over chunk
+iters) → scan(over trees) → cond(per tree)`. The predicate `move_type
+>= 2` varies per chain × per tree (PRNG-derived), so under
+vmap-over-chains it is genuinely batched and both branches materialise
+at runtime. This gives **constant per-iter cost regardless of
+`rotate_prob`** — the gating intent of the config flag is broken, and
+the user pays the same wall at `rotate_prob = 0.01` as at
+`rotate_prob = 0.5`. The bartz `lax.cond` at `_step.py:1587` is **not**
+a counter-example: its predicate is a uniform config scalar
+(`steps_done < sparse_on_at`), not per-lane batched, and the
+branches there are nearly symmetric in cost.
+
+**Cost consequence.** When opted in, slow-everywhere wall regression is
+~2.4× baseline without further optimisation. With the fused 16-channel
+scatter optimisation (see below), it falls to ~1.6×.
+
+**Fused 16-channel scatter optimisation (v1 scope).**
+`_log_marginal_hurdle_ratio_nn` (`lml.py:683-734`) currently does **two
+separate 8-channel scatters** (one for `old_li`, one for `prop_li`).
+Fusing them into a single 16-channel scatter halves the index-read
+bandwidth (one pass over `n` observations instead of two) and brings
+the slow path's marginal cost over the fast path from ~24n down to
+~16n per tree. End-to-end wall regression at opt-in drops from ~2.4×
+to ~1.6×. The change is local to one helper and is part of v1 scope.
 
 ### Topology-diagnostic move-type extension
 
@@ -337,7 +386,7 @@ Each phase has a sharp pass criterion:
 | 1 (bartz integration + Pratola Friedman replication) | All three Pratola cells reproduce within tolerance: grow/prune-only cov90 ≈ 0.53 (Pratola anchor); +rotation cov90 ≥ 0.85 (minimum acceptable; Pratola target 0.96) with accept ∈ [0.15, 0.40]; +rotation+perturb-CV cov90 closer to nominal than +rotation alone (`|cov90 − 0.90|` smaller) with accept rate ≥ 0.50 (Pratola target 0.65) |
 | 2 (vanilla regression on pytyche DGPs) | DGP 0 at n=500k: best non-local mixture beats `(0.0, 0.0)` by Δcov90 ≥ 0.10 OR brings cov90 within 0.05 of nominal, whichever is more relevant for the empirical cell |
 | 3 (pytyche BCF port) | `(0, 0)` byte-identical to HEAD; smoke fits at the three non-zero corners complete; per_leaf_gamma=True ValueError fires for any non-zero |
-| 4 (microbench + sweep + decision) | Per-iter wall < 1.5× baseline at the maximum active mixture; decision doc written BEFORE viewing 200-fit sweep aggregates |
+| 4 (microbench + sweep + decision) | Per-iter wall < 1.7× baseline at the maximum active mixture with the fused 16-channel scatter (target 1.6× per cost analysis, slack to 1.7× for measurement noise); decision doc written BEFORE viewing 200-fit sweep aggregates. If > 1.7×, investigate before sweep; one fallback lever is to revisit the v2 probabilistic-bound dispatch (see Open Questions) |
 
 Phases gate progression — failure at a gate halts further phases and
 triggers investigation rather than silent continuation (per CLAUDE.md
@@ -500,9 +549,16 @@ The following static-argument signatures are part of the JIT cache key:
   Wasteful but vmap-clean. Profile after Phase 1; optimise only if
   microbench shows it's the bottleneck.
 - **Per-iter wall-clock regression** — both proposals break the
-  grow/prune O(1) shortcut → Mitigated by Phase 4 microbenchmark gate
-  at < 1.5× baseline at the maximum active mixture (e.g.
-  `rotate_prob=perturb_cv_prob=0.2`) before launching the 200-fit
+  grow/prune O(1) shortcut, and the static-Python branch architecture
+  means slow-everywhere applies when opted in (per the
+  "Sequential-body" decision). Expected wall regression: **~1.6× at
+  any opt-in mixture** with the fused 16-channel scatter optimisation,
+  **~2.4× without fusion**. The flag does NOT gate per-iter cost
+  proportionally to `rotate_prob` — it only gates proposal frequency.
+  This is a known consequence of the JAX vmap-of-`lax.cond`
+  both-branches-materialise rule and is documented as a v2 follow-up
+  (probabilistic-bound dispatch) below. Mitigated by Phase 4
+  microbenchmark gate at < 1.7× baseline before launching the 200-fit
   sweep.
 - **`(0, 0)` byte-identity** — single biggest fragility risk for the
   default-off contract → Mitigated by Python-level static short-circuit
@@ -510,11 +566,15 @@ The following static-argument signatures are part of the JIT cache key:
   omits both probabilities from the key tuple when both zero, and an
   explicit Layer-3 fingerprint regression test
   (`test_zero_probs_match_existing_step`).
-- **`lax.cond` inside `vmap`-of-`scan` branch elision** — XLA should
-  only execute the chosen branch per element under vmap'd scan, but
-  this needs empirical verification → Mitigated by referencing existing
-  bartz `lax.cond` usage in `bartz/mcmcstep/_step.py` that already
-  exercises this pattern in production.
+- **`lax.cond` inside `vmap`-of-`scan` branch elision** — verified by
+  JAX docs and jaxpr inspection: vmap-batched `lax.cond` becomes
+  `select` and materialises both branches. **This is why we use a
+  static-Python branch at the chunk-fn builder instead of per-tree
+  `lax.cond`** (see "Sequential-body" decision). Bartz's existing
+  `lax.cond` at `_step.py:1587` is not a precedent — its predicate
+  (`steps_done < sparse_on_at`) is a uniform config scalar, not a
+  per-lane batched bool, and the branches are nearly symmetric in
+  cost there.
 - **Mechanism may not transfer to BCF / our scale even if Pratola
   Friedman replication succeeds** → Mitigated by Phase 2 gate on the
   vanilla regression bridge: if no non-local mixture brings cov90
@@ -561,8 +621,36 @@ change):
    preprocessing artifact derived from `X`; we'll precompute once at
    fit start and cache. Verify this matches Pratola's intent during
    Phase 0.
-3. **Per-iter wall-clock at the maximum mixture.** Plan predicts ~1.3×
-   regression; measure empirically in Phase 4 microbenchmark.
+3. **Per-iter wall-clock at the maximum mixture.** Design predicts
+   ~1.6× regression with the fused 16-channel scatter optimisation
+   (slow-everywhere when opted in, since the static-Python dispatch
+   doesn't gate cost per `rotate_prob`). Measure empirically in
+   Phase 4 microbenchmark; gate at < 1.7×.
+
+4. **V2 follow-up: probabilistic-bound cost-proportional dispatch.** The
+   static-Python branch (option (b)) pays slow cost for ALL trees when
+   opted in, regardless of how small `rotate_prob` is. A meaningful
+   improvement is achievable via:
+   - At trace time, compute a probabilistic upper bound on the
+     per-(chain, iter) slow count: `static_K_slow = ceil(mean +
+     10σ)` where `mean = T × (rotate_prob + perturb_cv_prob)`,
+     `σ = sqrt(T × p × (1−p))`. At `T=250, p=0.4`, bound ≈ 177.
+   - Inside each iter: sort trees by `move_type`, gather slow trees
+     into a static-shape buffer of length `static_K_slow`, run the
+     slow scan over only that prefix; the remaining trees run the
+     fast scan.
+   - Saves wall regression at small `rotate_prob` (e.g.
+     `rotate_prob=0.01` drops from 1.6× to ~1.07×); modest at
+     `rotate_prob=0.2` (1.6× → ~1.42×).
+   - Implementation cost: ~100-200 lines of argsort + gather-scatter
+     + dual-scan plumbing. Adds a runtime safety check for tail-bound
+     exceedance.
+   - Deferred to v2 because (a) Pratola's empirically validated
+     setting is `(0.2, 0.2)` where the gain is modest, (b) the
+     complexity-to-savings ratio at the production mixture is weak,
+     (c) Phase 4 microbench will tell us whether the v1 1.6× target
+     is achievable; if it is, v2 is unnecessary. If Phase 4 shows
+     2×+ regression that blocks the sweep budget, prioritise v2.
 
 These are tracked-but-not-blocking — they don't gate proposal approval,
 they're empirical questions answered in the corresponding phases.

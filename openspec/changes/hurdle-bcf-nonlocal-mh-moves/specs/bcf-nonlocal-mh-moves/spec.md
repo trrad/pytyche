@@ -209,18 +209,19 @@ The `HurdleMove` NamedTuple SHALL replace the existing `grow: jax.Array` bool fi
 - **THEN** the returned `allowed` is `False`
 
 
-### Requirement: Pytyche `_hurdle_step_forest` Stage-1 dispatch is Python-level static and Stage-2 dispatch is `lax.cond` per move
+### Requirement: Pytyche `_hurdle_step_forest` Stage-1 and Stage-2 dispatch are both Python-level static branches at the chunk-fn builder
 
-The Stage-1 proposal-generation dispatch in `pytyche.bcf.hurdle.step._hurdle_step_forest` SHALL be a Python-level static branch on `(rotate_prob > 0) or (perturb_cv_prob > 0)`:
+The dispatch between fast-path (grow/prune O(1) prelkv) and slow-path (full-recompute) bodies SHALL be a Python-level static branch on `(rotate_prob > 0) or (perturb_cv_prob > 0)`, computed at `_get_chunk_fns` build time and captured in the JIT closure. There SHALL NOT be a `lax.cond(move_type >= 2, ...)` at the per-tree level inside the sequential body — vmap-batched `lax.cond` materialises both branches at runtime per the JAX docs, which would break the cost intent of the config flag.
 
-- If both are zero (Python-level, static): the existing grow/prune path is the only code traced and compiled. No rotation / perturb-CV PRNG keys consumed; no non-local arrays allocated.
-- If at least one is positive (Python-level, static): grow/prune, rotation, and perturb-CV proposals are computed per tree under vmap, with the per-tree selection driven by a single uniform draw and the three-tier interval `[0, r) ∪ [r, r+p) ∪ [r+p, 1)`. The selected proposal populates the `HurdleMove` (with `move_type` set appropriately).
+**Stage-1 dispatch** in `_hurdle_step_forest`:
+- If both probabilities are zero (Python-level static): the existing grow/prune proposal path is the only code traced and compiled. No rotation / perturb-CV PRNG keys consumed; no non-local arrays allocated.
+- If at least one is positive (Python-level static): grow/prune, rotation, and perturb-CV proposals are computed per tree under vmap, with the per-tree selection driven by a single uniform draw and the three-tier interval `[0, r) ∪ [r, r+p) ∪ [r+p, 1)`. The selected proposal populates the `HurdleMove` (with `move_type` set appropriately).
 
-The Stage-2 sequential-body branch on `move.move_type >= 2` SHALL use `lax.cond`:
-- `move_type >= 2` branch invokes `_log_marginal_hurdle_ratio_nn(...)` for the lml ratio and `_sample_leaves_full_recompute(...)` for the leaf posterior.
-- `move_type < 2` branch invokes the existing O(1) prelkv lml-ratio path and the existing prelf leaf-sample fast path.
+**Stage-2 dispatch** is also a Python-level static branch at the chunk-fn builder:
+- If both probabilities are zero: `sequential_body_nn` (existing fast path) — O(1) prelkv lml-ratio + prelf leaf-sample shortcuts, unchanged from HEAD.
+- If at least one is positive: `sequential_body_full_recompute` (new slow path) — invokes `_log_marginal_hurdle_ratio_nn(...)` for the lml ratio and `_sample_leaves_full_recompute(...)` for the leaf posterior, for **all** trees regardless of `move_type`. The slow path is a strict generalisation of the fast path; for grow/prune moves it returns the same answer up to numerical precision but pays more wall-clock per tree.
 
-The Stage-2 dispatch SHALL apply ONLY in the `sequential_body_nn` path (`per_leaf_gamma = False`). The `sequential_body_ng` path SHALL NOT handle rotation or perturb-CV (the NG path is excluded by `fit_joint_hurdle_bcf` entry-validation; see the `bcf-public-api` modified spec).
+The Stage-2 dispatch SHALL apply ONLY in the NN severity path (`per_leaf_gamma = False`). The NG severity path SHALL NOT handle rotation or perturb-CV (the NG path is excluded by `fit_joint_hurdle_bcf` entry-validation; see the `bcf-public-api` modified spec).
 
 #### Scenario: Both probabilities zero traces and compiles the existing step exactly
 - **GIVEN** two fits with identical inputs, one at `(rotate_prob, perturb_cv_prob) = (0.0, 0.0)` (defaults) and one at HEAD prior to this change
@@ -245,7 +246,9 @@ The system SHALL provide `_sample_leaves_full_recompute(key, final_leaf_indices,
 
 This helper SHALL NOT consume prelkv or prelf factors from Stage 1, since those are keyed at `move.node` / `move.left` / `move.right` and are not valid for a rotation or perturb-CV move where more than three leaves may have moved.
 
-The same helper services both rotation (`move_type == 2`) and perturb-CV (`move_type == 3`) — the only difference between the two proposal types is the proposal primitive and its MH ratio, not the leaf-posterior computation given the post-accept assignment.
+The same helper services both rotation (`move_type == 2`) and perturb-CV (`move_type == 3`) AND grow/prune moves (`move_type ∈ {0, 1}`) when invoked via the `sequential_body_full_recompute` path — it is a strict generalisation of the prelkv/prelf shortcut and produces the same posterior draws (up to FP rounding) on grow/prune moves where both paths overlap.
+
+Additionally, the system SHALL fuse the two 8-channel scatters in `_log_marginal_hurdle_ratio_nn` (one for `old_li`, one for `prop_li`) into a single 16-channel scatter — both leaf assignments are scanned in one pass over the n observations. This halves the index-read bandwidth on the slow path and is part of v1 scope.
 
 #### Scenario: Output shapes match prelf shortcut output shapes
 - **WHEN** `_sample_leaves_full_recompute(...)` is invoked with valid inputs at `tree_size = 63`

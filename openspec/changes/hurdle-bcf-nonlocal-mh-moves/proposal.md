@@ -176,9 +176,12 @@ formulas differ.
   bartz primitives plus `min_samples_leaf` gating.
 - `src/pytyche/bcf/hurdle/step.py` — static Python-level
   three-tier branch in Stage 1 proposal dispatch on
-  `(rotate_prob, perturb_cv_prob)`; `lax.cond` branches in
-  `sequential_body_nn` on `move_type >= 2` for lml ratio and
-  leaf-posterior sampling.
+  `(rotate_prob, perturb_cv_prob)` that selects between the existing
+  `sequential_body_nn` (fast path, both probs zero) and a new
+  `sequential_body_full_recompute` (slow path for ALL trees, either
+  prob > 0). No per-tree `lax.cond` — vmap-batched `lax.cond`
+  materialises both branches per JAX docs and would break the
+  static-branch cost model.
 - `src/pytyche/bcf/hurdle/model.py` — thread both probability
   flags through `_single_chain_step`. Reject either probability
   > 0 combined with `per_leaf_gamma=True` at
@@ -250,9 +253,14 @@ formulas differ.
   item. Mitigated by Phase 0 kernel-only reversibility battery
   reproducing Pratola §3.1 worked example.
 - Per-iter wall-clock regression — both rotation and perturb-CV
-  break the grow/prune O(1) prelkv shortcut. Mitigated by
-  Phase 4 microbenchmark gate (< 1.5× baseline at the maximum
-  active mixture) before launching the 200-fit sweep.
+  break the grow/prune O(1) prelkv shortcut, and the static-Python
+  dispatch architecture means slow-everywhere applies when opted
+  in. Mitigated by the fused 16-channel scatter optimisation
+  (v1 scope) and Phase 4 microbenchmark gate (< 1.7× baseline at
+  the maximum active mixture, target ~1.6×) before launching the
+  200-fit sweep. Cost-proportional dispatch via probabilistic
+  bound on K_slow is captured as a v2 follow-up in design.md
+  Open Questions §4.
 - `(rotate_prob, perturb_cv_prob) = (0, 0)` byte-identity —
   single biggest fragility risk for the default-off contract.
   Mitigated by explicit fingerprint regression test and static-
