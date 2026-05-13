@@ -120,6 +120,30 @@ Each stage verified against the (committed-to-history) numpy reference at byte-i
 
 **Next session entry point:** lax.fori_loop conversion (task 3.4) is the urgent perf fix to bring cold compile from 227s → ~30s at hts=32. After that, Section 4 (perturb-CV Phase 0 tests) is the next ground in the original plan.
 
+## Session-4 progress summary (2026-05-13, late evening)
+
+**Completed:** Section 3.4 — full lax.fori_loop conversion of the rotation primitive's two unrolled-loop hotspots.
+
+**Approach (Option B from session-3 design brief):**
+
+`_execute_merge_at_jax`: replaced the nested `for level in range(d_max+1) / for p in range(lo, hi)` Python loops with a single `lax.fori_loop(1, hts, body, ...)` sweeping heap positions in BFS order. The body is mode-gated: each position p reads its `mode[p]`, applies the MERGE branch (always computed, gated by `is_merge`), then the COPY branch (always computed, gated by `is_copy`). Child writes (positions `2*p` and `2*p+1`) use a `_safe_set` helper that does read-modify-write with `jnp.where(in_bounds, new_val, existing)` on a clamped index — explicit OOB gating that doesn't depend on JAX's scatter-OOB semantics. State carry is the 6-tuple `(out_var, out_split, mode, merge_l, merge_r, copy_src)`. BFS-by-index ordering naturally serialises parent→child dependencies.
+
+`_split_sweep`: nested `lax.fori_loop` — outer `(0, d_max+1)` pass loop, inner `(1, hts)` position loop. Inner body uses `gc_safe = jnp.minimum(gc, hts-1)` + `gc_in = gc < hts` to handle the OOB grandchild case (was a Python `if gc < hts:` static branch).
+
+**Result:** cold compile **227s → 10.88s** at hts=32 (21× speedup), well below the ~30s target. Warm time 0.031s (unchanged). Total Friedman smoke script wall-time **260s → 28s**.
+
+**Correctness:** all batteries green identically to pre-refactor baseline:
+- `test_rotate.py`: 43 passed / 2 skipped / 2 xfailed (same as commit `9d5e1e0`).
+- `test_mcmcstep.py`: 168/168.
+- Friedman smoke: 27.0% admit (matches Pratola's 15-65% range), 0 ghost positions, no NaN/Inf, log_ratio range [-3.09, 1.10] mean -0.18.
+
+**Branch state at end of session 4:**
+
+- pytyche `feat/hurdle-bcf-nonlocal-mh-moves`: commit pending for tasks.md / context-brief.md update.
+- bartz-ref `feat/hurdle-bcf-nonlocal-mh-moves`: commit pending for `_rotate.py` lax.fori_loop refactor.
+
+**Next session entry point:** Section 4 — perturb-CV Phase 0 tests. Five contract tests in `bartz-ref/tests/test_perturb_cv.py` per session-4 brief. **Critical**: write the JIT/vmap meta-property smoke tests UPFRONT in Phase 0 (lesson from session 3 — output-equivalence tests alone don't enforce non-output meta-properties).
+
 ## Files Affected
 
 **bartz fork (`/var/home/tim/projects/bartz-ref`)**:

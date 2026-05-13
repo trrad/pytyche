@@ -45,10 +45,10 @@ All algorithmic and architectural issues from the original session-1 implementat
 
 ## 3.4 Rotation primitive — performance optimization (NEW, deferred from session 3)
 
-- [ ] 3.4.1 Convert `_execute_merge_at_jax` Python level/position loops to `lax.fori_loop` with explicit state carry (mode, merge_l, merge_r, copy_src arrays). Target: ~30s → ~5s cold compile at hts=8, ~227s → ~30s at hts=32.
-- [ ] 3.4.2 Convert `_split_sweep` Python position loops to `lax.fori_loop`. Same pattern.
-- [ ] 3.4.3 Verify test_rotate.py contract still passes (43 pass / 2 skip / 2 xfail). bartz mcmcstep regression check (168/168).
-- [ ] 3.4.4 Re-run rotate_friedman_smoke.py at hts=32. Document new cold/warm timings.
+- [x] 3.4.1 Convert `_execute_merge_at_jax` Python level/position loops to `lax.fori_loop` with explicit state carry (mode, merge_l, merge_r, copy_src arrays). **Done in session 4 (Option B per design brief — single fori_loop over heap positions [1, hts), mode-gated body).** Cold compile dropped 227s → 10.88s at hts=32 (21× speedup), exceeding the ~30s target.
+- [x] 3.4.2 Convert `_split_sweep` Python position loops to `lax.fori_loop`. **Done in session 4 (nested fori_loop: outer pass loop d_max+1 iters, inner position loop [1, hts)).**
+- [x] 3.4.3 Verify test_rotate.py contract still passes (43 pass / 2 skip / 2 xfail). bartz mcmcstep regression check (168/168). **Done in session 4 — both batteries unchanged from pre-refactor baseline (commit `9d5e1e0`).**
+- [x] 3.4.4 Re-run rotate_friedman_smoke.py at hts=32. Document new cold/warm timings. **Done in session 4. Cold compile 10.88s (was 227s), warm 0.031s (was 0.009-0.033s; unchanged). Total script wall-time 28s vs ~260s before. Correctness preserved: 27.0% admit rate, 0 ghost positions, no NaN/Inf.**
 
 ## 4. bartz perturb-CV primitive — Tests (Phase 0 kernel-only)
 
