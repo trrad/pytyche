@@ -21,7 +21,29 @@ BCF tau-forest credible intervals systematically undercover at large n; oracle b
 
 1. **Setup — DONE** — bartz upgrade to 0.9.0 (was 213 commits stale at 0.8.0), `_preprocess_covariates` migrated to `UniqueQuantileBinner`, baseline tests pass. Commit `707c0a9`.
 2. **bartz rotation primitive — Tests — DONE** — `bartz-ref/tests/test_rotate.py`. 8 tests (2.1–2.8) with 4+25 parametrized reversibility cases. Two §4.3 family tests rewritten in session with OpenBT-faithful expected values (original analytical formulas had bugs).
-3. **bartz rotation primitive — Implementation — DONE (session 2).** `bartz-ref/src/bartz/mcmcstep/_rotate.py`. **Phase 0 truly green**: 42 passed, 2 skipped (root-only), 3 xfailed (d3_3, d3_6, d3_24 — known M1 cases). Reversibility tolerance tightened from 2.0 → 1e-5. Fixes applied in session 2: C1 (reduce binds by heap position), C2 (same-var fast path drops spurious reduce), C4 (splitleft/splitright now recursive), plus bonus fix on reduce/split (v, c) args (`v_p, c_p` → `v_i, c_i` per OpenBT brtmoves.cpp:379-384). Test redesign: `TestMergecountUnits` added (5 tight unit tests for types 3, 5, 1, 4, 7); `test_conflicting_variable_subtree_removed` rewritten to use general path with depth-2 v_i conflict (exercises C4 recursion). **M1, M4, M5 remain as documented follow-up** — they don't block Phase 0 (xfail'd) but M1 must land before Section 10 Pratola Friedman replication. Full details in tasks.md section 3.
+3. **bartz rotation primitive — Implementation — DONE (session 2).** `bartz-ref/src/bartz/mcmcstep/_rotate.py` (numpy, M1) + `bartz-ref/src/bartz/mcmcstep/_rotate_jax.py` (pure JAX, all 6 stages). **Phase 0 truly green** with both: 43 passed, 2 skipped (root-only), 2 xfailed (d3_5 randomization-protocol-dependent, d3_24 same-var multiplicity). Reversibility tolerance tightened from 2.0 → 1e-5.
+
+Fixes applied in session 2:
+- C1 (reduce binds by heap position)
+- C2 (same-var fast path drops spurious reduce)
+- C4 (splitleft/splitright now recursive)
+- Bonus fix on reduce/split (v, c) args (`v_p, c_p` → `v_i, c_i` per OpenBT brtmoves.cpp:379-384)
+- M1 (multi-way merge randomization for types 1, 2, 4, 6, 7)
+- **JAX-native rewrite** of the entire rotation primitive in 6 stages:
+  1. Heap primitives (_subtree_mask, _copy_subtree, _clear_subtree, etc.)
+  2. Mergecount DP table via lax.fori_loop (with correct OOB-leaf default = 2 = Type 3)
+  3. Single-level reduces (_reduceleft, _reduceright) — JAX-traced idx
+  4. Recursive splits (_splitleft, _splitright) via level-by-level sweep
+  5. Merge state machine over heap positions (modes: INACTIVE/MERGE/COPY/LEAF)
+  6. Orchestration (_rotate_at_pivot_jax, propose_rotate) with general + same-var paths
+
+51 stage-by-stage tests pass against the numpy reference (byte-identical for deterministic stages; invariant-based for the randomized merge). 43/47 contract tests pass with the JAX impl when swapped in; the 2 xfails are documented as randomization-protocol mismatches (not algorithmic bugs).
+
+Spec-mandated JIT and vmap compatibility verified: both `_rotate_at_pivot_jax` and `propose_rotate` are `@jax.jit` decorated and vmap-tested.
+
+**Compile cost**: ~30s cold (one-time per JAX session), 0.009s warm. Production cost negligible after first MCMC iteration. Optimization via lax.fori_loop tracked as #11 follow-up.
+
+**Production swap pending (task #10)**: `_rotate.py` will be replaced with `_rotate_jax.py` contents; numpy version archived to git history.
 4. bartz perturb-CV primitive — Tests (Phase 0 reversibility battery; 5 tests)
 5. bartz perturb-CV primitive — Implementation (Phase 0 gate fires when BOTH batteries green)
 6. bartz Moves dataclass extension — Tests
