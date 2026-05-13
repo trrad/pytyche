@@ -1,0 +1,272 @@
+## ADDED Requirements
+
+### Requirement: Rotation primitive implements Pratola Listing 1 over bartz heap-layout trees
+
+The system SHALL provide a pure function `propose_rotate(key, var_tree, split_tree, max_split) -> tuple[new_var_tree, new_split_tree, log_proposal_ratio, allowed, pivot_node]` in `bartz.mcmcstep._rotate` (re-exported from `bartz.mcmcstep`) that implements Pratola 2016 §4 tree rotation per Listing 1 in Appendix A.
+
+The function is a pure, JIT- and vmap-compatible JAX function operating on bartz's 1-indexed heap layout (root at index 1, position 0 unused). The operator decomposes as `R = R_merge ∘ R_cut ∘ R_rot` where:
+- `R_rot` swaps the pivot node's rule with its parent's, duplicating subtrees per Pratola §4.1.
+- `R_cut` prunes subtrees whose inherited rules are inadmissible given the new ancestor variable set.
+- `R_merge` performs the bookkeeping for the inverse-direction merge-count factor in the proposal ratio.
+
+The `log_proposal_ratio` SHALL implement Pratola eq (4), including the proposal-probability denominator's multiplicity factor for cases where the inverse rotation could be proposed from two distinct pivot nodes.
+
+Rotation MUST exclude the root (heap position 1) from the rotatable node set per Pratola §4.1. Calls with no other rotatable position MUST return `allowed = False`.
+
+#### Scenario: Root excluded from rotatable nodes
+- **WHEN** `propose_rotate` is called on a tree whose only internal node is the root (heap position 1)
+- **THEN** the returned `allowed` value is `False`
+
+#### Scenario: Forward × inverse log-proposal-ratio product equals 1 on 4-node trees
+- **GIVEN** every possible 4-node tree topology
+- **WHEN** for each internal-node pivot a forward rotation is applied, then the inverse rotation is applied at the corresponding inverse pivot
+- **THEN** `exp(log_proposal_ratio_forward) * exp(log_proposal_ratio_inverse)` equals 1 within 1e-5 absolute tolerance
+
+#### Scenario: Forward × inverse log-proposal-ratio product equals 1 on 8-node trees
+- **GIVEN** every possible 8-node tree topology
+- **WHEN** for each internal-node pivot a forward rotation is applied, then the inverse rotation is applied at the corresponding inverse pivot
+- **THEN** `exp(log_proposal_ratio_forward) * exp(log_proposal_ratio_inverse)` equals 1 within 1e-5 absolute tolerance
+
+#### Scenario: Traverse-forest consistency on 100 random trees
+- **GIVEN** 100 random 8-node trees with random covariate matrix `X`
+- **WHEN** `propose_rotate` is applied and the new leaf assignment is computed via `traverse_forest(X, new_var_tree, new_split_tree)`
+- **THEN** the assignment matches an independently-derived leaf assignment computed by hand-walking the rotated tree
+
+#### Scenario: R_cut removes subtrees with inadmissible inherited rules
+- **GIVEN** a tree where the parent splits on `X1 < 5` and the child splits on `X1 < 3` (the child's rule is inadmissible under the parent's range after rotation)
+- **WHEN** `propose_rotate` is applied with this node as pivot
+- **THEN** the resulting tree contains no leaf positions whose ancestor chain implies an inadmissible split rule (verified by `ancestor_variables` + `split_range` checks from `bartz/mcmcstep/_moves.py`)
+
+#### Scenario: Appendix C worked merge-count example reproduces
+- **GIVEN** Pratola Appendix C's worked example tree and pivot
+- **WHEN** the merge counts internal to `propose_rotate` are computed
+- **THEN** the values match Pratola's table exactly
+
+#### Scenario: Appendix D worked merge-count example reproduces
+- **GIVEN** Pratola Appendix D's worked example tree and pivot
+- **WHEN** the merge counts internal to `propose_rotate` are computed
+- **THEN** the values match Pratola's table exactly
+
+#### Scenario: Two-inverse-pivots case accounts for multiplicity
+- **GIVEN** a tree configuration where the inverse rotation could be proposed from two distinct pivots (per Pratola §4.1 footnote)
+- **WHEN** the forward proposal log ratio is computed
+- **THEN** the proposal-probability denominator uses multiplicity 2, and a hand-computed reference value is matched within 1e-5 absolute tolerance
+
+
+### Requirement: Perturb-CV primitive implements Pratola §3.1 over bartz heap-layout trees
+
+The system SHALL provide a pure function `propose_perturb_cv(key, var_tree, split_tree, max_split, cov_correlation) -> tuple[new_var_tree, new_split_tree, log_proposal_ratio, allowed, mutated_node]` in `bartz.mcmcstep._perturb_cv` (re-exported from `bartz.mcmcstep`) that implements Pratola 2016 §3.1 "Perturb Within Change-of-Variable".
+
+The function is a pure, JIT- and vmap-compatible JAX function operating on bartz's 1-indexed heap layout. The operator mutates a single internal node's rule (variable and/or cutpoint) under a preconditioned change-of-variable kernel:
+
+1. Pick a random internal node with `split_tree[k] != 0`.
+2. Sample a candidate replacement `(new_var, new_split)` per Pratola §3.1 eq (3.7) using the empirical covariate correlation matrix `cov_correlation` as a preconditioning kernel. The preconditioning concentrates proposal mass on variables empirically correlated with the current rule's variable.
+3. Re-validate that the mutated rule is admissible at this heap position under the ancestor variable set. If not, `allowed = False`.
+4. The proposed tree has the same topology as the input but with the chosen node's `(var, split)` replaced.
+
+The `log_proposal_ratio` SHALL implement the §3.1 derivation, including the asymmetric proposal kernel induced by the empirical correlation matrix (the forward and inverse proposal probabilities differ when the candidate variable shifts).
+
+The `cov_correlation: Float32[Array, 'p p']` argument is precomputed once at fit start from the binned covariate matrix and treated as a JIT-static array (it does not change across MCMC iterations).
+
+#### Scenario: Forward × inverse log-proposal-ratio product equals 1 on 4-node trees
+- **GIVEN** every possible 4-node tree topology with a fixed `cov_correlation` matrix
+- **WHEN** for each internal-node site, a forward perturb-CV is applied with deterministic candidate, then the inverse perturb-CV is applied
+- **THEN** `exp(log_proposal_ratio_forward) * exp(log_proposal_ratio_inverse)` equals 1 within 1e-5 absolute tolerance
+
+#### Scenario: Forward × inverse log-proposal-ratio product equals 1 on 8-node trees
+- **GIVEN** every possible 8-node tree topology with a fixed `cov_correlation` matrix
+- **WHEN** for each internal-node site, a forward perturb-CV is applied with deterministic candidate, then the inverse perturb-CV is applied
+- **THEN** `exp(log_proposal_ratio_forward) * exp(log_proposal_ratio_inverse)` equals 1 within 1e-5 absolute tolerance
+
+#### Scenario: Inadmissible mutated rule sets allowed = False
+- **GIVEN** a tree where a perturb-CV candidate is constructed such that the new `(var, split)` is inadmissible under the ancestor variable set at that heap position
+- **WHEN** `propose_perturb_cv` is invoked with that candidate
+- **THEN** the returned `allowed` value is `False`
+
+#### Scenario: Preconditioning concentrates mass on correlated variables
+- **GIVEN** a `cov_correlation` matrix where variables `X1` and `X2` are perfectly correlated and uncorrelated with `X3`, and an internal node currently splitting on `X1`
+- **WHEN** `propose_perturb_cv` is invoked across many PRNG keys (`n_samples >= 10_000`)
+- **THEN** the empirical distribution of the proposed variable concentrates mass on `X1` and `X2`, with `X3` receiving substantially lower mass than uniform-over-`p` would predict
+
+#### Scenario: Pratola §3.1 worked example reproduces
+- **GIVEN** Pratola §3.1's worked example tree, `cov_correlation` matrix, and candidate
+- **WHEN** the proposal log ratio is computed
+- **THEN** the value matches Pratola's reference within 1e-5 absolute tolerance
+
+
+### Requirement: The bartz `Moves` Module carries a unified `move_type` enum for three-stage MCMC dispatch
+
+The bartz `Moves` equinox Module in `bartz.mcmcstep._moves` SHALL be extended with the following per-chain-per-tree fields, shared between rotation and perturb-CV:
+
+- `move_type: UInt[Array, '*chains num_trees']` — `0=grow`, `1=prune`, `2=rotate`, `3=perturb_cv`. Replaces the existing `grow: Bool[Array, '*chains num_trees']` boolean (which encoded only 0/1).
+- `prop_var_tree: UInt[Array, '*chains num_trees 2**(d-1)']` — proposed `var_tree` from the non-local primitive (used in Stage 3 final-apply when `move_type >= 2`).
+- `prop_split_tree: UInt[Array, '*chains num_trees 2**(d-1)']` — proposed `split_tree` from the non-local primitive (used in Stage 3 final-apply when `move_type >= 2`).
+- `prop_log_proposal_ratio: Float32[Array, '*chains num_trees']` — log of the proposal ratio for the non-local move; meaningless when `move_type < 2`.
+
+The function `propose_moves` SHALL accept optional `rotate_prob: float = 0.0` and `perturb_cv_prob: float = 0.0` parameters. When both are zero, the function SHALL produce a `Moves` value byte-identical to current HEAD behaviour — the new `move_type` field encodes the same grow/prune partition as the prior `grow` bool (0/1), and rotation-specific arrays may carry any initial values but downstream stages never read them. When at least one is non-zero, each tree independently draws a single uniform variable; the three-tier interval `[0, r) ∪ [r, r+p) ∪ [r+p, 1)` selects rotate / perturb-CV / grow-prune respectively, where `r = rotate_prob` and `p = perturb_cv_prob`. The function SHALL enforce `rotate_prob + perturb_cv_prob <= 1.0` and raise `ValueError` if violated.
+
+#### Scenario: Both probabilities zero produces byte-identical Moves shape
+- **WHEN** `propose_moves(key, forest, rotate_prob=0.0, perturb_cv_prob=0.0)` is called
+- **THEN** the returned `Moves` value's grow/prune-specific fields match the result of calling `propose_moves(key, forest)` (HEAD behaviour) byte-for-byte
+- **AND** `move_type` values are all in `{0, 1}` (no `2` or `3`)
+- **AND** the grow/prune partition encoded by `move_type` matches what `grow` would have encoded at HEAD
+
+#### Scenario: rotate_prob > 0, perturb_cv_prob = 0 mixes rotation with grow/prune
+- **GIVEN** a forest with `num_trees = 100`, `rotate_prob = 0.2`, `perturb_cv_prob = 0.0`, and a deterministic PRNG key
+- **WHEN** `propose_moves(key, forest, rotate_prob=0.2, perturb_cv_prob=0.0)` is called
+- **THEN** `(move_type == 2).sum()` falls within Binomial(100, 0.2) high-probability interval `[12, 28]`
+- **AND** `(move_type == 3).sum() == 0`
+- **AND** the remaining trees have `move_type ∈ {0, 1}`
+
+#### Scenario: Both probabilities positive mixes all three families
+- **GIVEN** a forest with `num_trees = 100`, `rotate_prob = 0.2`, `perturb_cv_prob = 0.2`, and a deterministic PRNG key
+- **WHEN** `propose_moves(key, forest, rotate_prob=0.2, perturb_cv_prob=0.2)` is called
+- **THEN** `(move_type == 2).sum()` falls within Binomial(100, 0.2) high-probability interval `[12, 28]`
+- **AND** `(move_type == 3).sum()` falls within Binomial(100, 0.2) high-probability interval `[12, 28]`
+- **AND** `(move_type < 2).sum() ≈ 60` (within Binomial(100, 0.6) high-probability interval `[51, 69]`)
+
+#### Scenario: Probabilities summing above 1 raises ValueError
+- **WHEN** `propose_moves(key, forest, rotate_prob=0.6, perturb_cv_prob=0.5)` is called
+- **THEN** `ValueError` is raised with a message naming both probabilities and the constraint `rotate_prob + perturb_cv_prob <= 1.0`
+
+
+### Requirement: All three bartz MCMC stages dispatch on `move_type >= 2` to a shared full-recompute path
+
+The three-stage MCMC step in `bartz.mcmcstep._step` SHALL branch on `move.move_type >= 2` such that both rotation (`move_type == 2`) and perturb-CV (`move_type == 3`) take the same full-recompute path through all three stages.
+
+**Stage 1 (`accept_moves_parallel_stage`)** — for each tree:
+- If `move_type >= 2`: compute new leaf indices via full `traverse_forest(X, prop_var_tree, prop_split_tree)` rather than `apply_grow_to_indices`.
+- If `move_type < 2`: existing grow/prune fast path unchanged.
+
+**Stage 2 (`accept_move_and_sample_leaves`)** — for each tree:
+- If `move_type >= 2`: compute log-likelihood ratio via full marginal-likelihood recompute over the new leaf assignment; sample new leaf parameters via fresh sufficient-statistics + posterior path (no prelf shortcut).
+- If `move_type < 2`: existing O(1) prelkv ratio + prelf leaf-sample fast path unchanged.
+
+**Stage 3 (`accept_moves_final_stage`)** — for each tree:
+- If accepted and `move_type >= 2`: copy `prop_var_tree` and `prop_split_tree` into the persistent tree state, and the new leaf indices computed in Stage 1 overwrite the persistent leaf-index state.
+- If accepted and `move_type < 2`: existing one-position-toggle path unchanged.
+
+The branch in each stage uses `lax.cond` (not Python static dispatch) since `move_type` is a runtime per-tree value when either probability > 0.
+
+#### Scenario: Accepted rotation updates persistent tree state correctly
+- **GIVEN** a tree where a rotation is proposed (`move_type=2`) and accepted (forced via mocked log-likelihood ratio + log-uniform draw)
+- **WHEN** the full MCMC step completes
+- **THEN** the persistent `var_tree` equals `prop_var_tree`
+- **AND** the persistent `split_tree` equals `prop_split_tree`
+- **AND** the persistent `leaf_indices` equals `traverse_forest(X, prop_var_tree, prop_split_tree)`
+
+#### Scenario: Accepted perturb-CV updates persistent tree state correctly
+- **GIVEN** a tree where a perturb-CV is proposed (`move_type=3`) and accepted (forced via mocked log-likelihood ratio + log-uniform draw)
+- **WHEN** the full MCMC step completes
+- **THEN** the persistent `var_tree` equals `prop_var_tree` (which differs from pre-step `var_tree` at exactly one heap position)
+- **AND** the persistent `split_tree` equals `prop_split_tree`
+- **AND** the persistent `leaf_indices` equals `traverse_forest(X, prop_var_tree, prop_split_tree)`
+
+#### Scenario: Rejected non-local move leaves persistent tree state unchanged
+- **GIVEN** a tree where a non-local move (either rotation or perturb-CV) is proposed and rejected (forced via mocked log-likelihood ratio + log-uniform draw)
+- **WHEN** the full MCMC step completes
+- **THEN** the persistent `var_tree`, `split_tree`, and `leaf_indices` equal their pre-step values
+
+#### Scenario: Bartz grow/prune test suite passes unchanged
+- **WHEN** the bartz fork's own test suite is run with both `rotate_prob` and `perturb_cv_prob` defaulting to 0.0
+- **THEN** all existing tests pass without modification
+- **AND** the regression test confirms `propose_moves(key, forest)` and `propose_moves(key, forest, rotate_prob=0.0, perturb_cv_prob=0.0)` produce byte-identical output (modulo the structural reshape of `grow` bool → `move_type` uint8, where `move_type` values are exactly `grow.astype(uint8)` post-rewrite)
+
+
+### Requirement: Pytyche proposal wrappers gate non-local moves with min_samples_leaf
+
+The system SHALL provide `_propose_rotate_single_tree(key, var_tree, split_tree, X_binned, max_split, p_nonterminal, min_samples_leaf)` and `_propose_perturb_cv_single_tree(key, var_tree, split_tree, X_binned, max_split, p_nonterminal, min_samples_leaf, cov_correlation)` in `pytyche.bcf.hurdle.proposals` that wrap the corresponding bartz primitives and additionally:
+
+- Compute proposed leaf indices via `traverse_forest(X_binned, prop_var, prop_split)`.
+- Count observations per proposed leaf and set `allowed = False` if any occupied leaf has fewer than `min_samples_leaf` observations.
+- Return the same six-tuple shape as `_propose_single_tree_with_move` plus the extended `HurdleMove` carrying the appropriate `move_type` (2 for rotation, 3 for perturb-CV).
+
+The `HurdleMove` NamedTuple SHALL replace the existing `grow: jax.Array` bool field with `move_type: jax.Array` uint8 carrying the enum `0=grow, 1=prune, 2=rotate, 3=perturb_cv`. The `node`, `left`, `right` fields are sentinel zeros for rotation and perturb-CV moves (downstream code branches on `move_type` and never reads these for non-local moves).
+
+#### Scenario: Rotation proposal passes min_samples_leaf check when leaves are populated
+- **GIVEN** a rotation proposal where every leaf in the proposed tree has at least `min_samples_leaf` observations
+- **WHEN** `_propose_rotate_single_tree` is called
+- **THEN** the returned `allowed` is `True`
+- **AND** `move.move_type` is `2`
+
+#### Scenario: Rotation proposal fails min_samples_leaf check when a leaf is sparse
+- **GIVEN** a rotation proposal where at least one occupied leaf in the proposed tree has fewer than `min_samples_leaf` observations
+- **WHEN** `_propose_rotate_single_tree` is called
+- **THEN** the returned `allowed` is `False`
+
+#### Scenario: Perturb-CV proposal passes min_samples_leaf check when leaves are populated
+- **GIVEN** a perturb-CV proposal where every leaf in the proposed tree has at least `min_samples_leaf` observations
+- **WHEN** `_propose_perturb_cv_single_tree` is called
+- **THEN** the returned `allowed` is `True`
+- **AND** `move.move_type` is `3`
+
+#### Scenario: Perturb-CV proposal fails min_samples_leaf check when a leaf is sparse
+- **GIVEN** a perturb-CV proposal where the new rule reroutes observations such that an occupied leaf falls below `min_samples_leaf`
+- **WHEN** `_propose_perturb_cv_single_tree` is called
+- **THEN** the returned `allowed` is `False`
+
+
+### Requirement: Pytyche `_hurdle_step_forest` Stage-1 dispatch is Python-level static and Stage-2 dispatch is `lax.cond` per move
+
+The Stage-1 proposal-generation dispatch in `pytyche.bcf.hurdle.step._hurdle_step_forest` SHALL be a Python-level static branch on `(rotate_prob > 0) or (perturb_cv_prob > 0)`:
+
+- If both are zero (Python-level, static): the existing grow/prune path is the only code traced and compiled. No rotation / perturb-CV PRNG keys consumed; no non-local arrays allocated.
+- If at least one is positive (Python-level, static): grow/prune, rotation, and perturb-CV proposals are computed per tree under vmap, with the per-tree selection driven by a single uniform draw and the three-tier interval `[0, r) ∪ [r, r+p) ∪ [r+p, 1)`. The selected proposal populates the `HurdleMove` (with `move_type` set appropriately).
+
+The Stage-2 sequential-body branch on `move.move_type >= 2` SHALL use `lax.cond`:
+- `move_type >= 2` branch invokes `_log_marginal_hurdle_ratio_nn(...)` for the lml ratio and `_sample_leaves_full_recompute(...)` for the leaf posterior.
+- `move_type < 2` branch invokes the existing O(1) prelkv lml-ratio path and the existing prelf leaf-sample fast path.
+
+The Stage-2 dispatch SHALL apply ONLY in the `sequential_body_nn` path (`per_leaf_gamma = False`). The `sequential_body_ng` path SHALL NOT handle rotation or perturb-CV (the NG path is excluded by `fit_joint_hurdle_bcf` entry-validation; see the `bcf-public-api` modified spec).
+
+#### Scenario: Both probabilities zero traces and compiles the existing step exactly
+- **GIVEN** two fits with identical inputs, one at `(rotate_prob, perturb_cv_prob) = (0.0, 0.0)` (defaults) and one at HEAD prior to this change
+- **WHEN** Layer-3 fingerprints are computed for each
+- **THEN** the fingerprints are byte-identical (no PRNG drift, no XLA codegen drift)
+
+#### Scenario: Either probability positive with per_leaf_gamma=True is rejected at entry
+- **GIVEN** `GPUBCFConfig(rotate_prob=0.2, per_leaf_gamma=True)` OR `GPUBCFConfig(perturb_cv_prob=0.2, per_leaf_gamma=True)`
+- **WHEN** `fit_joint_hurdle_bcf(...)` is invoked
+- **THEN** a `ValueError` is raised with a message naming the non-zero probability field and `per_leaf_gamma` and explaining the incompatibility
+
+#### Scenario: Either probability positive with per_leaf_gamma=False completes a smoke fit
+- **GIVEN** `GPUBCFConfig(rotate_prob=0.2, perturb_cv_prob=0.2, per_leaf_gamma=False)` plus a small smoke-test dataset
+- **WHEN** `fit_joint_hurdle_bcf(...)` is invoked
+- **THEN** the fit completes without error
+- **AND** the returned `JointGPUBCFResult` has the same field shapes as a `(rotate_prob, perturb_cv_prob) = (0, 0)` fit on the same data
+
+
+### Requirement: Non-local leaf-posterior helper recomputes counts, suff-stats, and posterior from scratch
+
+The system SHALL provide `_sample_leaves_full_recompute(key, final_leaf_indices, r_conv, r_sev, conv_mask, basis, tau_conv, tau_sev, sigma2_sev, noise_a, noise_b, tree_size)` in `pytyche.bcf.lml` that, given the post-accept leaf assignment, scatters residuals into the new leaves, computes leaf-level sufficient statistics per channel, derives the Normal-Normal posterior mean / SD per leaf, samples new leaf parameters, and returns `(alpha_new, beta_new)` arrays of shape `(tree_size,)`.
+
+This helper SHALL NOT consume prelkv or prelf factors from Stage 1, since those are keyed at `move.node` / `move.left` / `move.right` and are not valid for a rotation or perturb-CV move where more than three leaves may have moved.
+
+The same helper services both rotation (`move_type == 2`) and perturb-CV (`move_type == 3`) — the only difference between the two proposal types is the proposal primitive and its MH ratio, not the leaf-posterior computation given the post-accept assignment.
+
+#### Scenario: Output shapes match prelf shortcut output shapes
+- **WHEN** `_sample_leaves_full_recompute(...)` is invoked with valid inputs at `tree_size = 63`
+- **THEN** `alpha_new` and `beta_new` each have shape `(63,)` and dtype `float32`
+
+#### Scenario: Identical to prelf shortcut output on a grow/prune move
+- **GIVEN** a tree state where a grow move is the only structural change
+- **WHEN** `_sample_leaves_full_recompute(...)` is invoked with the post-grow leaf indices
+- **AND** the existing prelf shortcut path is invoked with the corresponding prelkv/prelf precompute
+- **THEN** the two `(alpha_new, beta_new)` outputs match within 1e-5 absolute tolerance (validates that the full-recompute path agrees with the fast path on the only case they overlap)
+
+
+### Requirement: Move-type encoding extends topology diagnostics with rotation and perturb-CV markers
+
+The per-iter `move_type` tag emitted into `TopologyHistory` SHALL be populated directly from `move.move_type` (the unified enum on `HurdleMove`). The encoding is `0=grow, 1=prune, 2=rotate, 3=perturb_cv`.
+
+This extends the convention already established by `bcf-topology-diagnostics` (which reserves 2 for rotation; see that capability's modified spec in this change for `move_type==3` perturb-CV addition).
+
+#### Scenario: Rotation moves are tagged with move_type == 2
+- **GIVEN** a fit with `rotate_prob = 0.2`, `retain_topology_history = True`, and a tree where the proposal at iter `t` was a rotation
+- **WHEN** `result.topology_history.move_type[chain, t, tree_index]` is accessed
+- **THEN** the value is `2`
+
+#### Scenario: Perturb-CV moves are tagged with move_type == 3
+- **GIVEN** a fit with `perturb_cv_prob = 0.2`, `retain_topology_history = True`, and a tree where the proposal at iter `t` was a perturb-CV
+- **WHEN** `result.topology_history.move_type[chain, t, tree_index]` is accessed
+- **THEN** the value is `3`
