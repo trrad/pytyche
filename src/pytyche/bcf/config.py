@@ -29,11 +29,14 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jax.numpy as jnp
 import numpy as np
 from scipy.stats import norm as sp_norm
+
+if TYPE_CHECKING:
+    from pytyche.bcf.diagnostics.topology import TopologyHistory
 
 
 # ---------------------------------------------------------------------------
@@ -91,6 +94,10 @@ class GPUBCFConfig:
         num_burnin and num_mcmc evenly.
     thin_factor:
         Keep every thin_factor-th sample during MCMC (1 = keep all).
+    retain_topology_history:
+        If True, retain per-iter per-tree topology hashes and move metadata on
+        ``JointGPUBCFResult.topology_history`` for mobility diagnostics. Default
+        False (no retention, byte-identical to pre-feature behaviour).
     """
 
     num_burnin: int = 200
@@ -128,6 +135,16 @@ class GPUBCFConfig:
     # ~3-5x faster per iteration on GPU; the True path is preserved for
     # backward compatibility and rarely needed in practice.
     per_leaf_gamma: bool = False
+
+    # Retain per-iter per-tree topology hashes + move metadata across the full
+    # burn-in + MCMC trace. When True, ``JointGPUBCFResult.topology_history`` is
+    # populated with a ``TopologyHistory`` instance for downstream mobility
+    # diagnostics; when False (default), it stays ``None`` and the fit's
+    # wall-clock + PRNG behaviour is bitwise-identical to HEAD pre-this-change.
+    # Memory cost: ~14 bytes per (chain, iter, tree) entry — ~4 MB at the
+    # production default of 4 chains x 300 iters x 250 trees, ~140 MB at
+    # 10000 iters with the same shape. Opt-in for predictability.
+    retain_topology_history: bool = False
 
 
 def compute_num_trees_tau(
@@ -201,6 +218,11 @@ class JointGPUBCFResult:
 
     When num_chains > 1, samples are concatenated across chains:
     S_total = (num_mcmc / thin_factor) * num_chains.
+
+    The ``topology_history`` field is populated only when the producing fit
+    set ``GPUBCFConfig.retain_topology_history=True``. When the flag is off
+    (default), the field is ``None`` and the fit's wall-clock + PRNG state is
+    bitwise-identical to HEAD pre-this-change.
     """
 
     rpv_cate_samples: np.ndarray    # (n, S_total) float32 — composed on GPU, transferred to CPU
@@ -220,6 +242,9 @@ class JointGPUBCFResult:
     p1_samples: Any | None = None   # jax.Array (n, S_total) — P(convert|treated) per draw
     sev0_samples: Any | None = None  # jax.Array (n, S_total) — E[sev|control,convert] per draw
     sev1_samples: Any | None = None  # jax.Array (n, S_total) — E[sev|treated,convert] per draw
+    # Optional retained topology trace, populated only when the producing fit
+    # set ``GPUBCFConfig.retain_topology_history=True``. ``None`` otherwise.
+    topology_history: "TopologyHistory | None" = None
 
     @property
     def sigma2_samples(self) -> np.ndarray:

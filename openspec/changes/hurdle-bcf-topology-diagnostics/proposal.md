@@ -122,6 +122,4 @@ metric keys) is opt-in.
   case, the cov90 ceiling pushes toward semiparametric posterior correction
   (Yiu-Fong-Holmes-Rousseau 2025) as the primary lever, with proposal
   redesign as a complementary (rather than load-bearing) follow-up.
-  setup; pivots us toward semiparametric posterior correction
-  (Yiu-Fong-Holmes-Rousseau 2025) as the real lever
 - Ambiguous: motivates Pratola perturb-CV prototype as a more direct test

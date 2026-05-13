@@ -69,9 +69,12 @@ unless `jax_enable_x64=True` is set globally. We deliberately do NOT flip
 that flag (memory + downstream-dtype implications across the entire
 library). Instead, the JAX-side hash returns two uint32 lanes (`hash_lo`,
 `hash_hi`) computed by two independent polynomial hashes with different
-(P, modulus) parameters. Combined entropy is ~2^64; for diagnostics-grade
-collision rate (~2^-32 between random distinct topologies) this is
-sufficient.
+(P, modulus) parameters. Combined entropy is ~2^64: per-pair collision
+probability is ~2^-64 (≈ 5×10^-20), and the birthday bound for any
+collision across N distinct trees is ≈ N² / 2^65. At our scales
+(N ≤ 10^6 distinct trees per fit across all chains), birthday probability
+is ≈ 3×10^-8 — well below detection. Sufficient for diagnostics; not a
+correctness boundary.
 
 Canonical input pre-processing: bartz uses `split_tree[k] == 0` as the
 leaf flag (predictor index 0 is a valid internal split variable per
@@ -322,12 +325,14 @@ returns the move; rebuilding it elsewhere is strictly more code.
   updating those snapshots, and a misconfigured snapshot becomes a layer-0
   contract failure. → Mitigation: tasks include explicit snapshot updates.
 
-- **Hash collisions in pathological cases.** 64-bit polynomial hash has
-  collision probability ≈ 2^-32 per random pair. At our scales (≤ 1M distinct
-  trees per fit across all chains), this is well below detection. → Mitigation:
-  acceptable for diagnostic use; not a correctness boundary. If a future use
-  case needs collision-free comparison, swap to a wider hash without breaking
-  the contract.
+- **Hash collisions in pathological cases.** The combined 64-bit polynomial
+  hash has per-pair collision probability ≈ 2^-64 (≈ 5×10^-20). The
+  birthday bound for any collision across N distinct trees is ≈ N² / 2^65.
+  At our scales (N ≤ 10^6 distinct trees per fit across all chains),
+  birthday probability is ≈ 3×10^-8 — well below detection. → Mitigation:
+  acceptable for diagnostic use; not a correctness boundary. If a future
+  use case needs collision-free comparison, swap to a wider hash without
+  breaking the contract.
 
 - **Memory cost at very large `num_mcmc`.** Retention scales linearly in
   iters. Per-entry cost is 14 bytes (8-byte uint64 hash + 1-byte move_type

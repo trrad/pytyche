@@ -137,6 +137,7 @@ CONFIG_FIELDS_SNAPSHOT: list[tuple[str, str, str]] = [
     ("retain_channel_samples", "bool", "False"),
     ("focal_severity", "bool", "False"),
     ("per_leaf_gamma", "bool", "False"),
+    ("retain_topology_history", "bool", "False"),
 ]
 
 
@@ -175,6 +176,7 @@ RESULT_FIELDS_SNAPSHOTS: dict[str, list[tuple[str, str, str]]] = {
         ("p1_samples", "Any | None", "None"),
         ("sev0_samples", "Any | None", "None"),
         ("sev1_samples", "Any | None", "None"),
+        ("topology_history", "'TopologyHistory | None'", "None"),
     ],
 }
 

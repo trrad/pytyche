@@ -21,10 +21,13 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from scipy.stats import kstest, norm as sp_norm, spearmanr
+
+if TYPE_CHECKING:
+    from pytyche.bcf.diagnostics.topology import TopologyHistory
 
 from pytyche.diagnostics.convergence import (
     compute_ess,
@@ -130,6 +133,11 @@ class BCFDiagnosticData:
     true_m0: np.ndarray | None = None
     true_m1: np.ndarray | None = None
     cluster_id: np.ndarray | None = None
+
+    # Optional retained topology trace (populated when the producing fit was
+    # configured with GPUBCFConfig.retain_topology_history=True). When None
+    # (default), compute_slim_diagnostics emits no topology.* keys.
+    topology_history: "TopologyHistory | None" = None
 
 
 # ---------------------------------------------------------------------------
@@ -365,6 +373,7 @@ def extract_diagnostics_gpu(
         true_m0=true_m0,
         true_m1=true_m1,
         cluster_id=cluster_id,
+        topology_history=getattr(result, "topology_history", None),
     )
 
 
@@ -1383,5 +1392,12 @@ def compute_slim_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
     if chan_attr is not None:
         for k, v in chan_attr.items():
             result[k] = v
+
+    # Topology mobility metrics — surfaced only when the producing fit
+    # retained per-iter topology hashes via GPUBCFConfig.retain_topology_history.
+    if diag.topology_history is not None:
+        from pytyche.bcf.diagnostics.topology import compute_topology_metrics  # noqa: PLC0415
+        topology_metrics = compute_topology_metrics(diag.topology_history)
+        result.update(topology_metrics)
 
     return result

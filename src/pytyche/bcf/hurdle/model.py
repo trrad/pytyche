@@ -64,6 +64,7 @@ def _single_chain_step(
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
     per_leaf_gamma: bool = True,
+    retain_topology_history: bool = False,
 ):
     """One MCMC iteration for a single chain (heteroscedastic Normal-Gamma model).
 
@@ -97,20 +98,39 @@ def _single_chain_step(
     r_conv_mu = z - tau_conv * basis - mu_conv
     r_sev_mu = y_log - tau_sev * basis - mu_sev
 
-    (mu_vt, mu_st, mu_at, mu_bt, mu_gt,
-     mu_li, tau_hat, mu_acc) = _hurdle_step_forest(
-        k_mu,
-        mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
-        X_binned, max_split,
-        r_conv_mu, r_sev_mu,
-        conv_mask, mu_basis,
-        tau_hat, tau_0,
-        tau_conv_mu, tau_sev_mu,
-        a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
-        mu_pnt, n, min_samples_leaf,
-        freeze_gamma, sev_weight,
-        per_leaf_gamma,
-    )
+    if retain_topology_history:
+        (mu_vt, mu_st, mu_at, mu_bt, mu_gt,
+         mu_li, tau_hat, mu_acc,
+         mu_hash_lo, mu_hash_hi, mu_move_type,
+         mu_internal_node_count) = _hurdle_step_forest(
+            k_mu,
+            mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+            X_binned, max_split,
+            r_conv_mu, r_sev_mu,
+            conv_mask, mu_basis,
+            tau_hat, tau_0,
+            tau_conv_mu, tau_sev_mu,
+            a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
+            mu_pnt, n, min_samples_leaf,
+            freeze_gamma, sev_weight,
+            per_leaf_gamma,
+            retain_topology_history=True,
+        )
+    else:
+        (mu_vt, mu_st, mu_at, mu_bt, mu_gt,
+         mu_li, tau_hat, mu_acc) = _hurdle_step_forest(
+            k_mu,
+            mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+            X_binned, max_split,
+            r_conv_mu, r_sev_mu,
+            conv_mask, mu_basis,
+            tau_hat, tau_0,
+            tau_conv_mu, tau_sev_mu,
+            a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
+            mu_pnt, n, min_samples_leaf,
+            freeze_gamma, sev_weight,
+            per_leaf_gamma,
+        )
 
     mu_conv_new, mu_sev_new = _hurdle_evaluate_dual_forest(
         mu_li, mu_at, mu_bt,
@@ -121,20 +141,39 @@ def _single_chain_step(
     r_conv_tau = z - mu_conv_new - tau_conv * basis
     r_sev_tau = y_log - mu_sev_new - tau_sev * basis
 
-    (tau_vt, tau_st, tau_at, tau_bt, tau_gt,
-     tau_li, tau_hat, tau_acc) = _hurdle_step_forest(
-        k_tau,
-        tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
-        X_binned, max_split,
-        r_conv_tau, r_sev_tau,
-        conv_mask, basis,
-        tau_hat, tau_0,
-        tau_conv_tau, tau_sev_tau,
-        a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
-        tau_pnt, n, min_samples_leaf,
-        freeze_gamma, sev_weight,
-        per_leaf_gamma,
-    )
+    if retain_topology_history:
+        (tau_vt, tau_st, tau_at, tau_bt, tau_gt,
+         tau_li, tau_hat, tau_acc,
+         tau_hash_lo, tau_hash_hi, tau_move_type,
+         tau_internal_node_count) = _hurdle_step_forest(
+            k_tau,
+            tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+            X_binned, max_split,
+            r_conv_tau, r_sev_tau,
+            conv_mask, basis,
+            tau_hat, tau_0,
+            tau_conv_tau, tau_sev_tau,
+            a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
+            tau_pnt, n, min_samples_leaf,
+            freeze_gamma, sev_weight,
+            per_leaf_gamma,
+            retain_topology_history=True,
+        )
+    else:
+        (tau_vt, tau_st, tau_at, tau_bt, tau_gt,
+         tau_li, tau_hat, tau_acc) = _hurdle_step_forest(
+            k_tau,
+            tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+            X_binned, max_split,
+            r_conv_tau, r_sev_tau,
+            conv_mask, basis,
+            tau_hat, tau_0,
+            tau_conv_tau, tau_sev_tau,
+            a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
+            tau_pnt, n, min_samples_leaf,
+            freeze_gamma, sev_weight,
+            per_leaf_gamma,
+        )
 
     tau_conv_new, tau_sev_new = _hurdle_evaluate_dual_forest(
         tau_li, tau_at, tau_bt,
@@ -172,6 +211,23 @@ def _single_chain_step(
     # === tau_hat quantiles for diagnostics ===
     th_q = jnp.quantile(tau_hat, jnp.array([0.05, 0.25, 0.5, 0.75, 0.95]))
 
+    if retain_topology_history:
+        # Concatenate per-forest retention along the trees axis. The leading
+        # num_trees_mu columns are the mu forest; the remainder is tau.
+        forest_hash_lo = jnp.concatenate([mu_hash_lo, tau_hash_lo])
+        forest_hash_hi = jnp.concatenate([mu_hash_hi, tau_hash_hi])
+        forest_move_type = jnp.concatenate([mu_move_type, tau_move_type])
+        forest_internal_node_count = jnp.concatenate(
+            [mu_internal_node_count, tau_internal_node_count],
+        )
+        forest_accepted = jnp.concatenate([mu_acc, tau_acc])
+        return (mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+                tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+                z, tau_0, tau_hat, key,
+                mu_conv_new, tau_conv_new, mu_sev_new, tau_sev_new, tau_0,
+                th_q, mu_accept_rate, tau_accept_rate,
+                forest_hash_lo, forest_hash_hi, forest_move_type,
+                forest_internal_node_count, forest_accepted)
     return (mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
             tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
             z, tau_0, tau_hat, key,
@@ -350,6 +406,7 @@ def fit_joint_hurdle_bcf(
     diag_log = []
 
     # NG hyperparams as kwargs for _run_chunk/_run_sampling_chunk
+    retain_topology = bool(config.retain_topology_history)
     _ng_kwargs = dict(
         a_gamma=a_gamma_py, b_gamma=b_gamma_py,
         a_tau_ng=a_tau_ng_py, b_tau_ng=b_tau_ng_py,
@@ -359,17 +416,45 @@ def fit_joint_hurdle_bcf(
         freeze_gamma=bool(config.freeze_gamma),
         sev_weight=1.0,  # Placeholder for future VALOR focal weighting
         per_leaf_gamma=bool(config.per_leaf_gamma),
+        retain_topology_history=retain_topology,
     )
+
+    # Retention accumulators (one list per chunk; concatenated along axis=1
+    # at the end into a single TopologyHistory). Each per-chunk array is
+    # shape (num_chains, chunk_length, num_trees_mu + num_trees_tau) on
+    # device — we transfer to host as we go to keep the GPU footprint low.
+    all_hash_lo: list[np.ndarray] = [] if retain_topology else None  # type: ignore[assignment]
+    all_hash_hi: list[np.ndarray] = [] if retain_topology else None  # type: ignore[assignment]
+    all_move_type: list[np.ndarray] = [] if retain_topology else None  # type: ignore[assignment]
+    all_internal_node_count: list[np.ndarray] = [] if retain_topology else None  # type: ignore[assignment]
+    all_accepted: list[np.ndarray] = [] if retain_topology else None  # type: ignore[assignment]
 
     # --- Burn-in phase (discard samples) ---
     chunk_idx = 0
     for i in range(n_burnin_chunks):
         chunk_idx += 1
         t_chunk = time.time()
-        carry, tau0_trace, mu_ar_trace, tau_ar_trace = _run_chunk(
-            carry, shared, chunk_len, n,
-            **_ng_kwargs,
-        )
+        if retain_topology:
+            (carry, tau0_trace, mu_ar_trace, tau_ar_trace,
+             hash_lo_trace, hash_hi_trace, move_type_trace,
+             internal_node_count_trace, accepted_trace) = _run_chunk(
+                carry, shared, chunk_len, n,
+                **_ng_kwargs,
+            )
+            # Layout is (num_chains, chunk_length, num_trees_total) — direct
+            # axis=1 concat across chunks reconstructs the iter axis.
+            all_hash_lo.append(np.array(hash_lo_trace, dtype=np.uint32))
+            all_hash_hi.append(np.array(hash_hi_trace, dtype=np.uint32))
+            all_move_type.append(np.array(move_type_trace, dtype=np.uint8))
+            all_internal_node_count.append(
+                np.array(internal_node_count_trace, dtype=np.int32),
+            )
+            all_accepted.append(np.array(accepted_trace, dtype=np.bool_))
+        else:
+            carry, tau0_trace, mu_ar_trace, tau_ar_trace = _run_chunk(
+                carry, shared, chunk_len, n,
+                **_ng_kwargs,
+            )
         # Use tau0 trace as the diagnostic scalar (convert to sigma2 for display)
         s2_np = 1.0 / np.maximum(np.array(tau0_trace), 1e-10)  # (chunk_len, num_chains)
         th_qs = _tau_hat_quantiles_from_carry(carry)
@@ -387,10 +472,25 @@ def fit_joint_hurdle_bcf(
     if burnin_remainder > 0:
         chunk_idx += 1
         t_chunk = time.time()
-        carry, tau0_trace, mu_ar_trace, tau_ar_trace = _run_chunk(
-            carry, shared, burnin_remainder, n,
-            **_ng_kwargs,
-        )
+        if retain_topology:
+            (carry, tau0_trace, mu_ar_trace, tau_ar_trace,
+             hash_lo_trace, hash_hi_trace, move_type_trace,
+             internal_node_count_trace, accepted_trace) = _run_chunk(
+                carry, shared, burnin_remainder, n,
+                **_ng_kwargs,
+            )
+            all_hash_lo.append(np.array(hash_lo_trace, dtype=np.uint32))
+            all_hash_hi.append(np.array(hash_hi_trace, dtype=np.uint32))
+            all_move_type.append(np.array(move_type_trace, dtype=np.uint8))
+            all_internal_node_count.append(
+                np.array(internal_node_count_trace, dtype=np.int32),
+            )
+            all_accepted.append(np.array(accepted_trace, dtype=np.bool_))
+        else:
+            carry, tau0_trace, mu_ar_trace, tau_ar_trace = _run_chunk(
+                carry, shared, burnin_remainder, n,
+                **_ng_kwargs,
+            )
         s2_np = 1.0 / np.maximum(np.array(tau0_trace), 1e-10)
         th_qs = _tau_hat_quantiles_from_carry(carry)
         diag_entry = _between_chunk_diagnostics(
@@ -431,11 +531,29 @@ def fit_joint_hurdle_bcf(
     ):
         """Run one sampling chunk, compose on GPU, transfer composed result."""
         nonlocal total_sc_samples
-        (carry, tau0_trace, mu_b, tau_b, mu_c, tau_c, tau0_kept,
-         mu_ar_trace, tau_ar_trace) = _run_sampling_chunk(
-            carry, shared, chunk_length, thin, n,
-            **_ng_kwargs,
-        )
+        if retain_topology:
+            (carry, tau0_trace, mu_b, tau_b, mu_c, tau_c, tau0_kept,
+             mu_ar_trace, tau_ar_trace,
+             hash_lo_trace, hash_hi_trace, move_type_trace,
+             internal_node_count_trace, accepted_trace) = _run_sampling_chunk(
+                carry, shared, chunk_length, thin, n,
+                **_ng_kwargs,
+            )
+            # Retention is unthinned (covers every iter pre-thin); shape is
+            # (num_chains, chunk_length, num_trees_total).
+            all_hash_lo.append(np.array(hash_lo_trace, dtype=np.uint32))
+            all_hash_hi.append(np.array(hash_hi_trace, dtype=np.uint32))
+            all_move_type.append(np.array(move_type_trace, dtype=np.uint8))
+            all_internal_node_count.append(
+                np.array(internal_node_count_trace, dtype=np.int32),
+            )
+            all_accepted.append(np.array(accepted_trace, dtype=np.bool_))
+        else:
+            (carry, tau0_trace, mu_b, tau_b, mu_c, tau_c, tau0_kept,
+             mu_ar_trace, tau_ar_trace) = _run_sampling_chunk(
+                carry, shared, chunk_length, thin, n,
+                **_ng_kwargs,
+            )
 
         # Compose RPV CATE on GPU — mu_b etc. are (S_chunk, C, n) JAX arrays
         # tau0_kept: (S_kept, num_chains) — use as sigma2=1/tau0 for compose
@@ -567,6 +685,40 @@ def fit_joint_hurdle_bcf(
         "total_seconds": round(elapsed, 2),
     }
 
+    # Assemble per-iter topology retention into a TopologyHistory dataclass.
+    # Chunk-fn returns arrays in (num_chains, chunk_length, num_trees_total)
+    # layout — concatenating along axis=1 reconstructs the full iter axis
+    # (length num_burnin + num_mcmc, since retention is unthinned on the
+    # sampling path). Burn-in chunks come first in append order, so the
+    # leading config.num_burnin entries along axis=1 are the burn-in iters.
+    topology_history = None
+    if retain_topology:
+        from pytyche.bcf.diagnostics.topology import (  # noqa: PLC0415
+            TopologyHistory,
+            combine_lanes,
+        )
+
+        hash_lo_full = np.concatenate(all_hash_lo, axis=1)
+        hash_hi_full = np.concatenate(all_hash_hi, axis=1)
+        move_type_full = np.concatenate(all_move_type, axis=1)
+        internal_node_count_full = np.concatenate(
+            all_internal_node_count, axis=1,
+        )
+        accepted_full = np.concatenate(all_accepted, axis=1)
+
+        # Combine the two uint32 lanes into a single uint64 hash on host
+        # (JAX runs with x64 disabled; NumPy supports uint64 freely).
+        hashes_uint64 = combine_lanes(hash_lo_full, hash_hi_full)
+
+        topology_history = TopologyHistory(
+            hashes=hashes_uint64,
+            move_type=move_type_full,
+            accepted=accepted_full,
+            internal_node_count=internal_node_count_full,
+            burnin_iters=int(config.num_burnin),
+            num_trees_mu=int(config.num_trees_mu),
+        )
+
     return JointGPUBCFResult(
         rpv_cate_samples=rpv_out,
         p0_mean=p0_mean,
@@ -584,4 +736,5 @@ def fit_joint_hurdle_bcf(
         p1_samples=p1_out,
         sev0_samples=sev0_out,
         sev1_samples=sev1_out,
+        topology_history=topology_history,
     )

@@ -72,6 +72,7 @@ def fit_and_diagnose(
     num_mcmc: int = 200,
     num_gfr_sweeps: int = 5,
     num_chains: int = 4,
+    retain_topology_history: bool = False,
 ) -> dict:
     """Generate data, fit BCF, compute individual + segment diagnostics."""
     from pytyche.bcf.diagnostics import (
@@ -138,6 +139,7 @@ def fit_and_diagnose(
         num_chains=num_chains,
         random_seed=sc.seed,
         retain_channel_samples=True,
+        retain_topology_history=retain_topology_history,
         **bcf_overrides,
     )
 
@@ -314,6 +316,18 @@ def main() -> None:
     parser.add_argument("--patch-bartz", action="store_true",
                         help="Apply pytyche.bcf._bartz_patch.apply_patch() before fitting "
                              "(traverse_tree unroll=1; required for >=750k×4ch on 16 GB cards)")
+    parser.add_argument(
+        "--retain-topology",
+        action="store_true",
+        help=(
+            "Retain per-iter per-tree topology hashes + move metadata across "
+            "the full burn-in + MCMC trace, surfaced as topology.* / topology.mu.* / "
+            "topology.tau.* keys in summary.json via compute_slim_diagnostics. "
+            "Memory cost: ~14 bytes per (chain, iter, tree) entry — ~4 MB at "
+            "production defaults (4 chains x 300 iters x 250 trees), ~140 MB at "
+            "10000 iters with the same shape. Off by default."
+        ),
+    )
     parser.add_argument("--worker-id", type=int, default=0,
                         help="Worker index for manifest partitioning (0-indexed)")
     parser.add_argument("--num-workers", type=int, default=1,
@@ -373,6 +387,7 @@ def main() -> None:
         if args.num_workers > 1:
             print(f"Worker {args.worker_id}/{args.num_workers}: {len(configs)} configs")
         print(f"Scales: {', '.join(f'{s:,d}' for s in scales)}")
+        print(f"retain_topology_history={args.retain_topology}")
         if len(tau_tree_values) > 1:
             print(f"Tau trees: {', '.join(str(t) for t in tau_tree_values)}")
         if len(mu_tree_values) > 1:
@@ -494,6 +509,7 @@ def main() -> None:
                 num_mcmc=args.num_mcmc,
                 num_gfr_sweeps=args.num_gfr_sweeps,
                 num_chains=args.num_chains,
+                retain_topology_history=args.retain_topology,
             )
 
             # Save per-config JSON

@@ -7,6 +7,10 @@ The module-level ``_chunk_fn_cache`` dict holds JIT-compiled chunk functions
 keyed by (n, hyperparams, freeze_gamma, sev_weight) tuples. Keyed lookups
 avoid re-tracing the JAX scan across chunks with identical config.
 
+The cache key includes ``retain_topology_history`` so a fit with retention
+on compiles to a separate XLA variant; default-off code paths inherit
+the same key shape as pre-change HEAD (byte-identical XLA codegen).
+
 ``_single_chain_step`` lives at ``pytyche.bcf.hurdle.model`` (moved at Stage G);
 imported lazily inside ``_make_chunk_fn`` to avoid a circular import
 (model.py imports orchestration.py for ``_run_chunk`` / ``_run_sampling_chunk``).
@@ -129,6 +133,7 @@ def _make_chunk_fn(
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
     per_leaf_gamma: bool = True,
+    retain_topology_history: bool = False,
 ):
     """Build JIT-compiled chunk functions for burnin and sampling.
 
@@ -162,7 +167,12 @@ def _make_chunk_fn(
 
     @partial(jax.jit, static_argnums=(2,))
     def run_burnin_chunk(carry, shared, chunk_length):
-        """Run chunk_length burnin iterations, return carry + traces."""
+        """Run chunk_length burnin iterations, return carry + traces.
+
+        When ``retain_topology_history=True``, also emits per-iter per-tree
+        retention channels (hash_lo, hash_hi, move_type, internal_node_count,
+        accepted) of shape ``(num_chains, chunk_length, num_trees_total)``.
+        """
         (X_binned, max_split, y_log, basis, conv_mask,
          mu_pnt, tau_pnt, msl) = shared
 
@@ -170,6 +180,31 @@ def _make_chunk_fn(
             (mvt, mst, mat, mbt, mgt, mli,
              tvt, tst, tat, tbt, tgt, tli,
              z_, tau0_, th_, k) = carry
+            if retain_topology_history:
+                (mvt, mst, mat, mbt, mgt, mli,
+                 tvt, tst, tat, tbt, tgt, tli,
+                 z_, tau0_, th_, k,
+                 _, _, _, _, tau0_out,
+                 _th_q, mu_ar, tau_ar,
+                 hash_lo, hash_hi, move_type, internal_node_count,
+                 accepted_forest) = _single_chain_step(
+                    mvt, mst, mat, mbt, mgt, mli,
+                    tvt, tst, tat, tbt, tgt, tli,
+                    z_, tau0_, th_, k,
+                    X_binned, max_split, y_log, basis, conv_mask,
+                    mu_pnt, tau_pnt, msl,
+                    _a_gamma, _b_gamma, _a_tau_ng, _b_tau_ng, _kappa_ng,
+                    _tau0_a, _tau0_b,
+                    freeze_gamma, sev_weight, per_leaf_gamma,
+                    retain_topology_history=True,
+                )
+                return (mvt, mst, mat, mbt, mgt, mli,
+                        tvt, tst, tat, tbt, tgt, tli,
+                        z_, tau0_, th_, k), (
+                    tau0_out, mu_ar, tau_ar,
+                    hash_lo, hash_hi, move_type, internal_node_count,
+                    accepted_forest,
+                )
             (mvt, mst, mat, mbt, mgt, mli,
              tvt, tst, tat, tbt, tgt, tli,
              z_, tau0_, th_, k,
@@ -193,6 +228,18 @@ def _make_chunk_fn(
             return lax.scan(one_iter, chain_carry, None, length=chunk_length)
 
         vmapped_scan = jax.vmap(chain_scan, in_axes=(0, None))
+        if retain_topology_history:
+            new_carry, (
+                tau0_trace, mu_ar_trace, tau_ar_trace,
+                hash_lo_trace, hash_hi_trace, move_type_trace,
+                internal_node_count_trace, accepted_trace,
+            ) = vmapped_scan(carry, None)
+            # tau0_trace: (num_chains, chunk_length); transpose to (chunk_length, num_chains).
+            # Retention traces are already (num_chains, chunk_length, num_trees_total).
+            return (new_carry, tau0_trace.T,
+                    mu_ar_trace.T, tau_ar_trace.T,
+                    hash_lo_trace, hash_hi_trace, move_type_trace,
+                    internal_node_count_trace, accepted_trace)
         new_carry, (tau0_trace, mu_ar_trace, tau_ar_trace) = vmapped_scan(
             carry, None,
         )
@@ -203,7 +250,14 @@ def _make_chunk_fn(
 
     @partial(jax.jit, static_argnums=(2, 3))
     def run_sampling_chunk(carry, shared, chunk_length, thin_factor):
-        """Run chunk_length sampling iterations, return carry + thinned samples."""
+        """Run chunk_length sampling iterations, return carry + thinned samples.
+
+        When ``retain_topology_history=True``, appends per-iter per-tree
+        retention traces (hash_lo, hash_hi, move_type, internal_node_count,
+        accepted) to the return tuple. Retention covers every iter pre-thin
+        (the metrics aggregate over the full per-iter history, not the
+        thinned posterior draws).
+        """
         (X_binned, max_split, y_log, basis, conv_mask,
          mu_pnt, tau_pnt, msl) = shared
 
@@ -211,6 +265,33 @@ def _make_chunk_fn(
             (mvt, mst, mat, mbt, mgt, mli,
              tvt, tst, tat, tbt, tgt, tli,
              z_, tau0_, th_, k) = carry
+            if retain_topology_history:
+                (mvt, mst, mat, mbt, mgt, mli,
+                 tvt, tst, tat, tbt, tgt, tli,
+                 z_, tau0_, th_, k,
+                 mu_conv, tau_conv, mu_sev, tau_sev, tau0_out,
+                 th_q, mu_ar, tau_ar,
+                 hash_lo, hash_hi, move_type, internal_node_count,
+                 accepted_forest) = _single_chain_step(
+                    mvt, mst, mat, mbt, mgt, mli,
+                    tvt, tst, tat, tbt, tgt, tli,
+                    z_, tau0_, th_, k,
+                    X_binned, max_split, y_log, basis, conv_mask,
+                    mu_pnt, tau_pnt, msl,
+                    _a_gamma, _b_gamma, _a_tau_ng, _b_tau_ng, _kappa_ng,
+                    _tau0_a, _tau0_b,
+                    freeze_gamma, sev_weight, per_leaf_gamma,
+                    retain_topology_history=True,
+                )
+                return (
+                    (mvt, mst, mat, mbt, mgt, mli,
+                     tvt, tst, tat, tbt, tgt, tli,
+                     z_, tau0_, th_, k),
+                    (mu_conv, tau_conv, mu_sev, tau_sev, tau0_out,
+                     mu_ar, tau_ar,
+                     hash_lo, hash_hi, move_type, internal_node_count,
+                     accepted_forest),
+                )
             (mvt, mst, mat, mbt, mgt, mli,
              tvt, tst, tat, tbt, tgt, tli,
              z_, tau0_, th_, k,
@@ -240,8 +321,15 @@ def _make_chunk_fn(
             )
 
         vmapped_scan = jax.vmap(chain_scan, in_axes=(0, None))
-        new_carry, (mu_b, tau_b, mu_c, tau_c, tau0,
-                    mu_ar, tau_ar) = vmapped_scan(carry, None)
+        if retain_topology_history:
+            new_carry, (
+                mu_b, tau_b, mu_c, tau_c, tau0, mu_ar, tau_ar,
+                hash_lo_trace, hash_hi_trace, move_type_trace,
+                internal_node_count_trace, accepted_trace,
+            ) = vmapped_scan(carry, None)
+        else:
+            new_carry, (mu_b, tau_b, mu_c, tau_c, tau0,
+                        mu_ar, tau_ar) = vmapped_scan(carry, None)
         # Shapes: mu_b etc. = (num_chains, chunk_length, n)
         #         tau0 = (num_chains, chunk_length)
         #         mu_ar/tau_ar = (num_chains, chunk_length)
@@ -264,6 +352,13 @@ def _make_chunk_fn(
         tau0_trace = tau0.T  # (chunk_length, num_chains) for diagnostics
         mu_ar_trace = mu_ar.T  # (chunk_length, num_chains)
         tau_ar_trace = tau_ar.T
+        if retain_topology_history:
+            # Retention traces remain (num_chains, chunk_length, num_trees_total)
+            # — unthinned, so all iters are kept for metric aggregation.
+            return (new_carry, tau0_trace, mu_b, tau_b, mu_c, tau_c, tau0_kept,
+                    mu_ar_trace, tau_ar_trace,
+                    hash_lo_trace, hash_hi_trace, move_type_trace,
+                    internal_node_count_trace, accepted_trace)
         return (new_carry, tau0_trace, mu_b, tau_b, mu_c, tau_c, tau0_kept,
                 mu_ar_trace, tau_ar_trace)
 
@@ -282,17 +377,19 @@ def _get_chunk_fns(
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
     per_leaf_gamma: bool = True,
+    retain_topology_history: bool = False,
 ):
     """Get or create cached chunk functions for given params."""
     cache_key = (n, a_gamma, b_gamma,
                  a_tau_ng, b_tau_ng, kappa_ng, tau0_a_prior, tau0_b_prior,
-                 freeze_gamma, sev_weight, per_leaf_gamma)
+                 freeze_gamma, sev_weight, per_leaf_gamma,
+                 retain_topology_history)
     if cache_key not in _chunk_fn_cache:
         _chunk_fn_cache[cache_key] = _make_chunk_fn(
             n,
             a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
             tau0_a_prior, tau0_b_prior, freeze_gamma, sev_weight,
-            per_leaf_gamma,
+            per_leaf_gamma, retain_topology_history,
         )
     return _chunk_fn_cache[cache_key]
 
@@ -300,13 +397,14 @@ def _get_chunk_fns(
 def _run_chunk(carry, shared, chunk_length, n,
                a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
                kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
-               freeze_gamma=False, sev_weight=1.0, per_leaf_gamma=True):
+               freeze_gamma=False, sev_weight=1.0, per_leaf_gamma=True,
+               retain_topology_history=False):
     """Run a burnin chunk, return (new_carry, tau0_trace, accept_traces)."""
     burnin_fn, _ = _get_chunk_fns(
         n,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         tau0_a_prior, tau0_b_prior, freeze_gamma, sev_weight,
-        per_leaf_gamma,
+        per_leaf_gamma, retain_topology_history,
     )
     return burnin_fn(carry, shared, chunk_length)
 
@@ -315,12 +413,13 @@ def _run_sampling_chunk(carry, shared, chunk_length, thin, n,
                         a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
                         kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
                         freeze_gamma=False, sev_weight=1.0,
-                        per_leaf_gamma=True):
+                        per_leaf_gamma=True,
+                        retain_topology_history=False):
     """Run a sampling chunk, return (carry, tau0_trace, samples..., accept_traces)."""
     _, sampling_fn = _get_chunk_fns(
         n,
         a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
         tau0_a_prior, tau0_b_prior, freeze_gamma, sev_weight,
-        per_leaf_gamma,
+        per_leaf_gamma, retain_topology_history,
     )
     return sampling_fn(carry, shared, chunk_length, thin)

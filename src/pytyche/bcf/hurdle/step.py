@@ -15,15 +15,12 @@ from pytyche.bcf.lml import (
     _hurdle_resid_sums,
     _hurdle_sufficient_stats,
     _hurdle_sufficient_stats_ng,
-    _log_marginal_hurdle_ratio,
     _log_marginal_hurdle_ratio_ng,
     _precompute_leaf_terms_hurdle,
     _precompute_likelihood_terms_hurdle,
 )
-from pytyche.bcf.hurdle.proposals import (
-    _propose_single_tree,
-    _propose_single_tree_with_move,
-)
+from pytyche.bcf.hurdle.proposals import _propose_single_tree_with_move
+from pytyche.bcf.diagnostics.topology import topology_hash_lanes
 
 
 def _hurdle_step_forest(
@@ -55,7 +52,8 @@ def _hurdle_step_forest(
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
     per_leaf_gamma: bool = True,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    retain_topology_history: bool = False,
+) -> tuple[jax.Array, ...]:
     """One backfitting sweep via 3-stage parallel/sequential pattern.
 
     Stage 1 (vmap over trees): Propose grow/prune, pre-traverse proposed
@@ -80,6 +78,13 @@ def _hurdle_step_forest(
 
     Returns updated (var_trees, split_trees, alpha_trees, beta_trees,
     gamma_trees, leaf_indices_all, tau_hat, accepted_all).
+
+    retain_topology_history (default False):
+        When True, the per-tree scan emits four additional output
+        channels per iter: ``hash_lo`` / ``hash_hi`` (uint32 polynomial
+        hash lanes), ``move_type`` (uint8, 0=grow, 1=prune), and
+        ``internal_node_count`` (int32). When False (default), the
+        return tuple is the legacy 8-tuple — byte-identical XLA codegen.
     """
 
     num_trees = var_trees.shape[0]
@@ -89,16 +94,18 @@ def _hurdle_step_forest(
     # === Stage 1: Parallel proposals (vmap across trees) ===
     propose_keys = random.split(k_propose, num_trees)
     if per_leaf_gamma:
-        # Legacy path: only the proposed leaf indices and structural ratio
-        # are needed; per-tree gamma sampling stays sequential.
+        # NG path consumes the move-aware proposal too (per design D11). The
+        # NG lml ratio does full recompute and does NOT use the move metadata;
+        # the move tuple is purely a retention input on this branch. After
+        # this consolidation, both paths share the same proposal interface
+        # — one fewer divergence to maintain.
         (prop_var_trees, prop_split_trees, prop_leaf_indices,
-         log_ratios, allowed_all, log_u_all) = jax.vmap(
-            _propose_single_tree,
+         log_ratios, allowed_all, log_u_all, moves) = jax.vmap(
+            _propose_single_tree_with_move,
             in_axes=(0, 0, 0, None, None, None, None),
         )(propose_keys, var_trees, split_trees, X_binned, max_split,
           p_nonterminal, min_samples_leaf)
-        moves = None
-        leaf_indices_deep = prop_leaf_indices  # unused on this branch
+        leaf_indices_deep = prop_leaf_indices  # unused by sequential_body_ng
     else:
         # Move-aware fast path: also emit a HurdleMove pytree per tree, used
         # for the O(1) bartz-style lml ratio in the sequential body.
@@ -257,7 +264,31 @@ def _hurdle_step_forest(
         g_trees = g_trees.at[tree_idx].set(new_gamma)
         li_all = li_all.at[tree_idx].set(final_li)
 
-        return (r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry), accepted
+        if retain_topology_history:
+            # Retention channels: 4 per-tree per-iter outputs. Python-level
+            # branch on the static flag — XLA never sees this when False, so
+            # the default-off path is byte-identical to pre-Batch-6 codegen.
+            final_var = jnp.where(
+                accepted, prop_var_trees[tree_idx], var_trees[tree_idx],
+            )
+            final_split = jnp.where(
+                accepted, prop_split_trees[tree_idx], split_trees[tree_idx],
+            )
+            hash_lo, hash_hi = topology_hash_lanes(final_var, final_split)
+            # 0 = grow, 1 = prune (per TopologyHistory contract).
+            move_type = jnp.where(
+                moves.grow[tree_idx], jnp.uint8(0), jnp.uint8(1),
+            )
+            # bartz 1-indexed heap: position 0 is unused and always 0;
+            # leaves carry split=0. So split != 0 counts exactly internal nodes.
+            internal_node_count = jnp.sum(final_split != 0).astype(jnp.int32)
+            scan_out = (
+                accepted, hash_lo, hash_hi, move_type, internal_node_count,
+            )
+        else:
+            scan_out = accepted
+
+        return (r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry), scan_out
 
     # --- Sequential body (Normal-Normal severity, parallel-LML fast path) ---
     # Element-wise arithmetic only: one residual scatter per tree per
@@ -343,7 +374,30 @@ def _hurdle_step_forest(
         # g_trees and tau_hat_carry pass through unchanged on this branch.
         li_all = li_all.at[tree_idx].set(final_li)
 
-        return (r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry), accepted
+        if retain_topology_history:
+            # Retention channels: 4 per-tree per-iter outputs. Python-level
+            # branch on the static flag — XLA never sees this when False, so
+            # the default-off path is byte-identical to pre-Batch-6 codegen.
+            final_var = jnp.where(
+                accepted, prop_var_trees[tree_idx], var_trees[tree_idx],
+            )
+            final_split = jnp.where(
+                accepted, prop_split_trees[tree_idx], split_trees[tree_idx],
+            )
+            hash_lo, hash_hi = topology_hash_lanes(final_var, final_split)
+            # 0 = grow, 1 = prune (per TopologyHistory contract). Use the
+            # per-tree move_grow already unpacked from the per_tree tuple.
+            move_type = jnp.where(move_grow, jnp.uint8(0), jnp.uint8(1))
+            # bartz 1-indexed heap: position 0 is unused and always 0;
+            # leaves carry split=0. So split != 0 counts exactly internal nodes.
+            internal_node_count = jnp.sum(final_split != 0).astype(jnp.int32)
+            scan_out = (
+                accepted, hash_lo, hash_hi, move_type, internal_node_count,
+            )
+        else:
+            scan_out = accepted
+
+        return (r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry), scan_out
 
     tree_indices = jnp.arange(num_trees)
     if per_leaf_gamma:
@@ -385,9 +439,16 @@ def _hurdle_step_forest(
         )
     init_carry = (resid_conv, resid_sev, alpha_trees, beta_trees,
                   gamma_trees, leaf_indices_all, tau_hat)
-    (_, _, new_ats, new_bts, new_gts, new_lis, new_tau_hat), accepted_all = lax.scan(
-        sequential_body, init_carry, scan_inputs,
-    )
+    if retain_topology_history:
+        (_, _, new_ats, new_bts, new_gts, new_lis, new_tau_hat), scan_outs = lax.scan(
+            sequential_body, init_carry, scan_inputs,
+        )
+        (accepted_all, hash_lo_per_tree, hash_hi_per_tree,
+         move_type_per_tree, internal_node_count_per_tree) = scan_outs
+    else:
+        (_, _, new_ats, new_bts, new_gts, new_lis, new_tau_hat), accepted_all = lax.scan(
+            sequential_body, init_carry, scan_inputs,
+        )
 
     # === Stage 3: Parallel structural updates (vmap across trees) ===
     new_vts = jnp.where(
@@ -397,4 +458,9 @@ def _hurdle_step_forest(
         accepted_all[:, jnp.newaxis], prop_split_trees, split_trees,
     )
 
+    if retain_topology_history:
+        return (
+            new_vts, new_sts, new_ats, new_bts, new_gts, new_lis, new_tau_hat, accepted_all,
+            hash_lo_per_tree, hash_hi_per_tree, move_type_per_tree, internal_node_count_per_tree,
+        )
     return new_vts, new_sts, new_ats, new_bts, new_gts, new_lis, new_tau_hat, accepted_all
