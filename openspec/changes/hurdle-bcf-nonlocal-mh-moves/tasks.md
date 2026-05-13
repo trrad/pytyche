@@ -19,13 +19,47 @@
 
 - [x] 3.1 `propose_rotate` pure function — implemented in `bartz-ref/src/bartz/mcmcstep/_rotate.py`. **Architecture choice in session:** operates on numpy arrays internally with plain Python recursion (JIT-friendly rewrite via `lax.while_loop` deferred — see follow-up note below). Faithful port of OpenBT's `brt::rot` (brtmoves.cpp:305-596) including: structural rotation with sibling duplication (rotright/rotleft per brtfuns.cpp:377-443), one-level reduceleft/reduceright (brtfuns.cpp:446-501), recursive `_mergecount` over all 10 Pratola merge types (Figure 7/8 + brtfuns.cpp:895-965), randomized type-3 merge execution (brtfuns.cpp:656-676), and the log_ratio formula `log(mult * n_rot_T / n_rot_Tp) - log(nws_s) + log(nws_m)` per brtmoves.cpp:579. Mergecount rule arguments match OpenBT exactly: `nws_1, nws_2` use `(v_i, c_i)` = `rotp->p->v` post-swap; `nws_m1` uses `(v_p, c_p)` = `rotp->p->r->v`; `nws_m2` uses `(v_p, c_p)` = `rotp->v` post-swap.
 - [x] 3.2 Re-export `propose_rotate` from `bartz.mcmcstep` package init (`bartz-ref/src/bartz/mcmcstep/__init__.py`).
-- [x] 3.3 Phase 0 test battery results: **40 passed, 0 failed, 2 skipped** (skips are mechanical: `d2_0` and `d3_0` are root-only topologies with no rotatable pivots → the parametrize hits a `pytest.skip` because there's no pivot to test reversibility on; the root-only case itself is covered by `TestRootExcluded`). **Phase 0 rotation gate is GREEN.**
+- [ ] 3.3 Phase 0 test battery — REOPENED. Current state: 40 passed, 0 failed, 2 mechanical skips. **But the rotation primitive has 4 critical bugs identified by post-implementation code review** (see deferred items below). The tests pass mechanically but the tolerance=2.0 reversibility relaxation is *masking* C1/C2/C3 below, not approximating randomization (the kernel is currently deterministic because C3). Phase 0 gate is **NOT yet green**; must fix C1–C4 then tighten reversibility tolerance back to 1e-5 to verify.
 
-**Deferred follow-up items for Section 3:**
-- Multi-way merge randomization for types 1, 2, 4, 6, 7 (~150-200 LoC) — needed for full statistical fidelity to OpenBT's `merge()`. Not on the critical path for Phase 0 (the log_ratio formula uses `nways` counts, not realizations). Will matter for Phase 1's empirical Pratola Friedman replication if mixing diverges from Pratola's published cov90 results.
-- JAX-friendly rewrite (replace plain Python recursion in `_mergecount` and helpers with `lax.while_loop` + stack-encoded state, or fixed-depth unrolling). Currently runs on numpy via `np.asarray` at function boundaries. JIT-friendliness matters for vmap-over-chains in the MCMC step.
-- Test surface refactor: filter root-only topologies out of `@_parametrize_topos` to eliminate the 2 mechanical skips (cosmetic).
-- Same-var fast path log_ratio: d3_24 (all-internal topology) hits the OpenBT same-var fast path (`rotp->v == rotp->p->v`) which uses a simplified log_ratio of `log(n_rot_T / n_rot_Tp)` (no merge counts). This contributes the residual ~log(6/5) in some reversibility tests; documented in test tolerance comment.
+**Critical bugs identified by code review (must fix before Section 4):**
+
+- **C1. `_reduceleft`/`_reduceright` swapped in right-child branch (`_rotate.py:619-620`).** Reduce calls bind to `n_pos`/`newt_pos` which invert between left-child and right-child cases. OpenBT's invariant is "reduceleft on heap pos `2*parent`, reduceright on heap pos `2*parent+1`" regardless of pivot side. Fix: bind by heap position, not by rotp identity. Currently masked by tolerance=2.0.
+
+- **C2. Same-var fast path adds post-collapse reduce that OpenBT does NOT have (`_rotate.py:814-815`).** OpenBT's `brtmoves.cpp:360-374` is a pure structural collapse with `pm=ps=1.0`. Our path adds `_reduceleft`/`_reduceright` after collapse, which can drop subtrees OpenBT keeps, producing a different `n_rot_Tp` and log-ratio. Fix: drop the two extra reduce calls.
+
+- **C3. `propose_rotate` discards JAX key for merge randomization (`_rotate.py:888-917`).** Calls `_rotate_at_pivot(...)` with the default `rng_seed=0`. Type-3 leaf-pair randomization is therefore disabled in practice — the kernel is deterministic. This invalidates the "we relaxed tolerance because of randomization" justification: the residuals are from real structural bugs (probably C1). Fix: derive a numpy seed from the JAX key, e.g. `seed = int(random.bits(key2, (), jnp.uint32))`.
+
+- **C4. `_splitleft`/`_splitright` are no-ops (`_rotate.py:259-286`).** OpenBT's `brtfuns.cpp:574-643` are recursive — walk the entire subtree at the given root, collapse every internal node splitting on `v` with `c' >= c` (resp. `<= c`), recurse. Single-level `_reduceleft`/`_reduceright` only catches depth-1 conflicts. Rotations with deeper R_cut requirements produce inadmissible T'. Test `test_conflicting_variable_subtree_removed` doesn't catch this because its tree hits the same-var fast path. Fix: implement the recursive heap-layout port of splitleft/splitright.
+
+**Major issues for Phase 1 (should fix before Pratola Friedman replication):**
+
+- **M1. Non-type-3 merge branches use canonical-first; types 1, 2, 4, 6, 7 not randomized** (`_execute_merge_at`, ~50-200 LoC). Pratola's detailed balance requires sampling uniformly across all `nways` representatives per merge type. Currently only type 3 is randomized. The mergecount-based log-ratio is consistent with Pratola but the realized state distribution is biased toward canonical-rep states, breaking detailed balance in distribution. Phase 1 will reveal this.
+
+- **M4. `rng_seed: int` API incompatible with vmap/JIT.** `np.random.default_rng(rng_seed)` is host-side. Section 7+ wraps this into the vmap'd MCMC step. Either (a) translate to `jax.random` primitives with `lax.while_loop` for the recursion, OR (b) accept that this stays a per-tree host call (kills throughput).
+
+- **M5. `propose_rotate` host-sync on JAX key (`_rotate.py:915`).** `float(random.uniform(key, ()))` forces device→host transfer per call. Same root cause as M4.
+
+**Minor cleanup (when convenient):**
+
+- Dead helpers retained: `_copy_subtree` (line 124), `_splitleft`/`_splitright` (lines 259, 283 — should either implement per C4 or delete), `_merge_deterministic` (line 365).
+- Module docstring claims `R = R_merge ∘ (R_split ∘ R_reduce) ∘ R_rot` (line 8). Should match actual implementation phases.
+- Test docstrings in §4.3 (lines 631-719) still reference the discarded analytical formulas; only the test_ps1_equals_one_third docstring (lines 750-793) has the accurate trace.
+- Two mechanical skips (`d2_0`, `d3_0`) — filter root-only topologies out of `@_parametrize_topos` (cosmetic).
+
+**Independently verified by the review (no action needed):**
+
+- `-log(52)` derivation in §4.3 test is correct (traced by hand from OpenBT).
+- All 10 mergecount cases match `brtfuns.cpp:895-965` line-by-line, in the right order.
+- Left-child and right-child structural rotation positions match OpenBT exactly.
+- Mergecount rule arguments are correct (left-child case verified; right-child mirrors correctly).
+
+**Risk assessment for Sections 4-24 (from the review):**
+
+- **R1.** The JAX-native rewrite (M4/M5) blocks Section 7 onwards. `propose_moves` is vmap'd across trees; the current impl can't be vmap'd. Treat the JAX rewrite as a Section 3 follow-up, not a Section 22 deferral.
+- **R2.** Phase 1 (task 10) will likely show cov90 < Pratola's 0.96 target unless C1–C4 are fixed. The kernel is currently a systematic approximation, not a faithful port.
+- **R3.** Heap-OOB rejection of deep sibling-duplications biases proposals toward shallow pivots — exactly the opposite of where rotation was supposed to help. Track per-depth accept rates in Section 22.
+- **R4.** Section 15's `_propose_rotate_single_tree` signature depends on the final `propose_rotate` JAX-native signature. Lock it down before Section 14.
+- **R5.** `_execute_merge_at` is essentially a no-op for non-type-3 cases. Multi-way merge implementation (M1) is non-trivial because the "non-canonical" branches recursively rewrite subtree structure.
 
 ## 4. bartz perturb-CV primitive — Tests (Phase 0 kernel-only)
 
