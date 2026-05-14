@@ -137,12 +137,50 @@ Each stage verified against the (committed-to-history) numpy reference at byte-i
 - `test_mcmcstep.py`: 168/168.
 - Friedman smoke: 27.0% admit (matches Pratola's 15-65% range), 0 ghost positions, no NaN/Inf, log_ratio range [-3.09, 1.10] mean -0.18.
 
+**Branch state mid-session 4 (after Section 3.4):**
+
+- pytyche `feat/hurdle-bcf-nonlocal-mh-moves` at commit `fa08d38` (Section 3.4 closed)
+- bartz-ref `feat/hurdle-bcf-nonlocal-mh-moves` at commit `f74f10c` (lax.fori_loop refactor)
+
+### Section 4-5 (perturb-CV Phase 0) — also session 4
+
+**Completed:** Sections 4 and 5. **Phase 0 gate: GREEN** for both rotation and perturb-CV.
+
+**Discussion preceding work:** brief retrospective on whether to introduce perturb-CV next or wire rotation through end-to-end first. Decision: perturb-CV next (stay with original plan). Rationale: Pratola's own data shows rotation alone over-covers (cov90=0.96 vs nominal 0.90, accept 25%); perturb-CV is what pulls coverage to nominal AND lifts accept to 65%. Wiring rotation alone through Phase 1 = empirical effort spent reproducing a known-suboptimal endpoint. Also confirmed: Pratola proposes THREE movers (§3 plain perturb, §3.1 perturb-CV, §4 rotation), but §3.1 strictly contains §3 (eq (3) reduces to "stay on v_k + resample cutpoint" when cov off-diagonals are zero) — so our two-mover scope (§3.1 + §4) covers all three mechanisms. Added a §3-degenerate-case test to Phase 0.
+
+**Implementation:**
+
+`bartz-ref/src/bartz/mcmcstep/_perturb_cv.py` (NEW, ~225 LoC). Two functions:
+- `_perturb_cv_at_node(var_tree, split_tree, node_index, new_var, new_split, max_split, cov_correlation) → (new_vt, new_st, log_ratio, allowed)` — deterministic helper, no PRNG. Used by tests and called internally by the wrapper.
+- `propose_perturb_cv(key, var_tree, split_tree, max_split, cov_correlation) → (new_vt, new_st, log_ratio, allowed, mutated_node)` — public PRNG-driven proposal. Samples (mutated_node, new_var, new_split) per Pratola §3.1 eq (3) + uniform local cutpoint, calls the helper.
+
+Variable-selection probability per eq (3): `P(v_j | v_k) = Cor(X_k, X_j) × I(v_j has cutpoints) / Σ_l Cor(X_k, X_l) × I(...)`. Uses `random.categorical` with `-inf` logits for zero-mass entries (so they're never picked, regardless of clamp). Cutpoint sampling: uniform within ancestor-constrained `[l, r)` per `_moves.split_range`. Per-call reversibility holds at full precision because the proposal density is closed-form and ancestors don't change under perturb-CV (so `range_w` and indicators are direction-symmetric).
+
+Re-exported from `bartz.mcmcstep.__init__`.
+
+**Test battery:** `bartz-ref/tests/test_perturb_cv.py` (NEW). **35 passed / 0 failed at 1e-5 tolerance.**
+
+| # | Test | Result |
+|---|---|---|
+| 4.1 | Reversibility on every 4-node topology | 4/4 pass |
+| 4.2 | Reversibility on every 8-node topology | 25/25 pass |
+| 4.3 | Inadmissible candidate → allowed=False | pass |
+| 4.4 | Preconditioning concentrates on correlated pair (n=10000, ≥95%) | pass |
+| 4.5 | Hand-derived eq (3) numerical reproduction (`log_ratio = log(17/15)`) | pass |
+| 4.6 | JIT trace + numeric match to eager | pass (session-3 lesson) |
+| 4.7 | vmap over batch of 5 trees | pass (session-3 lesson) |
+| 4.8 | §3 degenerate (cov=I → variable always stays) | pass (from §3 vs §3.1 discussion) |
+
+**Test-design lesson:** the naive cycling fixture `_topo_to_trees` (cycles vars 0,1,2,3,0,... over internal positions) can produce ancestor-incompatible rules at deep nodes (e.g., node 7 inherits same var as ancestor at pos 3 with a cutpoint outside the ancestor-truncated range). Reversibility is undefined on illegal initial states; added a `_current_rule_admissible` guard that skips such nodes. 8 8-node tests went red on first run for this reason; fix was a 6-line test-fixture addition, not an implementation bug. Rotation tests don't have this issue because rotation only operates on rotatable subtrees (the structural validity is checked by the rotation kernel itself).
+
+**Pratola §3.1 has no fully-numerical worked example** (just qualitative §2.3 X1↔X3 prose). Test 4.5 uses a hand-derived reference per the §4.3 rotation-test pattern from session 1: small concrete fixture, eq (3) numerator/denominator computed in the docstring, expected `log_ratio = log(17/15) ≈ 0.12516314`.
+
 **Branch state at end of session 4:**
 
-- pytyche `feat/hurdle-bcf-nonlocal-mh-moves`: commit pending for tasks.md / context-brief.md update.
-- bartz-ref `feat/hurdle-bcf-nonlocal-mh-moves`: commit pending for `_rotate.py` lax.fori_loop refactor.
+- pytyche `feat/hurdle-bcf-nonlocal-mh-moves`: commit pending for tasks.md / context-brief.md update + Section 4-5 close.
+- bartz-ref `feat/hurdle-bcf-nonlocal-mh-moves`: commit pending for `_perturb_cv.py` + `__init__.py` re-export + test_perturb_cv.py.
 
-**Next session entry point:** Section 4 — perturb-CV Phase 0 tests. Five contract tests in `bartz-ref/tests/test_perturb_cv.py` per session-4 brief. **Critical**: write the JIT/vmap meta-property smoke tests UPFRONT in Phase 0 (lesson from session 3 — output-equivalence tests alone don't enforce non-output meta-properties).
+**Next session entry point:** Sections 6-7 — bartz `Moves` Module extension (`grow: Bool` → `move_type: UInt`, add `prop_var_tree` / `prop_split_tree` / `prop_log_proposal_ratio`) + `propose_moves` extension with `rotate_prob` / `perturb_cv_prob` parameters. Section 6 is tests (3 tests for the new dispatch behavior), Section 7 is implementation. After 6-9 land, Section 10 fires Phase 1 (Pratola Friedman replication, all three cells).
 
 ## Files Affected
 

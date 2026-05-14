@@ -52,17 +52,24 @@ All algorithmic and architectural issues from the original session-1 implementat
 
 ## 4. bartz perturb-CV primitive — Tests (Phase 0 kernel-only)
 
-- [ ] 4.1 `propose_perturb_cv` reversibility consistency on 4-node trees — exhaustive enumeration of every 4-node tree topology and every internal-node site, with fixed `cov_correlation`. Verifies `log_proposal_ratio_forward + log_proposal_ratio_inverse == 0` within 1e-5 absolute tolerance (consistency check that the proposal-density ratio is signed correctly; deep numerical validation lives in task 4.5) (file: `bartz-ref/tests/test_perturb_cv.py`)
-- [ ] 4.2 Same as 4.1 but for every 8-node tree topology — `log_proposal_ratio_forward + log_proposal_ratio_inverse == 0` within 1e-5
-- [ ] 4.3 Inadmissibility test — a perturb-CV candidate whose new `(var, split)` violates ancestor constraints returns `allowed=False`
-- [ ] 4.4 Preconditioning concentration test — with `cov_correlation` strongly favouring `{X1, X2}` over `X3`, sample `n=10_000` proposals from a tree currently splitting on `X1`; empirical distribution concentrates on `{X1, X2}`
-- [ ] 4.5 Pratola §3.1 worked example log-ratio reproduces within 1e-5 absolute tolerance
+- [x] 4.1 `propose_perturb_cv` reversibility consistency on 4-node trees — exhaustive enumeration of every 4-node tree topology and every internal-node site, with fixed `cov_correlation`. Verifies `log_proposal_ratio_forward + log_proposal_ratio_inverse == 0` within 1e-5 absolute tolerance. **Done in session 4.** All 4 d2 topologies pass at 1e-5 (per-call reversibility holds at full precision since the proposal density is closed-form Q(T'|T) = P(v_new|v_old) × 1/range_w(v_new), unlike rotation's randomized merge step).
+- [x] 4.2 Same as 4.1 but for every 8-node tree topology — `log_proposal_ratio_forward + log_proposal_ratio_inverse == 0` within 1e-5. **Done in session 4. All 25 d3 topologies pass at 1e-5.** Test guard added: skip nodes whose ORIGINAL `(var, split)` is itself ancestor-incompatible (the naive cycling fixture `_topo_to_trees` can produce illegal trees at deep nodes when an ancestor splits on the same variable; reversibility is undefined on illegal initial states).
+- [x] 4.3 Inadmissibility test — a perturb-CV candidate whose new `(var, split)` violates ancestor constraints returns `allowed=False`. **Done in session 4** (`TestInadmissible.test_split_outside_ancestor_range`).
+- [x] 4.4 Preconditioning concentration test — with `cov_correlation` strongly favouring `{X1, X2}` over `X3`, sample `n=10_000` proposals from a tree currently splitting on `X1`; empirical distribution concentrates on `{X1, X2}`. **Done in session 4.** Test verifies ≥95% mass on the correlated pair, ≤5% on uncorrelated.
+- [x] 4.5 Pratola §3.1 worked example log-ratio reproduces within 1e-5 absolute tolerance. **Done in session 4.** Note: Pratola §3.1 has no fully-numerical worked example in the paper (just qualitative discussion of the §2.3 X1↔X3 correlated synthetic case). Test uses a hand-derived reference: p=3, custom 3×3 correlation, root-only tree, forward (var=0, c=4)→(var=1, c=6); expected `log_ratio = log(17/15) ≈ 0.12516314` derived from eq (3) in test docstring; matches within 1e-5.
+
+**Session-4 additions beyond the original 5 (per session-3 lesson + perturb-CV scope discussion):**
+- 4.6 JIT compatibility (`jax.jit(propose_perturb_cv)` traces and matches eager output) — meta-property, not output-equivalence, must be Phase 0 per session-3 lesson.
+- 4.7 vmap compatibility (batch of 5 trees) — same.
+- 4.8 §3 plain-perturb degenerate case (cov_correlation = identity → variable always stays, only cutpoint resamples) — verifies §3.1 implementation reduces to plain §3 when off-diagonals are zero, per discussion that §3.1 strictly contains §3 functionally.
+
+Final perturb-CV battery: **35 passed, 0 failed** at 1e-5 tolerance.
 
 ## 5. bartz perturb-CV primitive — Implementation
 
-- [ ] 5.1 `propose_perturb_cv` pure function — port Pratola §3.1 derivation. Implement the preconditioned change-of-variable kernel per eq (3) using `cov_correlation: Float32[p, p]` as the preconditioning matrix. Re-validate admissibility under ancestor variable set. Compute log proposal ratio accounting for the asymmetric kernel. Pure JAX, vmap-friendly (file: `bartz-ref/src/bartz/mcmcstep/_perturb_cv.py`)
-- [ ] 5.2 Re-export `propose_perturb_cv` from `bartz.mcmcstep` package init
-- [ ] 5.3 Run perturb-CV Phase 0 test battery (`4.1`–`4.5`); all must pass. **Phase 0 gate fires only when BOTH rotation and perturb-CV batteries are green**
+- [x] 5.1 `propose_perturb_cv` pure function — port Pratola §3.1 derivation. Implement the preconditioned change-of-variable kernel per eq (3) using `cov_correlation: Float32[p, p]` as the preconditioning matrix. Re-validate admissibility under ancestor variable set. Compute log proposal ratio accounting for the asymmetric kernel. Pure JAX, vmap-friendly (file: `bartz-ref/src/bartz/mcmcstep/_perturb_cv.py`). **Done in session 4.** Implementation factors into a deterministic helper `_perturb_cv_at_node(var_tree, split_tree, node_index, new_var, new_split, max_split, cov_correlation) → (new_vt, new_st, log_ratio, allowed)` plus a PRNG-driven wrapper that samples `(mutated_node, new_var, new_split)` then calls the helper. Per-call reversibility holds at full precision because the proposal density is closed-form and ancestors don't change under perturb-CV.
+- [x] 5.2 Re-export `propose_perturb_cv` from `bartz.mcmcstep` package init. **Done in session 4** (`bartz/mcmcstep/__init__.py:34`).
+- [x] 5.3 Run perturb-CV Phase 0 test battery (`4.1`–`4.5`); all must pass. **Phase 0 gate fires only when BOTH rotation and perturb-CV batteries are green**. **Done in session 4. Phase 0 GATE: GREEN.** Rotation: 43 passed / 2 skipped / 2 xfailed. Perturb-CV: 35 passed / 0 failed. bartz mcmcstep regression: 168/168.
 
 ## 6. bartz Moves dataclass extension — Tests
 
