@@ -182,6 +182,43 @@ Re-exported from `bartz.mcmcstep.__init__`.
 
 **Next session entry point:** Sections 6-7 — bartz `Moves` Module extension (`grow: Bool` → `move_type: UInt`, add `prop_var_tree` / `prop_split_tree` / `prop_log_proposal_ratio`) + `propose_moves` extension with `rotate_prob` / `perturb_cv_prob` parameters. Section 6 is tests (3 tests for the new dispatch behavior), Section 7 is implementation. After 6-9 land, Section 10 fires Phase 1 (Pratola Friedman replication, all three cells).
 
+### Sections 6-7 (bartz Moves + propose_moves) — also session 4
+
+**Completed:** Sections 6 and 7. Bartz step now carries the four-value `move_type` enum and `propose_moves` mixes the three families per the design's three-tier dispatch.
+
+**Implementation:**
+
+`Moves` Module (`bartz/mcmcstep/_moves.py`) — replaced `grow: Bool` with `move_type: UInt`; added `prop_var_tree: UInt[*chains, num_trees, 2**(d-1)]`, `prop_split_tree: UInt[*chains, num_trees, 2**(d-1)]`, `prop_log_proposal_ratio: Float32[*chains, num_trees]`. The prop_* fields are filled with zeros at `propose_moves` time — Section 9's Stage-1 dispatch overwrites them with the actual rotation/perturb-CV proposal output before any reader fires.
+
+`propose_moves` extension — added `rotate_prob: float = 0.0` and `perturb_cv_prob: float = 0.0` keyword-only parameters. Python-static branch on `(rotate_prob == 0.0 and perturb_cv_prob == 0.0)`:
+- **Default path**: split into 2 keys (matches HEAD); skip the dispatch-uniform draw; `move_type = jnp.where(grow, 0, 1)`.
+- **Dispatch path**: split into 3 keys (extra one for `u_kind`); three-tier `where` — `move_type = 2` for `u < r`, `3` for `u < r+p`, else grow/prune partition.
+
+Crucially, the split-count branch is also Python-static — bumping `split(key, 2)` to `split(key, 3)` unconditionally would change the PRNG output for the grow/prune subkeys at default, breaking byte-identity.
+
+`_step.py` migration — 13 readers of `moves.grow` rewritten to `moves.move_type == 0` (and `~moves.grow` → `moves.move_type == 1`, semantically equivalent since the existing pipeline only ever sees move_type ∈ {0, 1} until Section 9 lands).
+
+**Test battery:** `bartz-ref/tests/test_moves_nonlocal.py` (NEW). 5/5 passing.
+
+| # | Test | Property |
+|---|---|---|
+| 6.1a | `TestDefaultByteIdentity::test_move_type_partition_matches_no_kwargs` | At (0,0), the no-kwargs and zero-kwargs calls produce identical move_type; no rotate/perturb counts |
+| 6.1b | `TestDefaultByteIdentity::test_other_fields_unchanged_at_default` | All non-move-type fields byte-identical at the two call forms |
+| 6.2 | `TestRotateProbMixes` | At rotate_prob=0.2, perturb_cv_prob=0.0: `n_rotate ∈ Binomial(100, 0.2) 99.9% interval`; `n_perturb == 0` |
+| 6.3 | `TestBothProbsMix` | At both 0.2: all three counts within their Binomial 99.9% intervals |
+| 6.6 | `TestMovesShapeContract` | The three new prop_* fields exist with the right shapes |
+
+Plus 6.5: full bartz regression unchanged (251 passed / 2 skipped / 2 xfailed across mcmcstep + rotate + perturb_cv + moves_nonlocal).
+
+**Process discussion**: course-correction agreed — for Section 8+ I'll dispatch test-writer/implementer subagents per the orchestrator workflow (was running inline through Sections 3.4, 4-5, 6-7 to keep momentum, but my context is now carrying full file editing state and the remaining work is large). Section 8 starts with a hybrid: I design contract tests inline (small + spec-tight), dispatch implementer subagent for the bartz-ref step changes.
+
+**Branch state at end of session 4 (Sections 6-7 wave):**
+
+- pytyche `feat/hurdle-bcf-nonlocal-mh-moves`: commit pending for tasks.md/context-brief.md update.
+- bartz-ref `feat/hurdle-bcf-nonlocal-mh-moves`: commit pending for `_moves.py` extension + `_step.py` migration + `test_moves_nonlocal.py`.
+
+**Next session entry point (post-commit):** Section 8 (bartz three-stage MCMC integration tests — 5 tests covering Stage 1/2/3 dispatch on `move_type >= 2`) → Section 9 (implementation). After 9 lands, Section 10 fires **Phase 1 gate**: Pratola Friedman replication with all three cells.
+
 ## Files Affected
 
 **bartz fork (`/var/home/tim/projects/bartz-ref`)**:
