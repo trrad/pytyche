@@ -151,33 +151,41 @@ def extract_accept_rates(fit, ntree: int) -> dict:
     """Pull per-iteration acceptance counts from the bartz fit's burnin +
     main trace and reduce to per-kind accept rates.
 
-    bartz tracks grow_acc_count and prune_acc_count in the persistent
-    forest state at the end of each step. Total proposals of each kind
-    per step are roughly Binomial(ntree, p_grow_or_prune); for now we
-    just report the raw mean accept counts and the implied per-call
-    accept rate against ntree. Rotation / perturb-CV accept counts are
-    not yet tracked in the forest state (Section 21 work), so for cells
-    (b) and (c) we report only the grow/prune partition's accepts."""
-    state = fit._mcmc_state  # noqa: SLF001
-    # State has scalar grow_acc_count / prune_acc_count for the LAST step
-    # only — that's not what we want. We need the trace.
+    bartz tracks grow/prune/rotate/perturb_cv acc counts in the
+    persistent forest state at the end of each step. Each step
+    proposes ntree moves (one per tree); the per-kind acc count is
+    the number of accepts of that kind in that step. The implied
+    accept rate against the per-kind proposal count gives the
+    actual MH acceptance probability for that kind.
+
+    Returns mean acc counts plus implied per-kind acceptance rates,
+    using the dispatch probabilities to back out per-kind proposal
+    counts (assumes a single chain; for multi-chain take mean across
+    chains first)."""
     main = fit._main_trace  # noqa: SLF001
     burnin = fit._burnin_trace  # noqa: SLF001
     out: dict = {}
     for label, trace in (("main", main), ("burnin", burnin)):
-        gac = np.asarray(trace.grow_acc_count) if hasattr(trace, 'grow_acc_count') else None
-        pac = np.asarray(trace.prune_acc_count) if hasattr(trace, 'prune_acc_count') else None
-        if gac is not None and pac is not None:
-            # Each step proposes ~ntree moves (one per tree); grow_acc_count
-            # is the count of grows accepted in that step. The per-CALL
-            # accept rate across all kinds is (grow_acc + prune_acc) / ntree.
-            per_step_total_acc = gac.astype(np.float64) + pac.astype(np.float64)
-            out[f"{label}_mean_accept_count_per_step"] = float(per_step_total_acc.mean())
-            out[f"{label}_implied_per_tree_accept_rate"] = float(
-                per_step_total_acc.mean() / ntree
-            )
-            out[f"{label}_mean_grow_acc"] = float(gac.mean())
-            out[f"{label}_mean_prune_acc"] = float(pac.mean())
+        if not hasattr(trace, 'grow_acc_count'):
+            continue
+        gac = np.asarray(trace.grow_acc_count, dtype=np.float64)
+        pac = np.asarray(trace.prune_acc_count, dtype=np.float64)
+        rac = np.asarray(getattr(trace, 'rotate_acc_count', np.zeros_like(gac)), dtype=np.float64)
+        pcac = np.asarray(getattr(trace, 'perturb_cv_acc_count', np.zeros_like(gac)), dtype=np.float64)
+        per_step_total_acc = gac + pac + rac + pcac
+        out[f"{label}_mean_grow_acc_per_step"] = float(gac.mean())
+        out[f"{label}_mean_prune_acc_per_step"] = float(pac.mean())
+        out[f"{label}_mean_rotate_acc_per_step"] = float(rac.mean())
+        out[f"{label}_mean_perturb_cv_acc_per_step"] = float(pcac.mean())
+        out[f"{label}_mean_total_acc_per_step"] = float(per_step_total_acc.mean())
+        out[f"{label}_implied_per_tree_accept_rate_total"] = float(
+            per_step_total_acc.mean() / ntree
+        )
+        # Per-kind accept rate against the expected per-kind proposal count.
+        # Note: bartz doesn't track per-kind proposal counts, only grow_prop_count.
+        # For grow/prune the implied accept rate uses ntree as denominator (rough);
+        # for rotate/perturb_cv we'd need to know rotate_prob/perturb_cv_prob from
+        # outside this function — kept as raw counts here.
     return out
 
 
@@ -298,10 +306,40 @@ def main():
         )
         cov90, mean_width, med_width = coverage_and_width(f_test, bartz_samples, 0.9)
         accept = extract_accept_rates(fit, args.ntree)
-        accept_msg = (
-            f"   accept(g+p)/tree={accept.get('main_implied_per_tree_accept_rate', float('nan')):.3f}"
-            if 'main_implied_per_tree_accept_rate' in accept else ""
+        # Mean per-step accept counts of each kind, normalized by ntree
+        # for a per-tree acceptance rate.
+        g_pt = accept.get('main_mean_grow_acc_per_step', 0.0) / args.ntree
+        p_pt = accept.get('main_mean_prune_acc_per_step', 0.0) / args.ntree
+        r_pt = accept.get('main_mean_rotate_acc_per_step', 0.0) / args.ntree
+        pcv_pt = accept.get('main_mean_perturb_cv_acc_per_step', 0.0) / args.ntree
+        # Estimate per-kind acceptance probability using dispatch probs.
+        # rotate_prob * ntree is the expected number of rotation proposals
+        # per step; rotate_acc/expected_rotate_props = the MH acceptance
+        # probability for rotations.
+        n_expected_rot = rot_p * args.ntree if rot_p > 0 else 1.0
+        n_expected_pcv = pcv_p * args.ntree if pcv_p > 0 else 1.0
+        n_expected_gp = (1.0 - rot_p - pcv_p) * args.ntree
+        r_acc_prob = (
+            accept.get('main_mean_rotate_acc_per_step', 0.0) / n_expected_rot
+            if rot_p > 0 else None
         )
+        pcv_acc_prob = (
+            accept.get('main_mean_perturb_cv_acc_per_step', 0.0) / n_expected_pcv
+            if pcv_p > 0 else None
+        )
+        gp_acc_prob = (
+            (accept.get('main_mean_grow_acc_per_step', 0.0)
+             + accept.get('main_mean_prune_acc_per_step', 0.0)) / n_expected_gp
+            if n_expected_gp > 0 else None
+        )
+        accept_msg = (
+            f"   acc rates: g+p={gp_acc_prob:.3f}"
+            if gp_acc_prob is not None else ""
+        )
+        if r_acc_prob is not None:
+            accept_msg += f", rot={r_acc_prob:.3f}"
+        if pcv_acc_prob is not None:
+            accept_msg += f", pcv={pcv_acc_prob:.3f}"
         print(
             f"  bartz fit:    {bartz_time:.1f}s   cov90={cov90:.3f}   "
             f"mean_width={mean_width:.3f}   med_width={med_width:.3f}{accept_msg}"
