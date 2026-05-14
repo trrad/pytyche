@@ -76,11 +76,56 @@ def coverage_and_width(f_test: np.ndarray, posterior_draws: np.ndarray, level: f
 
 
 def fit_bartz_grow_prune(X_train, y_train, X_test, ntree, ndpost, nskip, seed):
-    """Fit BART via bartz (grow/prune kernel). Returns posterior samples of f(x_test).
+    """Fit BART via bartz with default grow/prune-only sampler.
+
+    Thin wrapper over `fit_bartz_nonlocal(rotate_prob=0, perturb_cv_prob=0)`
+    that preserves the original byte-identical default trace (no
+    `cov_correlation` / non-local kwargs threaded through `init_kw`).
+    """
+    return fit_bartz_nonlocal(
+        X_train, y_train, X_test,
+        ntree=ntree, ndpost=ndpost, nskip=nskip, seed=seed,
+        rotate_prob=0.0, perturb_cv_prob=0.0,
+    )
+
+
+def fit_bartz_nonlocal(
+    X_train, y_train, X_test, *,
+    ntree, ndpost, nskip, seed,
+    rotate_prob: float = 0.0,
+    perturb_cv_prob: float = 0.0,
+):
+    """Fit BART via bartz with optional non-local MH proposals (Pratola 2016).
+
+    `rotate_prob` and `perturb_cv_prob` are per-tree per-iter Bernoulli
+    probabilities for substituting a rotation (§4) or perturb-CV (§3.1)
+    proposal for grow/prune. Both default to 0 (HEAD behaviour).
 
     bartz uses (p, n) predictor layout — we transpose from sklearn-style (n, p).
-    """
+
+    Returns (posterior_draws_of_f, elapsed_seconds, fit_obj) so the caller can
+    extract acceptance counts and other diagnostics from the persistent
+    state."""
     from bartz.BART import gbart
+
+    nonlocal_enabled = (rotate_prob > 0) or (perturb_cv_prob > 0)
+    init_kw: dict = {}
+    if nonlocal_enabled:
+        # Pratola's protocol uses the sample correlation of the realized X
+        # (not the population correlation, which would be identity for
+        # Friedman by construction). For independent Uniform covariates,
+        # the sample correlation is close to identity (~0.01 off-diagonals
+        # at n=5000); perturb-CV approximately degenerates to plain
+        # perturb (Pratola §3 degenerate case). For real-data BCF
+        # use-cases off-diagonals will be non-trivial and perturb-CV will
+        # actively swap among correlated dimensions.
+        # NB: must be float32 for bartz's downstream JAX ops.
+        cov_corr = np.corrcoef(X_train, rowvar=False).astype(np.float32)
+        init_kw.update(
+            rotate_prob=float(rotate_prob),
+            perturb_cv_prob=float(perturb_cv_prob),
+            cov_correlation=cov_corr,
+        )
 
     t0 = time.perf_counter()
     fit = gbart(
@@ -92,10 +137,48 @@ def fit_bartz_grow_prune(X_train, y_train, X_test, ntree, ndpost, nskip, seed):
         ndpost=ndpost,
         nskip=nskip,
         seed=seed,
+        # `init_kw` is consumed by gbart and merged into the kwargs for
+        # `mcmcstep.init`. gbart itself sets `min_points_per_leaf=5` if
+        # not provided; everything else falls through.
+        bart_kwargs={"init_kw": init_kw} if init_kw else {},
     )
     elapsed = time.perf_counter() - t0
     # fit.yhat_test: (ndpost, n_test) — posterior draws of f(x_test) (no noise)
-    return np.asarray(fit.yhat_test), elapsed
+    return np.asarray(fit.yhat_test), elapsed, fit
+
+
+def extract_accept_rates(fit, ntree: int) -> dict:
+    """Pull per-iteration acceptance counts from the bartz fit's burnin +
+    main trace and reduce to per-kind accept rates.
+
+    bartz tracks grow_acc_count and prune_acc_count in the persistent
+    forest state at the end of each step. Total proposals of each kind
+    per step are roughly Binomial(ntree, p_grow_or_prune); for now we
+    just report the raw mean accept counts and the implied per-call
+    accept rate against ntree. Rotation / perturb-CV accept counts are
+    not yet tracked in the forest state (Section 21 work), so for cells
+    (b) and (c) we report only the grow/prune partition's accepts."""
+    state = fit._mcmc_state  # noqa: SLF001
+    # State has scalar grow_acc_count / prune_acc_count for the LAST step
+    # only — that's not what we want. We need the trace.
+    main = fit._main_trace  # noqa: SLF001
+    burnin = fit._burnin_trace  # noqa: SLF001
+    out: dict = {}
+    for label, trace in (("main", main), ("burnin", burnin)):
+        gac = np.asarray(trace.grow_acc_count) if hasattr(trace, 'grow_acc_count') else None
+        pac = np.asarray(trace.prune_acc_count) if hasattr(trace, 'prune_acc_count') else None
+        if gac is not None and pac is not None:
+            # Each step proposes ~ntree moves (one per tree); grow_acc_count
+            # is the count of grows accepted in that step. The per-CALL
+            # accept rate across all kinds is (grow_acc + prune_acc) / ntree.
+            per_step_total_acc = gac.astype(np.float64) + pac.astype(np.float64)
+            out[f"{label}_mean_accept_count_per_step"] = float(per_step_total_acc.mean())
+            out[f"{label}_implied_per_tree_accept_rate"] = float(
+                per_step_total_acc.mean() / ntree
+            )
+            out[f"{label}_mean_grow_acc"] = float(gac.mean())
+            out[f"{label}_mean_prune_acc"] = float(pac.mean())
+    return out
 
 
 def fit_pymc_bart(X_train, y_train, X_test, ntree, ndpost, nskip, seed,
@@ -162,6 +245,22 @@ def main():
     parser.add_argument("--pymc-batch", type=float, default=0.1,
                         help="pymc-bart PGBART batch fraction (trees updated per step). "
                              "Default 0.1 matches pymc-bart's default; 1.0 = full PG-Gibbs.")
+    parser.add_argument(
+        "--bartz-rotate-prob", type=float, default=0.0,
+        help="Pratola 2016 §4 rotation per-tree per-iter probability "
+             "(0 disables; 0.2 matches Pratola's '+ rotation' cell).",
+    )
+    parser.add_argument(
+        "--bartz-perturb-cv-prob", type=float, default=0.0,
+        help="Pratola 2016 §3.1 perturb-CV per-tree per-iter probability "
+             "(0 disables; 0.2 matches Pratola's '+ perturb + rotation' cell). "
+             "Sample correlation of X_train is computed automatically.",
+    )
+    parser.add_argument(
+        "--label", type=str, default=None,
+        help="Optional label appended to the result key (e.g. 'cell_a'). "
+             "Useful when running multiple cells with different --out paths.",
+    )
     parser.add_argument("--out", type=str, default=None)
     args = parser.parse_args()
 
@@ -180,20 +279,47 @@ def main():
 
     results = {}
 
-    # bartz grow/prune
+    # bartz (grow/prune ± non-local proposals)
     if not args.skip_bartz:
-        print("Fitting bartz (grow/prune)...")
-        bartz_samples, bartz_time = fit_bartz_grow_prune(
+        rot_p = args.bartz_rotate_prob
+        pcv_p = args.bartz_perturb_cv_prob
+        nonlocal_on = (rot_p > 0) or (pcv_p > 0)
+        kernel_desc = (
+            f"rotate={rot_p:.2f}, perturb_cv={pcv_p:.2f}"
+            if nonlocal_on else "grow/prune only"
+        )
+        print(f"Fitting bartz ({kernel_desc})...")
+        bartz_samples, bartz_time, fit = fit_bartz_nonlocal(
             X_train, y_train, X_test,
             ntree=args.ntree, ndpost=args.ndpost, nskip=args.nskip,
             seed=args.seed,
+            rotate_prob=rot_p,
+            perturb_cv_prob=pcv_p,
         )
         cov90, mean_width, med_width = coverage_and_width(f_test, bartz_samples, 0.9)
-        print(f"  bartz fit:    {bartz_time:.1f}s   cov90={cov90:.3f}   mean_width={mean_width:.3f}   med_width={med_width:.3f}")
-        results["bartz_grow_prune"] = {
+        accept = extract_accept_rates(fit, args.ntree)
+        accept_msg = (
+            f"   accept(g+p)/tree={accept.get('main_implied_per_tree_accept_rate', float('nan')):.3f}"
+            if 'main_implied_per_tree_accept_rate' in accept else ""
+        )
+        print(
+            f"  bartz fit:    {bartz_time:.1f}s   cov90={cov90:.3f}   "
+            f"mean_width={mean_width:.3f}   med_width={med_width:.3f}{accept_msg}"
+        )
+        key = "bartz_grow_prune"
+        if nonlocal_on:
+            key = (
+                f"bartz_rotate{rot_p:.2f}_perturb_cv{pcv_p:.2f}".replace('.', '_')
+            )
+        if args.label:
+            key = f"{key}__{args.label}"
+        results[key] = {
             "time_sec": bartz_time, "cov90": cov90,
             "mean_width": mean_width, "med_width": med_width,
             "n_samples": int(bartz_samples.shape[0]),
+            "rotate_prob": rot_p,
+            "perturb_cv_prob": pcv_p,
+            "accept": accept,
         }
 
     # pymc-bart PGBART
