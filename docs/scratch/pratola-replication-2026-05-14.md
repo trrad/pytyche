@@ -244,6 +244,62 @@ seed-robust." If OpenBT on identical data gets cov90 ≈ 0.96, the gap
 is algorithmic. If OpenBT also gets ~0.6, the gap is data-setup or
 seed-noise.
 
+### OpenBT golden-reference (R-wrapper defaults: nu=10, overallsd=sd(y))
+
+Subagent successfully built OpenBT from source on Fedora (bypassing
+autotools, compiling directly with `mpicxx`). Ran all 3 cells at
+n_train=1500, ntree=200, ndpost=nskip=2000.
+
+| cell | rotate | perturb-CV | **OpenBT cov90** | OpenBT m_rate | OpenBT RMSE | bartz cov90 | bartz acc |
+|------|--------|------------|------------------|---------------|-------------|-------------|-----------|
+| a    | 0.0    | 0.0        | **0.888**        | 17.9%         | 0.34        | 0.587       | 6.8%      |
+| b    | 0.2    | 0.0        | 0.916            | 14.2%         | 0.32        | 0.569       | 3.4%      |
+| c    | 0.2    | 0.2        | **0.990**        | 14.6%         | 0.25        | 0.614       | 2.6%      |
+
+**Key observations:**
+
+1. **OpenBT baseline cov90 = 0.89**, much higher than Pratola's
+   reported 0.53. So Pratola's "stuck baseline" doesn't reproduce on
+   OpenBT-with-R-wrapper-defaults either.
+2. **The bartz-vs-OpenBT gap is on the BASELINE, not on rotation.**
+   At cell a (no rotation enabled), OpenBT cov90 = 0.89, bartz = 0.59.
+   Adding rotation in OpenBT pushes from 0.89 → 0.92 → 0.99; in bartz
+   the cov90 doesn't move (0.59 → 0.57 → 0.61).
+3. **OpenBT accept rate is 17.9% at baseline, bartz is 6.8%.** A 3×
+   gap before any non-local moves are added.
+
+**Σ-prior hypothesis tested and refuted.** OpenBT defaults
+`overallsd=sd(y) ≈ 5` (signal-dominated); bartz defaults
+`sigest≈0.32` (noise-only via OLS). I added `--bartz-sigest` flag and
+re-ran cell a with `sigest=5.0`: cov90 = 0.583 (vs 0.587 with
+default). **Essentially identical** — the chain Gibbs-samples σ²
+quickly and converges to the same posterior regardless of the
+starting prior.
+
+The σ²-prior calibration is NOT the bottleneck. Some other deeper
+algorithmic difference between bartz and OpenBT explains the 0.30
+cov90 gap and 3× accept-rate gap at baseline.
+
+### What we've ruled out
+
+- **Scale**: full Pratola scale on bartz still gives 0.620.
+- **All six known non-local bugs**: fixed and stable.
+- **Missing tree-prior term**: added (per OpenBT) but lowered accept,
+  cov90 unchanged.
+- **σ²-prior calibration**: tested with `sigest=5.0` — identical.
+- **Pratola's "25% accept" being rotation-specific**: per OpenBT
+  source it's combined; this implies Pratola's b/d accept must also
+  jump dramatically — which our chain doesn't experience.
+
+### Open question pending OpenBT with Pratola's exact hyperparameters
+
+`nu=3, sigquant=0.9` rerun in progress (background subagent
+`a3e582cb8496e83dc`). Will tell us whether OpenBT under Pratola's
+stated paper hyperparameters reproduces Pratola's 0.53 baseline. If
+yes, "stuck chain" is real and we need to match it. If no, Pratola's
+numbers depend on undisclosed setup details (specific seed, software
+version, etc.).
+
 ## Full Pratola run (n=5000, ntree=200, nskip=5000, ndpost=5000, seed=20260513)
 
 Fires Phase 1 gate. To be run after pilot confirms directional

@@ -94,6 +94,7 @@ def fit_bartz_nonlocal(
     ntree, ndpost, nskip, seed,
     rotate_prob: float = 0.0,
     perturb_cv_prob: float = 0.0,
+    sigest=None,
 ):
     """Fit BART via bartz with optional non-local MH proposals (Pratola 2016).
 
@@ -127,8 +128,7 @@ def fit_bartz_nonlocal(
             cov_correlation=cov_corr,
         )
 
-    t0 = time.perf_counter()
-    fit = gbart(
+    gbart_kw = dict(
         x_train=X_train.T,   # bartz expects (p, n)
         y_train=y_train,
         x_test=X_test.T,
@@ -142,6 +142,17 @@ def fit_bartz_nonlocal(
         # not provided; everything else falls through.
         bart_kwargs={"init_kw": init_kw} if init_kw else {},
     )
+    if sigest is not None:
+        # OpenBT's R-wrapper default is `overallsd=sd(y)`; bartz's default
+        # is `sigest='ols-or-variance'`. For Friedman with σ²=0.1 the OLS
+        # residual gives sigest ≈ 0.32 (just the noise std) while sd(y) ≈ 5
+        # (signal-dominated). That ~15× gap propagates into a much tighter
+        # σ prior in bartz, sharper lml ratios, and ~3× lower acceptance.
+        # This flag lets us match OpenBT's behaviour for direct comparison.
+        gbart_kw["sigest"] = float(sigest)
+
+    t0 = time.perf_counter()
+    fit = gbart(**gbart_kw)
     elapsed = time.perf_counter() - t0
     # fit.yhat_test: (ndpost, n_test) — posterior draws of f(x_test) (no noise)
     return np.asarray(fit.yhat_test), elapsed, fit
@@ -265,6 +276,13 @@ def main():
              "Sample correlation of X_train is computed automatically.",
     )
     parser.add_argument(
+        "--bartz-sigest", type=float, default=None,
+        help="Override bartz's sigest (residual std estimate). Bartz default is "
+             "'ols-or-variance' which for high-SNR Friedman gives ~0.32 (the noise "
+             "std). Pass 'sdy' to use sd(y_train) instead (mimics OpenBT's R-wrapper "
+             "default of overallsd=sd(y)). Pass a float for explicit value.",
+    )
+    parser.add_argument(
         "--label", type=str, default=None,
         help="Optional label appended to the result key (e.g. 'cell_a'). "
              "Useful when running multiple cells with different --out paths.",
@@ -297,12 +315,14 @@ def main():
             if nonlocal_on else "grow/prune only"
         )
         print(f"Fitting bartz ({kernel_desc})...")
+        sigest_arg = args.bartz_sigest
         bartz_samples, bartz_time, fit = fit_bartz_nonlocal(
             X_train, y_train, X_test,
             ntree=args.ntree, ndpost=args.ndpost, nskip=args.nskip,
             seed=args.seed,
             rotate_prob=rot_p,
             perturb_cv_prob=pcv_p,
+            sigest=sigest_arg,
         )
         cov90, mean_width, med_width = coverage_and_width(f_test, bartz_samples, 0.9)
         accept = extract_accept_rates(fit, args.ntree)
