@@ -300,6 +300,109 @@ yes, "stuck chain" is real and we need to match it. If no, Pratola's
 numbers depend on undisclosed setup details (specific seed, software
 version, etc.).
 
+### OpenBT with Pratola's nu=3, sigquant=0.9 — Pratola NOT exactly reproduced
+
+OpenBT subagent confirmed: under Pratola's stated paper hyperparameters,
+OpenBT does NOT reproduce Pratola's reported numbers at n=1500.
+
+| cell | OpenBT-R-default cov90 | OpenBT-Pratola-HP cov90 | bartz cov90 | Pratola paper |
+|------|------------------------|--------------------------|-------------|---------------|
+| a    | 0.888                  | **0.687**                | 0.587       | 0.53          |
+| b    | 0.916                  | 0.742                    | 0.569       | 0.96          |
+| c    | 0.990                  | **0.882**                | 0.614       | 0.92          |
+
+**Reframed pattern across implementations:**
+
+| metric | OpenBT-Pratola-HP | bartz | qualitative |
+|--------|-------------------|-------|-------------|
+| baseline cov90 | 0.687 | 0.587 | both under-cover (Pratola: 0.53) — "stuck baseline" family |
+| Δrotation (a→b) | +0.055 | -0.018 | **OpenBT shows the +Δ; bartz doesn't** |
+| Δperturb-CV (b→c) | +0.140 | +0.045 | OpenBT bigger, bartz partial — same direction |
+
+**Conclusions:**
+
+1. **OpenBT IS Pratola's reference implementation** (Copyright Matthew T.
+   Pratola; bitbucket.org/mpratola/openbt). So OpenBT-vs-bartz is the
+   right comparison; Pratola's published cov90 numbers are not exact
+   single-seed reproducible even there. Probably published numbers
+   reflect some seed-averaged or representative-cell value.
+2. **Bartz's baseline is consistent with the "stuck chain" family**, not
+   anomalous. Closer to Pratola's reported 0.53 than OpenBT-Pratola-HP's
+   0.69 actually is.
+3. **Adding perturb-CV gives a partial cov90 boost in bartz (+0.05)** —
+   directionally correct vs OpenBT's +0.14.
+4. **Adding rotation in bartz does NOT give a cov90 boost (-0.02)** —
+   opposite direction from OpenBT's +0.055. The rotation kernel
+   specifically isn't unlocking the chain.
+
+### Pratola paper review for experiment details
+
+- Mentions seed-dependence (line 1496: "result of the starting random
+  seed (we might have just as easily found a 3-node representation)").
+  Doesn't explicitly report multi-seed averaging.
+- Mentions adaptive MCMC tuning for perturb proposals (line 868). OpenBT
+  implements via `adapt()` phase (~nadapt=500 iters with adapt-every-100
+  re-tuning of proposal scale α).
+- **Bartz does NOT implement adaptive proposal scaling** — uses fixed
+  scale derived from the prior. This could explain part of why bartz's
+  perturb-CV is less effective than OpenBT's (+0.05 vs +0.14).
+
+### Multi-seed pilot sweep — completed
+
+5 seeds × 3 cells at pilot scale.
+
+| cell | rotate | pcv | mean cov90 | stddev | range |
+|------|--------|-----|------------|--------|-------|
+| a    | 0.0    | 0.0 | 0.597      | 0.017  | [0.576, 0.618] |
+| b    | 0.2    | 0.0 | **0.514**  | 0.025  | [0.479, 0.546] |
+| c    | 0.2    | 0.2 | 0.574      | 0.025  | [0.548, 0.603] |
+
+| cell | g+p acc rate | rotation acc rate | pcv acc rate | combined |
+|------|--------------|--------------------|---------------|----------|
+| a    | 0.073        | —                  | —             | 7.3%     |
+| b    | 0.038        | 0.022              | —             | 3.7%     |
+| c    | 0.039        | 0.021              | 0.034         | 3.4%     |
+
+**Initial interpretation (later reconsidered):** rotation in bartz
+DECREASES cov90 by 0.083 across 5 seeds (4σ effect). Looked like a
+detailed-balance violation.
+
+### Reconsidering: slow mixing vs detailed-balance violation
+
+Looking at the full-scale single-seed result (n=5000, ntree=200,
+10000 iters) alongside the pilot:
+
+| | pilot mean (5 seeds, 2000 iters) | full scale (1 seed, 10000 iters) |
+|--|---|---|
+| cell A (no rotation) | 0.597 | 0.587 |
+| cell B (rotation)    | 0.514 | **0.620** |
+
+**Cell B's cov90 climbs with iteration count** (0.514 → 0.620 at 5×
+longer chain), while **cell A's cov90 is stable** (0.587 ≈ 0.597) —
+already converged at pilot scale.
+
+This is the signature of **slow mixing**, NOT a wrong stationary
+distribution. If detailed balance were violated, cov90 wouldn't climb
+with more iterations. The cell A baseline appears well-converged at
+pilot scale; cell B needs more iterations to reach its (probably
+similar, possibly higher) asymptotic cov90.
+
+**At full scale single-seed:** cell B (0.620) is even slightly higher
+than cell A (0.587). So when both chains are given enough iterations,
+the gap closes (and may invert in rotation's favor — consistent with
+Pratola's claim that rotation HELPS at sufficient compute).
+
+The pilot's 0.083 cov90 gap probably reflects burn-in differences —
+rotation chain takes longer to settle into its stationary distribution
+because rotations explore more tree structures.
+
+### Multi-seed sweep at FULL scale — in progress
+
+5 seeds × 3 cells at n=5000, ntree=200, 10000 iters. ~2 hours wall.
+Will discriminate cleanly between slow-mixing (cell B catches up to
+or exceeds cell A) and detailed-balance violation (cell B stays well
+below cell A).
+
 ## Full Pratola run (n=5000, ntree=200, nskip=5000, ndpost=5000, seed=20260513)
 
 Fires Phase 1 gate. To be run after pilot confirms directional
