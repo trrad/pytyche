@@ -101,6 +101,24 @@ Tests in `tests/` matching source structure. Contract suite for the BCF public A
 
 Entry point: `./scripts/run-tests.sh [tier]`. GPU tier wraps `podman run` against the pytyche-gpu container.
 
+### Running tests during development — DON'T run the full suite per small change
+
+The bartz mcmcstep regression alone takes 4–7 minutes. Running it after every small edit destroys iteration speed and burns user time. Default behaviour:
+
+- **After a small targeted change:** run only the directly-affected test file(s) (`pytest path/to/test_specific.py`). This usually completes in <60s.
+- **At a logical checkpoint** (e.g., done with a stage, about to commit): run the focused subset that was actually modified, and rely on CI for the full regression.
+- **Before commit at a section boundary:** run the full bartz regression once. Not per-edit.
+- **Profile per-test cost** before deciding to run a suite: `pytest --collect-only -q` + `pytest --durations=10` give you the time budget. If a test is >10s, treat each run as expensive.
+
+### Never tail piped output for in-flight commands
+
+A long bash command piped to `| tail -N` BUFFERS — `tail` can only emit after the upstream finishes. So during execution there's nothing to read; the command appears hung even when it's making progress. This breaks both interactive monitoring and the harness's mid-execution check via `Read` on the output file.
+
+Instead:
+- For long commands, use `run_in_background=True` so the harness writes stdout/stderr to a file you can `Read` mid-execution.
+- If you must tee for both inline display and later parsing, use `2>&1 | tee /tmp/output.log` (writes to file as it goes) — never `2>&1 | tail -N` as the only sink.
+- For "show me the last N lines after this completes," use the file: `Read` it with the appropriate offset, don't pre-truncate via `tail`.
+
 ## SBC as a Regression Metric
 
 Treat SBC sweeps as something you check after every significant change, not as a one-shot publication artifact. The cheap-sweep cadence:

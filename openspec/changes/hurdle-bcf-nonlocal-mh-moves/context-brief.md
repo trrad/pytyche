@@ -219,6 +219,45 @@ Plus 6.5: full bartz regression unchanged (251 passed / 2 skipped / 2 xfailed ac
 
 **Next session entry point (post-commit):** Section 8 (bartz three-stage MCMC integration tests — 5 tests covering Stage 1/2/3 dispatch on `move_type >= 2`) → Section 9 (implementation). After 9 lands, Section 10 fires **Phase 1 gate**: Pratola Friedman replication with all three cells.
 
+### Sections 8 + 9 (partial) — also session 4
+
+**Completed:** Sections 8 (5 contract tests, hand-built fixture) and 9.1, 9.3, 9.4 (Stage 1 + Stage 3 dispatch + regression). **Stage 9.2 (lml ratio full-recompute path) is deferred** — see "Next session entry point" below.
+
+**Plan agent output drove the Section 8/9 architecture decision** (captured in design.md "Where the kernel calls live: Stage-1 inside bartz, not propose_moves"). Stage 1 owns the kernel calls; `propose_moves` only assigns `move_type`; `Forest` gains `cov_correlation: Float32[p, p] | None` + `_nonlocal_enabled: bool` (Python-static gate) + `rotate_prob`/`perturb_cv_prob` (Python-static fields). All non-local code is gated behind `forest._nonlocal_enabled` so the default path is byte-identical to HEAD.
+
+**Implementation summary:**
+
+- `_state.py`: `Forest` extended with 4 new fields (`cov_correlation`, `rotate_prob`, `perturb_cv_prob`, `_nonlocal_enabled`); `init` extended with 3 new kwargs + validation (rotate_prob ∈ [0,1], perturb_cv_prob ∈ [0,1], sum ≤ 1, perturb_cv requires cov_correlation; identity-default when nonlocal enabled but cov_correlation None).
+- `_step.py`: New `_apply_nonlocal_proposals(key, forest, moves) → Moves` helper at top of `accept_moves_parallel_stage` that always-computes both rotation and perturb-CV kernels per tree and per-tree where-selects. Stage 1 keeps `var_tree` at pre-move for non-local lanes. Saves `pre_move_leaf_indices` to new `ParallelStageOut.pre_move_leaf_indices` field. Stage 3 (`accept_moves_final_stage`) takes new `pre_move_leaf_indices` arg; per-lane copies prop_var/split for non-local-accepted, restores leaf_indices for non-local-rejected. `to_prune` masked to `move_type < 2` to keep grow/prune apply functions no-op on non-local lanes. `step_trees` gated Python-static branch so default path passes no kwargs to `propose_moves` (preserves HEAD PRNG flow exactly).
+
+**Key design lessons (carried into context-brief for future sessions):**
+
+1. **Tests with elaborate statistical setups don't belong in inline dev tier.** The original test-writer subagent used `init() + step() × N` (warmed MCMC state) for fixtures, hitting two compounding issues: (a) "warm with non-local enabled gets stuck because rotation rejects on stumps" → had to warm default-path then transfer structure; (b) per-tree PRNG-dependent shapes → had to scan for a "rotatable" tree. The right approach: hand-build a `Forest` with manually-set `var_tree` / `split_tree` arrays, skip `init()`/`step()` warming entirely. Fast (<1s), transparent, no PRNG leakage.
+
+2. **Stage 1 owns the kernel call → tests must observe Stage 1's output, not pre-compute it.** The original test architecture pre-computed `prop_var/split` via `propose_rotate(test_key, ...)` and asserted post-step matched. But Stage 1 calls the kernel with its OWN PRNG sub-key (derived inside `accept_moves_parallel_stage`), producing different values. Tests reframed to observe `pso.moves.prop_*` after Stage 1 runs.
+
+3. **Internal-consistency-only tests are tautological.** "post-state matches whatever Stage 1 produced" tests Stage 3's pass-through but doesn't verify the kernel did anything meaningful. Add explicit "kernel was called" assertions: `pso.moves.allowed[idx]` post-Stage-1 should be True, and `prop_split` should differ from `pre_split` (for tests where the kernel meaningfully changes the tree). Tests without these can vacuously pass on identity rotations.
+
+4. **Process subagent dispatch lessons:** the killed implementer subagent (Section 9 first attempt) burned ~200k tokens to write ~53 lines of straightforward `_state.py` extensions, and didn't touch `_step.py` at all. Drift signal: long-running agents on architecturally-novel work need much smaller scope than 3-task hard cap suggests. Token budget × architectural-reasoning-required is the real risk metric, not just task count. Future Section 12-19 dispatches should be scoped tighter (1 task per dispatch for novel architecture work).
+
+5. **Hook to enforce no-pipe-tail/head added to `~/.claude/settings.json`.** Long bash commands piped to `| tail -N` BUFFER and the harness can't `Read` mid-execution output. The hook blocks unless there's a `tee FILE` or `> FILE` redirect upstream of the pipe. Script at `~/.claude/hooks/no-pipe-tail-head.sh`.
+
+**Tests battery state (`bartz-ref/tests/test_step_nonlocal.py`):** 5/5 passing.
+
+| # | Test | Property |
+|---|---|---|
+| 8.1 | `TestStage3AcceptedRotation` | Stage 1 calls rotation kernel (verified via `pso.moves.allowed[0]` and prop_split differing from pre_split) AND Stage 3 copies prop_* to persistent state |
+| 8.2 | `TestStage3AcceptedPerturbCV` | Same for perturb-CV (cov_correlation = identity → variable stays per §3 degeneracy; only cutpoint changes) |
+| 8.3 | `TestStage3RejectedNonLocal` | Force-reject non-local; post-step state byte-equal to pre-step (parametrized over move_type ∈ {2, 3}). **Strongest test** — would catch any data corruption in Stage 3's reject branch |
+| 8.6 | `TestBartzGrowPruneSuiteSmoke` | At default (0,0), one step on no-kwargs vs explicit-zero-kwargs is byte-equal across all uint forest fields, and float `leaf_tree` matches at rtol=1e-6 (relaxed from strict byte-equality — XLA optimization can produce 1e-8 drift between equivalent traces; production-level byte-identity verified by existing `test_step_trees_exact_match`) |
+
+**Branch state at end of session 4 (Sections 8-9 partial wave):**
+
+- pytyche `feat/hurdle-bcf-nonlocal-mh-moves`: commit pending for tasks.md/context-brief.md update + new CLAUDE.md guidance.
+- bartz-ref `feat/hurdle-bcf-nonlocal-mh-moves`: commit pending for `_state.py` + `_step.py` + `tests/test_step_nonlocal.py`.
+
+**Next session entry point (FRESH CONTEXT):** Section 9.2 — Stage 2 lml ratio full-recompute path. Re-enter via `/opsx:apply hurdle-bcf-nonlocal-mh-moves`. Plan: implement `_full_recompute_log_lk_ratio(resid, pre_leaf_indices, post_leaf_indices, error_cov_inv, leaf_prior_cov_inv, prec_scale, tree_size)` helper; per-tree `where` select on `move_type >= 2` inside `accept_move_and_sample_leaves` (both branches always computed). Add a numerical contract test: hand-construct a fixture where prelkv shortcut and full-recompute give numerically different values for a rotation move; verify the rotation path produces the full-recompute value. After 9.2 lands, Section 10 fires Phase 1 gate (Pratola Friedman replication, all three cells).
+
 ## Files Affected
 
 **bartz fork (`/var/home/tim/projects/bartz-ref`)**:

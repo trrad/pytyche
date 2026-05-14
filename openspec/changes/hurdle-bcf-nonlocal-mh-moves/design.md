@@ -135,6 +135,34 @@ dependency. After Phase 1 succeeds for both proposal types, prepare an
 upstream PR to Petrillo's bartz (his paper explicitly invites proposal
 contributions).
 
+### Where the kernel calls live: Stage-1 inside bartz, not propose_moves
+
+`propose_moves` is responsible only for **selecting** the per-tree
+``move_type`` (the three-tier dispatch on `rotate_prob` and
+`perturb_cv_prob`). The actual rotation / perturb-CV kernel calls happen
+in **Stage 1 of the bartz step** (`accept_moves_parallel_stage`), which
+reads `moves.move_type` and dispatches via `lax.cond` to
+`propose_rotate(...)` or `propose_perturb_cv(...)`, then fills the
+`prop_var_tree` / `prop_split_tree` / `prop_log_proposal_ratio`
+placeholders that subsequent stages consume.
+
+Two architectural alternatives were considered for "where the kernel
+call lives":
+
+| Approach | Verdict |
+|----------|---------|
+| Inside `propose_moves` (kernel call ∘ move_type selection in one function) | Rejected — couples PRNG-driven rule-mutation logic with the MH-stage orchestration; would also require threading `cov_correlation` into `propose_moves`'s signature, mixing per-fit constants with per-step proposal selection. |
+| **Inside Stage 1** (`propose_moves` only selects `move_type`; Stage 1 invokes the kernel) | **Selected** — preserves the bartz pattern where proposers are pure kernels and stages orchestrate. `cov_correlation` flows in as a per-fit constant on `Forest` (or as an explicit `step` argument when perturb_cv_prob > 0). Keeps `propose_moves` byte-identical at default. |
+
+This split also keeps the responsibility boundary clean: bartz fork owns
+**core BART functionality** (kernels + step pipeline); pytyche owns
+**BCF/hurdle/orchestration** layers (min_samples_leaf gating, hurdle
+composition, channel correction, sequential targeting). Pytyche's
+`_propose_rotate_single_tree` and `_propose_perturb_cv_single_tree`
+wrappers in `pytyche.bcf.hurdle.proposals` add only the
+min_samples_leaf gate and HurdleMove packaging on top of the bartz
+primitives.
+
 ### MH-ratio implementation strategy
 
 For rotation: port Pratola Listing 1 (Appendix A) line-by-line; validate
