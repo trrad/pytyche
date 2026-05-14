@@ -195,6 +195,55 @@ nskip+ndpost=10000) — settles whether the gap is scale (#1) or
 algorithmic (#2/#3). OpenBT golden-reference run in progress in
 parallel for independent verification.
 
+### Full Pratola-scale Cell B result
+
+n=5000, ntree=200, nskip=5000, ndpost=5000, seed=20260513, 502s wall.
+
+| metric | Pilot (all fixes) | Full scale | Pratola |
+|--------|--------------------|------------|---------|
+| cov90  | 0.520              | **0.620**  | 0.96    |
+| width  | 0.525              | 0.387      | (n/a)   |
+| g+p acc | 4.1%              | 4.4%       | (n/a)   |
+| rotation acc | 2.0%          | **1.4%**   | (n/a)   |
+| Overall acc | 3.7%           | 3.8%       | 25%     |
+| Final tree fill | ~7%        | 6%         | (n/a)   |
+
+**Scale is NOT the dominant explanation.** Cov90 improves modestly
+(0.52 → 0.62) but stays far from Pratola's 0.96. Rotation acceptance
+actually drops (2.0% → 1.4%) — consistent with the tree-prior term
+penalizing rotations more decisively at higher SNR.
+
+**Likely remaining explanations:**
+
+1. **bartz's grow/prune sampler is healthier than OpenBT's at this
+   benchmark.** Our baseline (cell A) accept rate is 6.8% vs Pratola's
+   4%. If Pratola's chain is "stuck" in a way bartz's isn't, his
+   cov90 boost from rotation is partly about escaping stuckness —
+   which our chain doesn't suffer from. Counter-evidence: our cov90
+   at baseline is 0.587, only slightly higher than Pratola's stuck-
+   chain 0.53. So we're under-covering similarly; rotation should
+   help equally. Unless...
+
+2. **Our chain stays at low fill (6-7%)** — trees never grow deep
+   enough for rotation to matter. With ~1 internal node per tree on
+   average, most rotations are inadmissible (no rotatable pivot) or
+   structurally trivial (the kernel's `allowed` rate is low).
+
+3. **A subtle remaining formula difference.** The cutpoint-count
+   prior `1/n_cutpoints(v)` term we haven't implemented. Or a sign
+   error somewhere we haven't caught.
+
+4. **Pratola's reported numbers are seed-specific.** A single-seed
+   replication might just naturally land elsewhere; running 5-10
+   seeds and reporting the median would tell us if cov90=0.62 is
+   actually within the seed-to-seed variability of Pratola's 0.96.
+
+**Decision pending OpenBT golden-reference output** to distinguish
+"our algorithm differs from OpenBT" from "Pratola's numbers are not
+seed-robust." If OpenBT on identical data gets cov90 ≈ 0.96, the gap
+is algorithmic. If OpenBT also gets ~0.6, the gap is data-setup or
+seed-noise.
+
 ## Full Pratola run (n=5000, ntree=200, nskip=5000, ndpost=5000, seed=20260513)
 
 Fires Phase 1 gate. To be run after pilot confirms directional
