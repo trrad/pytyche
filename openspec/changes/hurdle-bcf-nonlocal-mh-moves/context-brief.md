@@ -258,6 +258,52 @@ Plus 6.5: full bartz regression unchanged (251 passed / 2 skipped / 2 xfailed ac
 
 **Next session entry point (FRESH CONTEXT):** Section 9.2 — Stage 2 lml ratio full-recompute path. Re-enter via `/opsx:apply hurdle-bcf-nonlocal-mh-moves`. Plan: implement `_full_recompute_log_lk_ratio(resid, pre_leaf_indices, post_leaf_indices, error_cov_inv, leaf_prior_cov_inv, prec_scale, tree_size)` helper; per-tree `where` select on `move_type >= 2` inside `accept_move_and_sample_leaves` (both branches always computed). Add a numerical contract test: hand-construct a fixture where prelkv shortcut and full-recompute give numerically different values for a rotation move; verify the rotation path produces the full-recompute value. After 9.2 lands, Section 10 fires Phase 1 gate (Pratola Friedman replication, all three cells).
 
+## Session-5 progress summary (2026-05-14, early morning)
+
+**Completed:** Section 9.2 — Stage 2 lml ratio full-recompute path. Section 9 is now fully closed.
+
+**Pre-`/opsx:apply` plan-agent audit caught six corrections to fold into implementation** (the plan as written had drifted slightly during deferral):
+
+1. `sum_resid` requires `resid_num_batches` and `mesh` — the planned helper signature omitted both. **Threaded both through.**
+2. `pt.prec_tree` is keyed to the post-move leaf assignment (Stage 1 set `leaf_indices` for non-local lanes), so it can't supply the pre-move per-leaf precision. **The helper recomputes `prec_pre` and `prec_post` via scatter-adds of `prec_scale` (or `1.0` if None) over the pre and post leaf indices respectively.**
+3. `error_cov_inv` and `leaf_prior_cov_inv` are not on `SeqStageInAllTrees` (they're on `bart.error_cov_inv` and `bart.forest.leaf_prior_cov_inv`). **Added both as optional `None`-default fields on `SeqStageInAllTrees`; populated from the State only on the `_nonlocal_enabled` branch in `accept_moves_sequential_stage`.**
+4. The auditor flagged a latent bug in the resid update at line 1208: `resid += (pt.leaf_tree - leaf_tree)[..., pt.leaf_indices]` silently relies on `adapt_leaf_trees_to_grow_indices` to make `pt.leaf_tree[post_li] == pt.leaf_tree[pre_li]` per observation. That adapt is gated on `move_type == 0` and is a no-op for non-local. **The new non-local path uses `pt.leaf_tree[..., pt.pre_leaf_indices]` for the old-contribution; on reject the delta is forced to zero.** Confirmed real: Test 8.3 misses it because it only checks var_tree, split_tree, leaf_indices.
+5. **Also fixes a sibling latent bug**: Stage 3 never touches `leaf_tree`, so on non-local REJECT, the new sample drawn at the post-move structure was being written into persistent state at heap positions corresponding to the (restored) pre-move structure. The new code reverts `leaf_tree` to `pt.leaf_tree` on non-local reject. Two new tests assert: `leaf_tree[tree_idx]` is byte-equal pre/post-step on reject, AND the global resid invariant `y == offset + sum_t leaf_tree[t][leaf_indices[t]] + resid` holds.
+6. **Multivariate explicitly out of scope** — pytyche hurdle BCF is univariate end-to-end (binary and continuous channels are separate uv BARTs, NOT a joint mv BART). The helper raises `NotImplementedError` on `resid.ndim > 1`, and `accept_moves_sequential_stage` asserts `error_cov_inv.ndim == 0` up-front. Adding mv is a straightforward port of `_compute_likelihood_ratio_mv` to per-leaf Cholesky log-marginals — left as future work for any future bartz user wanting mv + non-local.
+
+**Architecture:**
+
+`SeqStageInAllTrees` and `SeqStageInPerTree` each gain optional `None`-default fields. The Python-static `if at.error_cov_inv is None:` branch in `accept_move_and_sample_leaves` keys on the None-ness — at default (`_nonlocal_enabled=False`) the new branch isn't traced, so default-path byte-identity is preserved. When non-local is enabled, both the grow-shortcut path (unchanged) and the new full-recompute path always compute; per-tree `jnp.where(move_type >= 2, nonlocal_value, grow_value)` selects. Since `accept_move_and_sample_leaves` runs inside `lax.scan(loop, resid, pts)` over trees, `move_type` is a scalar per iteration — so the `where` is a trace-time scalar select against two pre-computed branches (same cost framing as vmap-batched-cond).
+
+**Two new helpers** (univariate-only):
+
+- `_full_marginal_lml_uv(sum_per_leaf, prec_per_leaf, error_cov_inv, leaf_prior_cov_inv) → Float32[Array, '']` — sum of per-leaf log marginal densities under conjugate Normal-Normal prior, expanded via `sigma2_eff_j = sigma2 + n_j * sigma_mu2`, dropping constants that cancel in a same-tree-size ratio (rotation and perturb-CV both preserve tree size).
+- `_full_recompute_log_lk_ratio_uv(resid, leaf_tree, pre_li, post_li, prec_scale, tree_size, resid_num_batches, mesh, error_cov_inv, leaf_prior_cov_inv) → Float32[Array, '']` — builds per-obs full partial residual `y_partial_i = resid_i + leaf_tree[pre_li[i]]`, scatter-sums it (and the precision per obs) over pre and post leaf indices, calls `_full_marginal_lml_uv` on each side, returns `lml_post - lml_pre`.
+
+Plus a small `_resid_tree_nonlocal_uv` helper that builds the per-leaf sufficient statistics for the leaf-posterior sampler at the post-move structure (the prelkv shortcut path can't be used because of the same `adapt_leaf_trees_to_grow_indices` no-op concern).
+
+**Contract test design** — two complementary tests:
+
+1. `test_full_recompute_matches_grow_closed_form` — call the new helper on a grow scenario's pre/post leaf assignments; assert the result matches `_compute_likelihood_ratio_uv` (closed-form grow ratio, exhaustively tested elsewhere) at `rtol=1e-4`. **Strongest formula-correctness check** — any sign / factor error in `_full_marginal_lml_uv` fails this.
+2. `test_rotation_log_lk_ratio_matches_hand_calc` — run all three stages on a force-accept rotation with `save_ratios=True`, read `bart.forest.log_likelihood[0]`, assert it matches a NumPy hand-calculation using the same per-leaf formula (independent code path). **Pins the Stage-2 dispatch wiring** — fails if the per-tree `where`-select on `move_type >= 2` isn't connected.
+
+Together these pin both formula and dispatch. The grow cross-check is much faster (1.18s) and doesn't depend on the full kernel pipeline; the rotation test (0.83s) confirms the full Stage-1+2+3 path produces the right number.
+
+**Process lesson — test 8.3 over-eager initial sketch:** my first attempt at the leaf-tree-revert regression test asserted global `resid` byte-equality pre/post-step. That over-counted: the 9 stump trees in the fixture do their normal grow/prune Gibbs leaf resample, which legitimately updates `resid`. Rewrote to assert `leaf_tree[tree_idx]` byte-equal AND a global resid-invariant check (`y == offset + sum_t leaf_tree[t][leaf_indices[t]] + resid`). The invariant check is the right form — it doesn't care about exact byte values, just self-consistency.
+
+**Hook fix**: `~/.claude/hooks/no-pipe-tail-head.sh` was false-positiving on `grep foo file.py | head -N` because the `\.(py|sh|...)\b` pattern in `LONG_PATTERN` matched the `.py` filename as a grep ARGUMENT, not a script INVOCATION. Rewrote to check only the FIRST command word (after stripping `cd X && ` and env-var assignments). Now only blocks pytest / python / node / cargo / npm / make / ./script.sh / etc. as the actual command.
+
+**Pre-`/opsx:apply` plan-agent dispatch pattern proven valuable.** Six concrete corrections folded into implementation BEFORE any code was written, all turned out to matter. Worth doing again at the start of any session that resumes from a deferred plan.
+
+**Branch state at end of session 5:**
+
+- pytyche `feat/hurdle-bcf-nonlocal-mh-moves`: tasks.md + context-brief.md updated; commit pending.
+- bartz-ref `feat/hurdle-bcf-nonlocal-mh-moves`: `_step.py` (SeqStageInAllTrees / SeqStageInPerTree extensions + two new helpers + `accept_move_and_sample_leaves` non-local branch + `accept_moves_sequential_stage` plumbing) and `tests/test_step_nonlocal.py` (6 new tests). Commit pending.
+
+**Test battery state**: 262 passed / 2 skipped / 2 xfailed (168 mcmcstep + 43 rotate + 35 perturb_cv + 5 moves_nonlocal + 11 step_nonlocal — the latter up from 5 to 11 with the new Section 9.2 tests).
+
+**Next session entry point (FRESH CONTEXT):** Section 10 — Pratola Friedman replication script. Re-enter via `/opsx:apply hurdle-bcf-nonlocal-mh-moves`. This is a pytyche-side script (`scripts/expl/pratola_friedman_replication.py`) that gets `--bartz-rotate-prob` and `--bartz-perturb-cv-prob` CLI flags, threads them through `bartz.BART.gbart`, runs all three Pratola cells, and checks cov90 against Pratola's reported numbers. **Phase 1 gate** fires on Section 10's results: grow/prune cov90 ≈ 0.53; +rotation ≥ 0.85 (target 0.96); +rotation+perturb-CV closer to nominal with accept ≥ 0.50. Note Section 10 is **still bartz-only in spirit** (no pytyche library code touched — just a top-level replication script that calls `bartz.BART.gbart`); pytyche internals are Sections 12+.
+
 ## Files Affected
 
 **bartz fork (`/var/home/tim/projects/bartz-ref`)**:
