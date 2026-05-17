@@ -100,11 +100,17 @@ conditional; tried before, failed. Matches `accept_moves_sequential_stage`
   descend into the per-node vmap body.
 - **M1.** `_min_count_ok` also does a full `traverse_forest` — it must be
   subtree-scoped too, or it silently dominates.
-- **Cost, honestly.** A clean depth-restructure + subtree-scope is ~D× a
-  grow/prune sweep (~5× faster than current) — **not enough** for
-  production. The incremental `leaf_indices` patch (displaced points only)
-  is what reaches the ~2–3× target. The incremental form is the
-  deliverable, not optional.
+- **Cost, honestly (revised 2026-05-17).** The "incremental `leaf_indices`
+  patch — re-route only the O(window) displaced points" is a C++/pointer
+  optimization; in dense JAX (static shapes, no dynamic-size gather) a
+  masked patch over the displaced points still costs O(n), so it gives
+  **no asymptotic win** over the plain depth-by-depth subtree-scoped
+  version. And the plain version is already close to target: per depth d
+  it traverses O(n·(D−d)) (from depth d, not the root); summed that is
+  O(n·D²/2); ÷ grow/prune's O(n·D) gives **D/2 ≈ 3×**, not ~5–6×. So the
+  separate "incremental window-patch" sub-stage is **dropped** — Stage B
+  is the plain depth-by-depth subtree-scoped version, expected ~3–4×. If
+  the benchmark still misses, Pallas (a real kernel *can* do sparse work).
 - **M3.** Trees sequential — confirmed correct.
 
 ## Staging (risk isolation)
@@ -115,10 +121,19 @@ conditional; tried before, failed. Matches `accept_moves_sequential_stage`
   chain) and indexing it by heap position. lml stays whole-forest. Output
   byte-identical to current `step_perturb` ⇒ pinned exactly by existing
   tests. ~No speedup; its job is to isolate structural-refactor bugs.
-- **Stage B — incremental numerics.** Subtree-scoped lml + `_min_count_ok`;
-  incremental `leaf_indices` patch. FP-divergent from current (subtree
-  summation reassociates) ⇒ pinned by the chain-regression test (below)
-  and the n=5000 cov90 ≈ 0.88 integration check.
+- **Stage B — depth-by-depth subtree-scoped numerics.** Per depth, carry
+  `node_of_point` (the depth-d node of each point, with `leaf_found`
+  freeze) and `leaf_actual` (the live full-depth leaf of each point under
+  the accepted tree). One traversal per depth — from `node_of_point`, only
+  `D−d` levels — under the depth's proposed cutpoints gives the proposed
+  per-leaf stats; the *old*-config stats come free from the maintained
+  `leaf_actual` (no second traversal). Per-node subtree lml is a segmented
+  sum over the node's contiguous block of leaves; `_min_count_ok` likewise
+  segmented. After accept/reject, `leaf_actual` is patched and
+  `node_of_point` descends one level. No separate incremental window-patch
+  (see the cost note — a no-op in dense JAX). FP-divergent from Stage A
+  (subtree summation reassociates) ⇒ pinned by the chain-regression test
+  relaxed to tolerance and the n=5000 cov90 ≈ 0.88 integration check.
 
 ## Tests & verification
 
