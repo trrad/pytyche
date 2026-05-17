@@ -94,6 +94,9 @@ def fit_bartz_nonlocal(
     ntree, ndpost, nskip, seed,
     rotate_prob: float = 0.0,
     perturb_cv_prob: float = 0.0,
+    perturb: bool = False,
+    nadapt: int = 500,
+    adaptevery: int = 100,
     sigest=None,
 ):
     """Fit BART via bartz with optional non-local MH proposals (Pratola 2016).
@@ -110,7 +113,7 @@ def fit_bartz_nonlocal(
     from bartz.BART import gbart
 
     nonlocal_enabled = (rotate_prob > 0) or (perturb_cv_prob > 0)
-    init_kw: dict = {}
+    init_kw: dict[str, object] = {}
     if nonlocal_enabled:
         # Pratola's protocol uses the sample correlation of the realized X
         # (not the population correlation, which would be identity for
@@ -128,6 +131,23 @@ def fit_bartz_nonlocal(
             cov_correlation=cov_corr,
         )
 
+    # `bart_kwargs` passes through gbart -> Bart. `init_kw` is merged into
+    # `mcmcstep.init`; `n_adapt`/`adapt_every` drive bartz's adapt phase.
+    bart_kwargs: dict[str, object] = {}
+
+    if perturb:
+        # Pratola §3 plain cutpoint perturbation: a separate per-sweep step
+        # over all internal nodes (bartz `step_perturb`). Not a move-type;
+        # runs every sweep when enabled.
+        init_kw['perturb_enabled'] = True
+        # Adapt phase: tune per-tree `pertalpha` toward a 0.44 accept rate
+        # (OpenBT `brt::adapt`) before burn-in. OpenBT-matched defaults.
+        bart_kwargs['n_adapt'] = nadapt
+        bart_kwargs['adapt_every'] = adaptevery
+
+    if init_kw:
+        bart_kwargs['init_kw'] = init_kw
+
     gbart_kw = dict(
         x_train=X_train.T,   # bartz expects (p, n)
         y_train=y_train,
@@ -137,10 +157,9 @@ def fit_bartz_nonlocal(
         ndpost=ndpost,
         nskip=nskip,
         seed=seed,
-        # `init_kw` is consumed by gbart and merged into the kwargs for
-        # `mcmcstep.init`. gbart itself sets `min_points_per_leaf=5` if
-        # not provided; everything else falls through.
-        bart_kwargs={"init_kw": init_kw} if init_kw else {},
+        # gbart itself sets `min_points_per_leaf=5` in init_kw if not
+        # provided; everything else falls through.
+        bart_kwargs=bart_kwargs,
     )
     if sigest is not None:
         # OpenBT's R-wrapper default is `overallsd=sd(y)`; bartz's default

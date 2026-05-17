@@ -65,6 +65,18 @@ formulas differ.
   used the full sample correlations in forming our change-of-variable
   proposal procedure").
 
+- **REVISION 2026-05-16 — adds plain per-sweep perturb + adaptive α to
+  `bcf-nonlocal-mh-moves`.** The Pratola Friedman replication established
+  that the bartz↔OpenBT cov90 gap is driven by the perturb family, and
+  that OpenBT runs `brt::pertcv` as a per-sweep step over *all* internal
+  nodes (not a one-node `move_type`). Adds `step_perturb` (faithful port
+  of OpenBT's non-chgv `brt::pertcv`) and per-tree adaptive `pertalpha`
+  tuning (`brt::adapt`: multiplicative controller toward 0.44 accept, run
+  over a dedicated adapt phase). `gbart` gains `nadapt` / `adaptevery`.
+  The faithful port replicates OpenBT's known detailed-balance defect at
+  the proposal-window edges; the correct perturb is deferred to a
+  follow-up. See design.md "Revision 2026-05-16".
+
 - **MODIFIED `bcf-public-api`**: `GPUBCFConfig` gains **two** new fields
   (28th and 29th): `rotate_prob: float = 0.0` and `perturb_cv_prob:
   float = 0.0`. Per-tree per-iter selection: draw `u ∼ U(0,1)`; if

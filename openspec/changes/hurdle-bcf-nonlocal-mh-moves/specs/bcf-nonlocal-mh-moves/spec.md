@@ -38,7 +38,7 @@ Rotation MUST exclude the root (heap position 1) from the rotatable node set per
 - **THEN** the resulting tree contains no leaf positions whose ancestor chain implies an inadmissible split rule (verified by `ancestor_variables` + `split_range` checks from `bartz/mcmcstep/_moves.py`)
 
 #### Scenario: Pratola §4.3 "A Simple Rotation Example" reproduces numerically
-- **GIVEN** the worked example tree and pivot from Pratola §4.3 (lines 1308–1328 of `/tmp/pratola.txt`)
+- **GIVEN** the worked example tree and pivot from Pratola §4.3 (lines 1308–1328 of `/var/home/tim/projects/openbt/docs/pratola-2016.txt`)
 - **WHEN** `propose_rotate` is invoked and its internal proposal probabilities are extracted
 - **THEN** `p_s^1` equals `1/3` exactly (the probability of selecting the relevant split as the rotation pivot in that tree)
 - **AND** `p_r(T)` equals `1 / (|T_r| + |T_q| + 5)` for the tree sizes `|T_r|` and `|T_q|` given in §4.3
@@ -275,3 +275,83 @@ This extends the convention already established by `bcf-topology-diagnostics` (w
 - **GIVEN** a fit with `perturb_cv_prob = 0.2`, `retain_topology_history = True`, and a tree where the proposal at iter `t` was a perturb-CV
 - **WHEN** `result.topology_history.move_type[chain, t, tree_index]` is accessed
 - **THEN** the value is `3`
+
+
+### Requirement: Plain cutpoint-perturbation step is a faithful OpenBT `brt::pertcv` port
+
+The system SHALL provide `step_perturb(key, bart) -> State` in `bartz.mcmcstep._step`, a faithful port of the non-change-of-variable branch of OpenBT's `brt::pertcv` (`brtmoves.cpp:211-300`). It implements the Pratola 2016 §3 plain cutpoint-perturbation move.
+
+`step_perturb` runs once per sweep, after `step_trees`, gated on the JIT-static `bart.forest.perturb_enabled` flag (default `False`). For every internal node of every tree, in one pass per tree, it:
+
+1. Computes the ancestor- and descendant-constrained valid cutpoint range `[L, U]` for the node's variable (faithful port of OpenBT `getLU`).
+2. Proposes a new cutpoint uniformly from the window `[floor(c − half), floor(c + half)] ∩ [L, U]`, where `half = pertalpha · (U − L + 1) / 2` and `pertalpha` is the per-tree window-width fraction.
+3. Accepts by the Metropolis–Hastings log-ratio `log(fwd_w) − log(rev_w) + lml_ratio`, where `fwd_w` / `rev_w` are the forward / reverse window sizes and `lml_ratio` is the integrated (leaf-marginalized) log-likelihood ratio. There is no prior term (the splitting variable is fixed and the cutpoint prior is uniform).
+4. Hard-rejects (`minperbot` veto) any proposal that would leave an occupied leaf with fewer than `min_points_per_leaf` observations.
+
+After the per-node sweep, leaf values are re-drawn from their conjugate Normal posterior under the final structure and residuals are updated.
+
+This move is distinct from the `propose_perturb_cv` change-of-variable primitive: `step_perturb` fixes the splitting variable and only moves the cutpoint, and it is a per-sweep step over ALL internal nodes (not a `move_type` competing with grow/prune on one node per tree).
+
+**Known limitation (accepted scope).** Faithful to OpenBT, this MH computes the proposal ratio from window sizes only and does not check that the current cutpoint lies inside the reverse window. The asymmetric `floor` window therefore violates detailed balance at window edges, biasing the chain's stationary law slightly toward low cutpoints. OpenBT's `brt::pertcv` has the identical defect. This is documented in `docs/scratch/perturb-detailed-balance-defect.md`, asserted-but-`xfail`ed by `TestStepPerturbDetailedBalance`, and scheduled for a follow-up correction. It is explicitly NOT in scope for this change, whose goal is reproducing OpenBT's published posterior-calibration behaviour — which was itself produced by this sampler.
+
+#### Scenario: perturb_enabled = False produces a byte-identical step
+- **WHEN** `step` is run with `bart.forest.perturb_enabled = False` (the default)
+- **THEN** every `Forest` field is byte-identical to a `step` run at HEAD (no PRNG drift, no extra keys consumed)
+
+#### Scenario: step_perturb preserves the residual identity
+- **GIVEN** a perturb-enabled state satisfying `y == offset + sum_trees + resid`
+- **WHEN** `step_perturb` is applied
+- **THEN** the identity `y == offset + sum_trees + resid` still holds within 1e-5 absolute tolerance
+
+#### Scenario: post-perturb cutpoints stay in the admissible range
+- **GIVEN** a perturb-enabled state
+- **WHEN** `step_perturb` is applied
+- **THEN** every internal node's cutpoint is a positive integer within its `[L, U]` admissible range
+
+#### Scenario: accept probability matches OpenBT brt::pertcv
+- **GIVEN** a single internal node with fixed `(oldc, propc, L, U, pertalpha)` and fixed old/new integrated log-marginals
+- **WHEN** the `step_perturb` MH acceptance probability is computed
+- **THEN** it equals OpenBT's `alpha = min(1, (bi−ai+1)/(oldbi−oldai+1) · exp(lmnew−lmold))` within 1e-6 absolute tolerance
+
+
+### Requirement: Adaptive perturb-α tuning over a dedicated adapt phase
+
+The system SHALL tune the per-tree perturb window-width fraction `pertalpha` by a multiplicative controller over a dedicated adapt phase — a faithful port of OpenBT `brt::adapt` (`brt.cpp:205-260`).
+
+`Forest` SHALL carry `pertalpha: Float32[Array, ' num_trees']` — each tree adapts independently, matching OpenBT's per-`mb[j]` `mi.pertalpha`; the initial value is `0.1`. `Forest` SHALL also carry per-tree accumulators `perturb_proposal_count` and `perturb_accept_count`.
+
+The bartz BART driver SHALL run three phases in order: an **adapt** phase of `nadapt` sweeps, a **burn** phase of `nskip` sweeps, and a **sample** phase of `ndpost` sweeps. `gbart` SHALL accept `nadapt: int = 500` and `adaptevery: int = 100`. `pertalpha` is updated only during the adapt phase; it is frozen for the burn and sample phases.
+
+The adapt phase SHALL be implemented as a single `lax.scan` over `nadapt` steps with no host transfers and no Python callouts. The scan carry holds the MCMC state, `pertalpha`, the per-tree accumulators, and a step index. Each step performs the MCMC step (including `step_perturb`) and accumulates `perturb_proposal_count` / `perturb_accept_count`. Every `adaptevery` steps — `adaptevery` being a static Python int — a scalar `lax.cond` applies, per tree:
+
+```
+pert_rate = perturb_accept_count / perturb_proposal_count
+pertalpha = clip(pertalpha · pert_rate / 0.44, 1/ncp1, 2.0)
+perturb_accept_count = 0 ;  perturb_proposal_count = 1
+```
+
+where `ncp1 = max(max_split) + 1` and the target accept rate is `0.44`.
+
+When `perturb_enabled = False` the adapt phase SHALL NOT run; `nadapt` and `adaptevery` are inert and the driver runs burn + sample only.
+
+#### Scenario: pertalpha initialises to 0.1
+- **WHEN** a perturb-enabled `Forest` is constructed via `init`
+- **THEN** every entry of `pertalpha` equals `0.1`
+
+#### Scenario: adapt controller moves the accept rate toward 0.44
+- **GIVEN** a perturb-enabled fixture whose perturb accept rate at `pertalpha = 0.1` is far from `0.44`
+- **WHEN** the `nadapt`-sweep adapt phase completes
+- **THEN** the perturb accept rate measured over a subsequent block of sweeps is closer to `0.44` than the pre-adapt rate
+
+#### Scenario: pertalpha is frozen after the adapt phase
+- **GIVEN** a completed adapt phase producing `pertalpha_adapted`
+- **WHEN** the burn and sample phases run
+- **THEN** `pertalpha` is byte-identical to `pertalpha_adapted` at the end of the sample phase
+
+#### Scenario: pertalpha stays within the clamp bounds
+- **WHEN** the adapt phase runs
+- **THEN** after every adapt update every entry of `pertalpha` lies in `[1/ncp1, 2.0]`
+
+#### Scenario: perturb disabled runs no adapt phase
+- **WHEN** a fit is run with `perturb_enabled = False`
+- **THEN** no adapt phase runs, `nadapt` / `adaptevery` are inert, and the run is byte-identical to a HEAD run at the same `nskip` / `ndpost`

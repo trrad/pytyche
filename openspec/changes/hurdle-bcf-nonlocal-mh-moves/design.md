@@ -167,7 +167,7 @@ primitives.
 
 For rotation: port Pratola Listing 1 (Appendix A) line-by-line; validate
 against the §4.3 "A Simple Rotation Example" (lines 1308–1328 of
-`/tmp/pratola.txt`) which gives reproducible numerics (`p_s^1 = 1/3`,
+`/var/home/tim/projects/openbt/docs/pratola-2016.txt`) which gives reproducible numerics (`p_s^1 = 1/3`,
 `p_r(T) = 1/(|T_r|+|T_q|+5)`, etc.) and against the Figure 7 merge-type
 catalogue in Appendix C (the 7 unique merge-type diagrams). The
 merge-count combinatorics are non-trivial and the highest-risk
@@ -682,3 +682,73 @@ change):
 
 These are tracked-but-not-blocking — they don't gate proposal approval,
 they're empirical questions answered in the corresponding phases.
+
+## Revision 2026-05-16 — plain per-sweep perturb + adaptive α
+
+### Why this revision
+
+The Pratola Friedman replication work (`docs/scratch/pratola-replication-*`)
+established that the bartz↔OpenBT cov90 divergence is driven by the
+**perturb** family, not rotation: the paper's Supplementary Material
+Figure 12 (10-fold CV) shows rotation-alone ≈ no non-local moves, while
+perturb ≈ rotation+perturb ≈ nominal coverage. The original change
+modelled perturb only as `propose_perturb_cv` — a change-of-variable
+`move_type` competing with grow/prune on one node per tree. OpenBT
+instead runs `brt::pertcv` as a **per-sweep step over every internal
+node** (`brtmoves.cpp:62` loops `intnodes`), a ~25–50× throughput
+difference. This revision adds the faithful per-sweep plain-perturb step
+and its adaptive α tuning.
+
+### Decision — faithful OpenBT port, detailed-balance defect included
+
+`step_perturb` is a line-for-line port of OpenBT's non-chgv `brt::pertcv`
+branch. OpenBT's plain perturb has a genuine detailed-balance defect: the
+`floor`-based window `[floor(c−h), floor(c+h)]` is asymmetric, and the MH
+ratio `alpha1 = (bi−ai+1)/(oldbi−oldai+1)` is computed from window sizes
+without checking that `oldc` lies inside the reverse window — so the
+leftmost (non-reversible) proposal is accepted with finite probability.
+
+We replicate the defect deliberately. The goal of this change is to
+reproduce OpenBT's *published* posterior-calibration result, which was
+produced by exactly this sampler; a "corrected" perturb would be a
+different sampler. The defect is logged
+(`docs/scratch/perturb-detailed-balance-defect.md`), the correctness
+test is left failing as `xfail(strict=True)` rather than re-pointed at
+OpenBT's defective stationary law (a test must not encode a known bug as
+expected behaviour), and a correct perturb is deferred to a follow-up
+round. The defect is not the source of the residual bartz↔OpenBT gap —
+OpenBT has it too.
+
+### Decision — per-tree adaptive α, not a hardcoded constant
+
+OpenBT's `pertalpha` defaults to `0.1` and is tuned by `brt::adapt`
+toward a 0.44 accept rate, **per tree** (each `mb[j]` owns its `mi`).
+A fixed `PERTURB_ALPHA = 0.85` is not faithful — OpenBT never uses a
+fixed value. `pertalpha` becomes a `Float32[num_trees]` Forest field.
+Hardcoding a single post-adaptation value was rejected: it is not
+faithful (per-tree divergence is lost), and the converged value is
+data-dependent and unknown a priori.
+
+### Decision — adapt phase is one fused `lax.scan`, no Python between blocks
+
+The adapt phase is a single `lax.scan` over all `nadapt` steps. The carry
+holds `(state, pertalpha, perturb_accept_accum, perturb_proposal_accum,
+step_idx)`. Each step runs the MCMC step and accumulates per-tree counts;
+a scalar `lax.cond` on `(step_idx + 1) % adaptevery == 0` (static
+`adaptevery`) conditionally applies the controller update and zeroes the
+accumulators. A block-structured alternative (one jitted scan per
+`adaptevery`-block, controller update in Python between blocks) was
+rejected — it introduces Python callouts mid-inference, against the
+project's "no host syncs in the GPU step loop" principle. The scalar
+`lax.cond` is safe here: it is not under vmap, so the
+materialise-both-branches concern that motivates static-Python dispatch
+elsewhere in this design does not apply.
+
+### Decision — driver gains an explicit three-phase structure
+
+The bartz BART driver runs **adapt (`nadapt`) → burn (`nskip`) → sample
+(`ndpost`)**, mirroring OpenBT's `cli.cpp:589` loop structure. `pertalpha`
+is mutated only in the adapt phase and frozen for burn + sample. `gbart`
+gains `nadapt: int = 500` and `adaptevery: int = 100` (OpenBT-matched
+defaults). When `perturb_enabled = False` the adapt phase is elided
+entirely, preserving byte-identity with HEAD.

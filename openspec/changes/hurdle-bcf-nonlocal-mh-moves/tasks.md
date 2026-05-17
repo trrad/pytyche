@@ -1,7 +1,7 @@
 ## 1. Setup
 
 - [x] 1.1 Confirm bartz fork at `/var/home/tim/projects/bartz-ref` is installed as editable dependency in the pytyche environment (verify `pip show bartz` resolves to the fork path)
-- [x] 1.2 Re-extract Pratola PDF text to `/tmp/pratola.txt` if not present (arXiv:1312.1895). Note line ranges for Listing 1 (Appendix A) and worked examples (Appendices C, D) for rotation tasks; note §3.1 derivation + worked example line ranges for perturb-CV tasks
+- [x] 1.2 Re-extract Pratola PDF text to `/var/home/tim/projects/openbt/docs/pratola-2016.txt` if not present (arXiv:1312.1895). Note line ranges for Listing 1 (Appendix A) and worked examples (Appendices C, D) for rotation tasks; note §3.1 derivation + worked example line ranges for perturb-CV tasks
 - [x] 1.3 Branch from `feat/gpu-hurdle-parallel-lml` in both repos. Confirm bartz-ref grow/prune tests pass at baseline before any edits — **adjusted in session:** bartz-ref `main` was 213 commits stale (was at v0.8.0 `4a96999`, upstream now v0.9.0 `d6fa7e0`). Rebased fork's `feat/hurdle-bcf-nonlocal-mh-moves` directly onto `origin/main` (no prior commits to replay, so clean fast-forward). Migrated pytyche `_preprocess_covariates` to bartz 0.9's new `UniqueQuantileBinner` API (the legacy `prepcovars.quantilized_splits_from_matrix` was renamed to private `_quantilized_splits_from_matrix`). Baseline confirmed: 168/168 bartz mcmcstep tests pass; 16/16 pytyche non-GPU contract tests + 2 pure-function fingerprint tests pass. GPU fingerprint re-baseline is deferred to a follow-up task (floats shift between 0.8.0 → 0.9.0 due to internal bartz changes; not a regression).
 
 ## 2. bartz rotation primitive — Tests (Phase 0 kernel-only)
@@ -215,3 +215,50 @@ Final perturb-CV battery: **35 passed, 0 failed** at 1e-5 tolerance.
 - [ ] 24.4 Bartz fork test suite passes — grow/prune-only regression + new rotation + perturb-CV tests
 - [ ] 24.5 Byte-identity regression at `(0, 0)` confirmed (test 18.3 green); existing Layer-3 baselines unchanged
 - [ ] 24.6 New Layer-3 baselines at the three non-zero corner mixtures recorded via `_record_baselines.py` after Phase 1 success; checked in alongside the contract test
+
+## 25. Plain per-sweep perturb + adaptive α (revision 2026-05-16)
+
+Faithful port of OpenBT `brt::pertcv` non-chgv branch + `brt::adapt`. See
+design.md "Revision 2026-05-16". Bartz fork at `/var/home/tim/projects/bartz-ref`.
+
+### 25a. Plain perturb step — already landed, finish faithfully
+
+- [x] 25.1 `step_perturb`, `_perturb_one_tree`, `_perturb_get_lu_inclusive`, `PERTURB_ALPHA` implemented in `bartz/mcmcstep/_step.py`; `Forest.perturb_enabled` (static) + `perturb_acc_count` in `_state.py`; `step` Python-static-branches on `perturb_enabled`
+- [x] 25.2 MH proposal-ratio sign corrected to `log(fwd_w) − log(rev_w) + lml_ratio` (matches OpenBT `alpha1 = fwd_w/rev_w`)
+- [x] 25.3 Detailed-balance defect logged: `_step.py` code comment, `docs/scratch/perturb-detailed-balance-defect.md`, and `TestStepPerturbDetailedBalance` marked `xfail(strict=True)` — NOT re-pointed at OpenBT's defective kernel
+- [ ] 25.4 Add `TestStepPerturbAcceptParity` — for fixed `(oldc, propc, L, U, pertalpha, lmold, lmnew)`, assert the `step_perturb` MH accept probability equals OpenBT's `min(1, (bi−ai+1)/(oldbi−oldai+1)·exp(lmnew−lmold))` within 1e-6 (file: `bartz-ref/tests/test_step_nonlocal.py`)
+
+### 25b. Per-tree adaptive α — Forest state + step
+
+- [ ] 25.5 `Forest`: add `pertalpha: Float32[Array, ' num_trees']` (init 0.1); replace scalar `perturb_acc_count` with per-tree `perturb_accept_count` / `perturb_proposal_count` int arrays; thread through `init` (file: `bartz-ref/src/bartz/mcmcstep/_state.py`)
+- [ ] 25.6 `_perturb_one_tree` / `step_perturb`: read per-tree `pertalpha[tree]` instead of the `PERTURB_ALPHA` constant; return per-tree accepted-count AND proposal-count (proposal-count = `sum(is_internal)` over the scan) (file: `bartz-ref/src/bartz/mcmcstep/_step.py`)
+- [ ] 25.7 Compute `ncp1 = max(max_split) + 1` once at init; carry where the adapt controller can read it
+- [ ] 25.8 Test: `pertalpha` initialises to 0.1 for every tree; `step_perturb` increments per-tree proposal/accept counts correctly (file: `bartz-ref/tests/test_step_nonlocal.py`)
+
+### 25c. Adapt phase — fused single-scan driver
+
+- [ ] 25.9 Adapt controller helper: pure function applying, per tree, `pert_rate = accept/proposal; pertalpha = clip(pertalpha·pert_rate/0.44, 1/ncp1, 2.0)`; resets accumulators to `(0, 1)` (file: `bartz-ref/src/bartz/mcmcstep/_step.py` or a new `_adapt.py`)
+- [ ] 25.10 Adapt phase as one `lax.scan` over `nadapt` steps: carry `(state, pertalpha, accept_accum, proposal_accum, step_idx)`; each step runs the MCMC step + accumulates; scalar `lax.cond` on `(step_idx+1) % adaptevery == 0` applies the controller. No host syncs / Python callouts (file: `bartz-ref/src/bartz/mcmcloop.py`)
+- [ ] 25.11 Driver: three-phase structure adapt(`nadapt`) → burn(`nskip`) → sample(`ndpost`); `pertalpha` frozen after the adapt phase; adapt phase elided entirely when `perturb_enabled = False` (file: `bartz-ref/src/bartz/mcmcloop.py`)
+- [ ] 25.12 `gbart`: accept `nadapt: int = 500`, `adaptevery: int = 100`; thread to the driver (file: `bartz-ref/src/bartz/BART.py`)
+- [ ] 25.13 `pytyche` `fit_bartz_nonlocal`: thread `nadapt` / `adaptevery` through to `gbart` (file: `scripts/expl/pratola_friedman_replication.py`)
+
+### 25d. Adaptive-α tests
+
+- [ ] 25.14 Test: `pertalpha` frozen after the adapt phase (byte-identical at end of sample phase)
+- [ ] 25.15 Test: `pertalpha` stays within `[1/ncp1, 2.0]` after every adapt update
+- [ ] 25.16 Test: adapt controller moves the perturb accept rate toward 0.44 over the adapt phase (fixture starting far from 0.44)
+- [ ] 25.17 Test: `perturb_enabled = False` runs no adapt phase — byte-identical to HEAD at the same `nskip` / `ndpost`
+
+### 25e. Verification + comparison
+
+- [ ] 25.18 Bartz regression green: `pytest tests/test_step_nonlocal.py tests/test_mcmcstep.py` — perturb tests pass, `TestStepPerturbDetailedBalance` `xfail`
+- [ ] 25.19 Re-run the config-matched bartz-vs-OpenBT comparison: bartz plain perturb + adaptive α at the n=5000 matched config (`nadapt=500, adaptevery=100, nskip=5000, ndpost=5000, ntree=200, sigest=2.4049`) against the OpenBT cell with plain perturb on; record cov90 vs OpenBT
+- [ ] 25.20 Update `context-brief.md` with the revision-2026-05-16 outcome
+
+### 25f. Deferred (NOT this change — follow-up rounds)
+
+- [ ] 25.D1 Correct the perturb MH (reverse-window membership check, or symmetric integer window) — flips `TestStepPerturbDetailedBalance` to xpass
+- [ ] 25.D2 Depth-by-depth parallel scan for `_perturb_one_tree` (vmap over same-depth disjoint-subtree nodes; ~5 sequential depth steps instead of `tree_size−1`)
+- [ ] 25.D3 Change-of-variable within perturb (Pratola §3.1) wired into `step_perturb` as the `pchgv` branch
+- [ ] 25.D4 Expose plain perturb + adaptive α through pytyche `GPUBCFConfig` for the library path (currently driven via the bartz `gbart` replication path only)
