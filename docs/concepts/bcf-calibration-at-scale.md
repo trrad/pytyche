@@ -10,11 +10,27 @@ BCF/BART credible intervals systematically undercover at large n. Segment-mean
 concentrates at O(1/sqrt(n)) around a biased estimate whose error is O(1) — set
 by the piecewise-constant partition resolution, not the sample size.
 
-**Root cause**: BART's piecewise-constant tree structure fails the Donsker
-smoothness condition for multivariate functions (Breunig, Liu & Yu 2025). The
-posterior satisfies a Bernstein-von Mises theorem but with a non-vanishing bias
-term. This is not a bug — it's a fundamental property of step-function
-ensembles applied to smooth targets.
+**Working hypothesis (originally posited as the root cause)**: BART's
+piecewise-constant tree structure fails the Donsker smoothness condition for
+multivariate functions (Breunig, Liu & Yu 2025). Under this hypothesis the
+posterior satisfies a Bernstein-von Mises theorem but with a non-vanishing
+bias term — a structural property of step-function ensembles applied to
+smooth targets, not a bug.
+
+**Competing hypothesis (added 2026-05-17): tree-structure mixing failure,
+not a model-class limit.** Empirical evidence increasingly cuts against the
+pure-Donsker reading: (a) Pratola's plain-perturb MCMC move recovered cov90
+from 0.640 to 0.884 on an n=5000 single-channel Friedman fit — a
+sampling-level fix should not be able to repair a model-class limitation;
+(b) increasing num_trees has had diminishing returns in our sweeps, contrary
+to the Donsker prescription; (c) bartz's own author (Petrillo 2024)
+explicitly states the MCMC "moves the tree structures slowly, and in
+practice in most problems it will not reach convergence." The Stage B
+perturb performance refactor (`docs/scratch/perturb-perf-redesign.md`) plus
+a large-n perturb cov90 sweep is the deciding experiment between the two
+hypotheses. If perturb at n=250k–750k closes the cov90 gap, mixing was the
+cause and perturb is the fix. If not, Donsker / model-class remedies
+(ridgeBART, EIF correction) become the next path.
 
 **Point estimates are fine.** Decision accuracy (CATE sign) improves with n
 from 0.69 to 0.91. Overconfident-wrong allocation decisions are rare (2-4%,
@@ -62,7 +78,11 @@ Result: the posterior concentrates tightly around a biased estimate. Width/RMSE
 drops from 0.88 to 0.31 while decision accuracy improves from 0.69 to 0.91.
 
 
-## Root Cause: Donsker Failure in Piecewise-Constant Ensembles
+## Working Hypothesis: Donsker Failure in Piecewise-Constant Ensembles
+
+This section presents the originally-posited Donsker-failure root cause. See
+the Executive Summary for the competing tree-structure-mixing hypothesis added
+2026-05-17; the Stage B perturb experiment is the deciding test between them.
 
 ### The single-leaf posterior
 
@@ -817,10 +837,18 @@ Depth relaxation allows trees to capture interaction effects that stumps
 miss. Longer chains (200+400 MCMC) gave no improvement (+0.02/-0.02),
 confirming the issue is structural (tree expressiveness) not convergence.
 
-### Fit diagnostics: mixing is fine, posteriors are too narrow
+### Fit diagnostics: σ² is mixed, but tree-structure mixing was not measured
 
-σ² split-half ratio = 1.000 across all fits. Chains are mixed. The problem
-is the *converged posterior is too narrow*:
+σ² split-half ratio = 1.000 across all fits, so the **noise variance** has
+converged. This was originally interpreted as "chains are mixed" full-stop —
+but σ² split-half ratios do not measure **tree-structure** mixing, which is
+the relevant diagnostic for the perturb hypothesis (Petrillo 2024: bartz's
+MCMC "moves the tree structures slowly, and in practice in most problems it
+will not reach convergence"). Reframed (2026-05-17): σ² is converged; whether
+tree structure has converged is **untested by these diagnostics** and is
+what the Stage B large-n perturb experiment will settle. Under either
+hypothesis the symptom is the same — the *converged-on-its-own-terms*
+posterior is too narrow:
 
 | T_tau | 100k w/sp | 250k w/sp | 500k w/sp |
 |-------|-----------|-----------|-----------|
@@ -832,9 +860,19 @@ CATE spread. Quintile analysis shows the undercoverage is non-uniform:
 visitors near the CATE sign boundary (small |τ|) are worst, while high-CATE
 visitors (q4-q5) have better coverage.
 
-### Root cause: Donsker condition failure (literature confirmation)
+### Root cause: Donsker condition failure (literature support — but see 2026-05-17 reframe)
 
-Literature review identified the dominant mechanism. Key sources:
+Literature review identified Donsker failure as the candidate mechanism (and
+the inferred mechanism at the time this section was written). Note (added
+2026-05-17): the perturb n=5000 result (cov90 0.640 → 0.884 from a
+sampling-level fix), the diminishing returns from increasing num_trees, and
+Petrillo's bartz-author acknowledgment of poor tree-structure mixing have
+shifted the framing — tree-structure mixing failure is now a competing
+root-cause hypothesis on at least equal footing. The literature support
+below remains relevant *under the Donsker hypothesis*; it does not refute
+the mixing hypothesis.
+
+Key sources:
 
 **Breunig & Yu (2025, RoBART):** BART's piecewise-constant function class
 fails the Donsker condition (requires smoothness α > dimension/2). The

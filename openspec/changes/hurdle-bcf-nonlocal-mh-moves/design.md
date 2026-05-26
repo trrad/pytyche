@@ -752,3 +752,19 @@ is mutated only in the adapt phase and frozen for burn + sample. `gbart`
 gains `nadapt: int = 500` and `adaptevery: int = 100` (OpenBT-matched
 defaults). When `perturb_enabled = False` the adapt phase is elided
 entirely, preserving byte-identity with HEAD.
+
+## Note 2026-05-17 — Stage B perturb performance refactor
+
+The faithful per-sweep perturb above is too slow for production-scale fits
+(~0.30 s/sweep at n=5000; would be unusable at n=250k–750k). A pure
+performance refactor is in progress to bring perturb within ~5–6× of a
+grow/prune sweep, no behaviour change. Design and implementation checklist
+live in `docs/scratch/perturb-perf-redesign.md` (pytyche). Stage A (a
+byte-identical depth-by-depth restructure) is landed in bartz-ref
+(`4253a6a`); Stage B (subtree-scoped lml + `node_of_point` + `leaf_actual`
+carries) is the next implementation pass. The refactor changes neither the
+spec'd `step_perturb` semantics nor the Forest field shapes — no spec
+delta. It exists to enable the large-n perturb cov90 experiment that
+decides the mixing-vs-Donsker root-cause hypothesis for production
+coverage at scale (see `docs/concepts/bcf-calibration-at-scale.md` exec
+summary, 2026-05-17 reframe).
