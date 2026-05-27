@@ -110,17 +110,23 @@ Final perturb-CV battery: **35 passed, 0 failed** at 1e-5 tolerance.
 
 ## 10. Pratola Friedman replication script — Implementation
 
-- [ ] 10.1 Add `--bartz-rotate-prob` and `--bartz-perturb-cv-prob` CLI flags to `scripts/expl/pratola_friedman_replication.py` (defaults 0.0). Add `fit_bartz_nonlocal(...)` threading both through `bartz.BART.gbart` → `propose_moves`
-- [ ] 10.2 Run all three Pratola cells (n=5000 train+5000 test, p=10, σ²=0.1, ntree=200, nskip=5000, ndpost=5000, seed=20260513):
-   (a) `--bartz-rotate-prob 0 --bartz-perturb-cv-prob 0` → cov90 ≈ 0.53 (Pratola reference)
-   (b) `--bartz-rotate-prob 0.2 --bartz-perturb-cv-prob 0` → cov90 ≥ 0.85 (minimum); Pratola target 0.96
-   (c) `--bartz-rotate-prob 0.2 --bartz-perturb-cv-prob 0.2` → cov90 closer to nominal 0.90 than cell (b) (i.e. `|cov90 − 0.90|` smaller), accept rate ≥ 0.50 (Pratola target 0.65, cov90 target 0.92)
-   **Phase 1 gate:** all three within tolerance. If any fail, investigate before advancing
+- [x] 10.1 Add `--bartz-rotate-prob` and `--bartz-perturb-cv-prob` CLI flags to `scripts/expl/pratola_friedman_replication.py` (defaults 0.0). Add `fit_bartz_nonlocal(...)` threading both through `bartz.BART.gbart` → `propose_moves`. **Done in session 6.**
+- [~] 10.2 Run all three Pratola cells — **reframed Phase 1 gate per session-6 brief**. The original gate was "Pratola's reported cov90 numbers (0.53, 0.96, 0.92) reproduce within tolerance"; reality is that **Pratola's exact numbers do not reproduce in his own OpenBT reference implementation either** (OpenBT at matched HP gives cell A: 0.687, cell C: 0.882). The right oracle is **OpenBT-at-matched-HP qualitative agreement**: Δ_rotation > 0 (rotation widens), +perturb-CV closer to nominal than rotation alone. At n=5000 with the post-fef9dae same-var fix + `_log_prior_for_tree` descendant-walk fix, **bartz cell B/C now widen toward OpenBT's pattern** — qualitative Phase 1 gate satisfied at small n. See session-6 context-brief, `docs/scratch/pratola-replication-2026-05-14.md`, and the multi-seed sweep in `runs/pratola-friedman-2026-05-14-multiseed-full/`.
 
 ## 11. Vanilla regression bridge on pytyche DGPs — Implementation
 
-- [ ] 11.1 Create `scripts/expl/bartz_nonlocal_bridge.py` — for `DGP ∈ {0, 1} × n ∈ {250k, 500k} × (rotate_prob, perturb_cv_prob) ∈ {(0,0), (0.2,0), (0,0.2), (0.2,0.2)}`, sample X from pytyche DGP, compute true `f_mu(X)`, add Gaussian noise → y, fit bartz regression, compute cov90, pw_ts, miscalibration_area, rank_ks_stat
-- [ ] 11.2 Run the script at `--seed 20260513`. **Phase 2 gate:** on DGP 0 at n=500k, the best non-local mixture brings cov90 within 0.05 of nominal 0.90 OR delivers Δcov90 ≥ 0.10 vs `(0,0)` baseline. DGP 1 must not regress > 0.05 cov90 at the chosen mixture. If gate fails, investigate mechanism transfer before BCF integration
+**Status (session-6 reframe):** Phase 2 gate as written ("cov90 within 0.05 of nominal at n=500k via non-local MH alone") is **not achievable via MCMC alone**. The empirical n-scaling table from session 6's long-chain perturb spot check (Friedman, ntree=200, n_test=5000):
+
+| n        | chain (a+s+d) | no-perturb cov90 | +perturb cov90 | Δ      |
+|----------|---------------|------------------|----------------|--------|
+| 5,000    | 500+5k+5k     | 0.687            | ~0.88          | +0.19  |
+| 250,000  | 500+5k+5k     | 0.60             | 0.748          | +0.15  |
+| 500,000  | 100+100+200   | 0.55             | 0.55           | ~0.00  |
+
+Perturb is a real algorithmic gain at small n (reaches nominal). At n=250k with long chains the lift is substantial but caps below nominal (~0.75). At n=500k short chains the lift evaporates. **Donsker-class width-shrinkage at n→∞ is the fundamental obstacle; MCMC mixing alone won't close it.** The Phase 2 gate's intent (cov90 at production n) moves to the calibration-architecture follow-up change (`pytyche-calibration-architecture`).
+
+- [~] 11.1 `scripts/expl/bartz_nonlocal_bridge.py` — **deferred to calibration-architecture change**. The pytyche library wiring (sections 12-21) is the prerequisite, and that wiring's purpose (cov90 at scale) is superseded by the SBC R(p) + multiplicative inflation approach. The 4-cell ablation `(0,0)/(0.2,0)/(0,0.2)/(0.2,0.2)` × `n ∈ {250k, 500k}` × DGP × seeds is not in the calibration roadmap.
+- [~] 11.2 Phase 2 gate as written — **reframed**. The cov-at-scale intent moves to the calibration change. The MCMC-side primitives (sections 1-9, 25) remain valuable as opt-in operators with correct math.
 
 ## 12. Pytyche config + validation — Tests
 
@@ -230,18 +236,18 @@ design.md "Revision 2026-05-16". Bartz fork at `/var/home/tim/projects/bartz-ref
 
 ### 25b. Per-tree adaptive α — Forest state + step
 
-- [ ] 25.5 `Forest`: add `pertalpha: Float32[Array, ' num_trees']` (init 0.1); replace scalar `perturb_acc_count` with per-tree `perturb_accept_count` / `perturb_proposal_count` int arrays; thread through `init` (file: `bartz-ref/src/bartz/mcmcstep/_state.py`)
-- [ ] 25.6 `_perturb_one_tree` / `step_perturb`: read per-tree `pertalpha[tree]` instead of the `PERTURB_ALPHA` constant; return per-tree accepted-count AND proposal-count (proposal-count = `sum(is_internal)` over the scan) (file: `bartz-ref/src/bartz/mcmcstep/_step.py`)
-- [ ] 25.7 Compute `ncp1 = max(max_split) + 1` once at init; carry where the adapt controller can read it
-- [ ] 25.8 Test: `pertalpha` initialises to 0.1 for every tree; `step_perturb` increments per-tree proposal/accept counts correctly (file: `bartz-ref/tests/test_step_nonlocal.py`)
+- [x] 25.5 `Forest`: add `pertalpha: Float32[Array, ' num_trees']` (init 0.1); replace scalar `perturb_acc_count` with per-tree `perturb_accept_count` / `perturb_proposal_count` int arrays; thread through `init` (file: `bartz-ref/src/bartz/mcmcstep/_state.py`). **Done in fef9dae** (verified: `_state.py:235,243,249,950-952`).
+- [x] 25.6 `_perturb_one_tree` / `step_perturb`: read per-tree `pertalpha[tree]` instead of the `PERTURB_ALPHA` constant; return per-tree accepted-count AND proposal-count. **Done in fef9dae.**
+- [x] 25.7 Compute `ncp1 = max(max_split) + 1` once at init; carry where the adapt controller can read it. **Done in fef9dae** (computed inside `run_adapt_phase` at `mcmcloop.py:410-411` from `bart.forest.max_split`).
+- [x] 25.8 Test: `pertalpha` initialises to 0.1 for every tree; `step_perturb` increments per-tree proposal/accept counts correctly. **Done in fef9dae** (`TestStepPerturbAdaptiveState`, 3 methods).
 
 ### 25c. Adapt phase — fused single-scan driver
 
-- [ ] 25.9 Adapt controller helper: pure function applying, per tree, `pert_rate = accept/proposal; pertalpha = clip(pertalpha·pert_rate/0.44, 1/ncp1, 2.0)`; resets accumulators to `(0, 1)` (file: `bartz-ref/src/bartz/mcmcstep/_step.py` or a new `_adapt.py`)
-- [ ] 25.10 Adapt phase as one `lax.scan` over `nadapt` steps: carry `(state, pertalpha, accept_accum, proposal_accum, step_idx)`; each step runs the MCMC step + accumulates; scalar `lax.cond` on `(step_idx+1) % adaptevery == 0` applies the controller. No host syncs / Python callouts (file: `bartz-ref/src/bartz/mcmcloop.py`)
-- [ ] 25.11 Driver: three-phase structure adapt(`nadapt`) → burn(`nskip`) → sample(`ndpost`); `pertalpha` frozen after the adapt phase; adapt phase elided entirely when `perturb_enabled = False` (file: `bartz-ref/src/bartz/mcmcloop.py`)
-- [ ] 25.12 `gbart`: accept `nadapt: int = 500`, `adaptevery: int = 100`; thread to the driver (file: `bartz-ref/src/bartz/BART.py`)
-- [ ] 25.13 `pytyche` `fit_bartz_nonlocal`: thread `nadapt` / `adaptevery` through to `gbart` (file: `scripts/expl/pratola_friedman_replication.py`)
+- [x] 25.9 Adapt controller helper: pure function applying, per tree, `pert_rate = accept/proposal; pertalpha = clip(pertalpha·pert_rate/0.44, 1/ncp1, 2.0)`; resets accumulators to `(0, 1)`. **Done in fef9dae** (`_adapt_pertalpha` at `mcmcloop.py:436`).
+- [x] 25.10 Adapt phase as one `lax.scan` over `nadapt` steps with scalar `lax.cond` on `(step_idx+1) % adaptevery == 0`. No host syncs / Python callouts. **Done in fef9dae** (`_run_adapt_phase` at `mcmcloop.py:407`).
+- [x] 25.11 Driver: adapt → burn → sample three-phase structure; `pertalpha` frozen after the adapt phase; adapt phase elided when `perturb_enabled = False`. **Done in fef9dae** (`run_adapt_phase` short-circuits at `mcmcloop.py:401`; `gbart` calls it before burn-in at `_interface.py:461-465`).
+- [x] 25.12 `gbart`: accept `nadapt`, `adaptevery`; thread to the driver. **Done in fef9dae** (`_interface.py:376-377`; defaults `n_adapt=0`, `adapt_every=100`).
+- [x] 25.13 `pytyche` `fit_bartz_nonlocal`: thread `nadapt` / `adaptevery` through to `gbart`. **Done in session 6** (`scripts/expl/pratola_friedman_replication.py` accepts `--nadapt` and `--adaptevery` per session-6 commit `19344c0`).
 
 ### 25d. Adaptive-α tests
 
@@ -252,9 +258,9 @@ design.md "Revision 2026-05-16". Bartz fork at `/var/home/tim/projects/bartz-ref
 
 ### 25e. Verification + comparison
 
-- [ ] 25.18 Bartz regression green: `pytest tests/test_step_nonlocal.py tests/test_mcmcstep.py` — perturb tests pass, `TestStepPerturbDetailedBalance` `xfail`
-- [ ] 25.19 Re-run the config-matched bartz-vs-OpenBT comparison: bartz plain perturb + adaptive α at the n=5000 matched config (`nadapt=500, adaptevery=100, nskip=5000, ndpost=5000, ntree=200, sigest=2.4049`) against the OpenBT cell with plain perturb on; record cov90 vs OpenBT
-- [ ] 25.20 Update `context-brief.md` with the revision-2026-05-16 outcome
+- [x] 25.18 Bartz regression green. **Done in session 6.** Full perturb/rotate suite after the cleanup-session test rewrite: 286 passed, 2 skipped, 6 xfailed, 0 failed.
+- [x] 25.19 Config-matched bartz-vs-OpenBT comparison with plain perturb + adaptive α. **Done in session 6.** Captured in the long-chain spot check (`scripts/expl/stage_a_longchain_perturb_scale.py`) and the multi-seed sweep — see session-6 context-brief for n-scaling table and the perturb investigation doc (`docs/scratch/perturb-investigation-2026-05-26.md`).
+- [x] 25.20 Update `context-brief.md` with the revision-2026-05-16 outcome. **Done in session 6** (session-6 entry in context-brief.md + rotation-reversibility-test-rewrite addendum).
 
 ### 25f. Deferred (NOT this change — follow-up rounds)
 
@@ -262,3 +268,32 @@ design.md "Revision 2026-05-16". Bartz fork at `/var/home/tim/projects/bartz-ref
 - [ ] 25.D2 Depth-by-depth parallel scan for `_perturb_one_tree` (vmap over same-depth disjoint-subtree nodes; ~5 sequential depth steps instead of `tree_size−1`)
 - [ ] 25.D3 Change-of-variable within perturb (Pratola §3.1) wired into `step_perturb` as the `pchgv` branch
 - [ ] 25.D4 Expose plain perturb + adaptive α through pytyche `GPUBCFConfig` for the library path (currently driven via the bartz `gbart` replication path only)
+
+## 26. Rotation kernel hardening (NEW, surfaced in cleanup-session test rewrite)
+
+Section 9 landed the rotation kernel as OpenBT-faithful at the Hastings-formula level (matches `brtmoves.cpp:579` line-for-line). The cleanup-session test rewrite (commit `bartz-ref@5e3092e`) surfaced three real kernel limitations that the prior reversibility test was hiding via accidental seed-0 luck:
+
+- [ ] 26.1 **Non-invertible rotation proposals** — for 4 specific `(topology, pivot)` combinations on 8-node trees (documented inline as `_KERNEL_NONINVERTIBLE_PIVOTS = {12: {3}, 21: {2}, 22: {2}, 23: {2}}`), the kernel admits the forward rotation but **no rotation from the resulting T' returns to T at any seed**. Verified 32 × all-T'-pivots × 32 = 924+ inverse-trial cube for d3_12 pivot=3. Strict per-call detailed balance via the rotation operator alone would require the kernel to hardreject these non-invertible proposals (`allowed_fwd=False`). Fix: extend `_rotate_at_pivot_jax` to detect post-merge T' has no reverse-rotation path to T and set `allowed=False` in that case. (Or accept that detailed balance is satisfied in expectation via multi-step paths through the chain — but this requires a chain-level argument, not a per-call argument.)
+- [ ] 26.2 **Same-var fast-path multiplicity factor** — `_TOPOS_NEED_SAMEVAR_MULTIPLICITY = {24}` (d3_24, the fully-internal cycling-vars topology) shows a `log(6/5) ≈ 0.18` residual that is NOT expressible as `log(integer-mult)`. OpenBT `brtmoves.cpp:360-374` reports `pm = ps = 1.0` for same-var, but our reversibility check sees a non-trivial factor. Needs a careful pen-and-paper derivation against Pratola P§1232-1243 same-var prose; possibly a missing multiplicity term in either the fast path's log_ratio or in OpenBT itself.
+- [ ] 26.3 **Heap-overflow rejection of admissible rotations** — `TestRotationAtMaxDepth::test_rotation_should_be_admissible_per_openbt` has 4 cases marked `xfail(strict=True)` documenting that bartz rejects rotations whose intermediate sibling-duplicated state would not fit in the heap, even when the FINAL post-merge tree would fit. OpenBT handles this via pointer trees that can grow arbitrarily deep; bartz uses fixed-shape heap arrays. Fix: check post-merge final-state fit, not intermediate-state fit.
+
+All three are real kernel correctness gaps for `propose_rotate` specifically (not perturb or perturb-CV). They're out of scope for the calibration-architecture roadmap because rotation is opt-in (`rotate_prob=0` by default in the still-future pytyche library wiring) and not used by the SBC R(p) + multiplicative-inflation approach. Tracked here so the limitations are visible if/when someone returns to the rotation kernel.
+
+## 27. Change status (session-6 cleanup)
+
+**Status: parked in-progress, NOT archived.**
+
+What landed:
+- Sections 1-9 + 25 (bartz-side primitives + plain perturb + adaptive-α + three-stage MCMC integration).
+- Section 10.1 (Pratola Friedman replication script with non-local CLI flags).
+- Phase 1 gate qualitatively satisfied at small n; reframed per session-6 brief (OpenBT-at-matched-HP agreement, not exact Pratola numbers).
+
+What's deferred:
+- Sections 11-22 (pytyche library wiring + topology diagnostics extension + Phase 2/4 sweeps). The cov-at-scale objective these gates target is **superseded by the calibration-architecture follow-up change** (SBC R(p) + multiplicative inflation at extremes; rotation/perturb-CV at the library level isn't on the calibration roadmap).
+- Sections 25.4, 25.14-25.17, 25.D* (perturb adaptive-α test coverage gaps + future correctness fixes).
+- Section 26 (rotation kernel hardening surfaced in cleanup).
+
+Why park rather than archive:
+- The spec deltas (`bcf-public-api`, `bcf-topology-diagnostics`) describe a future shape that requires the library wiring to land. Archiving without that wiring would leave the standing specs inaccurate.
+- Re-scoping to ship just the bartz primitives would require dropping the spec deltas and rewriting the proposal. The bookkeeping cost vs. the value of "archived" status is high.
+- Parking visibly tracks the deferred-work shape so a future session can pick up library-side wiring if/when the calibration architecture wants opt-in rotation/perturb-CV exposure.
