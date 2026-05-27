@@ -56,15 +56,24 @@ The missing pieces are: (1) past-ceiling handling, (2) a post-fit deployment pri
 - **Joint parametric replacement** (drop R(p), use only multiplicative inflation): simpler API, but throws away the non-parametric calibration on the range where it's empirically validated. At moderate quantiles where the posterior may be non-Gaussian (e.g., hurdle p×m products), the parametric assumption degrades calibration quality. Rejected.
 - **Layered everywhere** (both apply at every level): risk of double-counting; hard to attribute. The carry-forward doc explicitly frames the two as separate regimes ("SBC R(p) at recorded levels + multiplicative correction at extremes"). Rejected.
 
-### D2: 1-parameter Gaussian scale family for inflation, fit against the observed R(p) curve
+### D2: Anchor-based deployment, c-fit for diagnostic validation only
 
-**Decision:** Use a 1-parameter scale family where the model `actual(p) = 2Φ(c·Φ⁻¹((1+p)/2)) − 1` is fit by least-squares against the observed (nominal, actual) pairs from the recorded levels in `aggregate.csv`. The fitted `c` is the only learned parameter; extrapolation past the ceiling uses this fitted shape.
+**Decision:** Past the R(p) ceiling, deployment scales the per-point empirical interval at the anchor — the SBC-measured pair `(max_recorded_nominal, max_recorded_actual)` (median across fits at the rightmost recorded level) — by the Gaussian z-score ratio `s = Φ⁻¹((1+desired)/2) / Φ⁻¹((1+max_recorded_actual)/2)`. The per-point empirical `(q_low, q_high)` at the anchor's nominal quantile preserve hurdle-CATE asymmetry. The Gaussian scale parameter `c` IS fit by LSQ across all recorded levels and persisted in `scale_family_correction.json`, but it is NOT read by the deployment path — its sole role is to render the parametric overlay on the matplotlib diagnostic plot.
 
-**Why:** BvM concentration at production n gives approximately-Gaussian posteriors as the natural starting model. Other sources of error (DGP misspecification, MCMC noise, finite-sample variance) dominate ±1pp; the parametric simplification's error is in the noise floor for production use. Fitting `c` against the recorded R(p) curve (rather than assuming pure Gaussian c=1) lets the parametric form respect whatever non-Gaussianity is empirically observed at moderate quantiles before extrapolating.
+**Why two separable roles:** Deployment anchors on a measurement, not a model fit. The anchor is exact at the boundary by construction (no LSQ residual), and the per-point empirical quantiles preserve asymmetry that a fully-Gaussian-shape parameterization would average away. Hurdle-product CATE posteriors (especially for low-conversion segments) can be heavily skewed; the primitive's per-point interface (`apply_layered_calibration` on `rpv_cate_samples`) and sequential targeting's per-visitor CI width metric (`src/pytyche/target/sequential.py:972-980`) both touch raw skewed posteriors. Sequential targeting's segment-level allocation interval (`sequential.py:528-553`) consumes Gaussian-by-CLT segment means and is less sensitive to shape preservation, but the spec primitive is designed for the general per-point case where shape preservation does work.
+
+The c-fit's role is diagnostic-only: the LSQ fit across all 12 recorded levels gives the diagnostic plot a parametric overlay so a reviewer can ask "is a Gaussian-scale model plausible across the recorded range at all?" Bad LSQ residuals across the recorded range → the parametric assumption is suspect → past-ceiling extrapolation should not be trusted → pilot diagnostic gate fails. The plot remains honest about what deployment actually does (anchor + empirical asymmetry) while the c overlay sits alongside it as a sanity check on the underlying Gaussian-scale assumption.
+
+**Worked example illustrating why anchor + empirical asymmetry, not c-based σ inflation.** Per-point hurdle CATE posterior with mean=−0.1, σ=1.5, but `q_low=−3.0`, `q_high=+8.0` (long right tail from rare large-severity wins). Anchor at `(0.999, 0.86)`, user asks for desired=0.95:
+
+- Anchor + empirical asymmetry (deployment): `s = Φ⁻¹(0.975) / Φ⁻¹(0.93) = 1.328`. Returns `lower = −0.1 − 1.328·2.9 = −3.95`, `upper = −0.1 + 1.328·8.1 = +10.66`. Asymmetric, upper endpoint reflects right-tail mass.
+- LSQ-c + Gaussian σ (hypothetical alternative, with c=0.5): `half_width = Φ⁻¹(0.975)/c · σ = 5.88`. Returns `lower = −5.98`, `upper = +5.78`. Symmetric around mean — drops the upper endpoint by ~5 units relative to the anchor-based interval. A UCB-style decision rule consuming this would systematically under-rank rare-payoff segments, which is exactly the case hurdle BCF is meant to surface.
 
 **Alternatives considered:**
-- **Zero-parameter Gaussian (c=1)**: simplest, no fit needed. Rejected because it doesn't respect empirical non-Gaussianity at recorded levels and would force the parametric form through arbitrary anchor points.
-- **2-parameter (Gaussian scale + t-distribution df)**: more expressive, captures heavier tails. Rejected for the pilot because 12 (sparse-at-extreme) recorded points per fit are probably too few to identify both parameters robustly; risk of overfitting in the extreme regime where the parameters most matter.
+- **c-based deployment with Gaussian σ inflation** (above worked example, hypothetical Flavor A): uses LSQ-c for the scaling (curve-averaging benefit) but throws away per-point empirical shape. Rejected because the per-point shape preservation is doing real work for the planned use case (per-point primitive interface + sequential targeting's per-visitor metric).
+- **c-based deployment with c-inverted quantile slicing**: uses LSQ-c for scaling AND preserves empirical shape via `np.quantile(samples, ..., axis=1)` at the c-inverted nominal `p* = 2Φ(Φ⁻¹((1+desired)/2)/c) − 1`. Degenerates at extreme desired: for desired=0.99 with realistic c values, p* exceeds `1 − 1/S` (where S is the posterior-draw count, ~2000 in practice), so `np.quantile` clips to the empirical extremes — no longer extrapolating, just returning the largest sample. Rejected because the past-ceiling regime is exactly where this degenerates.
+- **Zero-parameter Gaussian (c=1), drop LSQ fit entirely**: simplest possible artifact. Considered; rejected because the c-fit overlay on the diagnostic plot earns its keep as a "is the Gaussian-scale model plausible?" sanity check, even though deployment doesn't read c. Without the overlay, the reviewer has no visual gate distinct from looking at empirical scatter.
+- **2-parameter (Gaussian scale + t-distribution df)**: more expressive parametric form, captures heavier tails. Rejected for the pilot because 12 (sparse-at-extreme) recorded points per fit are probably too few to robustly identify both parameters. Eligible for a follow-up if the diagnostic plot reveals heavy-tail residuals a single-c fit can't capture.
 
 ### D3: Hard switch at the R(p) ceiling, with mandatory diagnostic plot
 
@@ -98,7 +107,7 @@ The missing pieces are: (1) past-ceiling handling, (2) a post-fit deployment pri
 
 ### D6: dvclive + DVC for experiment tracking; manifest schema with reserved per-capability extension keys
 
-**Decision:** Use dvclive + DVC for experiment tracking. Define a versioned JSON manifest schema (`manifest_schema_version`, `experiment_id`, `git`, `env`, `data_hashes`, `params`) with reserved per-capability extension-key namespace (`pytyche.calibration`, future `pytyche.targeting`, etc.). Logger discipline: ~200 LoC target in `src/pytyche/experiments/manifest.py`, with complexity in query/viz scripts that read the files directly.
+**Decision:** Use dvclive + DVC for experiment tracking. Define a versioned JSON manifest schema (`manifest_schema_version` as integer, `experiment_id`, `timestamp_utc`, `git`, `env`, `params`, `data_provenance` as a `{kind, ...}` discriminated union) with a single reserved top-level `pytyche` key containing nested per-capability extension content (`pytyche.calibration`, future `pytyche.targeting`, etc.) rather than dotted top-level keys — cleaner JSON shape, plays better with standard json-schema validators, no awkward dot-in-key edge cases. Foreign top-level keys are rejected by the validator (no silent-permit). Logger LoC target lives in D9; this decision is about toolchain choice.
 
 **Why:** File-based discipline (TSV / JSON / images inspectable via `cat`/`grep`/`pandas`) matches the user's stated preferences for unix-philosophy tooling. dvclive is the closest mainstream tool to this shape; DVC handles content-addressed data versioning with git as source of truth. The manifest schema as a first-class artifact (with extension-key namespacing) means future capabilities don't reinvent the manifest layer — they extend it under their own key. The ~200 LoC discipline target keeps the logger small and the query/viz complexity per-project.
 
@@ -117,6 +126,31 @@ The missing pieces are: (1) past-ceiling handling, (2) a post-fit deployment pri
 **Alternatives considered:**
 - **Cross-family first**: more informative if it works, but requires generator-abstraction prerequisite. Rejected for ordering.
 - **Both in pilot**: ~11 GPU-hr vs ~10; only ~1 hr more. But adds the generator-abstraction prerequisite. Rejected for pilot; eligible for second wave.
+
+### D8: Explicit-mode loader, not silent fallback
+
+**Decision:** `LayeredCalibrationCorrection.from_directory(path, *, mode)` requires an explicit `mode` keyword argument (no default) with two valid values: `"layered"` (requires both `coverage_correction.json` AND `scale_family_correction.json`; hard-fails on either missing) and `"r_of_p_only"` (loads only `coverage_correction.json`; warns visibly if `scale_family_correction.json` is also present but being ignored).
+
+**Why:** CLAUDE.md is explicit — "One correct path. No fallback chains... If the correct path fails, surface the error — don't silently degrade." An earlier draft of this spec had the loader return `scale_family = None` whenever the file was missing, with a scenario named "missing scale_family_correction.json degrades gracefully." The risk pattern: a consumer believes they're getting layered calibration (and calls `apply_layered_calibration` with desired=0.99), but silently gets R(p)-only behavior past the ceiling because the file was missing — the call returns *something*, but it's not the calibrated interval the consumer thought they were asking for.
+
+The explicit-mode contract makes the legacy-vs-new distinction visible at the call site:
+
+- **New sweeps** (post this change) always produce both files. Consumers explicitly request `mode="layered"`. A missing file is a deployment bug, not a degraded mode.
+- **Legacy 4-file sweeps** (pre this change, e.g., `runs/cal_sweep_v2_20260509_*/`) are consumed via `mode="r_of_p_only"`, signalling at the call site that past-ceiling intervals are NOT available. `apply_layered_calibration` with desired past the ceiling raises a clear error rather than silently capping or returning a degraded interval.
+- **If the consumer wants r_of_p_only semantics** on a sweep that DOES have `scale_family_correction.json`, the loader warns visibly via `warnings.warn` so the user can confirm the intent.
+
+**Alternatives considered:**
+- **Silent `scale_family = None`** (the earlier draft): rejected per project principles. The silent-fallback pattern was the original review-flag that triggered this design discussion.
+- **Auto-detect by file presence (no mode arg)**: same silent-degradation problem with extra opacity — the caller has no way to express "I require layered semantics" vs "I'll accept r_of_p_only." Rejected.
+- **Boolean `require_scale_family=True`**: works for two modes but doesn't extend if a third mode appears (e.g., a future "scale-aware" correction). The string `mode` enum is forward-compatible. Rejected.
+
+### D9: Logger LoC budget — process discipline, not behavioral requirement
+
+**Decision:** `src/pytyche/experiments/manifest.py` targets ≤ 250 lines of code (excluding docstrings, blank lines, imports). Complexity (querying, plotting, cross-sweep comparison) lives in separate query/viz scripts that read manifest + dvclive files directly via pandas / json / matplotlib.
+
+**Why this lives in design.md, not in the standing spec:** LoC limits are process discipline ("how we choose to maintain this module"), not observable behavior. Specs describe what the system does for any consumer; design captures how we chose to build it. An earlier draft put this as a spec requirement with a "verify at review" scenario, conflating process with behavior. Moved here so the standing spec stays focused on contract.
+
+**How enforced:** Reviewer check at PR time. If the module grows past the target without obvious necessity, surface the complexity into a separate query/viz script. Not enforced by automated test (process, not behavior).
 
 ## Risks / Trade-offs
 

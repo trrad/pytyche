@@ -3,38 +3,43 @@
 - [ ] 1.1 Add `dvc` (>=3.x) and `dvclive` (>=3.x) to `pyproject.toml` dependencies. Run `uv lock` to refresh `uv.lock`.
 - [ ] 1.2 Initialize DVC at repo root: `dvc init` (creates `.dvc/` cache + config).
 - [ ] 1.3 Create `.dvcignore` at repo root excluding `runs/**/rpv_cate_samples*` and `runs/**/*_samples.npy` patterns.
-- [ ] 1.4 Create canonical manifest JSON schema document at `docs/specs/experiment-manifest-schema.json` (or equivalent location). Required top-level fields: `manifest_schema_version`, `experiment_id`, `timestamp_utc`, `git`, `env`, `params`, `data_hashes`. Reserved `pytyche.*` namespace for per-capability extension keys.
-- [ ] 1.5 Implement `src/pytyche/experiments/manifest.py` (~150-250 LoC excluding docstrings/blanks/imports):
-  - `build_manifest(*, experiment_id, params, extensions, data_hashes=None) -> dict` — populates git (sha/dirty/branch), env (python/platform), timestamp_utc automatically.
-  - `validate_manifest(manifest: dict) -> None` — raises on missing required fields or invalid `pytyche.*` extension keys.
+- [ ] 1.4 Create canonical manifest JSON schema document at `docs/specs/experiment-manifest-schema.json`. Required top-level fields per spec: `manifest_schema_version` (integer), `experiment_id`, `timestamp_utc`, `git`, `env`, `params`, `data_provenance` (discriminated `{kind, ...}` union). Single reserved top-level `pytyche` key for nested per-capability extension content. Foreign top-level keys rejected (no silent-permit).
+- [ ] 1.5 Implement `src/pytyche/experiments/manifest.py` (~150-250 LoC excluding docstrings/blanks/imports — target per design D9):
+  - `build_manifest(*, experiment_id, params, pytyche_extensions, data_provenance) -> dict` — populates git (sha/dirty/branch), env (python/platform), timestamp_utc automatically. `pytyche_extensions` is a `{capability: content}` dict that gets nested under the reserved `pytyche` top-level key.
+  - `validate_manifest(manifest: dict) -> None` — raises on missing required fields, unknown `pytyche.<capability>` keys, foreign top-level keys, or malformed `data_provenance`.
   - `write_manifest(manifest: dict, path) -> None` — atomic write (tmp file + rename).
-- [ ] 1.6 Unit tests at `tests/test_experiments/test_manifest.py`:
-  - `build_manifest` populates git/env automatically (clean repo case).
-  - `validate_manifest` raises on missing required field.
-  - `build_manifest` accepts `pytyche.calibration` extension under the `extensions` argument.
-  - Manifest with unknown `pytyche.<capability>` key rejected.
-  - Manifest with non-`pytyche.*` extension key permitted (other libraries can extend).
-- [ ] 1.7 Wrap `scripts/calibration_sweep_v2.py`'s per-fit loop with `dvclive.Live`. Log per-fit metrics: `coverage_<level>` for each recorded nominal, `rmse`, `bias`, `wall_seconds`. Log per-fit params: master_seed-derived seed, n_visitors, generator_family. Existing `summary.json` + `aggregate.csv` writes preserved unchanged.
-- [ ] 1.8 At sweep start, build and write per-sweep `manifest.json` to the sweep directory via `pytyche.experiments.manifest`. Populate `pytyche.calibration` extension with `master_seed`, `n_configs`, `scales`, `generator_family`, `sweep_kind` (CLI flag, defaulting to `"exploratory"`).
+- [ ] 1.6 Unit tests at `tests/test_experiments/test_manifest.py` — one per spec scenario:
+  - `build_manifest` populates git/env/timestamp automatically (clean repo case).
+  - `validate_manifest` raises on missing required field, naming the missing fields.
+  - `build_manifest(pytyche_extensions={"calibration": {...}})` produces `manifest["pytyche"]["calibration"]` (nested namespace, not dotted top-level key).
+  - Manifest with unknown `pytyche.<capability>` key rejected by validator.
+  - Manifest with foreign top-level key (not in required set, not `pytyche`) rejected by validator (no silent-permit).
+  - `data_provenance` without `kind` field rejected.
+  - `data_provenance` with `kind == "external"` and empty `hashes` rejected.
+- [ ] 1.7 Wrap `scripts/calibration_sweep_v2.py`'s per-fit loop with `dvclive.Live`. Log the exact enumerated fields per experiment-tracking spec Requirement "Per-fit dvclive logging in calibration sweep": metrics = `coverage_<level>` for each level in `COVERAGE_LEVELS` + `rmse` + `bias` + `wall_seconds`; params = `config_seed` (the per-fit seed derived from `--master-seed`, NOT the master_seed itself) + `n_visitors` + `generator_family`. Existing `summary.json` + `aggregate.csv` writes preserved unchanged.
+- [ ] 1.8 At sweep start, build and write per-sweep `manifest.json` to the sweep directory via `pytyche.experiments.manifest`. Populate the `pytyche.calibration` nested object with `master_seed`, `n_configs`, `scales`, `generator_family`, `sweep_kind` (CLI flag, defaulting to `"exploratory"`), and `save_samples` (reflecting the `--save-samples` flag value from Z.13). `data_provenance = {"kind": "synthetic", "seed": <master_seed>}`.
 - [ ] 1.9 Add `--sweep-kind` CLI flag to `scripts/calibration_sweep_v2.py` (choices: `train`, `test`, `exploratory`). When `test`, accept an optional `--links-trained-from <experiment_id>` flag that populates the manifest's `pytyche.calibration.links.trained_correction_from`.
-- [ ] 1.10 Write `dvc.yaml` at repo root with three stages:
-  - `calibration_sweep`: cmd runs `scripts/calibration_sweep_v2.py` with parametrized config. deps: script + `src/pytyche/`. outs: sweep directory.
-  - `fit_corrections`: cmd runs `scripts/fit_sbc_correction.py` on a sweep directory. deps: script + sweep's `aggregate.csv`. outs: sweep's `corrections/`.
-  - `evaluate_layered`: cmd runs `scripts/evaluate_layered_calibration.py` on (train, test) pair. deps: script + train corrections + test sweep. outs: test sweep's `evaluation/`.
+- [ ] 1.10 Write `dvc.yaml` at repo root with three stages. Per experiment-tracking spec Requirement "DVC pipeline shape", each stage's output path is parameterized via `params.yaml` so DVC sees stable paths rather than timestamped sweep dirs:
+  - `params.yaml`: declares `calibration_sweep.id`, `train_sweep.id`, `test_sweep.id` (string sweep identifiers). The sweep harness writes outputs under `runs/<id>/` — no timestamp suffix at the directory level; timestamp lives inside `manifest.json`.
+  - `calibration_sweep`: cmd runs `scripts/calibration_sweep_v2.py` with config from `params.yaml`. deps: script + `src/pytyche/`. outs: `runs/${calibration_sweep.id}/`.
+  - `fit_corrections`: cmd runs `scripts/fit_sbc_correction.py` on a sweep directory. deps: script + `runs/${calibration_sweep.id}/aggregate.csv`. outs: `runs/${calibration_sweep.id}/corrections/`.
+  - `evaluate_layered`: cmd runs `scripts/evaluate_layered_calibration.py` on (train, test) pair. deps: script + `runs/${train_sweep.id}/corrections/` + `runs/${test_sweep.id}/`. outs: `runs/${test_sweep.id}/evaluation/`.
 - [ ] 1.11 Verify pipeline: `dvc dag` parses `dvc.yaml` cleanly; `dvc remote list` returns empty (no remotes in minimum-viable scope).
 - [ ] 1.12 **Agentic-control enforcement** (per design.md Q12). Three layers, all required:
   - (a) Update `CLAUDE.md` with an explicit "experiment-tracking conventions" section: when running any sweep / SBC / microbench, use `dvc repro <stage>` (NOT raw `python scripts/...`). Future Claude sessions opening this repo SHALL see this section before suggesting sweep invocations.
   - (b) Add a hard gate at `scripts/calibration_sweep_v2.py` entry: if dvclive is importable but no `Live` context is open, refuse with a clear error directing the user to `dvc repro calibration_sweep`. Bypass flag for legitimate exploratory use (`--no-tracking` with an audible warning).
   - (c) Write `docs/concepts/experiment-tracking.md` documenting the manifest schema, dvclive usage pattern, how to run a sweep via `dvc repro`, how to compare across sweeps via the manifest + aggregate.csv files, and the rationale (why we don't use MLflow/wandb, what the per-capability extension keys mean).
+- [ ] 1.13 Add `--save-samples` CLI flag to `scripts/calibration_sweep_v2.py`. When set, the flag wires through to `GPUBCFConfig.trace_path = <per-fit dir>` (existing pattern at `src/pytyche/bcf/config.py:120`), and the harness additionally writes per-fit `rpv_cate_samples.npy` + `true_cate.npy` into each fit's directory after the fit completes. The manifest's `pytyche.calibration.save_samples` field reflects the flag value. Default off (no extra disk pressure for train sweeps). Required for test sweeps consumed by `scripts/evaluate_layered_calibration.py` (see 4.5).
 
 ## 2. A. Multiplicative width inflation in fit_sbc_correction.py
 
 - [ ] 2.1 Refactor `predict_from_dict` and `invert_correction` from `scripts/fit_sbc_correction.py:199-232` into a new library module `src/pytyche/calibrate/_correction_io.py`. Preserve input/output behaviour exactly. Update `scripts/fit_sbc_correction.py` to import from the new module (or thin-wrapper the script-side functions).
 - [ ] 2.2 Add `fit_scale_family_correction(rows: list[dict]) -> dict` to `scripts/fit_sbc_correction.py`:
   - Extract (nominal, actual) pairs from `metrics.coverage_*` columns matching `COVERAGE_LEVELS`.
-  - Fit 1-parameter Gaussian scale `c` via `scipy.optimize.minimize_scalar` (or similar) against `actual(p) = 2·Φ(c·Φ⁻¹((1+p)/2)) − 1`.
-  - Record `max_recorded_nominal`, `max_recorded_actual` (median across fits at the ceiling to reduce per-fit noise), `fit_method="gaussian_scale_lsq"`, `n_points_fit`.
-  - Return the dict with required schema.
+  - Compute the anchor: `max_recorded_nominal` (the largest nominal level recorded), `max_recorded_actual` (the **median** across SBC fits at that level — robust to per-fit noise). This is what deployment reads.
+  - Fit 1-parameter Gaussian scale `c` via `scipy.optimize.minimize_scalar` (or equivalent LSQ minimization) against `actual(p) = 2·Φ(c·Φ⁻¹((1+p)/2)) − 1`. This `c` is persisted **for the diagnostic-plot overlay only** — see design D2 and spec Requirement "c parameter — diagnostic validation only, not deployment." It is NOT read by `apply_layered_calibration`.
+  - Record `max_recorded_nominal`, `max_recorded_actual`, `c`, `fit_method="gaussian_scale_lsq"`, `n_points_fit`.
+  - Return the dict with the required schema.
 - [ ] 2.3 Add `scale_family_correction.json` to the JSON serialization path in `scripts/fit_sbc_correction.py:main()` alongside the existing 4 corrections.
 - [ ] 2.4 Add matplotlib diagnostic plot helper (new function in `scripts/fit_sbc_correction.py` mirroring the existing `plot_correction` plotext function). Output PNG to `<sweep_dir>/corrections/plots/scale_family_diagnostic.png`. Plot contents per spec: recorded points (scatter), R(p) isotonic step, parametric scale-family curve, ceiling marker, extrapolation shading, axis labels, title, legend.
 - [ ] 2.5 (Optional, fires only if A.2 fit quality is poor) Extend `COVERAGE_LEVELS` at `scripts/fit_sbc_correction.py:30` to include additional extreme nominal levels (e.g., 0.9999). Keep in sync with `src/pytyche/bcf/diagnostics/__init__.py:603,1230`. Decision deferred until 2.2 results visible on existing sweep artifacts (`runs/cal_sweep_v2_20260509_*/`).
@@ -43,20 +48,31 @@
 ## 3. B. LayeredCalibration primitive in src/pytyche/calibrate/layered.py
 
 - [ ] 3.1 Implement `src/pytyche/calibrate/layered.py`:
-  - `LayeredCalibrationCorrection` frozen dataclass with `coverage_correction: dict`, `scale_family: dict | None`, classmethod `from_directory(path) -> LayeredCalibrationCorrection`.
+  - Inner frozen dataclasses (typed, not loose dicts):
+    - `CoverageCorrection` with `x_thresholds: tuple[float, ...]`, `y_values: tuple[float, ...]`.
+    - `ScaleFamilyCorrection` with `c: float`, `max_recorded_nominal: float`, `max_recorded_actual: float`, `fit_method: str`, `n_points_fit: int`.
+  - `LayeredCalibrationCorrection` frozen dataclass with `mode: Literal["layered", "r_of_p_only"]`, `coverage_correction: CoverageCorrection`, `scale_family: ScaleFamilyCorrection | None`. `__post_init__` validates `scale_family` is non-`None` iff `mode == "layered"`, raising `ValueError` on inconsistency.
+  - Classmethod `from_directory(path: str | Path, *, mode: Literal["layered", "r_of_p_only"]) -> LayeredCalibrationCorrection` requiring explicit keyword `mode` (no default). Per spec: layered mode hard-fails on missing `scale_family_correction.json` (FileNotFoundError); r_of_p_only mode warns visibly via `warnings.warn` if the scale-family file is present but ignored.
   - `CalibratedIntervals` frozen dataclass with `lower`, `upper`, `desired_coverage`, `achieved_actual_coverage`, `method`, `applied_corrections`.
-  - `apply_layered_calibration(result, correction, desired_coverage) -> CalibratedIntervals` stateless function.
+  - `apply_layered_calibration(result, correction, desired_coverage) -> CalibratedIntervals` stateless function. Past-ceiling deployment uses anchor-based scaling (`max_recorded_actual`) + per-point empirical `(q_low, q_high)` — does NOT read `correction.scale_family.c`. r_of_p_only mode with desired past ceiling raises a clear error.
 - [ ] 3.2 Implement R(p) regime branch in `apply_layered_calibration`: invert R(p) via `_correction_io.invert_correction`, compute `np.quantile(rpv_cate_samples, [(1-n*)/2, 1-(1-n*)/2], axis=1)`. Record `n*` in `applied_corrections`.
 - [ ] 3.3 Implement scale-family regime branch in `apply_layered_calibration`: anchor at recorded ceiling quantiles, compute multiplier `s` via `scipy.stats.norm.ppf` ratio, inflate symmetrically around posterior mean. Record `s` + anchors in `applied_corrections`.
-- [ ] 3.4 Implement hard boundary switch at `correction.scale_family["max_recorded_actual"]` (R(p) regime for `<=`, scale-family for strictly `>`). Raise clear error if scale-family is None and desired is past ceiling.
-- [ ] 3.5 Unit tests at `tests/test_calibrate/test_layered.py`:
-  - Synthetic Gaussian posterior at known truth → calibrated interval matches analytical `np.quantile`.
-  - R(p)-regime: identity R(p) correction → matches naive quantile of `rpv_cate_samples`.
-  - Scale-family-regime: known c → returned `s` matches `Φ⁻¹((1+desired)/2) / Φ⁻¹((1+ceiling_actual)/2)`.
-  - Scale-family-regime: lower/upper symmetric around posterior mean per-point.
-  - Invalid `desired_coverage` rejected (≤ 0 or ≥ 1).
-  - Past-ceiling with `scale_family=None` raises clear error.
-  - `from_directory` loads both JSONs; missing scale-family file → `scale_family=None`.
+- [ ] 3.4 Implement hard boundary switch (R(p) regime for `desired_coverage <= ceiling`, scale-family for strictly `>`). The ceiling is `correction.scale_family.max_recorded_actual` in layered mode, `max(correction.coverage_correction.y_values)` in r_of_p_only mode. Raise clear error if mode is `r_of_p_only` and desired is past the ceiling (per spec scenario "scale-family inflation fails loudly in r_of_p_only mode past ceiling").
+- [ ] 3.5 Unit tests at `tests/test_calibrate/test_layered.py` — one test per spec scenario:
+  - Synthetic Gaussian posterior at known truth → calibrated interval matches analytical `np.quantile` within float32.
+  - R(p) regime, identity R(p) correction → matches naive quantile of `rpv_cate_samples`.
+  - Scale-family regime, known `(max_recorded_nominal, max_recorded_actual)` → returned `s` matches `Φ⁻¹((1+desired)/2) / Φ⁻¹((1+max_recorded_actual)/2)` within float64.
+  - Scale-family regime preserves empirical asymmetry: construct a skewed per-point posterior with `q_high − mean ≠ mean − q_low`, verify `(upper − mean) / (q_high − mean) == (mean − lower) / (mean − q_low)` per-point within float32.
+  - `applied_corrections` does NOT contain `c` (spec scenario "applied_corrections does not surface c").
+  - Invalid `desired_coverage` rejected (≤ 0 or ≥ 1) with `ValueError` naming the value.
+  - r_of_p_only mode + desired past ceiling raises clear error naming the ceiling value.
+  - Explicit-mode loader scenarios (mirroring spec):
+    - `from_directory(path, mode="layered")` on directory with both files: loads both, returns typed dataclass instances.
+    - `from_directory(path, mode="layered")` on directory with only coverage JSON: raises `FileNotFoundError` naming `scale_family_correction.json`.
+    - `from_directory(path, mode="r_of_p_only")` on coverage-only directory: returns `scale_family is None`, `mode == "r_of_p_only"`.
+    - `from_directory(path, mode="r_of_p_only")` on directory with both files: returns `scale_family is None` AND emits `UserWarning` naming the ignored file (use `pytest.warns`).
+    - `from_directory(path)` without `mode` keyword: raises `TypeError`.
+    - Construction with `mode="layered"` and `scale_family=None`: raises `ValueError` naming the inconsistency. Symmetric for `mode="r_of_p_only"` with non-None scale_family.
 - [ ] 3.6 Integration smoke test: load corrections from existing `runs/cal_sweep_v2_20260509_*/corrections/` (post task 2.6 producing the scale-family JSON), apply to a synthetic-`rpv_cate_samples` from a known Gaussian, verify achieved-coverage close to desired.
 
 ## 4. C. Pilot SBC sweep — within-family, n=250k
@@ -64,13 +80,13 @@
 **Sampler:** no-perturb (pytyche's default `fit_joint_hurdle_bcf` path, grow/prune only). Rationale: ~<10 min per 4-chain fit at n=250k, ~10 GPU-hr for 100-fit train sweep. Perturb-enabled pilot is NOT feasible at this scale today (~11 GPU-hr per 4-chain fit at n=500k longchain per `docs/scratch/perturb-n500k-longchain-2026-05-27.md`). Re-running the SBC sweep on a perturb-enabled baseline is a follow-up after the parallel perturb-optimization track (see `docs/scratch/perturb-compute-deep-dive-2026-05-27.md`) reaches its ~5-10× speedup target.
 
 - [ ] 4.1 Run train sweep: `dvc repro calibration_sweep` with stage params set to `--n-configs 100 --scales 250000 --master-seed <A> --sweep-kind train`. Wall ~8-10 GPU-hr single GPU; supports `--resume`. Run in `tmux` / `nohup`. Capture experiment ID for the test sweep's `--links-trained-from`.
-- [ ] 4.2 Run test sweep: `python scripts/calibration_sweep_v2.py --n-configs 10 --scales 250000 --master-seed <B> --sweep-kind test --links-trained-from <train_experiment_id>`. Wall ~0.8 GPU-hr.
+- [ ] 4.2 Run test sweep: `python scripts/calibration_sweep_v2.py --n-configs 10 --scales 250000 --master-seed <B> --sweep-kind test --links-trained-from <train_experiment_id> --save-samples`. The `--save-samples` flag is REQUIRED for the test sweep so per-fit `rpv_cate_samples.npy` arrays land on disk for 4.5 to consume (see Z.13). Wall ~0.8 GPU-hr + per-fit `.npy` disk write.
 - [ ] 4.3 Fit corrections on train: `python scripts/fit_sbc_correction.py <train_sweep_dir>`. Verify all 5 correction JSONs + matplotlib diagnostic PNG written.
 - [ ] 4.4 Inspect the diagnostic PNG. Acceptance gate: boundary continuity visually plausible (no obvious pathological discontinuity). If pathological, halt pilot and revisit the parametric form before C.4.
-- [ ] 4.5 Implement `scripts/evaluate_layered_calibration.py`:
-  - Loads train corrections via `LayeredCalibrationCorrection.from_directory(train_sweep_dir/corrections)`.
-  - Walks each test config's `summary.json`. For each, recompute `rpv_cate_samples` if needed (the existing harness retains samples in memory; if persistence is needed, extend the test sweep harness to dump them — alternative: re-fit the test DGPs through a streamlined fit path; preferred: re-use `summary.json` quantile data + truth and avoid re-fitting).
-  - Apply `apply_layered_calibration` at desired levels {0.50, 0.80, 0.90, 0.95, 0.99, 0.995, 0.999}.
+- [ ] 4.5 Implement `scripts/evaluate_layered_calibration.py`. One correct path, no fallback chain:
+  - **Prerequisite (single mechanism):** the test sweep MUST have been run with `--save-samples` (see Z.13) so per-fit `rpv_cate_samples.npy` arrays exist on disk under each test config's directory. Evaluation reads `rpv_cate_samples` from these `.npy` files via `np.load`. If a test config's `.npy` is missing, evaluation hard-fails with a clear error naming the missing file — no re-fit, no re-derivation from `summary.json` quantiles.
+  - Loads train corrections via `LayeredCalibrationCorrection.from_directory(train_sweep_dir / "corrections", mode="layered")`.
+  - For each test config, load `rpv_cate_samples.npy` + `true_cate.npy`, apply `apply_layered_calibration` at desired levels {0.50, 0.80, 0.90, 0.95, 0.99, 0.995, 0.999}.
   - Compute achieved actual coverage on test true_cates (per-DGP and aggregated).
   - Emit summary table (JSON + CSV) + matplotlib plots of (desired vs achieved) per test DGP, with and without correction.
 - [ ] 4.6 Apply pre-registered decision rule:
