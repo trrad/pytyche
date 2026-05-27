@@ -18,10 +18,6 @@ The manifest SHALL support per-capability extension content under a **single res
 - **WHEN** a manifest containing only the seven required top-level fields is validated against the schema
 - **THEN** validation passes
 
-#### Scenario: manifest with unknown pytyche.<capability> key rejected
-- **WHEN** a manifest contains `{"pytyche": {"unknown_capability": {...}}}` and the validator has no registration for `unknown_capability`
-- **THEN** validation fails with an error naming the unrecognized capability
-
 #### Scenario: manifest with foreign top-level key rejected
 - **WHEN** a manifest contains a top-level key not in the required-fields set and not equal to `pytyche`
 - **THEN** validation fails with an error naming the unexpected top-level key (no silent-permit)
@@ -29,6 +25,8 @@ The manifest SHALL support per-capability extension content under a **single res
 #### Scenario: data_provenance discriminator enforced
 - **WHEN** a manifest contains `data_provenance` without a `kind` field, or with `kind == "external"` and an empty `hashes` object
 - **THEN** validation fails with an error naming the malformed `data_provenance`
+
+(A "manifest with unknown pytyche.<capability> key rejected" scenario is intentionally deferred. With only `pytyche.calibration` registered in this change, the capability-registration check has no second consumer to validate against and adds spec surface without operational value. Revisit when a second capability (e.g., `pytyche.targeting`) lands.)
 
 ### Requirement: pytyche.calibration extension content
 
@@ -102,24 +100,25 @@ The existing per-fit `summary.json` and per-sweep `aggregate.csv` outputs SHALL 
 
 ### Requirement: DVC pipeline shape (dvc.yaml)
 
-The system SHALL define a `dvc.yaml` at the repo root with at least the following three stages. Because sweep directories carry timestamp-based names (e.g., `runs/cal_sweep_v2_20260527_120000_abc123/`) that DVC cannot enumerate statically, each stage SHALL declare its output as a **parameterized directory under `runs/`** resolved via a `params.yaml`-driven sweep ID, with the sweep harness writing a stable `runs/<sweep-id>/` whose name is whatever `params.yaml` declares (no extra timestamping at the directory level — the timestamp goes inside `manifest.json`).
+The system SHALL define a `dvc.yaml` at the repo root with the following four stages. Because sweep directories carry timestamp-based names that DVC cannot enumerate statically, each stage SHALL declare its output as a **parameterized directory under `runs/`** resolved via a `params.yaml`-driven sweep ID, with the sweep harness writing a stable `runs/<sweep-id>/` whose name is whatever `params.yaml` declares (no extra timestamping at the directory level — the timestamp goes inside `manifest.json`).
 
-- `calibration_sweep`: runs `scripts/calibration_sweep_v2.py` with config parametrized from `params.yaml` (sweep ID, master_seed, n_configs, scales, sweep_kind, save_samples). Depends on the script + `src/pytyche/`. Output: `runs/${calibration_sweep.id}/` (the directory name comes from params, so DVC has a stable path).
-- `fit_corrections`: runs `scripts/fit_sbc_correction.py` on a sweep directory. Depends on the script + `runs/${calibration_sweep.id}/aggregate.csv`. Output: `runs/${calibration_sweep.id}/corrections/`.
-- `evaluate_layered`: runs `scripts/evaluate_layered_calibration.py` on a (train, test) sweep pair. Depends on the script + `runs/${train_sweep.id}/corrections/` + `runs/${test_sweep.id}/`. Output: `runs/${test_sweep.id}/evaluation/`.
+- `train_sweep`: runs `scripts/calibration_sweep_v2.py` with train params from `params.yaml` (sweep ID, master_seed, n_configs, scales) plus `--sweep-kind train`. Depends on the script + `src/pytyche/`. Output: `runs/${train_sweep.id}/`.
+- `test_sweep`: runs `scripts/calibration_sweep_v2.py` with test params plus `--sweep-kind test --save-samples --links-trained-from ${train_sweep.id}`. Depends on the script + `src/pytyche/`. Output: `runs/${test_sweep.id}/`.
+- `fit_corrections`: runs `scripts/fit_sbc_correction.py` on the train sweep directory. Depends on the script + `runs/${train_sweep.id}/aggregate.csv`. Output: `runs/${train_sweep.id}/corrections/`.
+- `evaluate_layered`: runs `scripts/evaluate_layered_calibration.py` on the (train, test) sweep pair. Depends on the script + `runs/${train_sweep.id}/corrections/` + `runs/${test_sweep.id}/`. Output: `runs/${test_sweep.id}/evaluation/`.
 
-The pipeline SHALL be runnable via `dvc repro <stage>` for any of the three stages.
+The pipeline SHALL be runnable via `dvc repro <stage>` for any of the four stages.
 
 #### Scenario: dvc.yaml is valid YAML and dvc-parseable
 - **WHEN** `dvc dag` is run at the repo root
-- **THEN** dvc parses `dvc.yaml` without error and reports the three stages
+- **THEN** dvc parses `dvc.yaml` without error and reports the four stages
 
 #### Scenario: dvc repro respects the stage dependency graph
-- **WHEN** `dvc repro evaluate_layered` is run with `calibration_sweep` outputs already present and unchanged
-- **THEN** dvc skips `calibration_sweep`, runs `fit_corrections` if its inputs changed, then runs `evaluate_layered`
+- **WHEN** `dvc repro evaluate_layered` is run with `train_sweep` and `test_sweep` outputs already present and unchanged
+- **THEN** dvc skips `train_sweep` and `test_sweep`, runs `fit_corrections` if its inputs changed, then runs `evaluate_layered`
 
 #### Scenario: sweep ID comes from params.yaml, not from harness-generated timestamps
-- **WHEN** `dvc repro calibration_sweep` is invoked with `params.yaml` declaring `calibration_sweep.id = "pilot_train_20260527"`
+- **WHEN** `dvc repro train_sweep` is invoked with `params.yaml` declaring `train_sweep.id = "pilot_train_20260527"`
 - **THEN** the sweep harness writes outputs under `runs/pilot_train_20260527/` (matching DVC's declared output path) — no timestamp suffix appended by the harness
 
 ### Requirement: .dvcignore excludes non-persisted posterior arrays

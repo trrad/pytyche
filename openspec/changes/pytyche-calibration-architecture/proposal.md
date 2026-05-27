@@ -5,7 +5,7 @@ Pytyche's BCF posterior is systematically too narrow at production n: cov90 caps
 ## What Changes
 
 - **NEW capability `bcf-calibration-architecture`**: a two-layer post-fit calibration primitive (`LayeredCalibration`) integrating R(p) recalibration with parametric Gaussian-scale width inflation. Operates as a stateless function `apply_layered_calibration(result, correction, desired_coverage) → CalibratedIntervals`, reading `JointGPUBCFResult.rpv_cate_samples` directly. R(p) inversion below the empirically-observed ceiling; Gaussian z-score-ratio width multiplier past it. Hard switch at the boundary with a mandatory matplotlib diagnostic plot showing R(p) curve + parametric extrapolation + boundary marker as the primary acceptance artifact.
-- **NEW capability `experiment-tracking`**: a manifest-driven artifact tracking layer using dvclive + DVC. Cross-cutting (not calibration-specific): defines a versioned JSON manifest schema (`manifest_schema_version`, `experiment_id`, `timestamp_utc`, `git`, `env`, `params`, `data_provenance`) with a single reserved top-level `pytyche` key containing nested per-capability extension content (e.g., `pytyche.calibration`, future `pytyche.targeting`). Per-fit metrics logged via `dvclive.Live`; per-sweep manifest written by the sweep harness; `dvc.yaml` describes the calibration sweep pipeline (sweep → fit_corrections → evaluate); `.dvcignore` excludes per-fit posterior arrays not persisted. Logger LoC discipline lives in design.md (D9), not in the standing spec.
+- **NEW capability `experiment-tracking`**: a manifest-driven artifact tracking layer using dvclive + DVC. Cross-cutting (not calibration-specific): defines a versioned JSON manifest schema (`manifest_schema_version`, `experiment_id`, `timestamp_utc`, `git`, `env`, `params`, `data_provenance`) with a single reserved top-level `pytyche` key containing nested per-capability extension content (e.g., the nested `calibration` object under `pytyche`; future capabilities will be siblings under the same `pytyche` key). Per-fit metrics logged via `dvclive.Live`; per-sweep manifest written by the sweep harness; `dvc.yaml` describes the calibration sweep pipeline (sweep → fit_corrections → evaluate); `.dvcignore` excludes per-fit posterior arrays not persisted. Logger LoC discipline lives in design.md (D9), not in the standing spec.
 - **NEW** module `src/pytyche/calibrate/_correction_io.py` holding the existing `predict_from_dict` / `invert_correction` helpers (refactored from `scripts/fit_sbc_correction.py:199-232`) so the library can import them without depending on `scripts/`.
 - **NEW** module `src/pytyche/calibrate/layered.py` with `LayeredCalibrationCorrection` and `CalibratedIntervals` dataclasses + `apply_layered_calibration` stateless function.
 - **NEW** module `src/pytyche/experiments/manifest.py` with the manifest builder + schema validator.
@@ -15,22 +15,11 @@ Pytyche's BCF posterior is systematically too narrow at production n: cov90 caps
 - **MODIFIED** `pyproject.toml`: adds `dvc`, `dvclive` dependencies.
 - **NEW** files at repo root: `dvc.yaml`, `.dvc/`, `.dvcignore`.
 
-**First wave (this change ships):** within-family pilot at n=250k. 100 train DGPs + 10 held-out test DGPs from the existing v2 variable-DGP family (`run_dgp_sweep.sample_config()`). Pre-registered decision rule: median achieved-actual within ±0.02 of desired for desired ∈ [0.50, 0.95], within ±0.04 for desired ∈ [0.99, 0.999]. Diagnostic plot is the primary acceptance artifact.
+**First wave (this change ships):** within-family pilot at n=250k. 50 train DGPs + 10 held-out test DGPs from the existing v2 variable-DGP family (`run_dgp_sweep.sample_config()`), with escalation to 100 train DGPs if the C.4 diagnostic shows R(p) is visibly noisy at extreme nominal levels. Pre-registered decision rule: median achieved-actual within ±0.02 of desired for desired ∈ [0.50, 0.95], within ±0.04 for desired ∈ [0.99, 0.999]. Diagnostic plot is the primary acceptance artifact.
 
-**Sampler choice for pilot: no-perturb (grow/prune only).** The pilot uses pytyche's existing production BCF path (`fit_joint_hurdle_bcf` with default sampler config) — already wired, ~<10 min per 4-chain fit at n=250k. Pilot SBC sweep wall budget: ~10 GPU-hr for the 100-fit train sweep. Perturb-enabled fits are NOT pilot-tractable at production n today (~11 GPU-hr per 4-chain fit at n=500k longchain; see `docs/scratch/perturb-n500k-longchain-2026-05-27.md`). Perturb optimization (Stage-B-via-`lax.scan` ~2× win in dense JAX; Pallas single-depth kernels ~5-10×; see `docs/scratch/perturb-compute-deep-dive-2026-05-27.md`) is a **parallel research/engineering track** outside this change. If/when it reaches the ~5-10× speedup target, the calibration sweep can re-run on a perturb-enabled baseline whose smaller residual gap requires less scale-family extrapolation. The architecture (R(p) + scale-family inflation + LayeredCalibration primitive) is sampler-agnostic; corrections fit on no-perturb fits today and on perturb fits later remain interoperable.
+**Sampler choice for pilot: no-perturb (grow/prune only).** Pilot uses pytyche's default `fit_joint_hurdle_bcf` path (~<10 min per 4-chain fit at n=250k, ~5 GPU-hr for 50-fit train sweep, escalating to ~10 GPU-hr if 100 needed). Perturb-enabled fits are not pilot-tractable at production n today (~11 GPU-hr per 4-chain fit at n=500k longchain); perturb optimization is a parallel track outside this change. Architecture is sampler-agnostic; corrections fit on either baseline interoperate. See `tasks.md` C-section preamble for the full rationale.
 
-**Deferred (out of scope for first wave):**
-
-- Cross-family pilot (Friedman or new template). Requires building a generator-family abstraction in `src/pytyche/generate/`; revisit after within-family validates.
-- DGP-class matcher for arbitrary user DGPs.
-- Pre-fit calibration curves shipped with the package.
-- Auto-SBC-on-fit() integration.
-- Scale-aware R(p) (n / num_trees as conditioning variables).
-- `ClaimLevel` provenance surfacing at calibration time.
-- Causal isotonic adjunct.
-- Bridging the existing `_apply_coverage_correction` consumer in sequential targeting to the new layered API.
-- Remote DVC storage configuration.
-- Aim or Panel/Plotly interactive dashboards.
+**Deferred (out of scope for first wave):** cross-family pilot; sequential-targeting bridge to the new primitive; remote DVC storage. See design.md "Non-Goals" for the full deferral list.
 
 ## Capabilities
 
@@ -65,4 +54,4 @@ None. The pilot keeps the existing `bcf-public-api` surface unchanged (`JointGPU
 
 **Sequential targeting (`src/pytyche/target/sequential.py:540-557`):** unchanged in this wave. Its existing R(p) consumer keeps working with the unchanged R(p) JSON contract. Bridging it to the new `LayeredCalibration` primitive is deferred.
 
-**Pilot wall budget:** ~10 GPU-hr single GPU (100-fit train sweep at n=250k) + ~1 GPU-hr (10-fit test sweep). Cheaper with `--num-workers` if multiple GPUs available.
+**Pilot wall budget:** ~5 GPU-hr single GPU (50-fit train sweep at n=250k) + ~1 GPU-hr (10-fit test sweep), escalating to ~10 GPU-hr if train sweep needs to expand to 100. Cheaper with `--num-workers` if multiple GPUs available.

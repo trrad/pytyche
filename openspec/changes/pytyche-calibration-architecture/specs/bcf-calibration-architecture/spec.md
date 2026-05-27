@@ -47,10 +47,6 @@ The dataclass SHALL provide a `from_directory(path: str | Path, *, mode: Literal
 - **WHEN** `LayeredCalibrationCorrection.from_directory(path, mode="r_of_p_only")` is called on a directory with both JSON files
 - **THEN** the returned object has `mode == "r_of_p_only"` and `scale_family is None`, AND a `UserWarning` is emitted naming `scale_family_correction.json` as ignored
 
-#### Scenario: from_directory requires explicit mode argument
-- **WHEN** `LayeredCalibrationCorrection.from_directory(path)` is called without the `mode` keyword
-- **THEN** `TypeError` is raised (positional `mode` is forbidden; keyword-only with no default)
-
 #### Scenario: construction rejects mode/scale_family inconsistency
 - **WHEN** `LayeredCalibrationCorrection(mode="layered", coverage_correction=..., scale_family=None)` is constructed
 - **THEN** `ValueError` is raised naming `mode` and `scale_family` as inconsistent; the same applies symmetrically to `mode="r_of_p_only"` paired with a non-None `scale_family`
@@ -84,9 +80,9 @@ The function SHALL NOT mutate `result`. The function SHALL return a `CalibratedI
 
 When `desired_coverage` is at or below the R(p) ceiling (`correction.scale_family.max_recorded_actual` when `mode == "layered"`; `max(correction.coverage_correction.y_values)` when `mode == "r_of_p_only"`), the system SHALL use R(p) inversion to compute the calibrated interval:
 
-- Invert the isotonic R(p) curve to find the nominal level `n*` such that `R(n*) = desired_coverage` (using `np.interp` on the de-duplicated isotonic curve).
+- Invert the isotonic R(p) curve to find the nominal level `n*` such that `R(n*) = desired_coverage` via the `pytyche.calibrate._correction_io.invert_correction` library function (the inversion mechanism is owned by that helper, not by this spec).
 - Compute the calibrated interval as `(np.quantile(result.rpv_cate_samples, (1-n*)/2, axis=1), np.quantile(result.rpv_cate_samples, 1-(1-n*)/2, axis=1))`.
-- Set `method = "r_of_p"`. Record `n*` in `applied_corrections`.
+- Set `method = "r_of_p"`. Record `n*` in `applied_corrections` under the key `nominal_star`.
 
 #### Scenario: R(p) regime produces interval at correct quantiles
 - **WHEN** `apply_layered_calibration` is called with `desired_coverage = 0.80` and an R(p) correction where `R(0.90) = 0.80`
@@ -104,7 +100,7 @@ When `desired_coverage` exceeds the R(p) ceiling, the system SHALL use the Gauss
 - Compute the multiplier `s = scipy.stats.norm.ppf((1 + desired_coverage) / 2) / scipy.stats.norm.ppf((1 + max_recorded_actual) / 2)`.
 - Compute the posterior mean per-point: `mean = np.mean(result.rpv_cate_samples, axis=1)`.
 - Compute the calibrated interval as `(mean - s * (mean - q_low), mean + s * (q_high - mean))`.
-- Set `method = "scale_family"`. Record `s` and the anchor values in `applied_corrections`.
+- Set `method = "scale_family"`. Record the multiplier under the key `multiplier_s` and the anchor values (`max_recorded_nominal`, `max_recorded_actual`, per-point `q_low`, `q_high`) in `applied_corrections`.
 
 #### Scenario: scale-family multiplier matches Gaussian z-score ratio
 - **WHEN** `apply_layered_calibration` is called with `desired_coverage = 0.99`, scale_family with `max_recorded_actual = 0.83`
@@ -127,7 +123,7 @@ The two roles are deliberately separated so the deployment path is anchor-exact 
 
 #### Scenario: applied_corrections does not surface c
 - **WHEN** `apply_layered_calibration` runs in scale-family regime
-- **THEN** the returned `CalibratedIntervals.applied_corrections` dict contains the multiplier `s`, `max_recorded_nominal`, `max_recorded_actual`, and per-point anchor quantiles, but DOES NOT contain `c` — the deployment never read it
+- **THEN** the returned `CalibratedIntervals.applied_corrections` dict contains keys `multiplier_s`, `max_recorded_nominal`, `max_recorded_actual`, and per-point anchor quantiles (`q_low`, `q_high`), but DOES NOT contain a `c` key — the deployment never read it
 
 #### Scenario: c is rendered on diagnostic plot
 - **WHEN** the matplotlib diagnostic plot is generated alongside `scale_family_correction.json`
@@ -168,21 +164,9 @@ The plot SHALL be self-contained (no external lookups required to interpret) wit
 - **WHEN** `fit_sbc_correction.py` runs with the new scale-family fitter enabled on an SBC sweep directory
 - **THEN** both `corrections/scale_family_correction.json` AND `corrections/plots/scale_family_diagnostic.png` exist after the run
 
-### Requirement: predict_from_dict and invert_correction library availability
-
-The system SHALL expose `pytyche.calibrate._correction_io.predict_from_dict(correction: dict, x: ndarray) -> ndarray` and `pytyche.calibrate._correction_io.invert_correction(correction: dict, desired_actual: float | ndarray) -> float | ndarray` as importable library functions. These functions SHALL preserve the existing input/output behaviour from `scripts/fit_sbc_correction.py:199-232` so that consumers (including `scripts/fit_sbc_correction.py` itself) can import them without depending on the `scripts/` directory.
-
-#### Scenario: library import works without scripts on PYTHONPATH
-- **WHEN** a consumer does `from pytyche.calibrate._correction_io import predict_from_dict, invert_correction`
-- **THEN** both functions are importable and operate on dicts with the existing R(p) JSON schema
-
-#### Scenario: script-side functions delegate to library
-- **WHEN** `scripts/fit_sbc_correction.py:predict_from_dict` is called
-- **THEN** the script-side function returns the same result as `pytyche.calibrate._correction_io.predict_from_dict` for the same input
-
 ### Requirement: hard boundary switch with no smoothing
 
-The system SHALL use a hard switch at the R(p) ceiling — R(p) regime when `desired_coverage <= max_recorded_actual`, scale-family regime when `desired_coverage > max_recorded_actual`. There SHALL be no transition zone, blend, or interpolation between the two regimes in this iteration. The diagnostic plot is the primary acceptance artifact for verifying the boundary behaviour is in the noise floor; a follow-up change MAY introduce smooth blending if the diagnostic reveals pathological discontinuity.
+The boundary comparator defined in Requirements "R(p) regime" (`<=` ceiling) and "Scale-family regime" (strictly `>` ceiling) SHALL be a hard switch with no transition zone, blend, or interpolation in this iteration. The diagnostic plot is the primary acceptance artifact for verifying the boundary behaviour is in the noise floor; a follow-up change MAY introduce smooth blending if the diagnostic reveals pathological discontinuity.
 
 #### Scenario: boundary behaviour is observable in the diagnostic plot
 - **WHEN** a user inspects `<sweep_dir>/corrections/plots/scale_family_diagnostic.png`
