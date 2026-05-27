@@ -53,6 +53,7 @@ runs/
 !bench/runs/
 sweeps/
 calibration_runs/
+scripts/expl/**/logs/
 
 # Sphinx
 docs/_build/
