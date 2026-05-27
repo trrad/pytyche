@@ -60,7 +60,7 @@ Session 3 work: full JAX-native rewrite in 6 stages (heap primitives → mergeco
 
 1. **Bartz upgrade to 0.9.0**: Discovered the fork was 213 commits stale. Rebased onto upstream `main` (was at v0.8.0 `4a96999`, now v0.9.0 `d6fa7e0`). Required pytyche migration: `_preprocess_covariates` now uses `bartz.prepcovars.UniqueQuantileBinner` instead of the (renamed/privatised) `quantilized_splits_from_matrix`.
 
-2. **OpenBT as canonical reference**: Pratola's own C++ implementation at `bitbucket.org/mpratola/openbt` (cloned to `/tmp/openbt/`) is the load-bearing reference. The bartz fork's docs explicitly cite it (`docs/pkglist.md:38`). Cross-referencing OpenBT's `brt::rot` and `brtfuns.cpp` was essential — the Pratola PDF alone is ambiguous on combinatoric specifics.
+2. **OpenBT as canonical reference**: Pratola's own C++ implementation at `bitbucket.org/mpratola/openbt` (cloned to `/var/home/tim/projects/openbt/`) is the load-bearing reference. The bartz fork's docs explicitly cite it (`docs/pkglist.md:38`). Cross-referencing OpenBT's `brt::rot` and `brtfuns.cpp` was essential — the Pratola PDF alone is ambiguous on combinatoric specifics.
 
 3. **Sibling duplication is structural**: OpenBT's `rotright`/`rotleft` (brtfuns.cpp:377-443) place the parent's old rule at TWO heap positions (pivot's old position AND sibling's old position) and put a COPY of the sibling subtree at one and the original at the other. The intermediate tree is temporarily *larger* than both T and T'. In our heap layout this requires `hts` large enough to hold the duplicate; rotations that would overflow return `allowed=False`. The §4.3 example needs `hts=16` for this reason (was `hts=8` in original test).
 
@@ -349,3 +349,89 @@ Together these pin both formula and dispatch. The grow cross-check is much faste
 
 - `bcf-topology-diagnostics` (MODIFIED) → Requirement: TopologyHistory captures per-iter retention with explicit shape (move_type==2 for rotation, move_type==3 for perturb-CV), Requirement: Aggregate topology metrics are computed from a TopologyHistory (rotate_*_count, rotate_accept_rate, perturb_cv_*_count, perturb_cv_accept_rate per slice)
   File: `openspec/changes/hurdle-bcf-nonlocal-mh-moves/specs/bcf-topology-diagnostics/spec.md`
+
+## Session-6 progress summary (2026-05-14 → 2026-05-27)
+
+This entry covers a long arc: Section 10 (Pratola Friedman replication) fired the Phase 1 gate and **failed in a structured way** — bartz's cell B/C cov90 went DOWN where OpenBT's went UP. The bulk of session-6 was diagnosing why, fixing the real bugs surfaced, and discovering that even after the fixes the non-local moves don't reach nominal cov90 at production n. That last finding pivots the cov-at-scale roadmap from "make MCMC better" to "ship calibration"; the next OpenSpec change is `pytyche-calibration-architecture`. This change (`hurdle-bcf-nonlocal-mh-moves`) ships the primitives — rotation, perturb-CV, and plain perturb — as opt-in operators with correct math and adaptive-α; **the spec's Phase 1/2/4 gates need reframing** (see "Reframe needed" below) before this change can verify+sync+archive.
+
+### Rotation root-cause investigation (Phases A–G)
+
+Multi-seed full-scale (5 seeds × n=5000 × 10000 iters) revealed cell A cov90 ≈ 0.687 (matching OpenBT-at-matched-HP baseline), but cell B (+rotation) collapsed to 0.606 (bartz) where OpenBT widened to 0.742. The slow-mixing hypothesis was ruled out — even at 10k iters the pattern held. Six-phase investigation:
+
+- **Phase A — state-invariant on accept**: A1 added `test_global_state_invariant_on_accept` (parametrized over move_type ∈ {2, 3}, force-accept via `logu=-1e9`). A2 ran a 50-step force-accept-only chain. **Both passed** — no bookkeeping bug in `accept_move_and_sample_leaves` accept branch.
+- **Phase B — posterior-predictive width vs OpenBT**: built `bartz_vs_openbt_sweep.py` (147 fixtures, all rotation move types × depths × seeds). Confirmed bartz's posterior-predictive width is **systematically narrower** than OpenBT's on identical inputs at deep nodes.
+- **Phases C+D + same-var fast path investigation**: tracked the largest disagreement cluster to two bugs:
+  - **Same-var fast path** (`_rotate_same_var_path`): the multiplicity factor for d3_24 didn't match Pratola §4.3 worked example. The structural source: the fast path's tree-surgery output is geometrically different from the general path's at same-variable rotations (post-cut simplification not applied). Fix: **drop the fast-path selector entirely; always use `_rotate_general_path`** (commit on bartz-ref). Verified via 1473 hand-built parity fixtures.
+  - **Tree-structure prior formula**: `_log_prior_for_tree` was missing the per-node admissibility constraint from OpenBT's `getvarLU` (descendant walk computing valid `(var, split)` ranges given the active ancestor cuts). Fix: rewrite `_log_prior_for_tree` with the descendant walk (commit on bartz-ref). 9.2-style per-tree prior parity test added: bartz log-prior matches OpenBT byte-near (1e-6 rtol) across 200 fixtures spanning depths 1–6.
+  - **Heap-cap rejection bias** investigated separately: at production hts=32, a small fraction of would-be-admissible rotations get rejected because the intermediate (sibling-duplicated) tree overflows. Tested with 2× tmp heap; cov90 unchanged. Closed as not a primary contributor.
+- **Phase E — adaptive-α for perturb-CV**: read OpenBT's `brt::adapt()` (pertalpha *= pert_rate/0.44, clamped [1/ncp1, 2.0]); see "Perturb implementation" below for the followup.
+- **Phase F — observability**: per-kind accept rates already on Forest; added `log_lk_ratio`, `log_prior_ratio`, `log_proposal_ratio` to the saved trace when `save_ratios=True`.
+- **Phase G — reframe**: Pratola's exact cov90 numbers (cell A: 0.53, cell C: 0.92) don't reproduce in his own OpenBT reference implementation either (OpenBT at matched HP gives cell A: 0.687, cell C: 0.882). The right oracle is OpenBT-at-matched-HP qualitative agreement (Δ_rotation > 0), not Pratola's table. **After the two fixes, bartz cell B/C now widen toward OpenBT's pattern** at n=5000 — Phase 1 gate qualitatively satisfied at small n.
+
+### Perturb-CV per-sweep all-internal-nodes fix
+
+Pratola §3.1 calls perturb-CV ONCE per sweep at a single random internal node; OpenBT iterates ALL internal nodes per sweep. **Bartz now follows OpenBT** (commit on bartz-ref) — the per-call accept rate dropped but per-sweep effective mixing improved (more rule-mixing per fixed compute budget). Direct apples-to-apples vs OpenBT.
+
+### Plain perturb (Pratola §3) + adaptive-α — fef9dae on bartz-ref
+
+Implemented `_perturb_one_tree` (perturb cutpoint MH, not perturb-CV) with OpenBT-faithful adaptive-α schedule:
+
+- Per-tree pertalpha (Forest-level state).
+- Adapt loop: at each `adaptevery` (default 100), pertalpha *= per_kind_accept_rate / 0.44, clamped to `[1/ncp1, 2.0]` where `ncp1 = nc+1` is the per-variable cutpoint count.
+- All-internal-nodes-per-sweep (mirrors perturb-CV fix above).
+
+Wired into pytyche `bcf/continuous.py` via the existing `bartz.BART.gbart` path with `--perturb`, `--nadapt`, `--adaptevery` flags. Real-vs-identity accept tracking added (the empirical accept rate excludes identity proposals so the 0.44 target is meaningful).
+
+### Stage A perturb refactor (4253a6a, byte-identical) — KEEP
+
+Depth-by-depth restructure of `_perturb_one_tree`: instead of a per-position heap scan with per-position lml recomputes, the body is restructured as a loop over heap depths with depth-parallel vmap over same-depth positions. **Byte-identical to the pre-refactor chain on the regression fixture.** ~2.9× speedup over the prior heap-scan implementation (bench: 1116s vs ~3200s at n=5k matched Pratola). Production-enabling for 5000-sweep chains on a single GPU within reasonable wall budget.
+
+Stage A is the depth-parallel parallelism Pratola §3 already describes; it's the canonical implementation, not an optimisation that introduced approximation.
+
+### Stage B perturb refactor (subtree-scoped lml) — REVERTED
+
+Designed for ~5–10× speedup via subtree-only reduction (per-leaf marginals + `_heap_subtree_reduce` heap-bottom-up sum). Math parity (`TestStepPerturbSubtreeLmlAtMaxDepth`) passed at every depth. **But the production-scale benchmark showed Stage B was ~23% SLOWER than Stage A** (1374s vs 1116s at n=5k matched, 5 seeds) with no cov90 benefit (multi-seed Δ = −0.017 ± 0.023, not significant).
+
+Root cause of the perf failure: Stage B de-fused Stage A's hot loop into many small subtree-reduce + per-leaf-marginal kernel invocations. On GPU, kernel-launch overhead dominates for this gather/scatter-heavy workload with no GEMM substructure. Lower FLOP count, more kernel launches → slower.
+
+**Reverted this session.** Helpers (`_per_leaf_marginal_uv`, `_traverse_subtree`, `_heap_subtree_reduce`), depth-loop rewrite of `_perturb_one_tree`, and Stage B-specific tests (`TestStepPerturbSubtreeLmlAtMaxDepth`, `TestStepPerturbStageBParityVsStageA`) all dropped. `tests/_stage_a_perturb_reference.py` also dropped — `TestStepPerturbChainRegression` already pins Stage A byte-identically via `_EXPECTED_CUM_ACC`. Future Pallas perturb is captured as a deferred research direction (see calibration architecture brief).
+
+### Empirical n-scaling of perturb's cov90 lift
+
+The headline cov90-vs-n table from the longchain spot check (Friedman, ntree=200, perturb=plain Pratola §3, n_test=5000):
+
+| n        | chain (a+s+d) | no-perturb cov90 | +perturb cov90 | Δ      |
+|----------|---------------|------------------|----------------|--------|
+| 5,000    | 500+5k+5k     | 0.687            | ~0.88          | +0.19  |
+| 250,000  | 500+5k+5k     | 0.60             | 0.748          | +0.15  |
+| 500,000  | 100+100+200   | 0.55             | 0.55           | ~0.00  |
+
+Perturb is a **real algorithmic gain** at small n (reaches nominal). At n=250k with long chains the lift is still substantial but caps below nominal (~0.75). At n=500k short chains the lift evaporates. Donsker-class width-shrinkage at n→∞ is the fundamental obstacle; MCMC mixing alone won't close it.
+
+This is the finding that pivots the roadmap: **cov-at-scale needs calibration, not just better MCMC**. Captured in `docs/scratch/perturb-investigation-2026-05-26.md`, `docs/scratch/large-n-calibration-literature-2026-05-26.md`, `docs/scratch/next-session-carry-forward-2026-05-26.md`.
+
+### Closed alternatives (this session)
+
+- **Cross-channel EIF for p·m** (hurdle product functional): math subagent + verified algebra showed it's equivalent to the existing `gate_rpv` IPW reweighter in `correction.py`. Inherits the same IPW-noise-blowup failure mode. Not a path forward.
+- **CUTE-DSL perturb kernel**: wrong workload shape for tensor-core specialisation (gather/scatter heavy, no GEMM substructure). Realistic ceiling 1.5–2.5× for CUTE-DSL specifically; Pallas would dominate on this workload anyway. 2–8 weeks engineering for partial gain on a step whose cov90 ceiling at n=250k is known to fall short of nominal.
+- **Causal isotonic calibration** (van der Laan 2023): targets bias, not variance. Pytche's miscalibration at production n is narrow CIs (variance), so causal isotonic calibrates the wrong layer. Adjacent opt-in capability, not the primary fix.
+
+### Reframe needed before `/opsx:verify`
+
+This change's spec lists Phase 1/2/4 cov90-driven gates. Reality after session-6:
+
+- **Phase 1** (Pratola Friedman replication, all three cells): qualitative agreement with OpenBT-at-matched-HP achieved at n=5k. **Pratola's exact reported numbers do not reproduce** — confirmed in his own OpenBT reference. Reframe gate to "qualitative agreement with OpenBT at matched HP (Δ_rotation > 0, +perturb-CV closer to nominal than rotation alone)".
+- **Phase 2** (vanilla bridge brings cov90 within 0.05 of nominal on pytche DGPs at n=500k): **not achievable via MCMC alone** per the n-scaling table above. This gate's intent should move to the calibration-architecture change.
+- **Phase 4** (microbench + 200-fit sweep with pre-registered decision rule): the microbench is still valid for primitive cost; the pre-registered cov90 decision rule for the sweep should be reframed as "primitives behave as specified", not "calibration goal met".
+
+The spec rewrite should also drop residual mentions of "Stage B subtree-scoped refactor" if any landed (audit before sync).
+
+### Branch state at end of session-6
+
+- **bartz-ref `feat/hurdle-bcf-nonlocal-mh-moves`**: HEAD = `4253a6a` (Stage A depth-by-depth restructure). Stage B uncommitted changes reverted in this cleanup. Recent commits: 4253a6a (Stage A), 6f8a94b (chain-regression pin), fef9dae (plain perturb + adaptive-α + same-var rotation drop). Tests green on the perturb/rotate suite.
+- **pytyche `feat/hurdle-bcf-nonlocal-mh-moves`**: this cleanup commits (a) session investigation + literature + carry-forward + older session docs; (b) exploration scripts (`scripts/expl/` + `scripts/expl/rotation_diag/`); (c) `uv.lock`; (d) this context-brief entry. Pre-cleanup HEAD: `f98beba`.
+
+**Next session entry point (FRESH CONTEXT):**
+
+- **(a) inflight cleanup**: reframe Phase 1/2/4 gates in the spec per "Reframe needed" above; audit `tasks.md` for closed-out items; run `openspec validate hurdle-bcf-nonlocal-mh-moves --strict`. Once green, this change can `/opsx:verify` → `/opsx:sync` → `/opsx:archive`. Per the carry-forward, the cov-at-scale objective then moves to its own change.
+- **(b) new change**: `/opsx:new pytyche-calibration-architecture`. Scope: SBC-driven scale/knob-aware R(p) at recorded levels + multiplicative width inflation at the extremes + `LayeredCalibration` deployment primitive + pre-fit calibration sets + DGP-class matcher. Open API questions (1–7) in `docs/scratch/next-session-carry-forward-2026-05-26.md`. Pilot sweep design: single-DGP train + cross-DGP test at n=250k, with multi-DGP train as the long-term goal.
