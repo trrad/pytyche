@@ -66,13 +66,13 @@ The pattern is stable across pilot (n=2000, 2000 iters) AND full Pratola scale (
 
 ## Reference materials (verified in this session)
 
-- **Pratola 2016 paper**: text extract at `/tmp/pratola.txt`. Key passages:
+- **Pratola 2016 paper**: text extract at `/var/home/tim/projects/openbt/docs/pratola-2016.txt`. Key passages:
   - line 1496: acknowledges seed-dependence (`"result of the starting random seed"`), suggesting reported numbers may be single-seed.
   - line 868: describes adaptive MCMC for perturb proposals — α can be tuned. OpenBT implements via `brt::adapt()` phase; bartz does NOT have adaptive proposal scaling.
   - line 1059-1063: rotation can preserve predictions in specific cases (`if Ts does not split on Xi or Xj... the rotated tree would return the exact same predictions`). In general rotation does change predictions.
   - line 1187: rotation acceptance ratio derivation Appendix A Listing 1.
 
-- **OpenBT reference implementation**: at `/tmp/openbt/src/` (cloned from bitbucket.org/mpratola/openbt). Confirmed: this IS Pratola's own code (Copyright Matthew T. Pratola). Built successfully on this Fedora box. Compiled binaries at `/tmp/openbtcli` and `/tmp/openbtpred`. Useful files:
+- **OpenBT reference implementation**: at `/var/home/tim/projects/openbt/src/` (cloned from bitbucket.org/mpratola/openbt). Confirmed: this IS Pratola's own code (Copyright Matthew T. Pratola). Built successfully on this Fedora box. Compiled binaries at `/var/home/tim/projects/openbt/bin/openbtcli` and `/var/home/tim/projects/openbt/bin/openbtpred`. Useful files:
   - `brtmoves.cpp:267` — perturb cutpoint MH ratio
   - `brtmoves.cpp:141,149,174` — perturb change-of-variable MH ratio
   - `brtmoves.cpp:386-411` — rotation acceptance assembly (prior + proposal + lml)
@@ -80,7 +80,7 @@ The pattern is stable across pilot (n=2000, 2000 iters) AND full Pratola scale (
   - `brt.cpp:215` — overall acceptance rate definition `(baccept + daccept + rotaccept) / (bproposal + dproposal + rotproposal)`
   - `mbrt.cpp:73-81` — `mbrt::lm()` per-leaf log marginal likelihood (Normal-Normal conjugate)
 
-- **OpenBT golden-reference outputs**: at `/tmp/openbt_runs/cell_*_pratola_n1500/`. Each has `config`, `openbt.log`, `model.mdraws0` (posterior predictive draws, 2000 × 5000 floats).
+- **OpenBT golden-reference outputs**: at `/var/home/tim/projects/pytyche/runs/openbt-golden/cell_*_pratola_n1500/`. Each has `config`, `openbt.log`, `model.mdraws0` (posterior predictive draws, 2000 × 5000 floats).
 
 - **Our chains**:
   - `runs/pratola-friedman-2026-05-14-pilot/` — pilot single-seed runs and ablation variants (sigest_sdy, minpts_fix, prior_fix, with_acc_tracking).
