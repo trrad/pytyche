@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pytyche.dev/schemas/experiment-manifest/v1",
+  "title": "pytyche experiment manifest",
+  "description": "Versioned manifest schema for pytyche experiments (calibration sweeps and future capabilities). See openspec/specs/experiment-tracking/spec.md for the normative requirements.",
+  "type": "object",
+  "required": [
+    "manifest_schema_version",
+    "experiment_id",
+    "timestamp_utc",
+    "git",
+    "env",
+    "params",
+    "data_provenance"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "manifest_schema_version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic schema version. Incremented for breaking changes."
+    },
+    "experiment_id": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z_[0-9a-f]{7,40}$",
+      "description": "Unique identifier in the form {iso8601}_{short_sha}. Example: 2026-05-27T12-34-56Z_abc1234."
+    },
+    "timestamp_utc": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 UTC timestamp of experiment start."
+    },
+    "git": {
+      "type": "object",
+      "required": ["sha", "dirty", "branch"],
+      "additionalProperties": false,
+      "properties": {
+        "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "dirty": {"type": "boolean"},
+        "branch": {"type": "string"}
+      }
+    },
+    "env": {
+      "type": "object",
+      "required": ["python", "platform"],
+      "properties": {
+        "python": {"type": "string"},
+        "platform": {"type": "string"}
+      },
+      "additionalProperties": {"type": "string"},
+      "description": "Python and platform identifiers, plus any library versions the experiment depends on (e.g., jax, pytyche, dvc)."
+    },
+    "params": {
+      "type": "object",
+      "description": "Free-form per-experiment hyperparameters and sweep configuration."
+    },
+    "data_provenance": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "seed"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "synthetic"},
+            "seed": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "hashes"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "external"},
+            "hashes": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "description": "Map from data-artifact name to sha256 hex string."
+            }
+          }
+        }
+      ],
+      "description": "Discriminated union over the source of the experiment's input data. Synthetic experiments record the seed that reproduces the data; external experiments record sha256 hashes of input files."
+    },
+    "pytyche": {
+      "type": "object",
+      "description": "Reserved namespace for per-capability extension content. Each registered capability has its own nested object under this key. Currently registered: calibration.",
+      "properties": {
+        "calibration": {
+          "type": "object",
+          "required": [
+            "master_seed",
+            "n_configs",
+            "scales",
+            "generator_family",
+            "sweep_kind",
+            "save_samples"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "master_seed": {"type": "integer"},
+            "n_configs": {"type": "integer", "minimum": 1},
+            "scales": {
+              "type": "array",
+              "items": {"type": "integer", "minimum": 1},
+              "minItems": 1
+            },
+            "generator_family": {"type": "string"},
+            "sweep_kind": {"enum": ["train", "test", "exploratory"]},
+            "save_samples": {"type": "boolean"},
+            "links": {
+              "type": "object",
+              "properties": {
+                "trained_correction_from": {"type": "string"}
+              },
+              "additionalProperties": {"type": "string"},
+              "description": "Cross-references to other experiment_ids. trained_correction_from points at the train sweep this test sweep evaluates."
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

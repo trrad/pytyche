@@ -2,10 +2,10 @@
 
 **Sequencing:** Z is a hard prereq only for C (the pilot SBC sweep runs via `dvc repro`). Sections A (correction fitter) and B (LayeredCalibration primitive) read existing `runs/cal_sweep_v2_20260509_*/` artifacts and do NOT depend on dvclive/DVC/manifest infrastructure — they CAN run in parallel with Z. Implementer dispatch may parallelize Z + A + B; only C.1 (pilot sweep invocation) gates on Z completion.
 
-- [ ] 1.1 Add `dvc` (>=3.x) and `dvclive` (>=3.x) to `pyproject.toml` dependencies. Run `uv lock` to refresh `uv.lock`.
-- [ ] 1.2 Initialize DVC at repo root: `dvc init` (creates `.dvc/` cache + config).
-- [ ] 1.3 Create `.dvcignore` at repo root excluding `runs/**/rpv_cate_samples*` and `runs/**/*_samples.npy` patterns.
-- [ ] 1.4 Create canonical manifest JSON schema document at `docs/specs/experiment-manifest-schema.json`. Required top-level fields per spec: `manifest_schema_version` (integer), `experiment_id`, `timestamp_utc`, `git`, `env`, `params`, `data_provenance` (discriminated `{kind, ...}` union). Single reserved top-level `pytyche` key for nested per-capability extension content. Foreign top-level keys rejected (no silent-permit).
+- [x] 1.1 Add `dvc` (>=3.x) and `dvclive` (>=3.x) to `pyproject.toml` dependencies. Run `uv lock` to refresh `uv.lock`. (Landed as new optional group `tracking = ["dvc>=3.0", "dvclive>=3.0"]` rather than core deps; matches existing optional-group pattern (`gpu`, `dev`, `docs`); end-users consuming corrections via `LayeredCalibration` don't need dvc/dvclive.)
+- [x] 1.2 Initialize DVC at repo root: `dvc init` (creates `.dvc/` cache + config). Opted out of anonymous analytics via `dvc config core.analytics false`.
+- [x] 1.3 Create `.dvcignore` at repo root excluding `runs/**/rpv_cate_samples*` and `runs/**/*_samples.npy` patterns. Also excluded `runs/**/true_cate.npy` (companion artifact written by `--save-samples`).
+- [x] 1.4 Create canonical manifest JSON schema document at `docs/specs/experiment-manifest-schema.json`. Draft 2020-12 JSON Schema with `additionalProperties: false` at top level, `oneOf` discriminated union for `data_provenance`, and reserved `pytyche` namespace with `calibration` registered. Foreign top-level keys rejected by the schema.
 - [ ] 1.5 Implement `src/pytyche/experiments/manifest.py` (~150-250 LoC excluding docstrings/blanks/imports — target per design D9):
   - `build_manifest(*, experiment_id, params, pytyche_extensions, data_provenance) -> dict` — populates git (sha/dirty/branch), env (python/platform), timestamp_utc automatically. `pytyche_extensions` is a `{capability: content}` dict that gets nested under the reserved `pytyche` top-level key.
   - `validate_manifest(manifest: dict) -> None` — raises on missing required fields, foreign top-level keys (anything not in the required set and not `pytyche`), or malformed `data_provenance`.

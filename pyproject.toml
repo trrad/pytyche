@@ -58,6 +58,10 @@ gpu13 = [
 cpu-bcf = [
     "stochtree",
 ]
+tracking = [
+    "dvc>=3.0",
+    "dvclive>=3.0",
+]
 dev = [
     "pytest",
     "pytest-cov",
