@@ -44,7 +44,18 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from dvclive.live import Live
+
+# `from dvclive.live import Live` is lazy — imported inside main()'s sweep loop
+# after the early-return paths (--dry-run, --aggregate-only) finish. dvclive is
+# only used inside the `with Live(...)` block (per-fit metrics logging); making
+# it module-top forced subprocess invocations of this script from Python envs
+# without the `tracking` extra installed (e.g. system python, CI dry-run smokes
+# in tests/test_bcf/test_topology.py) to fail with ModuleNotFoundError before
+# even reaching --dry-run's early-return.
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from dvclive.live import Live
 
 from pytyche.experiments.manifest import build_manifest, write_manifest
 from pytyche.generate.core import compute_potential_outcomes, sample_features
@@ -702,6 +713,14 @@ def main() -> None:
     # under <sweep_dir>/dvclive/. dvcyaml=False and save_dvc_exp=False keep
     # this from auto-creating dvc.yaml stages — the pipeline is managed
     # separately per Z.10.
+    #
+    # Lazy import: --dry-run and --aggregate-only return earlier (lines 569,
+    # 601) without ever reaching this loop, so we don't need dvclive at module
+    # load. Keeping the import here means subprocess invocations from Python
+    # envs without the `tracking` extra (system python in test_topology, etc.)
+    # can still exercise the dry-run path.
+    from dvclive.live import Live  # noqa: PLC0415
+
     with Live(
         dir=str(sweep_dir / "dvclive"),
         save_dvc_exp=False,
