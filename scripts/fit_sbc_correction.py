@@ -196,42 +196,6 @@ def isotonic_to_dict(iso: IsotonicRegression) -> dict:
     }
 
 
-def predict_from_dict(correction: dict, x: np.ndarray) -> np.ndarray:
-    """Apply a serialized isotonic correction."""
-    return np.interp(
-        x,
-        correction["x_thresholds"],
-        correction["y_values"],
-    )
-
-
-def invert_correction(correction: dict, desired_actual: float | np.ndarray) -> np.ndarray:
-    """Invert a coverage correction: given desired actual level, find nominal to request.
-
-    The correction maps nominal → actual (e.g., nominal 0.95 → actual 0.76).
-    The inverse maps desired actual → nominal (e.g., desired 0.90 actual → request nominal ~0.99).
-
-    Uses the isotonic step function with x↔y swapped. Since the isotonic is
-    monotone increasing, the inverse is well-defined (modulo flat regions where
-    we take the midpoint).
-    """
-    x_thresh = np.asarray(correction["x_thresholds"])
-    y_vals = np.asarray(correction["y_values"])
-
-    # Swap axes: now maps actual → nominal
-    # np.interp requires strictly increasing xp, so deduplicate flat y regions
-    _, unique_idx = np.unique(y_vals, return_index=True)
-    y_unique = y_vals[unique_idx]
-    x_unique = x_thresh[unique_idx]
-
-    result = np.interp(
-        np.atleast_1d(desired_actual),
-        y_unique,
-        x_unique,
-    )
-    return np.clip(result, 0.01, 0.999)
-
-
 # ---------------------------------------------------------------------------
 # Miscalibration area
 # ---------------------------------------------------------------------------
