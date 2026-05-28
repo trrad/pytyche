@@ -131,7 +131,7 @@ The two roles are deliberately separated so the deployment path is anchor-exact 
 
 ### Requirement: fit_scale_family_correction fitter
 
-The system SHALL expose `scripts/fit_sbc_correction.py:fit_scale_family_correction(rows: list[dict]) -> dict` that consumes the existing per-fit metric rows (the same input shape as `fit_coverage_correction`) and returns the scale-family JSON dict.
+The system SHALL expose `pytyche.calibrate._scale_family.fit_scale_family_correction(rows: list[dict]) -> dict` as an importable library function that consumes the existing per-fit metric rows (the same input shape as `fit_coverage_correction`) and returns the scale-family JSON dict. The script `scripts/fit_sbc_correction.py` consumes this library function in its `main()` JSON-serialization path; placement in the library (rather than the script) matches the A.1 precedent for `predict_from_dict` / `invert_correction` and keeps the function testable from `tests/test_calibrate/`.
 
 The fitter SHALL:
 
