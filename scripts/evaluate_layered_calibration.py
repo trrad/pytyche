@@ -31,6 +31,7 @@ from types import SimpleNamespace
 import matplotlib
 
 matplotlib.use("Agg")  # headless backend — must precede pyplot import.
+import jax.numpy as jnp  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402  (after matplotlib.use)
 import numpy as np  # noqa: E402
 
@@ -168,14 +169,19 @@ def _load_config_arrays(config_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     return samples, true_cates
 
 
-def _baseline_interval(
-    samples: np.ndarray, desired: float
-) -> tuple[np.ndarray, np.ndarray]:
-    """Compute the naive (no-correction) symmetric quantile interval."""
-    tail = (1.0 - desired) / 2.0
-    lower = np.quantile(samples, tail, axis=1)
-    upper = np.quantile(samples, 1.0 - tail, axis=1)
-    return lower, upper
+def _baseline_intervals(
+    samples_jax: jnp.ndarray, desired_levels: tuple[float, ...]
+) -> dict[float, tuple[np.ndarray, np.ndarray]]:
+    """Compute naive (no-correction) symmetric quantile intervals at every level.
+
+    Single multi-quantile call on a JAX array runs on GPU and partitions once
+    across all 2N endpoints.
+    """
+    tails = jnp.asarray([(1.0 - d) / 2.0 for d in desired_levels])
+    qs = jnp.concatenate([tails, 1.0 - tails])
+    endpoints = np.asarray(jnp.quantile(samples_jax, qs, axis=1))
+    n = len(desired_levels)
+    return {d: (endpoints[i], endpoints[i + n]) for i, d in enumerate(desired_levels)}
 
 
 def _coverage_fraction(
@@ -432,12 +438,14 @@ def main(argv: list[str] | None = None) -> int:
     per_row: list[dict] = []
     for config_dir in config_dirs:
         samples, true_cates = _load_config_arrays(config_dir)
-        result = SimpleNamespace(rpv_cate_samples=samples)
+        samples_jax = jnp.asarray(samples)
+        result = SimpleNamespace(rpv_cate_samples=samples_jax)
+        baselines = _baseline_intervals(samples_jax, desired_levels)
         for desired in desired_levels:
             ci = apply_layered_calibration(result, correction, desired)
-            cal_achieved = _coverage_fraction(ci.lower, ci.upper, true_cates)
-            cal_width = _mean_width(ci.lower, ci.upper)
-            base_lower, base_upper = _baseline_interval(samples, desired)
+            cal_achieved = _coverage_fraction(np.asarray(ci.lower), np.asarray(ci.upper), true_cates)
+            cal_width = _mean_width(np.asarray(ci.lower), np.asarray(ci.upper))
+            base_lower, base_upper = baselines[desired]
             base_achieved = _coverage_fraction(base_lower, base_upper, true_cates)
             per_row.append(
                 {

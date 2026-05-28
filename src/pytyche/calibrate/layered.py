@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
+import jax.numpy as jnp
 import numpy as np
 import scipy.stats
 
@@ -290,7 +291,7 @@ def apply_layered_calibration(
             ).item()
         )
         tail = (1.0 - nominal_star) / 2.0
-        lower, upper = np.quantile(samples, [tail, 1.0 - tail], axis=1)
+        lower, upper = jnp.quantile(samples, jnp.asarray([tail, 1.0 - tail]), axis=1)
         return CalibratedIntervals(
             lower=lower,
             upper=upper,
@@ -317,7 +318,7 @@ def apply_layered_calibration(
         [anchor_tail, 1.0 - anchor_tail],
         axis=1,
     )
-    mean = np.mean(samples, axis=1)
+    mean = jnp.mean(samples, axis=1)
     multiplier_s = float(
         scipy.stats.norm.ppf((1.0 + desired_coverage) / 2.0)
         / scipy.stats.norm.ppf((1.0 + max_recorded_actual) / 2.0)
