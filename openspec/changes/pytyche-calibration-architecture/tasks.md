@@ -83,7 +83,7 @@
 - [ ] 4.2 Run test sweep: `dvc repro test_sweep` with `params.yaml` set to `n_configs=10, scales=[250000], master_seed=<B>, save_samples=true, links_trained_from=<train_experiment_id>`. The `save_samples` param is REQUIRED for the test sweep so per-fit `rpv_cate_samples.npy` arrays land on disk for 4.5 to consume (see Z.13). Wall ~0.8 GPU-hr + per-fit `.npy` disk write.
 - [ ] 4.3 Fit corrections on train: `dvc repro fit_corrections`. Verify all 5 correction JSONs + matplotlib diagnostic PNG written under `runs/${train_sweep.id}/corrections/`.
 - [ ] 4.4 Inspect the diagnostic PNG. Acceptance gate: boundary continuity visually plausible (no obvious pathological discontinuity). If pathological, halt pilot and revisit the parametric form before C.4.
-- [ ] 4.5 Implement `scripts/evaluate_layered_calibration.py`. One correct path, no fallback chain:
+- [x] 4.5 Implement `scripts/evaluate_layered_calibration.py`. One correct path, no fallback chain:
   - **Prerequisite (single mechanism):** the test sweep MUST have been run with `--save-samples` (see Z.13) so per-fit `rpv_cate_samples.npy` arrays exist on disk under each test config's directory. Evaluation reads `rpv_cate_samples` from these `.npy` files via `np.load`. If a test config's `.npy` is missing, evaluation hard-fails with a clear error naming the missing file — no re-fit, no re-derivation from `summary.json` quantiles.
   - Loads train corrections via `LayeredCalibrationCorrection.from_directory(train_sweep_dir / "corrections", mode="layered")`.
   - For each test config, load `rpv_cate_samples.npy` + `true_cate.npy`, apply `apply_layered_calibration` at desired levels {0.50, 0.80, 0.90, 0.95, 0.99, 0.995, 0.999}.
