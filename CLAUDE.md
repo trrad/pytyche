@@ -19,6 +19,7 @@ Bayesian causal inference library for zero-inflated outcomes — GPU-accelerated
 - **Read the docs first.** Before using a library, framework, or API — check the actual documentation. Don't guess at API shapes, CLI flags, or behavior.
 - **Write maintainable software.** Readable code, minimum-needed abstraction, good docstrings on public symbols.
 - **Don't volunteer effort estimates.** Software estimation is well-known to be miscalibrated, and Claude's a-priori estimates in this project have consistently run substantially longer than reality. Don't preemptively frame work by duration ("this is a quarter of work", "~3 weeks", "~6 GPU-hours for 48 fits") — that biases the user's decisions. When the user explicitly asks for an estimate: (a) give a wide range, (b) caveat it as a wild guess, (c) log `predicted vs actual` to `docs/scratch/claude-estimate-calibration.md` so the scale factor can be observed over the duration of the project. Calibrate future estimates by the empirical scale factor, not by gut feel.
+- **Refer to work descriptively, not by opaque IDs.** Bare "C.7", "B.6", "Z.13", "D.2", "Q11" require the reader to cross-reference tasks.md / design.md and produce no signal on hover. Say "write the pilot result doc (tasks.md 4.7)" instead — the descriptive phrase carries meaning, the parenthetical lets the reader locate the source if they want. Same for spec scenarios, design decisions, open questions, and section-roman-numeral references inside any artifact.
 
 ## Documentation
 

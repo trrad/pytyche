@@ -57,3 +57,77 @@ stages:
       md5: 6c9c25bb7fcd4c014ebaf33fe31b7831.dir
       size: 116007
       nfiles: 7
+  test_sweep:
+    cmd: "python scripts/calibration_sweep_v2.py --output-dir runs/pilot_test_v1 --sweep-kind
+      test --save-samples --links-trained-from pilot_train_v1 --n-configs 10 --scales
+      250000 --master-seed 20260601\n"
+    deps:
+    - path: scripts/calibration_sweep_v2.py
+      hash: md5
+      md5: c6d8a3c45538c8e0e2f491a23d33fae1
+      size: 35936
+    - path: src/pytyche
+      hash: md5
+      md5: 39b1ae21847a90dc3df2c12d851e4cf6.dir
+      size: 2038385
+      nfiles: 136
+    params:
+      params.yaml:
+        test_sweep.id: pilot_test_v1
+        test_sweep.master_seed: 20260601
+        test_sweep.n_configs: 10
+        test_sweep.scales: '250000'
+        train_sweep.id: pilot_train_v1
+    outs:
+    - path: runs/pilot_test_v1/aggregate.csv
+      hash: md5
+      md5: dbee9b5100631b931ccd3783b9713f9d
+      size: 32944
+    - path: runs/pilot_test_v1/configs.json
+      hash: md5
+      md5: 0823bb4740faf81e4aff6b1fbdf02f43
+      size: 6031
+    - path: runs/pilot_test_v1/dvclive
+      hash: md5
+      md5: 627679be7326ebd7fc6034fa4b394ce8.dir
+      size: 2579
+      nfiles: 17
+    - path: runs/pilot_test_v1/manifest.json
+      hash: md5
+      md5: bb23d9cf3b79a6942db6b8e9509d2fdd
+      size: 1109
+  evaluate_layered:
+    cmd: "python scripts/evaluate_layered_calibration.py --train-corrections runs/pilot_train_v1/corrections
+      --test-sweep runs/pilot_test_v1 --output runs/pilot_test_v1/evaluation\n"
+    deps:
+    - path: runs/pilot_test_v1/aggregate.csv
+      hash: md5
+      md5: dbee9b5100631b931ccd3783b9713f9d
+      size: 32944
+    - path: runs/pilot_train_v1/corrections
+      hash: md5
+      md5: 6c9c25bb7fcd4c014ebaf33fe31b7831.dir
+      size: 116007
+      nfiles: 7
+    - path: scripts/evaluate_layered_calibration.py
+      hash: md5
+      md5: 39bde1d4b3ba857f69aa47b3cd0907a4
+      size: 18674
+    params:
+      params.yaml:
+        evaluate.desired_levels:
+        - 0.5
+        - 0.8
+        - 0.9
+        - 0.95
+        - 0.99
+        - 0.995
+        - 0.999
+        test_sweep.id: pilot_test_v1
+        train_sweep.id: pilot_train_v1
+    outs:
+    - path: runs/pilot_test_v1/evaluation
+      hash: md5
+      md5: c0c8588fbb51782202ba72b113bdb656.dir
+      size: 203719
+      nfiles: 4
