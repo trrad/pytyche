@@ -48,7 +48,7 @@
 
 ## 3. B. LayeredCalibration primitive in src/pytyche/calibrate/layered.py
 
-- [ ] 3.1 Implement `src/pytyche/calibrate/layered.py`:
+- [x] 3.1 Implement `src/pytyche/calibrate/layered.py`:
   - Inner frozen dataclasses (typed, not loose dicts):
     - `CoverageCorrection` with `x_thresholds: tuple[float, ...]`, `y_values: tuple[float, ...]`.
     - `ScaleFamilyCorrection` with `c: float`, `max_recorded_nominal: float`, `max_recorded_actual: float`, `fit_method: str`, `n_points_fit: int`.
@@ -56,10 +56,10 @@
   - Classmethod `from_directory(path: str | Path, *, mode: Literal["layered", "r_of_p_only"]) -> LayeredCalibrationCorrection` requiring explicit keyword `mode` (no default). Per spec: layered mode hard-fails on missing `scale_family_correction.json` (FileNotFoundError); r_of_p_only mode warns visibly via `warnings.warn` if the scale-family file is present but ignored.
   - `CalibratedIntervals` frozen dataclass with `lower`, `upper`, `desired_coverage`, `achieved_actual_coverage`, `method`, `applied_corrections`.
   - `apply_layered_calibration(result, correction, desired_coverage) -> CalibratedIntervals` stateless function. Past-ceiling deployment uses anchor-based scaling (`max_recorded_actual`) + per-point empirical `(q_low, q_high)` — does NOT read `correction.scale_family.c`. r_of_p_only mode with desired past ceiling raises a clear error.
-- [ ] 3.2 Implement R(p) regime branch in `apply_layered_calibration`: invert R(p) via `_correction_io.invert_correction`, compute `np.quantile(rpv_cate_samples, [(1-n*)/2, 1-(1-n*)/2], axis=1)`. Record `n*` in `applied_corrections`.
-- [ ] 3.3 Implement scale-family regime branch in `apply_layered_calibration`: anchor at recorded ceiling quantiles, compute multiplier `s` via `scipy.stats.norm.ppf` ratio, inflate symmetrically around posterior mean. Record `s` + anchors in `applied_corrections`.
-- [ ] 3.4 Implement hard boundary switch (R(p) regime for `desired_coverage <= ceiling`, scale-family for strictly `>`). The ceiling is `correction.scale_family.max_recorded_actual` in layered mode, `max(correction.coverage_correction.y_values)` in r_of_p_only mode. Raise clear error if mode is `r_of_p_only` and desired is past the ceiling (per spec scenario "scale-family inflation fails loudly in r_of_p_only mode past ceiling").
-- [ ] 3.5 Unit tests at `tests/test_calibrate/test_layered.py` — one test per spec scenario:
+- [x] 3.2 Implement R(p) regime branch in `apply_layered_calibration`: invert R(p) via `_correction_io.invert_correction`, compute `np.quantile(rpv_cate_samples, [(1-n*)/2, 1-(1-n*)/2], axis=1)`. Record `n*` in `applied_corrections`.
+- [x] 3.3 Implement scale-family regime branch in `apply_layered_calibration`: anchor at recorded ceiling quantiles, compute multiplier `s` via `scipy.stats.norm.ppf` ratio, inflate symmetrically around posterior mean. Record `s` + anchors in `applied_corrections`.
+- [x] 3.4 Implement hard boundary switch (R(p) regime for `desired_coverage <= ceiling`, scale-family for strictly `>`). The ceiling is `correction.scale_family.max_recorded_actual` in layered mode, `max(correction.coverage_correction.y_values)` in r_of_p_only mode. Raise clear error if mode is `r_of_p_only` and desired is past the ceiling (per spec scenario "scale-family inflation fails loudly in r_of_p_only mode past ceiling").
+- [x] 3.5 Unit tests at `tests/test_calibrate/test_layered.py` — one test per spec scenario:
   - Synthetic Gaussian posterior at known truth → calibrated interval matches analytical `np.quantile` within float32.
   - R(p) regime, identity R(p) correction → matches naive quantile of `rpv_cate_samples`.
   - Scale-family regime, known `(max_recorded_nominal, max_recorded_actual)` → returned `s` matches `Φ⁻¹((1+desired)/2) / Φ⁻¹((1+max_recorded_actual)/2)` within float64.
