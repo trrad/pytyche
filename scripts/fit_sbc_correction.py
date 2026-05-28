@@ -18,9 +18,19 @@ import argparse
 import json
 from pathlib import Path
 
+import matplotlib
+
+# Headless backend — must be set before pyplot is imported so plot generation
+# works in CI / GPU containers without a display.
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt  # noqa: E402  (Agg-backend selection must precede import)
 import numpy as np
-import plotext as plt
+import plotext as text_plt  # renamed to avoid colliding with matplotlib.pyplot
+import scipy.stats
 from sklearn.isotonic import IsotonicRegression
+
+from pytyche.calibrate._scale_family import fit_scale_family_correction
 
 
 # ---------------------------------------------------------------------------
@@ -231,16 +241,142 @@ def plot_correction(
     grid = np.linspace(0, 1, 50)
     fitted = iso.predict(grid)
 
-    plt.clf()
-    plt.theme("pro")
-    plt.scatter(raw_x, raw_y, label="raw", marker="dot")
-    plt.plot(grid.tolist(), fitted.tolist(), label="isotonic")
-    plt.plot([0, 1], [0, 1], label="ideal")
-    plt.title(f"{name}: Raw vs Isotonic Correction")
-    plt.xlabel("nominal / predicted")
-    plt.ylabel("actual")
-    plt.plotsize(W, H)
-    return plt.build()
+    text_plt.clf()
+    text_plt.theme("pro")
+    text_plt.scatter(raw_x, raw_y, label="raw", marker="dot")
+    text_plt.plot(grid.tolist(), fitted.tolist(), label="isotonic")
+    text_plt.plot([0, 1], [0, 1], label="ideal")
+    text_plt.title(f"{name}: Raw vs Isotonic Correction")
+    text_plt.xlabel("nominal / predicted")
+    text_plt.ylabel("actual")
+    text_plt.plotsize(W, H)
+    return text_plt.build()
+
+
+def plot_scale_family_diagnostic(
+    rows: list[dict],
+    coverage_correction: dict,
+    scale_family_correction: dict,
+    output_path: Path,
+    sweep_id: str,
+) -> None:
+    """Render the scale-family diagnostic plot to ``output_path`` (PNG).
+
+    Visualizes the layered calibration's R(p) isotonic curve, the parametric
+    Gaussian-scale overlay, and the recorded (nominal, actual) scatter — the
+    primary visual gate per spec requirement "matplotlib diagnostic plot" and
+    design D2 of ``pytyche-calibration-architecture``.
+
+    Plot elements:
+    - Per-row scatter of recorded (nominal, actual) pairs from each fit's
+      ``metrics.coverage_<suffix>`` columns.
+    - Non-parametric R(p) isotonic step curve from
+      ``coverage_correction["x_thresholds"]`` / ``["y_values"]``.
+    - Parametric scale-family curve
+      ``actual(p) = 2·Φ(c·Φ⁻¹((1+p)/2)) − 1`` using the fitted ``c``.
+    - Vertical marker at the R(p) ceiling (``max_recorded_nominal``).
+    - Shaded extrapolation regime to the right of the ceiling.
+
+    Parameters
+    ----------
+    rows
+        Per-fit metric rows (one per SBC fit), as read from ``aggregate.csv``.
+    coverage_correction
+        The existing R(p) isotonic dict (``x_thresholds``, ``y_values``).
+    scale_family_correction
+        The new fitter's output dict (``c``, ``max_recorded_nominal``,
+        ``max_recorded_actual``, ...).
+    output_path
+        PNG destination. Parent directory is created if missing.
+    sweep_id
+        Human-readable sweep identifier, embedded in the plot title.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # --- Recorded scatter (per-row points across every COVERAGE_LEVEL) -----
+    nominals: list[float] = []
+    actuals: list[float] = []
+    for row in rows:
+        for lvl, col, col_pfx in zip(COVERAGE_LEVELS, COVERAGE_COLUMNS, COVERAGE_COLUMNS_PREFIXED):
+            val = row.get(col, "") or row.get(col_pfx, "")
+            if val == "" or val is None:
+                continue
+            actual = float(val)
+            if not np.isfinite(actual):
+                continue
+            nominals.append(lvl)
+            actuals.append(actual)
+
+    # --- Parametric scale-family curve -------------------------------------
+    c = float(scale_family_correction["c"])
+    max_recorded_nominal = float(scale_family_correction["max_recorded_nominal"])
+    grid = np.linspace(0.01, 0.999, 200)
+    parametric = 2.0 * scipy.stats.norm.cdf(c * scipy.stats.norm.ppf((1.0 + grid) / 2.0)) - 1.0
+
+    # --- R(p) isotonic step curve ------------------------------------------
+    x_thresh = np.asarray(coverage_correction["x_thresholds"], dtype=np.float64)
+    y_vals = np.asarray(coverage_correction["y_values"], dtype=np.float64)
+
+    # --- Render -------------------------------------------------------------
+    fig, ax = plt.subplots(figsize=(8.0, 6.0))
+
+    # Extrapolation regime shading first so it sits under everything else.
+    ax.axvspan(
+        max_recorded_nominal,
+        1.0,
+        alpha=0.10,
+        color="orange",
+        label="extrapolation (past R(p) ceiling)",
+    )
+
+    ax.scatter(
+        nominals,
+        actuals,
+        alpha=0.35,
+        s=18,
+        color="tab:blue",
+        label="recorded (nominal, actual)",
+    )
+
+    ax.step(
+        x_thresh,
+        y_vals,
+        where="post",
+        color="tab:green",
+        linewidth=1.8,
+        label="R(p) isotonic",
+    )
+
+    ax.plot(
+        grid,
+        parametric,
+        color="tab:red",
+        linewidth=1.6,
+        label=f"scale-family (c={c:.3f})",
+    )
+
+    ax.axvline(
+        max_recorded_nominal,
+        linestyle="--",
+        color="grey",
+        linewidth=1.0,
+        label=f"R(p) ceiling (nominal={max_recorded_nominal:g})",
+    )
+
+    # Identity reference line — light grey, behind the data, no legend entry.
+    ax.plot([0.0, 1.0], [0.0, 1.0], color="lightgrey", linewidth=0.8, zorder=0)
+
+    ax.set_xlabel("Nominal coverage")
+    ax.set_ylabel("Actual coverage")
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, 1.0)
+    ax.set_title(f"SBC R(p) + scale-family diagnostic — {sweep_id}")
+    ax.legend(loc="lower right", fontsize=9)
+    ax.grid(True, alpha=0.25)
+
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=120, bbox_inches="tight")
+    plt.close(fig)
 
 
 # ---------------------------------------------------------------------------
@@ -361,6 +497,28 @@ def main() -> None:
         plots.append(plot_correction("Seg P(τ>0)", seg_ptau_pred, seg_ptau_actual, iso_seg_ptau))
     else:
         print("\n  (No segment P(τ>0) data found — skipping)")
+
+    # --- Scale-family correction (past-ceiling extrapolation) ---
+    print("\n=== Scale-Family Correction (past-ceiling) ===")
+    scale_family_dict = fit_scale_family_correction(rows)
+    print(f"  c (LSQ fit):           {scale_family_dict['c']:.4f}")
+    print(f"  max_recorded_nominal:  {scale_family_dict['max_recorded_nominal']}")
+    print(f"  max_recorded_actual:   {scale_family_dict['max_recorded_actual']:.4f}")
+    print(f"  n_points_fit:          {scale_family_dict['n_points_fit']}")
+    scale_family_json_path = output_dir / "scale_family_correction.json"
+    scale_family_json_path.write_text(json.dumps(scale_family_dict, indent=2) + "\n")
+    print(f"  Saved: {scale_family_json_path}")
+
+    # Matplotlib diagnostic plot (PNG) — the primary visual gate per design D2.
+    diagnostic_plot_path = output_dir / "plots" / "scale_family_diagnostic.png"
+    plot_scale_family_diagnostic(
+        rows=rows,
+        coverage_correction=cov_dict,
+        scale_family_correction=scale_family_dict,
+        output_path=diagnostic_plot_path,
+        sweep_id=sweep_dir.name,
+    )
+    print(f"  Diagnostic plot: {diagnostic_plot_path}")
 
     # --- Save diagnostic plots ---
     plot_path = output_dir / "sbc_diagnostic_plots.ans"
