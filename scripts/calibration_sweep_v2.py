@@ -71,25 +71,7 @@ from run_dgp_sweep import (
 #: This script uses the variable-DGP v2 family from ``run_dgp_sweep``.
 _GENERATOR_FAMILY: str = "v2"
 
-#: Coverage levels we log per fit via ``live.log_metric``. Mirrors
-#: ``scripts/fit_sbc_correction.py:COVERAGE_LEVELS`` and the levels in
-#: ``compute_slim_diagnostics``. The metric name is ``coverage_<suffix>``
-#: where the suffix follows ``_level_suffix`` (e.g. 90, 975, 9995).
-_COVERAGE_LEVELS: tuple[float, ...] = (
-    0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95, 0.975, 0.99, 0.995, 0.999, 0.9995,
-)
-
-
-def _level_suffix(level: float) -> str:
-    """Format a coverage level as a metric suffix: 0.90 → '90', 0.975 → '975'.
-
-    Mirrors ``pytyche.bcf.diagnostics._level_suffix`` and
-    ``scripts/fit_sbc_correction.py:_level_suffix`` so the metric names dvclive
-    sees match the column names ``summary.json`` and ``aggregate.csv`` already
-    use (``metrics.coverage_<suffix>``).
-    """
-    pct = level * 100
-    return str(int(pct)) if pct == int(pct) else str(pct).replace(".", "")
+from pytyche.calibrate._coverage_levels import COVERAGE_LEVELS, level_suffix
 
 
 # ---------------------------------------------------------------------------
@@ -389,12 +371,11 @@ def _write_sweep_manifest(
     args: argparse.Namespace,
     scales: list[int],
 ) -> None:
-    """Build + write ``manifest.json`` to ``sweep_dir`` (Z.8).
+    """Build + write ``manifest.json`` to ``sweep_dir``.
 
-    Populates ``pytyche.calibration`` with the fields enumerated in the
-    experiment-tracking spec ("pytyche.calibration extension content"
-    requirement): master_seed, n_configs, scales, generator_family,
-    sweep_kind, save_samples, plus links.trained_correction_from when set.
+    Populates the ``pytyche.calibration`` namespace with master_seed,
+    n_configs, scales, generator_family, sweep_kind, save_samples, plus
+    links.trained_correction_from when set.
     """
     calibration_ext: dict[str, object] = {
         "master_seed": args.master_seed,
@@ -474,14 +455,14 @@ def _log_fit_to_dvclive(
 ) -> None:
     """Log the per-fit metrics + params enumerated in the experiment-tracking spec.
 
-    Metrics: ``coverage_<suffix>`` for each level in ``_COVERAGE_LEVELS``,
+    Metrics: ``coverage_<suffix>`` for each level in ``COVERAGE_LEVELS``,
     plus ``rmse``, ``bias``, ``wall_seconds``. Params: ``config_seed``
     (per-fit derived seed), ``n_visitors``, ``generator_family``.
     """
-    for level in _COVERAGE_LEVELS:
-        key = f"metrics.coverage_{_level_suffix(level)}"
+    for level in COVERAGE_LEVELS:
+        key = f"metrics.coverage_{level_suffix(level)}"
         if key in summary:
-            live.log_metric(f"coverage_{_level_suffix(level)}", float(summary[key]))
+            live.log_metric(f"coverage_{level_suffix(level)}", float(summary[key]))
 
     if "metrics.rmse" in summary:
         live.log_metric("rmse", float(summary["metrics.rmse"]))
@@ -500,14 +481,14 @@ def _log_fit_failure_to_dvclive(
     sc: SweepConfig,
     n_visitors: int,
 ) -> None:
-    """Log NaN metrics + 0.0 wall for a failed fit (Z.7 failure handling).
+    """Log NaN metrics + 0.0 wall for a failed fit.
 
     Keeps the metrics file aligned step-for-step with the per-config grid so
     downstream readers don't have to special-case missing rows. Params are
     still logged so the failed fit is identifiable.
     """
-    for level in _COVERAGE_LEVELS:
-        live.log_metric(f"coverage_{_level_suffix(level)}", float("nan"))
+    for level in COVERAGE_LEVELS:
+        live.log_metric(f"coverage_{level_suffix(level)}", float("nan"))
     live.log_metric("rmse", float("nan"))
     live.log_metric("bias", float("nan"))
     live.log_metric("wall_seconds", 0.0)
@@ -705,12 +686,12 @@ def main() -> None:
         sweep_dir = Path("runs") / f"cal_sweep_v2_{timestamp}"
     sweep_dir.mkdir(parents=True, exist_ok=True)
 
-    # Build + write per-sweep manifest.json (Z.8). The experiment_id format
+    # Build + write per-sweep manifest.json. The experiment_id format
     # ({iso8601}_{short_sha}) matches the JSON Schema pattern at
     # docs/specs/experiment-manifest-schema.json. We compute it independently
-    # of the sweep-dir timestamp above so the legacy `cal_sweep_v2_<stamp>/`
-    # naming stays stable — the manifest's experiment_id is the canonical
-    # cross-sweep identifier (used by --links-trained-from etc.).
+    # of the sweep-dir timestamp so the legacy `cal_sweep_v2_<stamp>/` naming
+    # stays stable — the manifest's experiment_id is the canonical cross-sweep
+    # identifier (used by --links-trained-from etc.).
     _write_sweep_manifest(sweep_dir, args, scales)
 
     # Save full manifest BEFORE partitioning (recoverable if any worker crashes)
@@ -759,8 +740,8 @@ def main() -> None:
 
     # Wrap the per-fit loop with dvclive.Live so each fit gets a step entry
     # under <sweep_dir>/dvclive/. dvcyaml=False and save_dvc_exp=False keep
-    # this from auto-creating dvc.yaml stages — the pipeline is managed
-    # separately per Z.10.
+    # this from auto-creating dvc.yaml stages — the pipeline (dvc.yaml at
+    # repo root) is managed separately.
     #
     # Lazy import: --dry-run and --aggregate-only return earlier (lines 569,
     # 601) without ever reaching this loop, so we don't need dvclive at module
@@ -834,9 +815,8 @@ def main() -> None:
 
                 completed += 1
 
-                # Per-fit dvclive logging (Z.7). Params logged every step are
-                # idempotent; dvclive deduplicates. Metrics are the exact set
-                # enumerated in the experiment-tracking spec.
+                # Per-fit dvclive logging. Params logged every step are
+                # idempotent; dvclive deduplicates.
                 _log_fit_to_dvclive(live, sc, n_vis, summary)
 
                 cov90 = summary.get("metrics.coverage_90", "?")

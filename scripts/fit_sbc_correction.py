@@ -30,6 +30,7 @@ import plotext as text_plt  # renamed to avoid colliding with matplotlib.pyplot
 import scipy.stats
 from sklearn.isotonic import IsotonicRegression
 
+from pytyche.calibrate._coverage_levels import COVERAGE_LEVELS, level_suffix
 from pytyche.calibrate._scale_family import fit_scale_family_correction
 
 
@@ -37,18 +38,9 @@ from pytyche.calibrate._scale_family import fit_scale_family_correction
 # Coverage correction
 # ---------------------------------------------------------------------------
 
-COVERAGE_LEVELS = (0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95, 0.975, 0.99, 0.995, 0.999, 0.9995)
-
-
-# Handle fractional percentages: 97.5% → "975", 99% → "99"
-def _level_suffix(lvl: float) -> str:
-    pct = lvl * 100
-    return str(int(pct)) if pct == int(pct) else str(pct).replace(".", "")
-
-
-COVERAGE_COLUMNS = [f"coverage_{_level_suffix(lvl)}" for lvl in COVERAGE_LEVELS]
+COVERAGE_COLUMNS = [f"coverage_{level_suffix(lvl)}" for lvl in COVERAGE_LEVELS]
 # Sweep aggregates may prefix with "metrics."
-COVERAGE_COLUMNS_PREFIXED = [f"metrics.coverage_{_level_suffix(lvl)}" for lvl in COVERAGE_LEVELS]
+COVERAGE_COLUMNS_PREFIXED = [f"metrics.coverage_{level_suffix(lvl)}" for lvl in COVERAGE_LEVELS]
 
 
 def fit_coverage_correction(
@@ -123,7 +115,7 @@ def fit_ptau_correction(
 # ---------------------------------------------------------------------------
 
 
-SEG_COVERAGE_COLUMNS = [f"seg.seg_coverage_{_level_suffix(lvl)}" for lvl in COVERAGE_LEVELS]
+SEG_COVERAGE_COLUMNS = [f"seg.seg_coverage_{level_suffix(lvl)}" for lvl in COVERAGE_LEVELS]
 
 
 def fit_segment_coverage_correction(
@@ -135,7 +127,7 @@ def fit_segment_coverage_correction(
 
     for row in rows:
         for lvl in COVERAGE_LEVELS:
-            sfx = _level_suffix(lvl)
+            sfx = level_suffix(lvl)
             val = row.get(f"seg.seg_coverage_{sfx}", "")
             if val == "" or val is None:
                 continue
@@ -263,9 +255,8 @@ def plot_scale_family_diagnostic(
     """Render the scale-family diagnostic plot to ``output_path`` (PNG).
 
     Visualizes the layered calibration's R(p) isotonic curve, the parametric
-    Gaussian-scale overlay, and the recorded (nominal, actual) scatter — the
-    primary visual gate per spec requirement "matplotlib diagnostic plot" and
-    design D2 of ``pytyche-calibration-architecture``.
+    Gaussian-scale overlay, and the recorded (nominal, actual) scatter —
+    the primary visual gate before deploying a correction.
 
     Plot elements:
     - Per-row scatter of recorded (nominal, actual) pairs from each fit's
@@ -274,8 +265,11 @@ def plot_scale_family_diagnostic(
       ``coverage_correction["x_thresholds"]`` / ``["y_values"]``.
     - Parametric scale-family curve
       ``actual(p) = 2·Φ(c·Φ⁻¹((1+p)/2)) − 1`` using the fitted ``c``.
-    - Vertical marker at the R(p) ceiling (``max_recorded_nominal``).
-    - Shaded extrapolation regime to the right of the ceiling.
+    - Horizontal marker at the R(p) ceiling (``max_recorded_actual``) — the
+      desired-coverage threshold above which deployment switches to the
+      scale-family regime (see ``apply_layered_calibration`` in
+      ``src/pytyche/calibrate/layered.py``).
+    - Shaded extrapolation band above the ceiling on the actual-coverage axis.
 
     Parameters
     ----------
@@ -309,7 +303,7 @@ def plot_scale_family_diagnostic(
 
     # --- Parametric scale-family curve -------------------------------------
     c = float(scale_family_correction["c"])
-    max_recorded_nominal = float(scale_family_correction["max_recorded_nominal"])
+    max_recorded_actual = float(scale_family_correction["max_recorded_actual"])
     grid = np.linspace(0.01, 0.999, 200)
     parametric = 2.0 * scipy.stats.norm.cdf(c * scipy.stats.norm.ppf((1.0 + grid) / 2.0)) - 1.0
 
@@ -320,9 +314,10 @@ def plot_scale_family_diagnostic(
     # --- Render -------------------------------------------------------------
     fig, ax = plt.subplots(figsize=(8.0, 6.0))
 
-    # Extrapolation regime shading first so it sits under everything else.
-    ax.axvspan(
-        max_recorded_nominal,
+    # Extrapolation regime: deployment splits on desired_coverage > max_recorded_actual
+    # (see layered.py:309), so the band is horizontal on the actual-coverage axis.
+    ax.axhspan(
+        max_recorded_actual,
         1.0,
         alpha=0.10,
         color="orange",
@@ -338,12 +333,14 @@ def plot_scale_family_diagnostic(
         label="recorded (nominal, actual)",
     )
 
-    ax.step(
+    # R(p) is deployed via np.interp (piecewise linear), not a step function.
+    ax.plot(
         x_thresh,
         y_vals,
-        where="post",
         color="tab:green",
         linewidth=1.8,
+        marker="o",
+        markersize=4,
         label="R(p) isotonic",
     )
 
@@ -355,12 +352,12 @@ def plot_scale_family_diagnostic(
         label=f"scale-family (c={c:.3f})",
     )
 
-    ax.axvline(
-        max_recorded_nominal,
+    ax.axhline(
+        max_recorded_actual,
         linestyle="--",
         color="grey",
         linewidth=1.0,
-        label=f"R(p) ceiling (nominal={max_recorded_nominal:g})",
+        label=f"R(p) ceiling (actual={max_recorded_actual:.4g})",
     )
 
     # Identity reference line — light grey, behind the data, no legend entry.
@@ -509,7 +506,6 @@ def main() -> None:
     scale_family_json_path.write_text(json.dumps(scale_family_dict, indent=2) + "\n")
     print(f"  Saved: {scale_family_json_path}")
 
-    # Matplotlib diagnostic plot (PNG) — the primary visual gate per design D2.
     diagnostic_plot_path = output_dir / "plots" / "scale_family_diagnostic.png"
     plot_scale_family_diagnostic(
         rows=rows,

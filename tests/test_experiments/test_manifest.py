@@ -1,27 +1,13 @@
 """Contract tests for the pytyche.experiments.manifest builder library.
 
-These tests lock down the behavior described in
-``openspec/changes/pytyche-calibration-architecture/specs/experiment-tracking/spec.md``
-under the "Versioned manifest JSON schema" and "Manifest builder library"
-requirements (Z.6 of the change). They are written before the implementation
-exists; until the implementer creates ``src/pytyche/experiments/manifest.py``
-they will fail with ``ImportError``. That is the correct RED state for a brand
-new module — the implementer makes the module exist, then the behavioral
-assertions become meaningful.
+Test 1 uses a hermetic temporary git repo via ``tmp_path`` so the
+``git.dirty is False`` assertion never flakes on a dirty working tree.
+The test ``chdir``s into the temp repo because ``build_manifest`` takes
+no ``cwd`` argument — it reads the repo from the process cwd.
 
-Design notes:
-- Test 1 ("git and env auto-populated") uses a hermetic temporary git repo
-  via ``tmp_path`` so the assertion ``git.dirty is False`` never flakes on
-  a dirty working tree (CI, pre-commit hooks, in-flight edits). The test
-  ``chdir``s into the temp repo because the public ``build_manifest`` signature
-  takes no ``cwd`` argument — it resolves the repo via the process's current
-  working directory.
-- Tests 2-5 reuse a single valid-manifest helper and then mutate the result
-  for each negative case. Building from a known-valid baseline keeps the
-  negative tests focused on the one field they intend to break.
-- No heavy ML deps imported: ``pytyche.experiments.manifest`` is required by
-  the spec to be importable without JAX / bartz so it can be used in
-  evaluation scripts and microbenches.
+Tests 2-5 reuse a single valid-manifest helper and mutate the result for
+each negative case, so each negative test stays focused on the one field
+it intends to break.
 """
 
 from __future__ import annotations

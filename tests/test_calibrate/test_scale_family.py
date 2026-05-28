@@ -34,23 +34,7 @@ import scipy.stats
 # Constants
 # ---------------------------------------------------------------------------
 
-# Mirror of ``scripts/fit_sbc_correction.py:COVERAGE_LEVELS`` /
-# ``scripts/calibration_sweep_v2.py:_COVERAGE_LEVELS``. Defined locally so
-# the tests are not coupled to the location of that constant.
-COVERAGE_LEVELS: tuple[float, ...] = (
-    0.05, 0.10, 0.20, 0.50, 0.80, 0.90, 0.95, 0.975, 0.99, 0.995, 0.999, 0.9995,
-)
-
-
-def _level_suffix(level: float) -> str:
-    """Mirror of ``scripts/fit_sbc_correction.py:_level_suffix``.
-
-    Formats a coverage level as a metric suffix (e.g. ``0.90 → "90"``,
-    ``0.975 → "975"``, ``0.9995 → "9995"``).
-    """
-    pct = level * 100
-    return str(int(pct)) if pct == int(pct) else str(pct).replace(".", "")
-
+from pytyche.calibrate._coverage_levels import COVERAGE_LEVELS, level_suffix
 
 REQUIRED_KEYS: frozenset[str] = frozenset(
     {"c", "max_recorded_nominal", "max_recorded_actual", "fit_method", "n_points_fit"}
@@ -75,7 +59,7 @@ def _row_from_actuals(actuals_by_level: dict[float, float]) -> dict:
         "config.n_visitors": 250_000,
     }
     for level, actual in actuals_by_level.items():
-        row[f"metrics.coverage_{_level_suffix(level)}"] = actual
+        row[f"metrics.coverage_{level_suffix(level)}"] = actual
     return row
 
 

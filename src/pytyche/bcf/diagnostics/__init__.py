@@ -503,10 +503,7 @@ def compute_ppc_continuous(diag: BCFDiagnosticData) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
-def _level_suffix(level: float) -> str:
-    """Format a coverage level as a column suffix: 0.90 → '90', 0.975 → '975'."""
-    pct = level * 100
-    return str(int(pct)) if pct == int(pct) else str(pct).replace(".", "")
+from pytyche.calibrate._coverage_levels import COVERAGE_LEVELS, level_suffix  # noqa: F401
 
 
 def compute_coverage(
@@ -542,7 +539,7 @@ def compute_coverage(
             lo = q_map[alpha]
             hi = q_map[1 - alpha]
             covered = (truth >= lo) & (truth <= hi)
-            sfx = _level_suffix(level)
+            sfx = level_suffix(level)
             result[f"coverage_{sfx}"] = float(covered.mean())
             result[f"nominal_{sfx}"] = level
         return result
@@ -553,7 +550,7 @@ def compute_coverage(
         lo = np.quantile(samples, alpha, axis=1)
         hi = np.quantile(samples, 1 - alpha, axis=1)
         covered = (truth >= lo) & (truth <= hi)
-        sfx = _level_suffix(level)
+        sfx = level_suffix(level)
         result[f"coverage_{sfx}"] = float(covered.mean())
         result[f"nominal_{sfx}"] = level
     return result
@@ -703,7 +700,7 @@ def compute_segment_diagnostics(
         weighted_cov = sum(
             c * s for c, s in zip(seg_coverages[lvl], seg_sizes)
         ) / total_size
-        sfx = _level_suffix(lvl)
+        sfx = level_suffix(lvl)
         result[f"seg_coverage_{sfx}"] = round(weighted_cov, 6)
         result[f"seg_nominal_{sfx}"] = lvl
 

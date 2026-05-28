@@ -136,8 +136,8 @@ def test_from_directory_layered_missing_scale_family_raises(
     missing``.
 
     Coverage JSON present but scale-family JSON absent + ``mode="layered"`` →
-    ``FileNotFoundError`` whose message names the missing file. Per design
-    D8: no silent fallback to r_of_p_only behavior.
+    ``FileNotFoundError`` whose message names the missing file. No silent
+    fallback to r_of_p_only behavior.
     """
     from pytyche.calibrate.layered import LayeredCalibrationCorrection
 
@@ -161,7 +161,7 @@ def test_from_directory_r_of_p_only_loads_coverage(tmp_path: Path) -> None:
 
     Only coverage JSON present + explicit ``mode="r_of_p_only"`` → returns a
     correction with ``scale_family is None``. Models the legacy-sweep
-    consumption path per design D8.
+    consumption path.
     """
     from pytyche.calibrate.layered import (
         CoverageCorrection,
@@ -194,7 +194,7 @@ def test_from_directory_r_of_p_only_warns_on_extra_file(tmp_path: Path) -> None:
 
     Both JSONs present but caller asks for ``mode="r_of_p_only"`` → loader
     drops the scale-family file AND emits a ``UserWarning`` naming the
-    ignored file. Visible signal, not silent (per design D8).
+    ignored file. Visible signal, not silent.
     """
     from pytyche.calibrate.layered import LayeredCalibrationCorrection
 
@@ -633,10 +633,9 @@ def test_scale_family_preserves_empirical_asymmetry() -> None:
 def test_applied_corrections_does_not_contain_c() -> None:
     """Spec scenario: ``applied_corrections does not surface c``.
 
-    Per design D2, ``c`` is diagnostic-only and the deployment path never
-    reads it. The provenance dict surfaces ``multiplier_s``,
-    ``max_recorded_nominal``, ``max_recorded_actual``, and per-point anchor
-    quantiles — but NOT ``c``.
+    ``c`` is diagnostic-only and the deployment path never reads it. The
+    provenance dict surfaces ``multiplier_s``, ``max_recorded_nominal``,
+    ``max_recorded_actual``, and per-point anchor quantiles — but NOT ``c``.
     """
     from pytyche.calibrate.layered import (
         CoverageCorrection,

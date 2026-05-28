@@ -1,57 +1,22 @@
 """Layered calibration evaluation harness.
 
-Reads:
-- A train sweep's fitted corrections directory (produced by
-  ``scripts/fit_sbc_correction.py``, see task A.6 / 2.6 + the spec
-  Requirement "Two-layer correction artifact contract").
-- A test sweep directory whose per-config subdirs each contain
-  ``rpv_cate_samples.npy`` (posterior CATE draws, shape ``(n, S)``) and
-  ``true_cate.npy`` (per-test-point true CATE, shape ``(n,)``). The test
-  sweep MUST have been run with ``--save-samples`` (see Z.13); evaluation
-  hard-fails with a clear ``FileNotFoundError`` naming the missing file if
-  either is absent — no fallback, no re-derivation from ``summary.json``
-  quantiles (per CLAUDE.md "one correct path").
+Reads a train sweep's fitted corrections + a test sweep's per-config
+``rpv_cate_samples.npy`` and ``true_cate.npy``, applies the layered
+correction at each desired coverage level, and reports achieved coverage
++ width + naive baseline per config and aggregated across configs.
 
-For each test config and each desired coverage level it applies
-:func:`pytyche.calibrate.layered.apply_layered_calibration` to get the
-calibrated intervals, then computes:
+The test sweep must have been run with ``--save-samples`` (the script
+hard-fails if either file is missing — no fallback, no re-derivation
+from ``summary.json``).
 
-- achieved coverage (fraction of test points with ``lower <= true <= upper``),
-- mean interval width,
-- baseline naive achieved coverage (no correction — naive
-  ``np.quantile`` at the desired tails on the raw posterior draws).
+Outputs to ``--output``:
+- ``summary.json`` — per-desired aggregates (median + 5/95 percentiles)
+- ``summary.csv`` — long-format rows
+- ``desired_vs_achieved.png`` — calibration plot
+- ``per_config.png`` — one panel per config when ``n_configs <= 16``
 
-Aggregates across configs (median + 5th/95th percentile of achieved-actual)
-and emits:
-
-- ``summary.json`` (per-desired aggregates — keyed by desired level string,
-  shape consumed by task 4.6's decision-rule classifier).
-- ``summary.csv`` (long-format rows ``config_id, desired, method, achieved,
-  width, baseline_achieved``).
-- ``desired_vs_achieved.png`` (calibration plot: identity line + median
-  calibrated curve + median baseline curve + per-config scatter).
-- ``per_config.png`` (one panel per config, when ``n_configs <= 16``).
-
-Stdout: tidy table summarizing the decision-rule statistic.
-
-Per task 4.5: this script produces artifacts only; the green/yellow/red
-classification is task 4.6's responsibility and reads ``summary.json``.
-
-Invocation (DVC pipeline):
-
-.. code-block:: bash
-
-    dvc repro evaluate_layered
-
-Direct invocation:
-
-.. code-block:: bash
-
-    python scripts/evaluate_layered_calibration.py \\
-        --train-corrections runs/<train>/corrections \\
-        --test-sweep runs/<test> \\
-        --output runs/<test>/evaluation \\
-        [--desired-levels 0.50,0.80,0.90,0.95,0.99,0.995,0.999]
+Invocation: ``dvc repro evaluate_layered`` or direct with
+``--train-corrections``, ``--test-sweep``, ``--output`` flags.
 """
 
 from __future__ import annotations
@@ -169,18 +134,15 @@ def _discover_config_dirs(test_sweep: Path) -> list[Path]:
 def _load_config_arrays(config_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     """Load (rpv_cate_samples, true_cate) for one config dir.
 
-    Hard-fails with a ``FileNotFoundError`` naming the missing file if
-    either ``.npy`` is absent. No fallback to ``summary.json`` quantiles —
-    per CLAUDE.md "one correct path, no fallback chain" and the explicit
-    constraint in task 4.5.
+    Hard-fails with ``FileNotFoundError`` naming the missing file if either
+    ``.npy`` is absent — no fallback to ``summary.json`` quantiles.
     """
     samples_path = config_dir / "rpv_cate_samples.npy"
     truth_path = config_dir / "true_cate.npy"
     if not samples_path.exists():
         raise FileNotFoundError(
             f"Missing rpv_cate_samples.npy for {config_dir.name}: "
-            f"{samples_path}. The test sweep must be run with --save-samples "
-            f"(see Z.13)."
+            f"{samples_path}. The test sweep must be run with --save-samples."
         )
     if not truth_path.exists():
         raise FileNotFoundError(
@@ -245,9 +207,9 @@ def _aggregate_summary(
 ) -> dict[str, dict]:
     """Compute median + 5th/95th-percentile aggregates per desired level.
 
-    Shape consumed by task 4.6's classifier: keyed by stringified desired
-    level, each entry carries calibrated median achieved + spread + baseline
-    median achieved + median width + n_configs + method.
+    Returns a dict keyed by stringified desired level; each entry carries
+    calibrated median achieved + spread + baseline median achieved + median
+    width + n_configs + method.
     """
     summary: dict[str, dict] = {}
     for desired in desired_levels:
@@ -463,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
     output: Path = args.output
     desired_levels: tuple[float, ...] = args.desired_levels
 
-    # Load corrections — let FileNotFoundError propagate per task 4.5.
+    # Load corrections — let FileNotFoundError propagate.
     correction = LayeredCalibrationCorrection.from_directory(
         train_corrections, mode="layered"
     )

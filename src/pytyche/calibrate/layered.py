@@ -1,29 +1,11 @@
-"""Layered calibration deployment primitive.
+"""Layered calibration deployment primitive — R(p) below ceiling, scale-family above.
 
-This module ships the consumer-facing surface for the two-layer SBC
-correction architecture defined by the ``pytyche-calibration-architecture``
-OpenSpec change. It exposes:
-
-- :class:`CoverageCorrection`, :class:`ScaleFamilyCorrection` — frozen
-  inner dataclasses mirroring the two JSON artifacts produced by an SBC
-  sweep (``coverage_correction.json`` + ``scale_family_correction.json``).
-- :class:`LayeredCalibrationCorrection` — frozen outer dataclass with an
-  explicit ``mode`` discriminator (``"layered"`` vs ``"r_of_p_only"``) and a
-  :meth:`~LayeredCalibrationCorrection.from_directory` loader that REQUIRES
-  the mode keyword (no silent fallback — see design D8).
-- :class:`CalibratedIntervals` — frozen return type carrying calibrated
-  endpoints plus provenance.
-- :func:`apply_layered_calibration` — the stateless deployment primitive
-  that reads ``rpv_cate_samples`` from a ``JointGPUBCFResult`` and returns
-  calibrated per-test-point intervals.
-
-Per design D2, the deployment path does NOT read the fitted ``c``
-parameter — ``c`` is persisted only for the matplotlib diagnostic plot.
-The past-ceiling regime anchors on the SBC-measured pair
-``(max_recorded_nominal, max_recorded_actual)`` and scales per-point
-empirical anchor quantiles by the Gaussian z-score ratio. This preserves
-hurdle-CATE asymmetry that a fully-Gaussian-σ inflation would average
-away (see design D2 worked example).
+The deployment path does NOT read the fitted ``c`` parameter; ``c`` is
+persisted only for the matplotlib diagnostic plot. The past-ceiling regime
+anchors on the SBC-measured pair ``(max_recorded_nominal, max_recorded_actual)``
+and scales per-test-point empirical anchor quantiles by the Gaussian z-score
+ratio. This preserves the per-point asymmetry of hurdle CATEs that a
+fully-Gaussian-σ inflation would average away.
 """
 
 from __future__ import annotations
@@ -64,10 +46,9 @@ class CoverageCorrection:
 class ScaleFamilyCorrection:
     """Frozen view of a fitted scale-family correction.
 
-    Mirrors the ``scale_family_correction.json`` schema (see spec
-    "Two-layer correction artifact contract"). ``c`` is the Gaussian-scale
-    LSQ fit; per design D2 it is persisted for diagnostic-plot rendering
-    only and is NOT read by :func:`apply_layered_calibration`.
+    ``c`` is the Gaussian-scale LSQ fit, persisted for diagnostic-plot
+    rendering only. :func:`apply_layered_calibration` deploys against the
+    empirical anchor ``(max_recorded_nominal, max_recorded_actual)``.
     """
 
     c: float
@@ -103,8 +84,7 @@ class LayeredCalibrationCorrection:
     - ``"layered"``: both R(p) (below ceiling) and scale-family
       (past ceiling) regimes available. ``scale_family`` MUST be non-None.
     - ``"r_of_p_only"``: only R(p) is available. Past-ceiling deployment
-      raises rather than silently degrading (per design D8).
-      ``scale_family`` MUST be None.
+      raises rather than silently degrading. ``scale_family`` MUST be None.
 
     The construction-time invariant is validated in :meth:`__post_init__`
     and at load time by :meth:`from_directory`. No silent fallback: a
@@ -153,7 +133,7 @@ class LayeredCalibrationCorrection:
             for layered mode, ``scale_family_correction.json``.
         mode
             Explicit deployment mode. No default; the caller must declare
-            their intent per design D8.
+            their intent at the call site rather than receive silent fallback.
 
         Returns
         -------
@@ -261,7 +241,8 @@ def apply_layered_calibration(
     - ``desired_coverage > ceiling`` → scale-family regime: anchor on the
       empirical ``(q_low, q_high)`` at ``max_recorded_nominal`` and inflate
       both half-widths around the per-point posterior mean by the Gaussian
-      z-score ratio ``s``. Preserves empirical asymmetry per design D2.
+      z-score ratio ``s``. This preserves per-point empirical asymmetry that
+      a fully-Gaussian-σ inflation would average away.
 
     The ceiling is ``correction.scale_family.max_recorded_actual`` for
     layered mode and ``max(correction.coverage_correction.y_values)`` for
@@ -288,7 +269,7 @@ def apply_layered_calibration(
         If ``desired_coverage`` is outside ``(0, 1)``.
         If ``correction.mode == "r_of_p_only"`` and ``desired_coverage``
         exceeds the R(p) ceiling — past-ceiling calibration requires a
-        scale-family correction (per design D8).
+        scale-family correction.
     """
     if not (0.0 < desired_coverage < 1.0):
         raise ValueError(

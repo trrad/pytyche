@@ -1,19 +1,9 @@
 """Versioned experiment manifest builder, validator, and atomic writer.
 
-This module is the library implementation of the ``Manifest builder library``
-and ``Versioned manifest JSON schema`` requirements in
-``openspec/specs/experiment-tracking/spec.md``.
-
 The canonical JSON Schema document lives at
-``docs/specs/experiment-manifest-schema.json``. This module hand-rolls the
-validation rather than depending on ``jsonschema`` so error messages can
-directly name the offending fields (per the spec's "no silent-permit"
-contract) and so the module stays importable without heavy ML deps — it is
-used in evaluation scripts and microbenches that must not pull in JAX /
-bartz.
-
-Keep this module small. Complex query / visualization concerns live in
-separate scripts that read manifest + dvclive files directly (see design D9).
+``docs/specs/experiment-manifest-schema.json``. Validation is hand-rolled
+rather than via ``jsonschema`` so error messages can name the offending
+field directly, and so this module imports cleanly without heavy ML deps.
 """
 
 from __future__ import annotations
