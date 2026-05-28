@@ -6,11 +6,11 @@
 - [x] 1.2 Initialize DVC at repo root: `dvc init` (creates `.dvc/` cache + config). Opted out of anonymous analytics via `dvc config core.analytics false`.
 - [x] 1.3 Create `.dvcignore` at repo root excluding `runs/**/rpv_cate_samples*` and `runs/**/*_samples.npy` patterns. Also excluded `runs/**/true_cate.npy` (companion artifact written by `--save-samples`).
 - [x] 1.4 Create canonical manifest JSON schema document at `docs/specs/experiment-manifest-schema.json`. Draft 2020-12 JSON Schema with `additionalProperties: false` at top level, `oneOf` discriminated union for `data_provenance`, and reserved `pytyche` namespace with `calibration` registered. Foreign top-level keys rejected by the schema.
-- [ ] 1.5 Implement `src/pytyche/experiments/manifest.py` (~150-250 LoC excluding docstrings/blanks/imports — target per design D9):
+- [x] 1.5 Implement `src/pytyche/experiments/manifest.py` (~150-250 LoC excluding docstrings/blanks/imports — target per design D9):
   - `build_manifest(*, experiment_id, params, pytyche_extensions, data_provenance) -> dict` — populates git (sha/dirty/branch), env (python/platform), timestamp_utc automatically. `pytyche_extensions` is a `{capability: content}` dict that gets nested under the reserved `pytyche` top-level key.
   - `validate_manifest(manifest: dict) -> None` — raises on missing required fields, foreign top-level keys (anything not in the required set and not `pytyche`), or malformed `data_provenance`.
   - `write_manifest(manifest: dict, path) -> None` — atomic write (tmp file + rename).
-- [ ] 1.6 Unit tests at `tests/test_experiments/test_manifest.py` — one per spec scenario:
+- [x] 1.6 Unit tests at `tests/test_experiments/test_manifest.py` — one per spec scenario:
   - `build_manifest` populates git/env/timestamp automatically (clean repo case).
   - `validate_manifest` raises on missing required field, naming the missing fields.
   - `build_manifest(pytyche_extensions={"calibration": {...}})` produces `manifest["pytyche"]["calibration"]` (nested namespace, not dotted top-level key).
