@@ -171,11 +171,7 @@ def _load_config_arrays(config_dir: Path) -> tuple[np.ndarray, np.ndarray]:
 def _baseline_interval(
     samples: np.ndarray, desired: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute the naive (no-correction) symmetric quantile interval.
-
-    Used to show the "before calibration" reference curve on the plots and
-    in summary.csv / summary.json.
-    """
+    """Compute the naive (no-correction) symmetric quantile interval."""
     tail = (1.0 - desired) / 2.0
     lower = np.quantile(samples, tail, axis=1)
     upper = np.quantile(samples, 1.0 - tail, axis=1)
@@ -436,13 +432,9 @@ def main(argv: list[str] | None = None) -> int:
     per_row: list[dict] = []
     for config_dir in config_dirs:
         samples, true_cates = _load_config_arrays(config_dir)
-        # apply_layered_calibration duck-types ``result.rpv_cate_samples``;
-        # SimpleNamespace is the orchestrator-documented stand-in (avoids
-        # constructing a real JointGPUBCFResult with all its fields just to
-        # surface a single ndarray attribute).
         result = SimpleNamespace(rpv_cate_samples=samples)
         for desired in desired_levels:
-            ci = apply_layered_calibration(result, correction, desired)  # pyright: ignore[reportArgumentType]
+            ci = apply_layered_calibration(result, correction, desired)
             cal_achieved = _coverage_fraction(ci.lower, ci.upper, true_cates)
             cal_width = _mean_width(ci.lower, ci.upper)
             base_lower, base_upper = _baseline_interval(samples, desired)

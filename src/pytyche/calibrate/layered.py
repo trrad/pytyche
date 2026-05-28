@@ -14,15 +14,22 @@ import json
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal, Protocol
 
 import numpy as np
 import scipy.stats
 
 from pytyche.calibrate._correction_io import invert_correction
 
-if TYPE_CHECKING:
-    from pytyche.bcf.config import JointGPUBCFResult
+
+class _HasCateDraws(Protocol):
+    """Structural type for the result argument of :func:`apply_layered_calibration`.
+
+    Both ``JointGPUBCFResult`` and ad-hoc test/eval stubs (``SimpleNamespace``)
+    that carry the posterior CATE draws satisfy this protocol.
+    """
+
+    rpv_cate_samples: np.ndarray
 
 
 _COVERAGE_FILENAME = "coverage_correction.json"
@@ -207,21 +214,8 @@ class LayeredCalibrationCorrection:
         )
 
 
-def _coverage_to_dict(coverage: CoverageCorrection) -> dict:
-    """Convert :class:`CoverageCorrection` back to the JSON dict shape.
-
-    :func:`pytyche.calibrate._correction_io.invert_correction` consumes
-    the same dict shape produced by ``scripts/fit_sbc_correction.py``;
-    converting at the call site keeps that helper unmodified.
-    """
-    return {
-        "x_thresholds": list(coverage.x_thresholds),
-        "y_values": list(coverage.y_values),
-    }
-
-
 def apply_layered_calibration(
-    result: "JointGPUBCFResult",
+    result: _HasCateDraws,
     correction: LayeredCalibrationCorrection,
     desired_coverage: float,
 ) -> CalibratedIntervals:
@@ -278,20 +272,22 @@ def apply_layered_calibration(
         )
 
     samples = result.rpv_cate_samples
+    sf = correction.scale_family  # invariant: non-None iff mode == "layered"
 
-    if correction.mode == "layered":
-        # Per spec: layered ceiling is the scale-family's recorded actual.
-        # __post_init__ guarantees scale_family is non-None here.
-        assert correction.scale_family is not None
-        ceiling = correction.scale_family.max_recorded_actual
+    if sf is not None:
+        ceiling = sf.max_recorded_actual
     else:
         ceiling = float(max(correction.coverage_correction.y_values))
 
     if desired_coverage <= ceiling:
         # R(p) regime: invert isotonic to find nominal n*, read quantiles.
-        coverage_dict = _coverage_to_dict(correction.coverage_correction)
+        cov = correction.coverage_correction
         nominal_star = float(
-            invert_correction(coverage_dict, desired_coverage).item()
+            invert_correction(
+                np.asarray(cov.x_thresholds),
+                np.asarray(cov.y_values),
+                desired_coverage,
+            ).item()
         )
         tail = (1.0 - nominal_star) / 2.0
         lower = np.quantile(samples, tail, axis=1)
@@ -306,17 +302,13 @@ def apply_layered_calibration(
         )
 
     # desired_coverage > ceiling → scale-family regime.
-    if correction.mode == "r_of_p_only":
+    if sf is None:
         raise ValueError(
             f"desired_coverage={desired_coverage} exceeds the R(p) ceiling "
             f"({ceiling}); past-ceiling calibration is not available in "
             f"mode='r_of_p_only'. Re-fit the SBC sweep to produce a "
             f"{_SCALE_FAMILY_FILENAME}, or request a lower desired_coverage."
         )
-
-    # mode == "layered" + past-ceiling. scale_family is non-None by invariant.
-    assert correction.scale_family is not None
-    sf = correction.scale_family
     max_recorded_nominal = sf.max_recorded_nominal
     max_recorded_actual = sf.max_recorded_actual
 
