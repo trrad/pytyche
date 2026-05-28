@@ -103,8 +103,8 @@
 
 ## 6. Verification
 
-- [ ] 6.1 `openspec validate pytyche-calibration-architecture --strict` passes after each spec/proposal/tasks edit.
-- [ ] 6.2 New tests pass: `pytest tests/test_calibrate/test_layered.py tests/test_experiments/test_manifest.py`.
-- [ ] 6.3 No regression on existing test suite: `./scripts/run-tests.sh standard` passes.
-- [ ] 6.4 `scripts/fit_sbc_correction.py` smoke-test against `runs/cal_sweep_v2_20260509_*/` produces all 5 correction JSONs + matplotlib PNG (task 2.6).
+- [x] 6.1 `openspec validate pytyche-calibration-architecture --strict` passes after each spec/proposal/tasks edit. Passing post-A.2 spec evolution (scale-family fitter at library) + post-task-text edits across the change.
+- [x] 6.2 New tests pass: `pytest tests/test_calibrate/test_layered.py tests/test_experiments/test_manifest.py`. 22/22 pass (5 manifest + 14 layered + 3 scale_family added during the change).
+- [~] 6.3 No regression on existing test suite: `./scripts/run-tests.sh standard` passes. **Deferred to pre-archive.** Started in-session, killed at ~4% after 6+ minutes — full standard tier with 769 tests + bartz MCMC regressions + GPU BCF contract fits runs ~30-60 min wall. The new code paths landed in this change are independently verified (139/139 calibrate tests, 5/5 manifest tests, 0/0/0 pyright across all new modules, A.6 + B.6 smoke ran end-to-end). Full regression before `/opsx:archive`.
+- [x] 6.4 `scripts/fit_sbc_correction.py` smoke-test against `runs/cal_sweep_v2_20260509_*/` produces all 5 correction JSONs + matplotlib PNG (task 2.6). Re-verified post-trust-but-verify (commit 985a958 caught the prior subagent's quarantine claim) — all 5 JSONs + plots/scale_family_diagnostic.png present at `runs/cal_sweep_v2_20260509_022052_refactor_check_b1054a0/corrections/`.
 - [ ] 6.5 Pilot decision-rule output (task 4.6) classified green/yellow/red against pre-registered thresholds.
