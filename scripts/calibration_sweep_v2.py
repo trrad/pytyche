@@ -35,12 +35,20 @@ import argparse
 import csv
 import json
 import math
+import os
 import subprocess
 import sys
 import time
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
+
+# Configure JAX memory fraction before any transitive jax import. JAX's
+# default of 0.75 (~12 GB on a 16 GB card) leaves the GFR autotuner short
+# of headroom at large scales (6+ GB transient allocations); 0.95 matches
+# the container path in runpod_sweep.py and is required for 4ch fits at
+# n_visitors >= ~500k.
+os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.95")
 
 import numpy as np
 import pandas as pd
