@@ -82,6 +82,24 @@ Homepage = "https://gitlab.com/tradcliffe2/tyche"
 Repository = "https://gitlab.com/tradcliffe2/tyche"
 Issues = "https://gitlab.com/tradcliffe2/tyche/-/issues"
 
+# Local editable sources for bartz + stochtree forks. The published PyPI versions
+# diverge from the forks (PyPI bartz 0.9.0 lacks bartz.prepcovars.UniqueQuantileBinner;
+# PyPI stochtree 0.4.x lacks stochtree.hurdle_bcf) — pytyche's BCF + targeting paths
+# need the fork APIs. uv respects these on `uv sync` and won't clobber the editables.
+#
+# Assumes both forks are siblings of pytyche (../bartz-ref/ and ../stochtree-src/).
+# If you don't have the forks checked out, `uv sync` will fail loudly — clone them
+# from the upstream branches first (no silent PyPI fallback per CLAUDE.md's
+# "errors must be visible").
+#
+# Container builds use `pip install` (not uv) and ignore this block; the GPU
+# image's Containerfile.gpu handles stochtree via a multi-stage COPY of the
+# stochtree-src/ tree. bartz from the fork is NOT yet wired into the container
+# build — flagged as a follow-up.
+[tool.uv.sources]
+bartz = { path = "../bartz-ref", editable = true }
+stochtree = { path = "../stochtree-src", editable = true }
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

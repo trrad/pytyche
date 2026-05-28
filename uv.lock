@@ -362,7 +362,7 @@ wheels = [
 [[package]]
 name = "bartz"
 version = "0.9.0"
-source = { registry = "https://pypi.org/simple" }
+source = { editable = "../bartz-ref" }
 dependencies = [
     { name = "equinox" },
     { name = "jax" },
@@ -370,9 +370,47 @@ dependencies = [
     { name = "numpy" },
     { name = "scipy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/03/83/71db87be33aa009464cc7b85a55802410d2aca7d2a79469977d464e6650c/bartz-0.9.0.tar.gz", hash = "sha256:7dc9cbf42e614d63a0977b88cec1cb1000867aa172a5c31e20852a622f38e977", size = 90421, upload-time = "2026-04-20T10:02:19.88Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/07/5d/a6a473f5ebb4e4c60f93e9e9b5bdb490d3042bba64e79e9850c87fcf91f1/bartz-0.9.0-py3-none-any.whl", hash = "sha256:8375ec032330468d13d61f23a7871c83a59f5413a08464293ce52ccfec06fda0", size = 114698, upload-time = "2026-04-20T10:02:21.198Z" },
+
+[package.metadata]
+requires-dist = [
+    { name = "equinox", specifier = ">=0.12.2" },
+    { name = "jax", specifier = ">=0.6.0" },
+    { name = "jax", extras = ["cuda12"], marker = "extra == 'cuda12'", specifier = ">=0.6.0" },
+    { name = "jax", extras = ["cuda13"], marker = "extra == 'cuda13'", specifier = ">=0.6.0" },
+    { name = "jaxtyping", specifier = ">=0.3.2" },
+    { name = "numpy", specifier = ">=2.2.5" },
+    { name = "scipy", specifier = ">=1.15.3" },
+]
+provides-extras = ["cuda12", "cuda13"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "appnope", specifier = ">=0.1.4" },
+    { name = "asv", specifier = ">=0.6.4" },
+    { name = "beartype", specifier = ">=0.20.2" },
+    { name = "flaky", specifier = ">=3.8.1" },
+    { name = "gitpython", specifier = ">=3.1.44" },
+    { name = "ipython", specifier = ">=8.36.0" },
+    { name = "jupyterlab", specifier = ">=4.4.2" },
+    { name = "matplotlib", specifier = ">=3.10.3" },
+    { name = "matplotlib-label-lines", specifier = ">=0.8.1" },
+    { name = "myst-nb", specifier = ">=1.2.0" },
+    { name = "packaging", specifier = ">=25.0" },
+    { name = "polars", extras = ["pandas", "pyarrow"], specifier = ">=1.29.0" },
+    { name = "pre-commit", specifier = ">=4.2.0" },
+    { name = "pytest", specifier = ">=8.3.5" },
+    { name = "pytest-cov", specifier = ">=6.1.1" },
+    { name = "pytest-subtests", specifier = ">=0.14.1" },
+    { name = "pytest-timeout", specifier = ">=2.4.0" },
+    { name = "pytest-xdist", specifier = ">=3.6.1" },
+    { name = "rich", specifier = ">=14.0.0" },
+    { name = "rpy2", specifier = ">=3.5.17" },
+    { name = "snakeviz", specifier = ">=2.2.2" },
+    { name = "sphinx", specifier = ">=8.1.3" },
+    { name = "sphinx-autodoc-typehints", specifier = ">=3.0.1" },
+    { name = "tomli", specifier = ">=2.2.1" },
+    { name = "tqdm", specifier = ">=4.67.1" },
+    { name = "virtualenv", specifier = ">=20.31.2" },
 ]
 
 [[package]]
@@ -3489,8 +3527,8 @@ tracking = [
 [package.metadata]
 requires-dist = [
     { name = "arviz" },
-    { name = "bartz", marker = "extra == 'gpu'", specifier = ">=0.8.0" },
-    { name = "bartz", marker = "extra == 'gpu13'", specifier = ">=0.8.0" },
+    { name = "bartz", marker = "extra == 'gpu'", editable = "../bartz-ref" },
+    { name = "bartz", marker = "extra == 'gpu13'", editable = "../bartz-ref" },
     { name = "dvc", marker = "extra == 'tracking'", specifier = ">=3.0" },
     { name = "dvclive", marker = "extra == 'tracking'", specifier = ">=3.0" },
     { name = "furo", marker = "extra == 'docs'" },
@@ -3512,7 +3550,7 @@ requires-dist = [
     { name = "scipy" },
     { name = "sphinx", marker = "extra == 'docs'" },
     { name = "sphinx-autodoc-typehints", marker = "extra == 'docs'" },
-    { name = "stochtree", marker = "extra == 'cpu-bcf'" },
+    { name = "stochtree", marker = "extra == 'cpu-bcf'", editable = "../stochtree-src" },
 ]
 provides-extras = ["gpu", "gpu13", "cpu-bcf", "tracking", "dev", "docs"]
 
@@ -4079,8 +4117,8 @@ wheels = [
 
 [[package]]
 name = "stochtree"
-version = "0.4.2"
-source = { registry = "https://pypi.org/simple" }
+version = "0.4.0"
+source = { editable = "../stochtree-src" }
 dependencies = [
     { name = "matplotlib" },
     { name = "numpy" },
@@ -4088,34 +4126,17 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/24/9c/ffb95b759330aa087308b9e9807f5a88ecb5e5934d110223e21f463c2c91/stochtree-0.4.2.tar.gz", hash = "sha256:c90506a274bc39f6e5c5f25c96dc2159c68f98f7f81445d473a1bcc854834fae", size = 3432598, upload-time = "2026-04-28T21:05:12.388Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/0d/fd/fce81803f03b769e5bfe6ca037811781aa234165ec2f21b5dc0f5525a116/stochtree-0.4.2-cp311-cp311-macosx_14_0_arm64.whl", hash = "sha256:83e08254cca3a8448a528ee6bfe132ab3ed3cc8674a47e3187f41ab726e9118b", size = 858830, upload-time = "2026-04-28T21:04:37.322Z" },
-    { url = "https://files.pythonhosted.org/packages/3d/11/440f58cbf5082888816d0a6a000dd6d8fb660b4adcb62b5826ccb177128a/stochtree-0.4.2-cp311-cp311-macosx_15_0_x86_64.whl", hash = "sha256:a70ee608b7a8a5d965639da732430cd9dfe07ad37155cc5d4c00af5f0cc9dbaf", size = 931681, upload-time = "2026-04-28T21:04:38.56Z" },
-    { url = "https://files.pythonhosted.org/packages/55/db/592b82d8bc8a3c6768bf1430c9892358686e59421affa25ab6957ef34316/stochtree-0.4.2-cp311-cp311-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:2338ae999b1b1a888c129afdc0f335514f9d16683d51e05adbd62a556c3ee6ae", size = 1147742, upload-time = "2026-04-28T21:04:40.196Z" },
-    { url = "https://files.pythonhosted.org/packages/78/57/f5b1fb2b1c2cc671a45ac3d155d7bf50d602f62d4815599a62ec3e7b75ec/stochtree-0.4.2-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6d5b6b3fac4791fc26e90a0f57255455594a015081c2e3c239d40f8b130763c5", size = 1191756, upload-time = "2026-04-28T21:04:41.726Z" },
-    { url = "https://files.pythonhosted.org/packages/9a/f5/6b65055d384545821b567f48af91c0463b79b475532555c523fe150dd1f0/stochtree-0.4.2-cp311-cp311-win_amd64.whl", hash = "sha256:37547b759ca76916207bfe9813a7a7a1b10c8ca9340871759eb1d5b311b25d34", size = 552761, upload-time = "2026-04-28T21:04:43.114Z" },
-    { url = "https://files.pythonhosted.org/packages/d8/ac/036343832956e5d668770ba027c4ad395ec65278b047c5c4211022e510cb/stochtree-0.4.2-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:78b05dccc3afc2f22e56105e1527549af03f30d04fa8db155a85bf20eeaa3250", size = 861240, upload-time = "2026-04-28T21:04:44.598Z" },
-    { url = "https://files.pythonhosted.org/packages/d4/3e/113537a4a8714b24862177a322191fb6df4d1e900eb5cd3e7c9e958dd45d/stochtree-0.4.2-cp312-cp312-macosx_15_0_x86_64.whl", hash = "sha256:de272b9b3f1260c08815d873d0a08c97e51003b2597312996205122dfa2fc333", size = 935775, upload-time = "2026-04-28T21:04:45.835Z" },
-    { url = "https://files.pythonhosted.org/packages/ba/1d/9ce4ec9cba8348d90285044833e7c04e159728e98dde03e8b437d7ec4b16/stochtree-0.4.2-cp312-cp312-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e4d27d3b8d66c9dbf52326020e2c377a5be8b0587659266ee21a4ada6d991271", size = 1150063, upload-time = "2026-04-28T21:04:47.325Z" },
-    { url = "https://files.pythonhosted.org/packages/e7/55/2811f06287d45d526bac4634cc21d3dbb352dd4a41de8ab09e06d63373b9/stochtree-0.4.2-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c41681659a0cbcf1bc4c5924d2b6b3df65bf2c104f7bc30e46d3fc7ae7ded7e4", size = 1197865, upload-time = "2026-04-28T21:04:48.797Z" },
-    { url = "https://files.pythonhosted.org/packages/e4/44/2129648213e3ade6f257da14cd4c13b9e60545068211ef9cb804ec25d0af/stochtree-0.4.2-cp312-cp312-win_amd64.whl", hash = "sha256:ab661ac71719bb86ae3872c043141086f025e23674ae9e5e101200c4009f053f", size = 554957, upload-time = "2026-04-28T21:04:50.334Z" },
-    { url = "https://files.pythonhosted.org/packages/c1/31/274e237bbe943df5871b01731524ea8b395c0d4501b94efe7f2322e9331f/stochtree-0.4.2-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:6de91b106a5761cd1888b3099f22ac5664a1c87260af352bdc2368d0ca60c20c", size = 861269, upload-time = "2026-04-28T21:04:51.567Z" },
-    { url = "https://files.pythonhosted.org/packages/63/c8/fe243b39933f38e4ea6bf28c5d0a6ccfd70ddac554c64f31a0d2ca32233c/stochtree-0.4.2-cp313-cp313-macosx_15_0_x86_64.whl", hash = "sha256:2040f6e86a34b0c87a1753ee5811d3227d5471dfadbc77fc580642f2fe82e332", size = 935832, upload-time = "2026-04-28T21:04:53.087Z" },
-    { url = "https://files.pythonhosted.org/packages/63/60/345ab32468bf2c1cf6178470d848f65fe885dea2466a3a53f3d1f3c249cb/stochtree-0.4.2-cp313-cp313-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:184a475454d0c26c5d8943193ef036bfb955f2d1e8ac74d2f3c3c745d7888691", size = 1149561, upload-time = "2026-04-28T21:04:54.233Z" },
-    { url = "https://files.pythonhosted.org/packages/af/d0/c7f3213197c18de723d0e0034b4ab0382eec22bf6cceecd545bb02436b2c/stochtree-0.4.2-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b93750e731d5b1b683814e26c343bfb66130527eae7f17170e52c561ccca8687", size = 1198479, upload-time = "2026-04-28T21:04:55.66Z" },
-    { url = "https://files.pythonhosted.org/packages/5d/e7/fd13c5abb2f33cd453076602a7d85efacbb670844b3c9755c51ca5c044da/stochtree-0.4.2-cp313-cp313-win_amd64.whl", hash = "sha256:5f5e81d78168910b2e37b57d9c852a09c698bad8e4577f55e9728bccc5040c03", size = 554987, upload-time = "2026-04-28T21:04:56.991Z" },
-    { url = "https://files.pythonhosted.org/packages/13/80/9fd1274ab30322e064a56c7128df9b21e121b7f142964cc6e4fe1f0f8ea1/stochtree-0.4.2-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:7c9653c17839af9fcb577854c24cc6f560125d02d3c436ce33dd20bd1bbbf7aa", size = 861817, upload-time = "2026-04-28T21:04:58.659Z" },
-    { url = "https://files.pythonhosted.org/packages/c3/4c/ab486bf0fbc0536e69dccad78d92a4031e030f38150f85942c5df2c8cc38/stochtree-0.4.2-cp314-cp314-macosx_15_0_x86_64.whl", hash = "sha256:6f546ee3bd1343d8a0c7abecd13674fbfebfc7f65d9ac363f613d4392ccd6f75", size = 936106, upload-time = "2026-04-28T21:05:00.212Z" },
-    { url = "https://files.pythonhosted.org/packages/1c/59/8201d86b523b4cb0ee41f894211266ab4886c83d8d368293645366d40762/stochtree-0.4.2-cp314-cp314-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d89ed6dca49cd3daeb2697be9cf73dc0169a872530d368dd09c67282bd898b7f", size = 1152539, upload-time = "2026-04-28T21:05:01.396Z" },
-    { url = "https://files.pythonhosted.org/packages/b6/c9/4dd21ac9971eed3262b0bf40089c68d0ffd92ccb36651e93dba2a1e4fe7a/stochtree-0.4.2-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e1a6bb35537bc55b34dff281223aba2fb77d8c7388e8ffdaa28b2eca2065ad23", size = 1199387, upload-time = "2026-04-28T21:05:02.884Z" },
-    { url = "https://files.pythonhosted.org/packages/b6/bc/5c18ad517879daca12e2d7eaa75b996223fcd0f536d63bed3cc676f7cd4e/stochtree-0.4.2-cp314-cp314-win_amd64.whl", hash = "sha256:42d9038f3f9373c5cef7bcb7aefd8f9232783fd91b2847bf7fb2a3e8d0134f25", size = 567802, upload-time = "2026-04-28T21:05:04.106Z" },
-    { url = "https://files.pythonhosted.org/packages/16/bb/ae8ae6729186c3c19352b2b1b12196127cad4453a8979faec19b9d00614c/stochtree-0.4.2-cp314-cp314t-macosx_14_0_arm64.whl", hash = "sha256:e1279c103f93bcb8a29d28d9b5e55e08fac34fb9f8a2fc50d561cd4a509d4181", size = 877591, upload-time = "2026-04-28T21:05:05.427Z" },
-    { url = "https://files.pythonhosted.org/packages/ad/38/d03628aadbd48f29de5461eeb374be8c7f099a38e018414931de783200c0/stochtree-0.4.2-cp314-cp314t-macosx_15_0_x86_64.whl", hash = "sha256:6801bacd4124afab0ac3cca91238ea77af88b76a3cbbbf4c8e4d29fb7cf62c1e", size = 951749, upload-time = "2026-04-28T21:05:06.658Z" },
-    { url = "https://files.pythonhosted.org/packages/c9/0c/aa1e3c5dc71ffcab4999e41484d8be7e38f1f5b16d0b5a05e26ff3954296/stochtree-0.4.2-cp314-cp314t-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:b87296ca77da01debbc2cd028093afd817cbebf9480d760a09b283df43fc53f2", size = 1147927, upload-time = "2026-04-28T21:05:08.147Z" },
-    { url = "https://files.pythonhosted.org/packages/d5/92/8910c3f7f92ec02a648c3164866271225f2454598ec778c653cd5bdcb07a/stochtree-0.4.2-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8078b3104855ebe05bc1c74c4506d669ccdd54a9f4df5038758f805783f37519", size = 1195501, upload-time = "2026-04-28T21:05:09.383Z" },
-    { url = "https://files.pythonhosted.org/packages/fc/66/d604d754a3aa643728a12e74d315ca4c558522f6d21a2791666de881f8a3/stochtree-0.4.2-cp314-cp314t-win_amd64.whl", hash = "sha256:a1d6f76d3e0c974efdc0cbf0e1654ada160919085d08ddfaeb71d085cf8bded1", size = 593645, upload-time = "2026-04-28T21:05:11.209Z" },
+
+[package.metadata]
+requires-dist = [
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=6.0" },
+    { name = "scikit-learn" },
+    { name = "scipy" },
 ]
+provides-extras = ["test"]
 
 [[package]]
 name = "tabulate"
