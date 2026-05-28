@@ -290,8 +290,7 @@ def apply_layered_calibration(
             ).item()
         )
         tail = (1.0 - nominal_star) / 2.0
-        lower = np.quantile(samples, tail, axis=1)
-        upper = np.quantile(samples, 1.0 - tail, axis=1)
+        lower, upper = np.quantile(samples, [tail, 1.0 - tail], axis=1)
         return CalibratedIntervals(
             lower=lower,
             upper=upper,
