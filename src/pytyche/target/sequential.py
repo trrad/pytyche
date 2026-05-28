@@ -30,7 +30,12 @@ import pandas as pd
 from scipy.stats import norm as sp_norm, spearmanr
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
-from stochtree.hurdle_bcf import HurdleBCFModel
+# `from stochtree.hurdle_bcf import HurdleBCFModel` moved into _fit_joint_hurdle
+# (around line 311) — only the "joint" C++ estimator path needs it. Module-level
+# import made stochtree a transitive requirement for anyone importing pytyche at
+# all (via pytyche/__init__.py's eager `from pytyche.target.sequential import
+# run_sequential_targeting, TargetingSimConfig`), which broke pure-GPU consumers
+# like the calibration sweep that don't touch the joint estimator.
 
 from pytyche.generate.core import (
     MetricMode,
@@ -306,6 +311,8 @@ def _fit_bcf_joint(
     return_model: bool = False,
 ) -> dict[str, Any]:
     """Fit joint hurdle BCF (C++ HurdleBCFModel)."""
+    from stochtree.hurdle_bcf import HurdleBCFModel  # noqa: PLC0415 — lazy: see module-top comment
+
     total_mcmc = config.num_burnin + config.num_mcmc
 
     model = HurdleBCFModel()
