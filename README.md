@@ -49,7 +49,7 @@ sphinx-build docs docs/_build
 
 ## Development
 
-See `CLAUDE.md` for project principles and `AGENTS.md` for implementation subagent guide. OpenSpec workflow under `openspec/`.
+See `CLAUDE.md` for project principles, `CLAUDE-AGENT.md` for the implementation subagent guide, and `docs/concepts/testing-philosophy.md` for the rationale behind pytyche's testing practices. OpenSpec workflow under `openspec/`.
 
 ## License
 

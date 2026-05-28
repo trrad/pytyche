@@ -140,7 +140,7 @@ Treat SBC sweeps as something you check after every significant change, not as a
 
 ## Subagent Context
 
-`AGENTS.md` — implementation subagent guide (TDD methodology, JAX/JIT testing patterns, reporting format). Referenced by `/opsx:apply` when dispatching implementers.
+`CLAUDE-AGENT.md` — implementation subagent guide (TDD methodology, JAX/JIT testing patterns, reporting format, dispatch-flow `---QUESTION---` sentinel). Referenced by `/opsx:apply` when dispatching implementers. Companion: `docs/concepts/testing-philosophy.md` (the "why" behind the testing practices).
 
 Worktree isolation supported — subagents can run with `isolation: "worktree"` for parallel dispatch.
 
