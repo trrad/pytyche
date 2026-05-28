@@ -38,7 +38,7 @@ import math
 import subprocess
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -63,7 +63,7 @@ from pytyche.generate.core import compute_potential_outcomes, sample_features
 from run_dgp_sweep import (
     SweepConfig,
     build_generator_config,
-    sample_config,
+    sample_calibration_config,
 )
 
 #: Generator-family identifier surfaced in dvclive params and in
@@ -506,8 +506,25 @@ def _log_fit_failure_to_dvclive(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Segment-mean SBC calibration sweep")
     parser.add_argument("--n-configs", type=int, default=100)
-    parser.add_argument("--scales", type=str, default="250000",
-                        help="Comma-separated visitor counts (e.g., 250000,500000,1000000)")
+    parser.add_argument(
+        "--scales",
+        type=str,
+        default="250000",
+        help=(
+            "Comma-separated visitor counts (e.g., 250000,500000,1000000), or "
+            "'auto' to use each config's v2-sampled n_visitors_per_round."
+        ),
+    )
+    parser.add_argument(
+        "--replicates-per-config",
+        type=int,
+        default=1,
+        help=(
+            "Number of replicate fits per (config, scale) cell. Replicates "
+            "share the SweepConfig DGP-class but offset the seed deterministically "
+            "(seed += rep_idx * 1_000_003), so data draws + MCMC chains differ."
+        ),
+    )
     parser.add_argument("--output-dir", type=str, default="")
     parser.add_argument("--master-seed", type=int, default=2026_0325)
     parser.add_argument("--dry-run", action="store_true")
@@ -614,7 +631,11 @@ def main() -> None:
         _aggregate_from_disk(sweep_dir)
         return
 
-    scales = [int(s.strip()) for s in args.scales.split(",")]
+    scales_auto = args.scales.strip().lower() == "auto"
+    scales = (
+        [] if scales_auto
+        else [int(s.strip()) for s in args.scales.split(",")]
+    )
     tau_tree_values = (
         [int(t.strip()) for t in args.num_trees_tau.split(",")]
         if args.num_trees_tau else [None]
@@ -625,15 +646,23 @@ def main() -> None:
     )
 
     rng = np.random.default_rng(args.master_seed)
-    base_configs = [sample_config(i, rng) for i in range(args.n_configs)]
+    base_configs = [sample_calibration_config(i, rng) for i in range(args.n_configs)]
 
-    # Expand: each base config × each scale × each num_trees_tau × each num_trees_mu
+    # Expand: base config × scale × num_trees_tau × num_trees_mu × replicate.
+    # In auto-scale mode, each config contributes a single scale (its v2-sampled
+    # n_visitors_per_round) instead of multiplying across a CLI-supplied list.
     all_configs: list[tuple[SweepConfig, int, int | None, int | None]] = []
     for sc in base_configs:
-        for n_vis in scales:
+        per_config_scales = [sc.n_visitors_per_round] if scales_auto else scales
+        for n_vis in per_config_scales:
             for n_tau in tau_tree_values:
                 for n_mu in mu_tree_values:
-                    all_configs.append((sc, n_vis, n_tau, n_mu))
+                    for rep_idx in range(args.replicates_per_config):
+                        sc_rep = (
+                            sc if rep_idx == 0
+                            else replace(sc, seed=sc.seed + rep_idx * 1_000_003)
+                        )
+                        all_configs.append((sc_rep, n_vis, n_tau, n_mu))
 
     # Sort by n_visitors to distribute load evenly across workers via modulo
     all_configs.sort(key=lambda c: c[1])
@@ -644,7 +673,10 @@ def main() -> None:
             [c for i, c in enumerate(all_configs) if i % args.num_workers == args.worker_id]
             if args.num_workers > 1 else all_configs
         )
-        grid_dims = f"{len(base_configs)} DGPs × {len(scales)} scales"
+        scale_str = "auto (per-config)" if scales_auto else f"{len(scales)} scales"
+        grid_dims = f"{len(base_configs)} DGPs × {scale_str}"
+        if args.replicates_per_config > 1:
+            grid_dims += f" × {args.replicates_per_config} replicates"
         if len(tau_tree_values) > 1:
             grid_dims += f" × {len(tau_tree_values)} tau_trees"
         if len(mu_tree_values) > 1:
@@ -652,7 +684,12 @@ def main() -> None:
         print(f"Sampled {grid_dims} = {len(all_configs)} total configs")
         if args.num_workers > 1:
             print(f"Worker {args.worker_id}/{args.num_workers}: {len(configs)} configs")
-        print(f"Scales: {', '.join(f'{s:,d}' for s in scales)}")
+        if scales_auto:
+            unique_n_vis = sorted({n_vis for _, n_vis, _, _ in all_configs})
+            print(f"Scales: auto — sampled {len(unique_n_vis)} unique values from v2 "
+                  f"(range {min(unique_n_vis):,d}–{max(unique_n_vis):,d})")
+        else:
+            print(f"Scales: {', '.join(f'{s:,d}' for s in scales)}")
         print(f"retain_topology_history={args.retain_topology}")
         if len(tau_tree_values) > 1:
             print(f"Tau trees: {', '.join(str(t) for t in tau_tree_values)}")
