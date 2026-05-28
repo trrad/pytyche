@@ -1,0 +1,59 @@
+schema: '2.0'
+stages:
+  train_sweep:
+    cmd: "python scripts/calibration_sweep_v2.py --output-dir runs/pilot_train_v1
+      --sweep-kind train --n-configs 50 --scales 250000 --master-seed 20260527\n"
+    deps:
+    - path: scripts/calibration_sweep_v2.py
+      hash: md5
+      md5: c6d8a3c45538c8e0e2f491a23d33fae1
+      size: 35936
+    - path: src/pytyche
+      hash: md5
+      md5: 39b1ae21847a90dc3df2c12d851e4cf6.dir
+      size: 2038385
+      nfiles: 136
+    params:
+      params.yaml:
+        train_sweep.id: pilot_train_v1
+        train_sweep.master_seed: 20260527
+        train_sweep.n_configs: 50
+        train_sweep.scales: '250000'
+    outs:
+    - path: runs/pilot_train_v1/aggregate.csv
+      hash: md5
+      md5: 9babe07c73b0027704fd14893e5e2834
+      size: 140848
+    - path: runs/pilot_train_v1/configs.json
+      hash: md5
+      md5: 44532056cf66b9d9affbeb5a47a6750b
+      size: 30161
+    - path: runs/pilot_train_v1/dvclive
+      hash: md5
+      md5: 5fcbaa5886925c623d222d5710f07970.dir
+      size: 10366
+      nfiles: 17
+    - path: runs/pilot_train_v1/manifest.json
+      hash: md5
+      md5: b0d257f10ce76830f38f8607a6bdc17d
+      size: 1033
+  fit_corrections:
+    cmd: python scripts/fit_sbc_correction.py runs/pilot_train_v1
+    deps:
+    - path: runs/pilot_train_v1/aggregate.csv
+      hash: md5
+      md5: 9babe07c73b0027704fd14893e5e2834
+      size: 140848
+    - path: scripts/fit_sbc_correction.py
+      hash: md5
+      md5: 14b822b145fd364ee7853b6d88f4775e
+      size: 19082
+    params:
+      params.yaml:
+        train_sweep.id: pilot_train_v1
+    outs:
+    - path: runs/pilot_train_v1/corrections
+      hash: md5
+      md5: 6c9c25bb7fcd4c014ebaf33fe31b7831.dir
+      size: 116007
+      nfiles: 7
