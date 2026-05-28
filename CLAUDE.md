@@ -92,6 +92,30 @@ src/pytyche/
 
 Tests in `tests/` matching source structure. Contract suite for the BCF public API at `tests/test_bcf/test_contract.py`.
 
+## Experiment tracking — use `dvc repro`, not raw script invocations
+
+Calibration SBC sweeps and downstream stages run through DVC, not via direct
+`python scripts/...` invocations. The pipeline (`dvc.yaml` at repo root +
+`params.yaml`) defines four stages: `train_sweep`, `test_sweep`,
+`fit_corrections`, `evaluate_layered`. Run via:
+
+```bash
+dvc repro train_sweep         # full train sweep (~5 GPU-hr at n_configs=50)
+dvc repro test_sweep          # test sweep (~1 GPU-hr at n_configs=10)
+dvc repro fit_corrections     # fit R(p) + scale-family on train sweep
+dvc repro evaluate_layered    # apply correction to test sweep, score
+```
+
+`dvc repro` wires up the manifest writer + dvclive metrics in
+`scripts/calibration_sweep_v2.py` and runs with `params.yaml`-driven sweep
+IDs so the output paths are stable. Direct `python scripts/calibration_sweep_v2.py`
+invocations still work (the script reads `--output-dir` + `--master-seed`
+etc.) but skip the canonical pipeline shape and may produce un-tracked
+sweep dirs. Use direct invocation only for one-off exploratory runs
+(e.g., `--n-configs 3 --dry-run` for argparse smoke), not for pilot or
+production sweeps. See `docs/concepts/experiment-tracking.md` for the
+manifest schema + dvclive integration rationale.
+
 ## Testing
 
 - **Fast tier:** Layer 0/1 contract tests + unit tests (CPU-only, no MCMC).

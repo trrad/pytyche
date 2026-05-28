@@ -1,0 +1,27 @@
+# DVC pipeline parameters for the pytyche-calibration-architecture pilot.
+#
+# Sweep IDs are the canonical cross-stage identifiers (used by DVC for stable
+# output paths and by manifest.json's experiment_id for cross-sweep linking).
+# Set them once per pilot run; the harness writes outputs under
+# `runs/<id>/` without timestamp suffixes (timestamp goes inside
+# manifest.json instead).
+#
+# Per design D7 + the simplify-pass cut: train sweep defaults to 50 DGPs.
+# Escalate to 100 only if the C.4 diagnostic shows R(p) noisy at extreme
+# nominal levels (see openspec/changes/pytyche-calibration-architecture/
+# tasks.md C-section preamble).
+
+train_sweep:
+  id: pilot_train_v1
+  n_configs: 50
+  scales: "250000"  # comma-separated string per the --scales CLI shape
+  master_seed: 20260527
+
+test_sweep:
+  id: pilot_test_v1
+  n_configs: 10
+  scales: "250000"
+  master_seed: 20260601
+
+evaluate:
+  desired_levels: [0.50, 0.80, 0.90, 0.95, 0.99, 0.995, 0.999]
