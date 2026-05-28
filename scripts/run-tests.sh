@@ -56,22 +56,24 @@ fi
 cd "$REPO_ROOT"
 
 # ── Run ────────────────────────────────────────────────────────────────
+PYTEST="uv run python -m pytest"
+
 case "$TIER" in
   fast)
     info "pytyche tests (fast — no statistical, no slow, no gpu)"
-    python -m pytest -m "not statistical and not slow and not gpu" "$@"
+    $PYTEST -m "not statistical and not slow and not gpu" "$@"
     ;;
   standard)
-    info "pytyche tests (standard)"
-    python -m pytest "$@"
+    info "pytyche tests (standard — statistical included; gpu/slow/calibration excluded)"
+    $PYTEST -m "not gpu" "$@"
     ;;
   full)
-    info "pytyche tests (full — including slow + calibration)"
-    python -m pytest -o "addopts=-v" "$@"
+    info "pytyche tests (full — including slow + calibration + gpu)"
+    $PYTEST -o "addopts=-v" "$@"
     ;;
   calibration)
     info "pytyche tests (calibration scorecard only)"
-    python -m pytest -m calibration "$@"
+    $PYTEST -m calibration "$@"
     ;;
   gpu)
     PYTYCHE_GPU_IMAGE="${PYTYCHE_GPU_IMAGE:-localhost/pytyche-gpu:latest}"

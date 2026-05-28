@@ -245,16 +245,19 @@ def _between_chunk_diagnostics(
         "sigma2_mean": float(sigma2_trace.mean()),
     }
 
-    # tau_hat quantile spread
+    # tau_hat quantile spread — entry always records the values; print suffix
+    # is suppressed when the distribution is degenerate (q05 ≈ q95, e.g. when
+    # per_leaf_gamma=False fixes tau_hat ≡ 1.0 for every observation).
     th_suffix = ""
     if tau_hat_quantiles is not None:
         entry["tau_hat_q05"] = float(tau_hat_quantiles[0])
         entry["tau_hat_q50"] = float(tau_hat_quantiles[2])
         entry["tau_hat_q95"] = float(tau_hat_quantiles[4])
         q05, q95 = tau_hat_quantiles[0], tau_hat_quantiles[4]
-        th_suffix = f"  th[{q05:.3f},{tau_hat_quantiles[2]:.3f},{q95:.3f}]"
-        if q05 > 0 and q95 / q05 > 1000:
-            th_suffix += " ⚠ DIVERGENT"
+        if abs(q95 - q05) > 1e-6:
+            th_suffix = f"  th[{q05:.3f},{tau_hat_quantiles[2]:.3f},{q95:.3f}]"
+            if q05 > 0 and q95 / q05 > 1000:
+                th_suffix += " ⚠ DIVERGENT"
 
     if num_chains >= 2:
         # Accumulate sigma2 within current phase for R-hat

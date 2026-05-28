@@ -113,18 +113,20 @@ def fit_and_diagnose(
     num_chains: int = 4,
     retain_topology_history: bool = False,
     save_samples_dir: Path | None = None,
+    save_channel_traces_dir: Path | None = None,
 ) -> dict:
     """Generate data, fit BCF, compute individual + segment diagnostics.
 
-    When ``save_samples_dir`` is provided (from the ``--save-samples`` flag),
-    the per-chunk channel traces are written to ``save_samples_dir`` via
-    ``GPUBCFConfig.trace_path`` AND the consolidated ``rpv_cate_samples.npy``
-    + ``true_cate.npy`` arrays are persisted there after the fit completes.
-    The two are complementary: the chunked ``.npz`` files capture the raw
-    per-chain channels for offline analysis, while the consolidated ``.npy``
-    files are the single mechanism ``scripts/evaluate_layered_calibration.py``
-    reads from (see Z.13 in the calibration-architecture change tasks). When
-    ``save_samples_dir`` is ``None`` (the default), nothing extra is persisted.
+    ``save_samples_dir`` (from ``--save-samples``) writes the consolidated
+    ``rpv_cate_samples.npy`` + ``true_cate.npy`` after the fit — the single
+    mechanism ``scripts/evaluate_layered_calibration.py`` reads from.
+
+    ``save_channel_traces_dir`` (from ``--save-channel-traces``) sets
+    ``GPUBCFConfig.trace_path`` so the per-chunk raw channel ``.npz`` files
+    (mu_b/tau_b/mu_c/tau_c/tau0) are persisted for offline diagnostics. The
+    two flags are independent: typical pilot use is ``--save-samples`` only
+    on the test sweep (~4× less disk than wiring both), with
+    ``--save-channel-traces`` opt-in when investigating MCMC behavior.
     """
     from pytyche.bcf.diagnostics import (
         compute_segment_diagnostics,
@@ -196,10 +198,10 @@ def fit_and_diagnose(
         bcf_overrides["num_trees_mu"] = num_trees_mu
     if focal_severity:
         bcf_overrides["focal_severity"] = True
-    # If --save-samples is set, point trace_path at the per-fit dir so the
-    # existing chunked .npz persistence captures raw channels alongside the
-    # consolidated rpv_cate_samples.npy / true_cate.npy we write after the fit.
-    trace_path = str(save_samples_dir) if save_samples_dir is not None else None
+
+    trace_path = (
+        str(save_channel_traces_dir) if save_channel_traces_dir is not None else None
+    )
 
     gpu_config = GPUBCFConfig(
         num_burnin=num_burnin,
@@ -403,9 +405,26 @@ def _write_sweep_manifest(
         "save_samples": bool(args.save_samples),
     }
     if args.links_trained_from is not None:
-        calibration_ext["links"] = {
-            "trained_correction_from": args.links_trained_from,
-        }
+        # Carry both identifiers: sweep_id is locatable from params.yaml +
+        # `runs/<sweep_id>/`; experiment_id is globally unique (timestamp+sha)
+        # and matches the train sweep's `manifest.json[experiment_id]`. The
+        # train sweep's manifest is read here so the experiment_id resolves at
+        # link time rather than asking the caller to provide both.
+        link: dict[str, str] = {"trained_correction_from": args.links_trained_from}
+        train_manifest_path = (
+            sweep_dir.parent / args.links_trained_from / "manifest.json"
+        )
+        if train_manifest_path.exists():
+            with open(train_manifest_path) as f:
+                link["trained_correction_experiment_id"] = json.load(f)["experiment_id"]
+        calibration_ext["links"] = link
+
+    # Resolve GPUBCFConfig defaults so the manifest is self-describing — a
+    # consumer reading manifest.json alone sees the actual values used, not
+    # `null` placeholders meaning "no CLI override." Imports inside the
+    # function so this script's --help / --dry-run paths don't drag in JAX.
+    from pytyche.bcf.config import GPUBCFConfig  # noqa: PLC0415
+    _default = GPUBCFConfig()
 
     manifest = build_manifest(
         experiment_id=_compute_experiment_id(),
@@ -414,10 +433,29 @@ def _write_sweep_manifest(
             "num_mcmc": args.num_mcmc,
             "num_gfr_sweeps": args.num_gfr_sweeps,
             "num_chains": args.num_chains,
-            "alpha_tau": args.alpha_tau,
-            "beta_tau": args.beta_tau,
-            "num_trees_tau": args.num_trees_tau,
-            "num_trees_mu": args.num_trees_mu,
+            # CLI override OR GPUBCFConfig default, resolved at write time.
+            "alpha_tau": (
+                args.alpha_tau if args.alpha_tau is not None else _default.alpha_tau
+            ),
+            "beta_tau": (
+                args.beta_tau if args.beta_tau is not None else _default.beta_tau
+            ),
+            "num_trees_tau": (
+                args.num_trees_tau if args.num_trees_tau is not None
+                else _default.num_trees_tau
+            ),
+            "num_trees_mu": (
+                args.num_trees_mu if args.num_trees_mu is not None
+                else _default.num_trees_mu
+            ),
+            # GPUBCFConfig defaults the harness doesn't override (captured for
+            # reproducibility — alpha_mu/beta_mu/max_depth/etc.).
+            "alpha_mu": _default.alpha_mu,
+            "beta_mu": _default.beta_mu,
+            "max_depth": _default.max_depth,
+            "num_cuts": _default.num_cuts,
+            "min_samples_leaf": _default.min_samples_leaf,
+            "gfr_backend": _default.gfr_backend,
             "focal_severity": bool(args.focal_severity),
             "patch_bartz": bool(args.patch_bartz),
             "retain_topology": bool(args.retain_topology),
@@ -556,10 +594,20 @@ def main() -> None:
         action="store_true",
         help=(
             "Persist per-fit rpv_cate_samples.npy + true_cate.npy under each "
-            "config dir (also wires GPUBCFConfig.trace_path to the per-fit "
-            "dir for chunked channel .npz traces). Required for the test "
-            "sweep's evaluation pipeline; off by default — train sweeps don't "
-            "need the per-fit posterior arrays on disk."
+            "config dir. Required for the test sweep's evaluation pipeline; "
+            "off by default — train sweeps don't need the per-fit posterior "
+            "arrays on disk. ~800MB per fit."
+        ),
+    )
+    parser.add_argument(
+        "--save-channel-traces",
+        action="store_true",
+        help=(
+            "Persist per-chunk raw channel traces (mu_b/tau_b/mu_c/tau_c/tau0 "
+            ".npz files) under each config dir via GPUBCFConfig.trace_path. "
+            "For offline MCMC diagnostics — NOT required by the evaluation "
+            "pipeline. Independent of --save-samples; can be combined. "
+            "~3.2GB per fit."
         ),
     )
     args = parser.parse_args()
@@ -773,6 +821,9 @@ def main() -> None:
                     num_chains=args.num_chains,
                     retain_topology_history=args.retain_topology,
                     save_samples_dir=config_dir if args.save_samples else None,
+                    save_channel_traces_dir=(
+                        config_dir if args.save_channel_traces else None
+                    ),
                 )
 
                 # Save per-config JSON
