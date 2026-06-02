@@ -244,7 +244,7 @@ class JointGPUBCFResult:
     sev1_samples: Any | None = None  # jax.Array (n, S_total) — E[sev|treated,convert] per draw
     # Optional retained topology trace, populated only when the producing fit
     # set ``GPUBCFConfig.retain_topology_history=True``. ``None`` otherwise.
-    topology_history: TopologyHistory | None = None
+    topology_history: "TopologyHistory | None" = None  # noqa: UP037 — string form pinned by RESULT_FIELDS_SNAPSHOTS contract
 
     @property
     def sigma2_samples(self) -> np.ndarray:
