@@ -129,6 +129,9 @@ ignore = ["E501"]
 
 [tool.pyright]
 include = ["src", "tests", "bench"]
+# src/pytyche/research holds alternative implementations that pull stochtree
+# (only available via the fork, not in lint CI). Excluded from typecheck.
+exclude = ["src/pytyche/research", "**/__pycache__", "vendor", "**/.venv"]
 extraPaths = ["src", "."]
 pythonVersion = "3.11"
 typeCheckingMode = "standard"

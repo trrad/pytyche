@@ -66,6 +66,12 @@ pyright:
     - apt-get update && apt-get install -y --no-install-recommends libatomic1
     - *python_before
   script:
+    # Install pytyche editable so pyright sees the package's transitive
+    # type information (numpy, pandas, scipy, scikit-learn, arviz, pyyaml).
+    # --no-deps then explicit deps installs in two steps so we don't pull
+    # the heavy gpu extra (jax cuda12, bartz, numpyro).
+    - pip install -e . --no-deps
+    - pip install numpy scipy pandas scikit-learn pyyaml arviz
     - pip install pyright
     - pyright src
 
