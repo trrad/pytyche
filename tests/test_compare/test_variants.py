@@ -8,8 +8,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tests.conftest import EXACT
-
 from pytyche.compare.variants import (
     MonitoringThresholds,
     compare_variants,
@@ -21,7 +19,7 @@ from pytyche.contracts import (
     DecompositionSamples,
     MonitoringRecommendation,
 )
-
+from tests.conftest import EXACT
 
 # ---------------------------------------------------------------------------
 # Shared test data

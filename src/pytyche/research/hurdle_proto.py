@@ -66,7 +66,6 @@ import dataclasses
 import numpy as np
 from scipy.stats import norm as sp_norm
 
-
 # ---------------------------------------------------------------------------
 # Sufficient statistics for the joint hurdle model
 # ---------------------------------------------------------------------------
@@ -413,8 +412,8 @@ def _try_grow(
     """
     leaves = _get_leaves(tree)
     growable = [
-        l for l in leaves
-        if l.depth < max_depth and len(l.indices) >= 2 * min_samples_leaf
+        leaf for leaf in leaves
+        if leaf.depth < max_depth and len(leaf.indices) >= 2 * min_samples_leaf
     ]
     if not growable:
         return False

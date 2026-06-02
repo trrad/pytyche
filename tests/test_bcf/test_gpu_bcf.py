@@ -8,17 +8,17 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
+from pytyche.bcf.binary import fit_binary_bcf
 from pytyche.bcf.config import (
-    ContinuousGPUBCFResult,
     BinaryGPUBCFResult,
+    ContinuousGPUBCFResult,
     GPUBCFConfig,
     JointGPUBCFResult,
 )
-from pytyche.bcf.kernels import _fused_scatter_add
 from pytyche.bcf.continuous import fit_continuous_bcf
-from pytyche.bcf.binary import fit_binary_bcf
 from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
 from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+from pytyche.bcf.kernels import _fused_scatter_add
 
 
 def _generate_continuous_data(n=2000, p=5, seed=42):

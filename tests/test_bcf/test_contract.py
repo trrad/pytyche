@@ -322,38 +322,38 @@ def test_postrename_top_level_public_imports_resolve() -> None:
     primary public-surface lock.
     """
     from pytyche import (  # noqa: F401  # pyright: ignore[reportAttributeAccessIssue]
-        fit_continuous_bcf,
-        fit_binary_bcf,
-        fit_hurdle_bcf,
-        fit_joint_hurdle_bcf,
-        GPUBCFConfig,
-        ContinuousGPUBCFResult,
-        BinaryGPUBCFResult,
-        JointGPUBCFResult,
-        compute_num_trees_tau,
-        compute_channel_correction,
-        compare_variants,
-        monitoring_recommendation,
-        MonitoringThresholds,
-        generate,
-        build_catalog,
-        TEMPLATES,
         PROFILES,
-        calibrate,
-        OracleConfig,
-        ScenarioScorecard,
-        compute_scorecard,
-        run_sequential_targeting,
-        TargetingSimConfig,
-        ClaimLevel,
-        Decision,
-        ObservedExperimentData,
+        TEMPLATES,
         AnalysisResult,
+        BinaryGPUBCFResult,
+        CalibrationBundle,
         CalibrationRecord,
         CalibrationTruth,
-        CalibrationBundle,
+        ClaimLevel,
         ComparisonResult,
+        ContinuousGPUBCFResult,
+        Decision,
+        GPUBCFConfig,
+        JointGPUBCFResult,
         MonitoringRecommendation,
+        MonitoringThresholds,
+        ObservedExperimentData,
+        OracleConfig,
+        ScenarioScorecard,
+        TargetingSimConfig,
+        build_catalog,
+        calibrate,
+        compare_variants,
+        compute_channel_correction,
+        compute_num_trees_tau,
+        compute_scorecard,
+        fit_binary_bcf,
+        fit_continuous_bcf,
+        fit_hurdle_bcf,
+        fit_joint_hurdle_bcf,
+        generate,
+        monitoring_recommendation,
+        run_sequential_targeting,
     )
 
 
@@ -388,7 +388,7 @@ def test_postrename_gpubcf_config_field_inventory() -> None:
     import pytyche
 
     config_cls = pytyche.GPUBCFConfig
-    dc_params = getattr(config_cls, "__dataclass_params__")
+    dc_params = config_cls.__dataclass_params__
     assert dc_params.frozen is True, (
         "GPUBCFConfig must remain frozen=True per the bcf-public-api spec."
     )
@@ -433,7 +433,7 @@ def test_postrename_result_dataclass_field_inventories() -> None:
 
     for cls_name, expected_fields in RESULT_FIELDS_SNAPSHOTS.items():
         cls = getattr(pytyche, cls_name)
-        dc_params = getattr(cls, "__dataclass_params__")
+        dc_params = cls.__dataclass_params__
         assert dc_params.frozen is True, f"{cls_name} must remain frozen=True."
 
         actual = [
@@ -517,7 +517,6 @@ def test_postrename_top_level_dunder_all_matches_d6() -> None:
     }
     actual = set(pytyche.__all__)
     missing = expected_in_all - actual
-    extra = actual - expected_in_all - {"__version__"}
     assert not missing, f"D6-required exports missing from __all__: {sorted(missing)}"
     # `DecisionSummary` and `CellRegretStats` are submodule-only by D6 design.
     assert "DecisionSummary" not in actual, (
@@ -601,7 +600,7 @@ def test_compute_num_trees_tau_table() -> None:
     # Monotone non-decreasing in n. Sort by key so we don't depend on dict
     # iteration order even though insertion order would suffice on 3.7+.
     sorted_items = sorted(NUM_TREES_TAU_SNAPSHOT.items())
-    for (n_prev, t_prev), (n_curr, t_curr) in zip(sorted_items, sorted_items[1:]):
+    for (n_prev, t_prev), (n_curr, t_curr) in zip(sorted_items, sorted_items[1:], strict=False):
         assert t_curr >= t_prev, (
             f"compute_num_trees_tau is not monotone non-decreasing: "
             f"n={n_prev} -> {t_prev}, but n={n_curr} -> {t_curr}."
@@ -1012,16 +1011,16 @@ def test_precompute_leaf_terms_hurdle_deterministic_and_correct() -> None:
     assert float(prelf_alpha_a.centered_leaves[1, 4]) == 0.0
 
     # Spot-check populated-leaf formula on conv channel (sigma2 = 1).
-    for t, l in [(0, 1), (2, 5)]:
-        c = float(count_conv[t, l])
+    for t, leaf in [(0, 1), (2, 5)]:
+        c = float(count_conv[t, leaf])
         if c == 0:
             continue
         T = 1.0 + c * 0.25 * 0.05
         var_post = 1.0 * 0.05 / T
         expected_mf = 0.05 / T
-        expected_cl = float(noise_alpha[t, l]) * np.sqrt(var_post)
-        assert abs(float(prelf_alpha_a.mean_factor[t, l]) - expected_mf) < 1e-6
-        assert abs(float(prelf_alpha_a.centered_leaves[t, l]) - expected_cl) < 1e-5
+        expected_cl = float(noise_alpha[t, leaf]) * np.sqrt(var_post)
+        assert abs(float(prelf_alpha_a.mean_factor[t, leaf]) - expected_mf) < 1e-6
+        assert abs(float(prelf_alpha_a.centered_leaves[t, leaf]) - expected_cl) < 1e-5
 
 
 def test_log_marginal_hurdle_ratio_matches_inline_path() -> None:
@@ -1160,6 +1159,7 @@ def test_continuous_bcf_fingerprint() -> None:
 
     from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.continuous import fit_continuous_bcf
+
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_continuous_data,
@@ -1224,8 +1224,9 @@ def test_binary_bcf_fingerprint() -> None:
 
     import numpy as np
 
-    from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.binary import fit_binary_bcf
+    from pytyche.bcf.config import GPUBCFConfig
+
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_binary_data,
@@ -1289,6 +1290,7 @@ def test_hurdle_bcf_composed_fingerprint() -> None:
 
     from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
+
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
@@ -1356,6 +1358,7 @@ def test_joint_hurdle_bcf_single_chain_fingerprint() -> None:
 
     from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
@@ -1453,6 +1456,7 @@ def test_joint_hurdle_bcf_multi_chain_fingerprint() -> None:
 
     from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
@@ -1526,6 +1530,7 @@ def test_joint_hurdle_bcf_legacy_per_leaf_gamma_single_chain() -> None:
 
     from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
@@ -1571,6 +1576,7 @@ def test_joint_hurdle_bcf_legacy_per_leaf_gamma_multi_chain() -> None:
 
     from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,
@@ -1625,6 +1631,7 @@ def test_chunk_function_cache_hits_on_identical_config() -> None:
     import pytyche.bcf.hurdle.orchestration as _orch
     from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
         _generate_hurdle_data,

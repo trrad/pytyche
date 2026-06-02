@@ -26,7 +26,6 @@ from pytyche.contracts import (
 )
 from pytyche.validation import validate_observed_data, validate_rule
 
-
 # ---------------------------------------------------------------------------
 # Hurdle component decomposition
 # ---------------------------------------------------------------------------

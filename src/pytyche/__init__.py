@@ -11,50 +11,50 @@ See ``pytyche.__all__`` for the authoritative export list.
 __version__ = "0.1.0.dev0"
 
 # FIT — BCF entry points (suffix-stripped per D5)
-from pytyche.bcf.continuous import fit_continuous_bcf
 from pytyche.bcf.binary import fit_binary_bcf
-from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
-from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 from pytyche.bcf.config import (
-    GPUBCFConfig,
-    ContinuousGPUBCFResult,
     BinaryGPUBCFResult,
+    ContinuousGPUBCFResult,
+    GPUBCFConfig,
     JointGPUBCFResult,
     compute_num_trees_tau,
 )
+from pytyche.bcf.continuous import fit_continuous_bcf
+from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
 from pytyche.bcf.hurdle.correction import compute_channel_correction
+from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+# CALIBRATE — SBC + scorecard (suffix-stripped per D5)
+from pytyche.calibrate.sbc import OracleConfig, calibrate
+from pytyche.calibrate.scorecard import ScenarioScorecard, compute_scorecard
 
 # COMPARE — variant comparison & monitoring (suffix-stripped per D5)
 from pytyche.compare.variants import (
+    MonitoringThresholds,
     compare_variants,
     monitoring_recommendation,
-    MonitoringThresholds,
+)
+
+# CONTRACTS — typed inputs/outputs (curated subset of contracts.py)
+from pytyche.contracts import (
+    AnalysisResult,
+    CalibrationBundle,
+    CalibrationRecord,
+    CalibrationTruth,
+    ClaimLevel,
+    ComparisonResult,
+    Decision,
+    MonitoringRecommendation,
+    ObservedExperimentData,
 )
 
 # GENERATE — DGP generators (suffix-stripped per D5)
 from pytyche.generate.api import generate
-from pytyche.generate.scenarios import TEMPLATES, PROFILES, build_catalog
+from pytyche.generate.scenarios import PROFILES, TEMPLATES, build_catalog
 
-# CALIBRATE — SBC + scorecard (suffix-stripped per D5)
-from pytyche.calibrate.sbc import calibrate, OracleConfig
-from pytyche.calibrate.scorecard import ScenarioScorecard, compute_scorecard
 # fit_sbc_correction stays as a script; not exported as library
-
 # TARGET — sequential allocation
-from pytyche.target.sequential import run_sequential_targeting, TargetingSimConfig
-
-# CONTRACTS — typed inputs/outputs (curated subset of contracts.py)
-from pytyche.contracts import (
-    ClaimLevel,
-    Decision,
-    ObservedExperimentData,
-    AnalysisResult,
-    CalibrationRecord,
-    CalibrationTruth,
-    CalibrationBundle,
-    ComparisonResult,
-    MonitoringRecommendation,
-)
+from pytyche.target.sequential import TargetingSimConfig, run_sequential_targeting
 
 __all__ = [
     "__version__",

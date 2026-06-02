@@ -20,12 +20,10 @@ from __future__ import annotations
 
 from functools import partial
 
-import numpy as np
-
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import lax
-
 
 # Module-level cache for chunk functions keyed by config hash
 _chunk_fn_cache: dict[tuple, tuple] = {}

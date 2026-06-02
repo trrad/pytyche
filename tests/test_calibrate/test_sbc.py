@@ -11,9 +11,13 @@ from datetime import datetime
 import numpy as np
 import pytest
 
-from tests.conftest import EXACT
-
-from pytyche.calibrate.sbc import OracleConfig, _decision_correct, _oracle_decision, _regret, calibrate
+from pytyche.calibrate.sbc import (
+    OracleConfig,
+    _decision_correct,
+    _oracle_decision,
+    _regret,
+    calibrate,
+)
 from pytyche.contracts import (
     AlignedVisitorArray,
     AnalysisResult,
@@ -25,7 +29,7 @@ from pytyche.contracts import (
     MetricFamily,
     MonitoringRecommendation,
 )
-
+from tests.conftest import EXACT
 
 # ---------------------------------------------------------------------------
 # Task 1.1: OracleConfig validation

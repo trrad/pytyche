@@ -28,12 +28,9 @@ import scipy.stats
 # can verify the test names exist) while still producing the correct RED
 # state — every test fails with ``ModuleNotFoundError`` when actually
 # run, until ``fit_scale_family_correction`` exists.
-
-
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-
 from pytyche.calibrate._coverage_levels import COVERAGE_LEVELS, level_suffix
 
 REQUIRED_KEYS: frozenset[str] = frozenset(

@@ -27,10 +27,14 @@ Design
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from scipy.special import expit, logit
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 from pytyche.contracts import CartRevenueConfig, ProductCategory
 from pytyche.generate.core import (
@@ -349,12 +353,12 @@ def _resolve_driver_mixture(
     if feat_spec.kind == "continuous":
         pop_mean = sum(
             w * params[f"{driver}_mean"]
-            for w, params in zip(w_norm, sampler.cluster_params)
+            for w, params in zip(w_norm, sampler.cluster_params, strict=False)
         )
         pop_var = (
             sum(
                 w * (params[f"{driver}_std"] ** 2 + params[f"{driver}_mean"] ** 2)
-                for w, params in zip(w_norm, sampler.cluster_params)
+                for w, params in zip(w_norm, sampler.cluster_params, strict=False)
             )
             - pop_mean**2
         )
@@ -365,7 +369,7 @@ def _resolve_driver_mixture(
         # Binary → categorical with bool levels.
         prob_true = sum(
             w * params[f"{driver}_prob"]
-            for w, params in zip(w_norm, sampler.cluster_params)
+            for w, params in zip(w_norm, sampler.cluster_params, strict=False)
         )
         prob_false = 1.0 - prob_true
         # Sort by (-prob, str(level)) for deterministic ordering.
@@ -377,12 +381,12 @@ def _resolve_driver_mixture(
     else:
         # Categorical: aggregate weighted probabilities across clusters.
         combined_probs: dict[str, float] = {}
-        for w, params in zip(w_norm, sampler.cluster_params):
+        for w, params in zip(w_norm, sampler.cluster_params, strict=False):
             probs_dict = params.get(f"{driver}_probs", {})
             for level, p in probs_dict.items():
                 combined_probs[level] = combined_probs.get(level, 0.0) + w * p
         sorted_levels_cat = sorted(
-            combined_probs.keys(), key=lambda l: (-combined_probs[l], str(l))
+            combined_probs.keys(), key=lambda lvl: (-combined_probs[lvl], str(lvl))
         )
         levels = tuple(sorted_levels_cat)
         return DriverInfo(name=driver, kind="categorical", levels=levels)
@@ -535,7 +539,7 @@ def _build_scenario(
     # When neither is specified, all features are shared (backward compatible).
     # Zeroing (not projection) is used so surface functions that read any column
     # still work — they just receive 0.0 for non-designated features.
-    def _zero_non_designated(X: "pd.DataFrame", keep_cols: list[str]) -> "pd.DataFrame":
+    def _zero_non_designated(X: pd.DataFrame, keep_cols: list[str]) -> pd.DataFrame:
         """Return a copy of X with continuous (float) feature columns NOT in keep_cols set to 0."""
         X_masked = X.copy()
         for col in X_masked.columns:
@@ -767,20 +771,22 @@ def _build_signal(
     """
     if driver_info.kind == "continuous":
         _mu = driver_info.mean
-        signal_fn = lambda X, _d=driver, _m=_mu: (X[_d].values.astype(float) - _m)
+        def signal_fn(X, _d=driver, _m=_mu):
+            return (X[_d].values.astype(float) - _m)
         return signal_fn, {}
     else:
         _t, _src = _resolve_categorical_target(driver_info, driver_target_level, template_name)
-        signal_fn = lambda X, _d=driver, _tgt=_t, _tv=cat_target_val, _ov=cat_other_val: (
-            np.where(X[_d].values == _tgt, _tv, _ov).astype(float)
-        )
+        def signal_fn(X, _d=driver, _tgt=_t, _tv=cat_target_val, _ov=cat_other_val):
+            return (
+                    np.where(X[_d].values == _tgt, _tv, _ov).astype(float)
+                )
         return signal_fn, {"driver_target_level": _t, "driver_target_source": _src}
 
 
 def _evaluate_signal(
-    term: "SignalTerm",
-    X: "pd.DataFrame",
-    driver_info: dict[str, "DriverInfo"],
+    term: SignalTerm,
+    X: pd.DataFrame,
+    driver_info: dict[str, DriverInfo],
 ) -> np.ndarray:
     """Evaluate a SignalTerm against feature matrix X using driver_info statistics.
 
@@ -984,7 +990,7 @@ def _make_correlated_nuisance(
         for c in range(n_clusters):
             probs = rng.dirichlet(alpha)
             per_cluster[c][f"{name}_probs"] = {
-                lev: float(p) for lev, p in zip(levels, probs)
+                lev: float(p) for lev, p in zip(levels, probs, strict=False)
             }
 
     return tuple(feature_specs), tuple(per_cluster)
@@ -1484,14 +1490,14 @@ def _template_sparse_benefit(
         _t, _src = _resolve_categorical_target(driver_info, driver_target_level, "sparse_benefit")
         extra_meta = {"driver_target_level": _t, "driver_target_source": _src}
 
-        def _benefit_mask_fn(X: "pd.DataFrame", _d: str = driver, _tgt: Any = _t) -> "np.ndarray":
+        def _benefit_mask_fn(X: pd.DataFrame, _d: str = driver, _tgt: Any = _t) -> np.ndarray:
             return X[_d].values == _tgt
 
         def p1_surface_fn(es: float) -> SurfaceConfig:
             above_p1 = min(baseline_rate + es * 0.40, 0.99)
 
-            def _fn(X: "pd.DataFrame", _br: float = baseline_rate,
-                    _ap: float = above_p1, _mask_fn=_benefit_mask_fn) -> "np.ndarray":
+            def _fn(X: pd.DataFrame, _br: float = baseline_rate,
+                    _ap: float = above_p1, _mask_fn=_benefit_mask_fn) -> np.ndarray:
                 return np.where(_mask_fn(X), _ap, _br).astype(float)
 
             return SurfaceConfig(fn=_fn)
@@ -1542,9 +1548,10 @@ def _template_interaction_only(
     _mu1 = driver_info.mean
     _mu2 = driver2_info.mean
 
-    raw_signal = lambda X, _d=driver, _ds=driver_secondary, _m1=_mu1, _m2=_mu2: (
-        (X[_d].values.astype(float) - _m1) * (X[_ds].values.astype(float) - _m2)
-    )
+    def raw_signal(X, _d=driver, _ds=driver_secondary, _m1=_mu1, _m2=_mu2):
+        return (
+            (X[_d].values.astype(float) - _m1) * (X[_ds].values.astype(float) - _m2)
+        )
     p0, p1_fn, _ = _logit_additive_surfaces(intercept, raw_signal)
 
     config, metadata = _build_scenario(
@@ -1592,10 +1599,11 @@ def _template_nonlinear(
     _mu = driver_info.mean
     _mu2 = driver2_info.mean
 
-    raw_signal = lambda X, _d=driver, _ds=driver_secondary, _m=_mu, _m2=_mu2: (
-        0.5 * (X[_d].values.astype(float) - _m) ** 2
-        + 0.5 * (X[_d].values.astype(float) - _m) * (X[_ds].values.astype(float) - _m2)
-    )
+    def raw_signal(X, _d=driver, _ds=driver_secondary, _m=_mu, _m2=_mu2):
+        return (
+            0.5 * (X[_d].values.astype(float) - _m) ** 2
+            + 0.5 * (X[_d].values.astype(float) - _m) * (X[_ds].values.astype(float) - _m2)
+        )
     # p0 uses _const_surface(baseline_rate) — mathematically identical to
     # sigmoid(logit(baseline_rate)) but preserves the original constant form.
     p0_surface = _const_surface(baseline_rate)
@@ -1683,11 +1691,11 @@ def _build_clustered_surfaces(
     _log_m0 = float(np.log(_m0_base))
 
     def _eval_all_signals(
-        X: "pd.DataFrame",
+        X: pd.DataFrame,
         signals: tuple[SignalTerm, ...],
         _hs: float,
         _di: dict[str, DriverInfo],
-    ) -> "np.ndarray":
+    ) -> np.ndarray:
         """Sum all signal terms, scaled by hte_scale."""
         if not signals or _hs == 0.0:
             return np.zeros(len(X), dtype=float)
@@ -1697,10 +1705,10 @@ def _build_clustered_surfaces(
         return _hs * total
 
     def _eval_prognostic_signals(
-        X: "pd.DataFrame",
+        X: pd.DataFrame,
         signals: tuple[SignalTerm, ...],
         _di: dict[str, DriverInfo],
-    ) -> "np.ndarray":
+    ) -> np.ndarray:
         """Sum prognostic signal terms (no hte_scale — amplitudes are baked in)."""
         if not signals:
             return np.zeros(len(X), dtype=float)
@@ -1722,12 +1730,12 @@ def _build_clustered_surfaces(
 
     # --- p0 surface: per-cluster baselines + within-cluster prognostic signals ---
     def _p0_fn(
-        X: "pd.DataFrame",
+        X: pd.DataFrame,
         _lp0: float = _logit_p0,
         _profs: tuple[ClusterEffectProfile, ...] = profiles,
         _di: dict[str, DriverInfo] = driver_info_map,
         _cols: list[str] = _driver_col_list,
-    ) -> "np.ndarray":
+    ) -> np.ndarray:
         X_slim = X[_cols]
         cid = X_slim["cluster_id"].values
         logit_p0 = np.full(len(X), _lp0, dtype=float)
@@ -1751,14 +1759,14 @@ def _build_clustered_surfaces(
     _log_m0_ceil = float(np.log(_m0_base * max_aov_ratio))
 
     def _m0_fn(
-        X: "pd.DataFrame",
+        X: pd.DataFrame,
         _lm0: float = _log_m0,
         _profs: tuple[ClusterEffectProfile, ...] = profiles,
         _di: dict[str, DriverInfo] = driver_info_map,
         _cols: list[str] = _driver_col_list,
         _floor: float = _log_m0_floor,
         _ceil: float = _log_m0_ceil,
-    ) -> "np.ndarray":
+    ) -> np.ndarray:
         X_slim = X[_cols]
         cid = X_slim["cluster_id"].values
         log_m0 = np.full(len(X), _lm0, dtype=float)
@@ -1778,7 +1786,7 @@ def _build_clustered_surfaces(
     # --- p1 surface: treatment delta on top of heterogeneous p0 ---
     def p1_surface_fn(es: float) -> SurfaceConfig:
         def _fn(
-            X: "pd.DataFrame",
+            X: pd.DataFrame,
             _es: float = es,
             _hs: float = hte_scale,
             _shifts: list[float] = _conv_shifts,
@@ -1786,13 +1794,13 @@ def _build_clustered_surfaces(
             _di: dict[str, DriverInfo] = driver_info_map,
             _cols: list[str] = _driver_col_list,
             _p0: Callable = _p0_fn,
-        ) -> "np.ndarray":
+        ) -> np.ndarray:
             # Start from individual heterogeneous baselines
             p0_vals = _p0(X)
             logit_p1 = logit(p0_vals)
             X_slim = X[_cols]
             cid = X_slim["cluster_id"].values
-            for k, (shift, prof) in enumerate(zip(_shifts, _profs)):
+            for k, (shift, prof) in enumerate(zip(_shifts, _profs, strict=False)):
                 mask = cid == k
                 if not np.any(mask):
                     continue
@@ -1806,7 +1814,7 @@ def _build_clustered_surfaces(
     # --- m1 surface: treatment delta on top of heterogeneous m0 ---
     def m1_surface_fn(es: float) -> SurfaceConfig:
         def _fn(
-            X: "pd.DataFrame",
+            X: pd.DataFrame,
             _es: float = es,
             _hs: float = hte_scale,
             _factors: list[float] = _sev_factors,
@@ -1814,13 +1822,13 @@ def _build_clustered_surfaces(
             _di: dict[str, DriverInfo] = driver_info_map,
             _cols: list[str] = _driver_col_list,
             _m0: Callable = _m0_fn,
-        ) -> "np.ndarray":
+        ) -> np.ndarray:
             # Start from individual heterogeneous baselines
             m0_vals = _m0(X)
             X_slim = X[_cols]
             cid = X_slim["cluster_id"].values
             m1 = np.copy(m0_vals)
-            for k, (factor, prof) in enumerate(zip(_factors, _profs)):
+            for k, (factor, prof) in enumerate(zip(_factors, _profs, strict=False)):
                 mask = cid == k
                 if not np.any(mask):
                     continue

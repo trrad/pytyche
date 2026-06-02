@@ -16,8 +16,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tests.conftest import RECOVERY
-
 from pytyche.generate.core import (
     AssignmentConfig,
     CopulaConfig,
@@ -25,12 +23,11 @@ from pytyche.generate.core import (
     MetricMode,
     SurfaceConfig,
     TruthResult,
+    assign_and_observe,  # type: ignore[attr-defined]
     compute_potential_outcomes,
     sample_features,
 )
-from pytyche.generate.core import assign_and_observe  # type: ignore[attr-defined]
-from pytyche.contracts import AlignedVisitorArray
-
+from tests.conftest import RECOVERY
 
 # ---------------------------------------------------------------------------
 # Shared test helpers

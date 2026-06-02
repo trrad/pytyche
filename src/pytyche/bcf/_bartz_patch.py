@@ -31,12 +31,10 @@ from __future__ import annotations
 import functools
 from typing import Any
 
+import bartz.grove as _grove
 import jax
 import jax.numpy as jnp
 from jax import lax
-
-import bartz.grove as _grove
-
 
 _PATCHED: bool = False
 

@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from pytyche.contracts import (
+    VISITOR_SCHEMA,
     AlignedVisitorArray,
     BetweenRule,
     ComparisonRule,
@@ -28,7 +29,6 @@ from pytyche.contracts import (
     ObservedExperimentData,
     RuleClause,
     SegmentRule,
-    VISITOR_SCHEMA,
 )
 
 
@@ -247,11 +247,10 @@ def _check_summary_consistency(variant: object) -> None:
     # from contracts at module level, so this is safe.  We use duck typing
     # to avoid re-importing VariantData (already imported indirectly via
     # ObservedExperimentData).
-    name = getattr(variant, "name")
-    df = getattr(variant, "visitors")
-    n_visitors = getattr(variant, "n_visitors")
-    n_conversions = getattr(variant, "n_conversions")
-    total_revenue = getattr(variant, "total_revenue")
+    name = variant.name
+    df = variant.visitors
+    n_conversions = variant.n_conversions
+    total_revenue = variant.total_revenue
 
     actual_conversions = int(df["converted"].sum())
     if actual_conversions != n_conversions:

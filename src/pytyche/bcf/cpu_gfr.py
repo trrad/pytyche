@@ -31,9 +31,8 @@ from collections import deque
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax import random
-
 from bartz.grove import traverse_forest as _traverse_forest
+from jax import random
 
 from pytyche.bcf.config import GPUBCFConfig, _leaf_index_dtype
 

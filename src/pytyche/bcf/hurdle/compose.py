@@ -21,13 +21,13 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.stats import norm as sp_norm
 
+from pytyche.bcf.binary import fit_binary_bcf
 from pytyche.bcf.config import (
-    GPUBCFConfig,
     BinaryGPUBCFResult,
     ContinuousGPUBCFResult,
+    GPUBCFConfig,
 )
 from pytyche.bcf.continuous import fit_continuous_bcf
-from pytyche.bcf.binary import fit_binary_bcf
 
 
 def fit_hurdle_bcf(

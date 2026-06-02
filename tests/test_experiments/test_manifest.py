@@ -15,14 +15,13 @@ from __future__ import annotations
 import platform
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from pytyche.experiments.manifest import build_manifest, validate_manifest
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -105,14 +104,14 @@ def test_build_manifest_populates_git_and_env(
     expected_sha = _init_clean_git_repo(tmp_path)
     monkeypatch.chdir(tmp_path)
 
-    before = datetime.now(timezone.utc)
+    before = datetime.now(UTC)
     manifest = build_manifest(
         experiment_id="2026-05-27T12-34-56Z_abc1234",
         params={},
         pytyche_extensions={},
         data_provenance={"kind": "synthetic", "seed": 0},
     )
-    after = datetime.now(timezone.utc)
+    after = datetime.now(UTC)
 
     # git
     assert manifest["git"]["sha"] == expected_sha
@@ -132,7 +131,7 @@ def test_build_manifest_populates_git_and_env(
     # fromisoformat handles "...+00:00"; also handle a trailing "Z" by swapping.
     parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     # Allow a small clock-skew window on either side of the call.
     assert (before - timedelta(seconds=5)) <= parsed <= (after + timedelta(seconds=60))
 

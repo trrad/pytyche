@@ -18,15 +18,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tests.conftest import RECOVERY, STATISTICAL
-
 from pytyche.generate.core import (
     CopulaConfig,
     FeatureSpec,
     MixtureConfig,
     sample_features,
 )
-
+from tests.conftest import RECOVERY
 
 # ---------------------------------------------------------------------------
 # Task 2.1 — Mixed-feature schema

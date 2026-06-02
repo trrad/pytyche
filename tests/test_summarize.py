@@ -8,11 +8,8 @@ from __future__ import annotations
 
 import dataclasses
 
-import numpy as np
 import pandas as pd
 import pytest
-
-from tests.conftest import EXACT, TIGHT
 
 from pytyche.contracts import (
     BetweenRule,
@@ -33,7 +30,7 @@ from pytyche.summarize import (
     summarize_v2,
 )
 from pytyche.validation import SchemaViolation
-
+from tests.conftest import EXACT, TIGHT
 
 # ---------------------------------------------------------------------------
 # Helpers — hand-constructed data
@@ -528,7 +525,7 @@ class TestSegmentPctOfTotal:
 class TestTwoArmGuard:
     def test_one_variant_raises(self):
         ctrl = _make_variant("control", [True, False], [0.0, 0.0])
-        treat = _make_variant("treatment", [True, True], [0.0, 0.0])
+        _make_variant("treatment", [True, True], [0.0, 0.0])
         # Create a 1-variant ObservedExperimentData by bypassing post_init
         # (which already rejects <2) — we need to test summarize_v2's guard,
         # not the contract's.  Actually, ObservedExperimentData rejects <2,

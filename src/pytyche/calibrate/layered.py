@@ -131,7 +131,7 @@ class LayeredCalibrationCorrection:
         path: str | Path,
         *,
         mode: Literal["layered", "r_of_p_only"],
-    ) -> "LayeredCalibrationCorrection":
+    ) -> LayeredCalibrationCorrection:
         """Load a correction pair from a directory.
 
         Parameters

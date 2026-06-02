@@ -18,17 +18,21 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tests.conftest import EXACT
-
+from pytyche.contracts import CalibrationTruth, MetricFamily
 from pytyche.generate.core import (
     CopulaConfig,
     FeatureSpec,
     MetricMode,
     SurfaceConfig,
+    add_surfaces,  # type: ignore[attr-defined]
+    build_truth,  # type: ignore[attr-defined]
+    compute_potential_outcomes,  # type: ignore[attr-defined]
+    multiply_surfaces,  # type: ignore[attr-defined]
     sample_features,
+    sigmoid_surface,  # type: ignore[attr-defined]
+    threshold_surface,  # type: ignore[attr-defined]
 )
-from pytyche.generate.core import compute_potential_outcomes  # type: ignore[attr-defined]
-
+from tests.conftest import EXACT
 
 # ---------------------------------------------------------------------------
 # Shared test helpers
@@ -644,7 +648,8 @@ class TestInteractionHurdleSurface:
         """tau_i = p1_i*m1_i - p0_i*m0_i holds per-row with interaction surfaces."""
         cate = interaction_hurdle_truth.cate_per_visitor.values
         x = features["x"].to_numpy()
-        sigmoid = lambda z: 1.0 / (1.0 + np.exp(-z))
+        def sigmoid(z):
+            return 1.0 / (1.0 + np.exp(-z))
         for i in range(len(features)):
             p0_i = 0.2
             p1_i = float(np.clip(0.2 + 0.5 * sigmoid(x[i]), 0.0, 1.0))
@@ -765,10 +770,6 @@ class TestThresholdBinarySurface:
 # ---------------------------------------------------------------------------
 # Task 5.3 — Typed truth construction (build_truth)
 # ---------------------------------------------------------------------------
-
-from pytyche.generate.core import build_truth  # type: ignore[attr-defined]
-from pytyche.contracts import CalibrationTruth, MetricFamily
-
 
 class TestBuildTruthBinary:
     """build_truth constructs a CalibrationTruth from a TruthResult for binary metrics."""
@@ -911,12 +912,6 @@ class TestBuildTruthHurdle:
 # Task 5.4 — Composable surface helpers
 # ---------------------------------------------------------------------------
 
-from pytyche.generate.core import (  # type: ignore[attr-defined]
-    add_surfaces,
-    multiply_surfaces,
-    sigmoid_surface,
-    threshold_surface,
-)
 
 
 class TestAddSurfaces:
@@ -1034,7 +1029,7 @@ class TestSigmoidSurface:
         self, features: pd.DataFrame
     ) -> None:
         """sigmoid_surface output is always in (0, 1)."""
-        x = features["x"].to_numpy()
+        features["x"].to_numpy()
         s = SurfaceConfig(fn=lambda X: X["x"].to_numpy())
         result = sigmoid_surface(s).fn(features)
         assert np.all(result > 0.0) and np.all(result < 1.0), (

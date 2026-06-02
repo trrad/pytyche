@@ -43,7 +43,7 @@ def _metric_to_family(metric: str) -> MetricFamily:
     except KeyError:
         raise ValueError(
             f"Unknown metric {metric!r}. Expected one of {sorted(_METRIC_FAMILIES)}"
-        )
+        ) from None
 
 
 def _make_visitors_df(

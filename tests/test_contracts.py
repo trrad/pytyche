@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 
 from pytyche.contracts import (
+    VISITOR_SCHEMA,
     AlignedVisitorArray,
     AnalysisResult,
     BetweenRule,
@@ -24,7 +25,6 @@ from pytyche.contracts import (
     ComparisonResult,
     ComparisonRule,
     Decision,
-    DecompositionSamples,
     DiagnosticsBundle,
     DiscoveredSegment,
     DiscoveryProvenance,
@@ -36,9 +36,7 @@ from pytyche.contracts import (
     RegisteredSegment,
     SegmentRule,
     VariantData,
-    VISITOR_SCHEMA,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers

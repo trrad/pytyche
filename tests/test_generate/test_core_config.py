@@ -7,8 +7,6 @@ Tasks:
 
 from __future__ import annotations
 
-from typing import Callable
-
 import numpy as np
 import pytest
 
@@ -22,7 +20,6 @@ from pytyche.generate.core import (
     V2GeneratorConfig,
     generate_v2_core,
 )
-
 
 # ---------------------------------------------------------------------------
 # Task 1.1 — Config scaffold
@@ -131,12 +128,14 @@ class TestMixtureConfig:
 
 class TestSurfaceConfig:
     def test_surface_config_with_callable(self) -> None:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         cfg = SurfaceConfig(fn=fn)
         assert cfg.fn is fn
 
     def test_surface_config_is_frozen(self) -> None:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         cfg = SurfaceConfig(fn=fn)
         with pytest.raises(AttributeError):
             cfg.fn = fn  # type: ignore[misc]
@@ -171,7 +170,8 @@ class TestMetricMode:
         assert mode.m1_surface is None
 
     def test_hurdle_metric_mode_valid(self) -> None:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         mode = MetricMode(
             metric_id="revenue_per_visitor",
             p0_surface=SurfaceConfig(fn=fn),
@@ -187,7 +187,8 @@ class TestMetricMode:
         assert mode.sigma1_surface is not None
 
     def test_unknown_metric_id_raises_value_error(self) -> None:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="metric_id"):
             MetricMode(
                 metric_id="unknown_metric",
@@ -196,7 +197,8 @@ class TestMetricMode:
             )
 
     def test_binary_metric_with_hurdle_surfaces_raises_value_error(self) -> None:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="conversion_rate"):
             MetricMode(
                 metric_id="conversion_rate",
@@ -206,7 +208,8 @@ class TestMetricMode:
             )
 
     def test_hurdle_metric_with_missing_surfaces_raises_value_error(self) -> None:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="revenue_per_visitor"):
             MetricMode(
                 metric_id="revenue_per_visitor",
@@ -217,7 +220,8 @@ class TestMetricMode:
             )
 
     def test_metric_mode_is_frozen(self) -> None:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         mode = MetricMode(
             metric_id="conversion_rate",
             p0_surface=SurfaceConfig(fn=fn),
@@ -235,7 +239,8 @@ class TestV2GeneratorConfig:
         )
 
     def _make_metric_mode(self) -> MetricMode:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         return MetricMode(
             metric_id="conversion_rate",
             p0_surface=SurfaceConfig(fn=fn),
@@ -254,7 +259,8 @@ class TestV2GeneratorConfig:
         assert cfg.seed == 42
 
     def test_valid_config_with_mixture_sampler(self) -> None:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         cfg = V2GeneratorConfig(
             n_visitors=300,
             feature_sampler=MixtureConfig(
@@ -301,7 +307,8 @@ class TestV2GeneratorConfig:
 
 class TestGenerateV2CoreEntrypoint:
     def _make_minimal_config(self) -> V2GeneratorConfig:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         return V2GeneratorConfig(
             n_visitors=200,
             feature_sampler=CopulaConfig(
@@ -369,7 +376,8 @@ class TestMetricModeSigma:
     """MetricMode enforces sigma surface requirements."""
 
     def test_hurdle_missing_sigma_raises(self) -> None:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="sigma"):
             MetricMode(
                 metric_id="revenue_per_visitor",
@@ -381,7 +389,8 @@ class TestMetricModeSigma:
             )
 
     def test_binary_with_sigma_raises(self) -> None:
-        fn: Callable[[object], np.ndarray] = lambda X: np.zeros(len(X))  # type: ignore[arg-type]
+        def fn(X: object) -> np.ndarray:
+            return np.zeros(len(X))  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="conversion_rate"):
             MetricMode(
                 metric_id="conversion_rate",

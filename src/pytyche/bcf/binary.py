@@ -43,22 +43,20 @@ module top with no circular dependency.
 from __future__ import annotations
 
 import time
-from functools import partial
 from dataclasses import replace
+from functools import partial
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax import lax, random
-
 from bartz.grove import evaluate_forest
 from bartz.jaxext import truncated_normal_onesided
 from bartz.mcmcstep import init, make_p_nonterminal
 from bartz.mcmcstep._step import step_trees
+from jax import lax, random
 
-from pytyche.bcf.config import GPUBCFConfig, BinaryGPUBCFResult
+from pytyche.bcf.config import BinaryGPUBCFResult, GPUBCFConfig
 from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
-
 
 # ---------------------------------------------------------------------------
 # Phase 2: Binary (probit) BCF

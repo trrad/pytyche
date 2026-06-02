@@ -10,6 +10,8 @@ import jax
 import jax.numpy as jnp
 from jax import lax, random
 
+from pytyche.bcf.diagnostics.topology import topology_hash_lanes
+from pytyche.bcf.hurdle.proposals import _propose_single_tree_with_move
 from pytyche.bcf.lml import (
     _hurdle_count_trees,
     _hurdle_resid_sums,
@@ -19,8 +21,8 @@ from pytyche.bcf.lml import (
     _precompute_leaf_terms_hurdle,
     _precompute_likelihood_terms_hurdle,
 )
-from pytyche.bcf.hurdle.proposals import _propose_single_tree_with_move
-from pytyche.bcf.diagnostics.topology import topology_hash_lanes
+
+_DEFAULT_MIN_SAMPLES_LEAF = jnp.int32(5)
 
 
 def _hurdle_step_forest(
@@ -48,7 +50,7 @@ def _hurdle_step_forest(
     kappa: jax.Array,
     p_nonterminal: jax.Array,
     n: int,
-    min_samples_leaf: jax.Array = jnp.int32(5),
+    min_samples_leaf: jax.Array = _DEFAULT_MIN_SAMPLES_LEAF,
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
     per_leaf_gamma: bool = True,

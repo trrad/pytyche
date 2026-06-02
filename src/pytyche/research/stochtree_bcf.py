@@ -26,12 +26,10 @@ import time
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
-
 from stochtree import BCFModel
 from stochtree.hurdle_bcf import HurdleBCFModel
 
 from pytyche.contracts import ObservedExperimentData
-
 
 # ---------------------------------------------------------------------------
 # Configuration

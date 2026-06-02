@@ -21,7 +21,8 @@ Surfaces are Callable[[pd.DataFrame], np.ndarray].
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Callable, Literal
+from collections.abc import Callable
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -37,7 +38,6 @@ from pytyche.contracts import (
     VariantData,
 )
 from pytyche.validation import validate_alignment, validate_observed_data
-
 
 # ---------------------------------------------------------------------------
 # Feature spec
@@ -839,7 +839,7 @@ def _metric_to_family(metric_id: str) -> MetricFamily:
         raise ValueError(
             f"_metric_to_family: unknown metric_id {metric_id!r}. "
             f"Known: {sorted(_METRIC_FAMILY)}"
-        )
+        ) from None
 
 
 # ---------------------------------------------------------------------------

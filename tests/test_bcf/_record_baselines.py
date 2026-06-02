@@ -194,8 +194,8 @@ def record_continuous() -> None:
 
 def record_binary() -> None:
     """Record BASELINE_BINARY — fit_binary_bcf fingerprint."""
-    from pytyche.bcf.config import GPUBCFConfig
     from pytyche.bcf.binary import fit_binary_bcf
+    from pytyche.bcf.config import GPUBCFConfig
 
     X, Z, y_binary, propensity = _generate_binary_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)

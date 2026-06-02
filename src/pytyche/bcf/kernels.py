@@ -19,7 +19,6 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-
 # ---------------------------------------------------------------------------
 # Batched scatter-add (reduce GPU atomic contention)
 # ---------------------------------------------------------------------------

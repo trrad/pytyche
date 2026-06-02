@@ -32,22 +32,19 @@ import dataclasses
 import numpy as np
 import pandas as pd
 import pytest
-
 from scipy.special import expit, logit
-
-from tests.conftest import NUMERICAL
 
 from pytyche.generate.core import MixtureConfig, sample_features
 from pytyche.generate.scenarios import (
+    TEMPLATES,
     ClusterEffectProfile,
     DriverInfo,
     SignalTerm,
-    TEMPLATES,
     _evaluate_signal,
     _relative_lift_to_logit_shift,
     _severity_multiplicative_factor,
 )
-
+from tests.conftest import NUMERICAL
 
 # ---------------------------------------------------------------------------
 # Task 1.1 — SignalTerm validation

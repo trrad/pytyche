@@ -35,21 +35,19 @@ both helpers are imported at module top and there is no circular dependency.
 from __future__ import annotations
 
 import time
-from functools import partial
 from dataclasses import replace
+from functools import partial
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax import lax, random
-
 from bartz.grove import evaluate_forest
 from bartz.mcmcstep import init, make_p_nonterminal
 from bartz.mcmcstep._step import step_error_cov_inv, step_trees
+from jax import lax, random
 
-from pytyche.bcf.config import GPUBCFConfig, ContinuousGPUBCFResult
+from pytyche.bcf.config import ContinuousGPUBCFResult, GPUBCFConfig
 from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
-
 
 # ---------------------------------------------------------------------------
 # Phase 1: Continuous BCF

@@ -18,33 +18,30 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pytyche.generate.core import (
+from pytyche.contracts import (
+    VISITOR_SCHEMA,
+    AlignedVisitorArray,
+    CalibrationBundle,
+    CalibrationTruth,
+    ObservedExperimentData,
+    VariantData,
+)
+from pytyche.generate.core import (  # type: ignore[attr-defined]
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,
     MetricMode,
     SurfaceConfig,
     TruthResult,
-    compute_potential_outcomes,
-    sample_features,
-)
-from pytyche.generate.core import (  # type: ignore[attr-defined]
     assign_and_observe,
     build_bundle,
-)
-from pytyche.contracts import (
-    AlignedVisitorArray,
-    CalibrationBundle,
-    CalibrationTruth,
-    ObservedExperimentData,
-    VISITOR_SCHEMA,
-    VariantData,
+    compute_potential_outcomes,
+    sample_features,
 )
 from pytyche.validation import (
     AlignmentViolation,
     validate_observed_data,
 )
-
 
 # ---------------------------------------------------------------------------
 # Shared test helpers
@@ -180,7 +177,7 @@ class TestObservedTruthBoundary:
     ) -> None:
         """None of the known truth-field column names appear in visitor DataFrames."""
         for variant in bundle.observed.variants:
-            df_cols = set(c.lower() for c in variant.visitors.columns)
+            df_cols = {c.lower() for c in variant.visitors.columns}
             leaked = df_cols & _TRUTH_FIELD_NAMES
             assert not leaked, (
                 f"Variant '{variant.name}' observed DataFrame contains truth "

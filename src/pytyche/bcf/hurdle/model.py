@@ -22,34 +22,32 @@ import time
 from pathlib import Path
 from typing import Any
 
-import jax
 import jax.numpy as jnp
 import numpy as np
-from jax import random
 from bartz.jaxext import truncated_normal_onesided
+from jax import random
 
-from pytyche.bcf.kernels import _hurdle_evaluate_dual_forest
-from pytyche.bcf.lml import _solve_gamma_prior
 from pytyche.bcf.config import (
     GPUBCFConfig,
     JointGPUBCFResult,
     _leaf_index_dtype,
 )
-from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
-from pytyche.bcf.cpu_gfr import _run_cpu_gfr, _assemble_carry_from_cpu_gfr
+from pytyche.bcf.cpu_gfr import _assemble_carry_from_cpu_gfr, _run_cpu_gfr
 from pytyche.bcf.gfr import _gfr_warmstart
-from pytyche.bcf.hurdle.proposals import _init_hurdle_forest
-from pytyche.bcf.hurdle.step import _hurdle_step_forest
-from pytyche.diagnostics.convergence import (
-    _tau_hat_quantiles_from_carry,
-    _between_chunk_diagnostics,
-    _compile_diagnostics,
-)
 from pytyche.bcf.hurdle.orchestration import (
     _compute_ppc_summary,
-    _get_chunk_fns,
     _run_chunk,
     _run_sampling_chunk,
+)
+from pytyche.bcf.hurdle.proposals import _init_hurdle_forest
+from pytyche.bcf.hurdle.step import _hurdle_step_forest
+from pytyche.bcf.kernels import _hurdle_evaluate_dual_forest
+from pytyche.bcf.lml import _solve_gamma_prior
+from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
+from pytyche.diagnostics.convergence import (
+    _between_chunk_diagnostics,
+    _compile_diagnostics,
+    _tau_hat_quantiles_from_carry,
 )
 
 
@@ -386,7 +384,7 @@ def fit_joint_hurdle_bcf(
                 config.max_depth,
             )
             gfr_sweep_times = gpu_gfr_sweep_times
-            print(f"  GFR warm-start complete", flush=True)
+            print("  GFR warm-start complete", flush=True)
 
     gfr_seconds = time.time() - t_phase
 
@@ -407,17 +405,17 @@ def fit_joint_hurdle_bcf(
 
     # NG hyperparams as kwargs for _run_chunk/_run_sampling_chunk
     retain_topology = bool(config.retain_topology_history)
-    _ng_kwargs = dict(
-        a_gamma=a_gamma_py, b_gamma=b_gamma_py,
-        a_tau_ng=a_tau_ng_py, b_tau_ng=b_tau_ng_py,
-        kappa_ng=float(config.kappa_sev),
-        tau0_a_prior=float(config.tau0_a_prior),
-        tau0_b_prior=float(config.tau0_b_prior),
-        freeze_gamma=bool(config.freeze_gamma),
-        sev_weight=1.0,  # Placeholder for future VALOR focal weighting
-        per_leaf_gamma=bool(config.per_leaf_gamma),
-        retain_topology_history=retain_topology,
-    )
+    _ng_kwargs = {
+        "a_gamma": a_gamma_py, "b_gamma": b_gamma_py,
+        "a_tau_ng": a_tau_ng_py, "b_tau_ng": b_tau_ng_py,
+        "kappa_ng": float(config.kappa_sev),
+        "tau0_a_prior": float(config.tau0_a_prior),
+        "tau0_b_prior": float(config.tau0_b_prior),
+        "freeze_gamma": bool(config.freeze_gamma),
+        "sev_weight": 1.0,  # Placeholder for future VALOR focal weighting
+        "per_leaf_gamma": bool(config.per_leaf_gamma),
+        "retain_topology_history": retain_topology,
+    }
 
     # Retention accumulators (one list per chunk; concatenated along axis=1
     # at the end into a single TopologyHistory). Each per-chunk array is
@@ -431,7 +429,7 @@ def fit_joint_hurdle_bcf(
 
     # --- Burn-in phase (discard samples) ---
     chunk_idx = 0
-    for i in range(n_burnin_chunks):
+    for _i in range(n_burnin_chunks):
         chunk_idx += 1
         t_chunk = time.time()
         if retain_topology:
@@ -604,7 +602,7 @@ def fit_joint_hurdle_bcf(
         return carry
 
     trace_chunk_idx = 0
-    for i in range(n_mcmc_chunks):
+    for _i in range(n_mcmc_chunks):
         chunk_idx += 1
         t_chunk = time.time()
         carry = _process_sampling_chunk(

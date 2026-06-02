@@ -9,19 +9,16 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tests.conftest import RECOVERY, TIGHT
-
 from pytyche.contracts import (
+    VISITOR_SCHEMA,
     CalibrationBundle,
     CalibrationTruth,
     MetricFamily,
     ObservedExperimentData,
-    VariantData,
-    VISITOR_SCHEMA,
 )
 from pytyche.generate.api import generate
 from pytyche.validation import validate_observed_data
-
+from tests.conftest import RECOVERY, TIGHT
 
 # ---------------------------------------------------------------------------
 # Scenario configs (module-level, reused across test classes)
@@ -139,7 +136,7 @@ class TestGenerateBinary:
         pcts = np.array([0.6, 0.4])
         pcts = pcts / pcts.sum()
         effects = [0.03, 0.01]
-        expected = sum(p * e for p, e in zip(pcts, effects))
+        expected = sum(p * e for p, e in zip(pcts, effects, strict=False))
         assert abs(bundle.truth.effect - expected) < TIGHT
 
     def test_cate_per_visitor_aligned(self, bundle: CalibrationBundle):
@@ -249,7 +246,7 @@ class TestDeterminism:
     def test_same_seed_same_output(self):
         b1 = generate(n_visitors=200, segments=BINARY_SEGMENTS, seed=99)
         b2 = generate(n_visitors=200, segments=BINARY_SEGMENTS, seed=99)
-        for v1, v2 in zip(b1.observed.variants, b2.observed.variants):
+        for v1, v2 in zip(b1.observed.variants, b2.observed.variants, strict=False):
             assert v1.visitors.equals(v2.visitors)
 
     def test_different_seeds_different_output(self):

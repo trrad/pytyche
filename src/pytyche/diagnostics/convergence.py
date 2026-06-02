@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import numpy as np
 
-
 # ---------------------------------------------------------------------------
 # Simple 1D ESS (from bcf_diagnostics)
 # ---------------------------------------------------------------------------
@@ -155,10 +154,10 @@ def _split_rhat(chains: np.ndarray) -> float:
         [chains[:half, :], chains[half:2*half, :]], axis=1,
     )  # (half, 2*C)
 
-    M = 2 * C
+    M = 2 * C  # noqa: F841 — Vehtari-2021 notation; referenced in `# (M,)` below
     N = half
     chain_means = split_chains.mean(axis=0)  # (M,)
-    grand_mean = chain_means.mean()
+    grand_mean = chain_means.mean()  # noqa: F841 — third member of (B, W, grand_mean)
     B = N * np.var(chain_means, ddof=1)
     W = np.mean(np.var(split_chains, axis=0, ddof=1))
 

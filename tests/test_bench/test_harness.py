@@ -16,8 +16,8 @@ import pytest
 
 from bench.harness import (
     CSV_FIELDS,
-    KEY_FIELDS,
     GRIDS,
+    KEY_FIELDS,
     PUBLICATION_GRID,
     SMOKE_GRID,
     ResultsRow,
@@ -27,7 +27,6 @@ from bench.harness import (
     read_existing_keys,
 )
 from bench.runners import BenchResult
-
 
 # ---------------------------------------------------------------------------
 # Fixtures

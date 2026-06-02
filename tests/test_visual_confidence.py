@@ -20,8 +20,7 @@ import math
 import numpy as np
 import pytest
 
-from tests.conftest import EXACT, TIGHT
-
+from pytyche.contracts import CalibrationBundle
 from pytyche.generate.core import (
     AssignmentConfig,
     CopulaConfig,
@@ -31,12 +30,11 @@ from pytyche.generate.core import (
     V2GeneratorConfig,
     generate_v2_core,
 )
-from pytyche.contracts import CalibrationBundle
 from pytyche.visual_confidence import (
     VisualConfidencePayload,
     build_visual_confidence_payload,
 )
-
+from tests.conftest import EXACT
 
 # ---------------------------------------------------------------------------
 # Shared fixtures — generate known bundles once per module

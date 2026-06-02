@@ -8,18 +8,18 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-import numpy as np
-
 import jax
 import jax.numpy as jnp
-from jax import random
-
+import numpy as np
 from bartz.grove import (
     is_actual_leaf,
     is_leaves_parent,
+)
+from bartz.grove import (
     traverse_forest as _traverse_forest,
 )
 from bartz.mcmcstep import init, make_p_nonterminal
+from jax import random
 
 
 class HurdleMove(NamedTuple):

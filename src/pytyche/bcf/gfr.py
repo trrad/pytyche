@@ -28,9 +28,8 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from jax import lax, random
-
 from bartz.jaxext import truncated_normal_onesided
+from jax import lax, random
 
 from pytyche.bcf.kernels import (
     _fused_scatter_add,
@@ -40,7 +39,6 @@ from pytyche.bcf.lml import (
     _hurdle_sufficient_stats,
     _log_marginal_leaves,
 )
-
 
 # ---------------------------------------------------------------------------
 # GFR (Grow-From-Root) warm-start
@@ -109,7 +107,6 @@ def _gfr_level_split_logps(
     no_split_logps : (num_nodes,) log-prob of not splitting per node
     node_counts : (num_nodes,) count of observations per node
     """
-    n = X_binned.shape[1]
     p = X_binned.shape[0]
     level_end = level_start + num_nodes
 

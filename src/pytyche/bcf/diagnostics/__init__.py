@@ -24,17 +24,18 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from scipy.stats import kstest, norm as sp_norm, spearmanr
+from scipy.stats import kstest, spearmanr
+from scipy.stats import norm as sp_norm
 
 if TYPE_CHECKING:
     from pytyche.bcf.diagnostics.topology import TopologyHistory
 
+from pytyche.calibrate._coverage_levels import COVERAGE_LEVELS, level_suffix  # noqa: F401
 from pytyche.diagnostics.convergence import (
     compute_ess,
+    compute_posterior_stability,  # noqa: F401 — re-exported
     compute_rhat,
-    compute_posterior_stability,
 )
-
 
 # ---------------------------------------------------------------------------
 # Pre-sort helpers for fast quantile computation
@@ -137,7 +138,7 @@ class BCFDiagnosticData:
     # Optional retained topology trace (populated when the producing fit was
     # configured with GPUBCFConfig.retain_topology_history=True). When None
     # (default), compute_slim_diagnostics emits no topology.* keys.
-    topology_history: "TopologyHistory | None" = None
+    topology_history: TopologyHistory | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -340,7 +341,6 @@ def extract_diagnostics_gpu(
         Observed revenue.
     """
     n = len(Z)
-    S = result.sigma2_samples.shape[0]
     # Placeholder zero arrays for channel-level sample fields not available
     # in summary mode. Downstream functions guard on p0_samples is None.
     zeros_ns = np.zeros((n, 0), dtype=np.float32)
@@ -503,7 +503,6 @@ def compute_ppc_continuous(diag: BCFDiagnosticData) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
-from pytyche.calibrate._coverage_levels import COVERAGE_LEVELS, level_suffix  # noqa: F401
 
 
 def compute_coverage(
@@ -698,7 +697,7 @@ def compute_segment_diagnostics(
         if not seg_coverages[lvl]:
             continue
         weighted_cov = sum(
-            c * s for c, s in zip(seg_coverages[lvl], seg_sizes)
+            c * s for c, s in zip(seg_coverages[lvl], seg_sizes, strict=False)
         ) / total_size
         sfx = level_suffix(lvl)
         result[f"seg_coverage_{sfx}"] = round(weighted_cov, 6)

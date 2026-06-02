@@ -15,10 +15,9 @@ from __future__ import annotations
 import subprocess
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-
 
 # ---------------------------------------------------------------------------
 # RunLog — JSONL event accumulator
@@ -406,4 +405,4 @@ def build_resource_summary(
 
 def _now_iso() -> str:
     """Current UTC timestamp in ISO 8601 format."""
-    return datetime.now(tz=timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.now(tz=UTC).isoformat(timespec="milliseconds")

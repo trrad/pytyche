@@ -27,7 +27,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy.stats import norm as sp_norm, spearmanr
+from scipy.stats import norm as sp_norm
+from scipy.stats import spearmanr
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 # `from stochtree.hurdle_bcf import HurdleBCFModel` moved into _fit_joint_hurdle
@@ -36,15 +37,11 @@ from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 # all (via pytyche/__init__.py's eager `from pytyche.target.sequential import
 # run_sequential_targeting, TargetingSimConfig`), which broke pure-GPU consumers
 # like the calibration sweep that don't touch the joint estimator.
-
 from pytyche.generate.core import (
-    MetricMode,
-    V2GeneratorConfig,
     compute_potential_outcomes,
     sample_features,
 )
 from pytyche.generate.scenarios import TEMPLATES
-
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -768,7 +765,6 @@ def _compute_round_metrics(
     treated = Z == 1.0
     tp = float((treated & truly_pos).sum())
     fp = float((treated & truly_neg).sum())
-    fn = float((~treated & truly_pos).sum())
     n_pos = float(truly_pos.sum())
     n_neg = float(truly_neg.sum())
     tpr = tp / n_pos if n_pos > 0 else float("nan")
@@ -946,7 +942,7 @@ def run_sequential_targeting(
             # d_tau: count unique split features in the policy tree
             tree_features = current_segments.tree.tree_.feature
             d_tau_running = max(
-                float(len(set(f for f in tree_features if f >= 0))),
+                float(len({f for f in tree_features if f >= 0})),
                 1.0,
             )
             # sigma_tau: std of posterior mean CATEs

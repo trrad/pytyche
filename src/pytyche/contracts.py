@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
-class MetricFamily(str, enum.Enum):
+class MetricFamily(enum.StrEnum):
     """Abstract metric family taxonomy.
 
     Determines model structure and decomposition availability.
@@ -54,7 +54,7 @@ class MetricFamily(str, enum.Enum):
     REAL = "real"
 
 
-class Decision(str, enum.Enum):
+class Decision(enum.StrEnum):
     """Monitoring decision outcome.
 
     ``SHIP``: deploy the treatment.
@@ -67,7 +67,7 @@ class Decision(str, enum.Enum):
     STOP = "stop"
 
 
-class ClaimLevel(str, enum.Enum):
+class ClaimLevel(enum.StrEnum):
     """What the operator can claim from the analysis.
 
     Describes the evidentiary strength, not the splitting mechanism.
@@ -201,7 +201,8 @@ class SegmentRule:
         # Enforce canonical sort: primary by feature name, secondary by
         # clause type name for deterministic ordering of same-feature clauses
         # (e.g. ComparisonRule("age", "gt", 18) before EqRule("age", "senior")).
-        sort_key = lambda c: (c.feature, type(c).__name__, repr(c))
+        def sort_key(c):
+            return (c.feature, type(c).__name__, repr(c))
         sorted_clauses = tuple(sorted(self.clauses, key=sort_key))
         if self.clauses != sorted_clauses:
             object.__setattr__(self, "clauses", sorted_clauses)

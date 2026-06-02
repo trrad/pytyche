@@ -40,7 +40,6 @@ from scipy.special import digamma, polygamma
 
 from pytyche.bcf.kernels import _fused_scatter_add
 
-
 # ---------------------------------------------------------------------------
 # Per-iteration parallel-stage factors (mirrors bartz's PreLkV / PreLk / PreLf)
 # ---------------------------------------------------------------------------
@@ -252,7 +251,6 @@ def _hurdle_resid_sums(
     Counts are NOT scattered here; they live in the parallel-stage
     ``count_trees_*`` arrays.
     """
-    n = leaf_indices.shape[0]
     mask_f = conv_mask.astype(jnp.float32)
     h_sev = basis * mask_f
 

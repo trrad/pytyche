@@ -15,17 +15,16 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from pytyche.bcf.config import GPUBCFConfig
 from pytyche.bcf.diagnostics.topology import (  # pyright: ignore[reportAttributeAccessIssue]
     TopologyHistory,
     combine_lanes,
     compute_topology_metrics,
     topology_hash_lanes,
 )
-from pytyche.bcf.config import GPUBCFConfig
 from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 from pytyche.bcf.hurdle.proposals import _init_hurdle_forest
 from pytyche.bcf.hurdle.step import _hurdle_step_forest
-
 
 # ---------------------------------------------------------------------------
 # Section A — topology_hash_lanes + combine_lanes (tasks 2.1–2.6)
@@ -425,40 +424,40 @@ def _step_inputs():
     leaf_indices = state.forest.leaf_indices.astype(jnp.uint8)
     p_nonterminal = state.forest.p_nonterminal
 
-    return dict(
+    return {
         # PRNG seed for the step
-        key=jax.random.key(20260512),
-        var_trees=var_trees,
-        split_trees=split_trees,
-        alpha_trees=alpha_trees,
-        beta_trees=beta_trees,
-        gamma_trees=gamma_trees,
-        leaf_indices_all=leaf_indices,
-        X_binned=X_binned,
-        max_split=max_split,
-        resid_conv=z_init,                       # residuals
-        resid_sev=jnp.asarray(rng.standard_normal(n), dtype=jnp.float32),
-        conv_mask=conv_mask,
-        basis=basis,
-        tau_hat=jnp.ones(n, jnp.float32),
-        tau_0=jnp.float32(1.0),
-        tau_conv=jnp.float32(1.0 / num_trees),
-        tau_sev=jnp.float32(1.0 / num_trees),
-        a_gamma=jnp.float32(1.0),
-        b_gamma=jnp.float32(1.0),
-        a_tau=jnp.float32(1.0),
-        b_tau=jnp.float32(1.0),
-        kappa=jnp.float32(1.0),
-        p_nonterminal=p_nonterminal,
-        n=n,
+        "key": jax.random.key(20260512),
+        "var_trees": var_trees,
+        "split_trees": split_trees,
+        "alpha_trees": alpha_trees,
+        "beta_trees": beta_trees,
+        "gamma_trees": gamma_trees,
+        "leaf_indices_all": leaf_indices,
+        "X_binned": X_binned,
+        "max_split": max_split,
+        "resid_conv": z_init,                       # residuals
+        "resid_sev": jnp.asarray(rng.standard_normal(n), dtype=jnp.float32),
+        "conv_mask": conv_mask,
+        "basis": basis,
+        "tau_hat": jnp.ones(n, jnp.float32),
+        "tau_0": jnp.float32(1.0),
+        "tau_conv": jnp.float32(1.0 / num_trees),
+        "tau_sev": jnp.float32(1.0 / num_trees),
+        "a_gamma": jnp.float32(1.0),
+        "b_gamma": jnp.float32(1.0),
+        "a_tau": jnp.float32(1.0),
+        "b_tau": jnp.float32(1.0),
+        "kappa": jnp.float32(1.0),
+        "p_nonterminal": p_nonterminal,
+        "n": n,
         # Static knobs
-        min_samples_leaf=jnp.int32(5),
-        freeze_gamma=False,
-        sev_weight=1.0,
+        "min_samples_leaf": jnp.int32(5),
+        "freeze_gamma": False,
+        "sev_weight": 1.0,
         # per_leaf_gamma is varied per-test (see below)
-        num_trees=num_trees,
-        tree_size=tree_size,
-    )
+        "num_trees": num_trees,
+        "tree_size": tree_size,
+    }
 
 
 @pytest.mark.gpu
@@ -472,12 +471,12 @@ def test_step_forest_default_off_is_deterministic(_step_inputs, per_leaf_gamma):
     path collapses to the same 8-tuple as pre-change HEAD.
     """
     inputs = _step_inputs
-    kwargs = dict(
-        min_samples_leaf=inputs["min_samples_leaf"],
-        freeze_gamma=inputs["freeze_gamma"],
-        sev_weight=inputs["sev_weight"],
-        per_leaf_gamma=per_leaf_gamma,
-    )
+    kwargs = {
+        "min_samples_leaf": inputs["min_samples_leaf"],
+        "freeze_gamma": inputs["freeze_gamma"],
+        "sev_weight": inputs["sev_weight"],
+        "per_leaf_gamma": per_leaf_gamma,
+    }
     positional = (
         inputs["key"],
         inputs["var_trees"], inputs["split_trees"],
@@ -502,11 +501,11 @@ def test_step_forest_default_off_is_deterministic(_step_inputs, per_leaf_gamma):
     assert len(out_default) == 8
     assert len(out_explicit_false) == 8
     # Element-wise equality across all 8 outputs.
-    for a, b in zip(out_default, out_explicit_false):
+    for a, b in zip(out_default, out_explicit_false, strict=False):
         assert jnp.array_equal(a, b)
     # Also: deterministic when called twice with the same key.
     out_default_again = _hurdle_step_forest(*positional, **kwargs)
-    for a, b in zip(out_default, out_default_again):
+    for a, b in zip(out_default, out_default_again, strict=False):
         assert jnp.array_equal(a, b)
 
 
