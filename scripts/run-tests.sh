@@ -64,8 +64,8 @@ case "$TIER" in
     $PYTEST -m "not statistical and not slow and not gpu" "$@"
     ;;
   standard)
-    info "pytyche tests (standard — statistical included; gpu/slow/calibration excluded)"
-    $PYTEST -m "not gpu" "$@"
+    info "pytyche tests (standard — statistical included; gpu/slow/calibration/benchmark excluded)"
+    $PYTEST -m "not gpu and not slow and not calibration and not benchmark" "$@"
     ;;
   full)
     info "pytyche tests (full — including slow + calibration + gpu)"

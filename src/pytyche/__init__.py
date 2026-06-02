@@ -6,55 +6,123 @@ Public surface (D6): 31 exported names across FIT / COMPARE / GENERATE / CALIBRA
 TARGET / CONTRACTS tiers. Import with ``from pytyche import X`` or ``import pytyche``.
 
 See ``pytyche.__all__`` for the authoritative export list.
+
+Heavy submodules (jax / bartz / numpyro / stochtree) are resolved lazily via
+PEP 562 ``__getattr__``. ``import pytyche`` itself does not pull jax — that
+keeps the bare package importable in environments where heavy deps are not
+installed (e.g., CI import-smoke), while preserving the
+``from pytyche import X`` ergonomics.
 """
+
+from typing import TYPE_CHECKING
 
 __version__ = "0.1.0.dev0"
 
-# FIT — BCF entry points (suffix-stripped per D5)
-from pytyche.bcf.binary import fit_binary_bcf
-from pytyche.bcf.config import (
-    BinaryGPUBCFResult,
-    ContinuousGPUBCFResult,
-    GPUBCFConfig,
-    JointGPUBCFResult,
-    compute_num_trees_tau,
-)
-from pytyche.bcf.continuous import fit_continuous_bcf
-from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
-from pytyche.bcf.hurdle.correction import compute_channel_correction
-from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+# Mapping: public-API name → submodule path it lives in.
+# Used by __getattr__ below to resolve attributes on demand.
+_LAZY: dict[str, str] = {
+    # FIT
+    "fit_binary_bcf": "pytyche.bcf.binary",
+    "fit_continuous_bcf": "pytyche.bcf.continuous",
+    "fit_hurdle_bcf": "pytyche.bcf.hurdle.compose",
+    "fit_joint_hurdle_bcf": "pytyche.bcf.hurdle.model",
+    "compute_channel_correction": "pytyche.bcf.hurdle.correction",
+    "GPUBCFConfig": "pytyche.bcf.config",
+    "ContinuousGPUBCFResult": "pytyche.bcf.config",
+    "BinaryGPUBCFResult": "pytyche.bcf.config",
+    "JointGPUBCFResult": "pytyche.bcf.config",
+    "compute_num_trees_tau": "pytyche.bcf.config",
+    # CALIBRATE
+    "calibrate": "pytyche.calibrate.sbc",
+    "OracleConfig": "pytyche.calibrate.sbc",
+    "ScenarioScorecard": "pytyche.calibrate.scorecard",
+    "compute_scorecard": "pytyche.calibrate.scorecard",
+    # COMPARE
+    "compare_variants": "pytyche.compare.variants",
+    "monitoring_recommendation": "pytyche.compare.variants",
+    "MonitoringThresholds": "pytyche.compare.variants",
+    # CONTRACTS
+    "AnalysisResult": "pytyche.contracts",
+    "CalibrationBundle": "pytyche.contracts",
+    "CalibrationRecord": "pytyche.contracts",
+    "CalibrationTruth": "pytyche.contracts",
+    "ClaimLevel": "pytyche.contracts",
+    "ComparisonResult": "pytyche.contracts",
+    "Decision": "pytyche.contracts",
+    "MonitoringRecommendation": "pytyche.contracts",
+    "ObservedExperimentData": "pytyche.contracts",
+    # GENERATE
+    "generate": "pytyche.generate.api",
+    "PROFILES": "pytyche.generate.scenarios",
+    "TEMPLATES": "pytyche.generate.scenarios",
+    "build_catalog": "pytyche.generate.scenarios",
+    # TARGET
+    "run_sequential_targeting": "pytyche.target.sequential",
+    "TargetingSimConfig": "pytyche.target.sequential",
+}
 
-# CALIBRATE — SBC + scorecard (suffix-stripped per D5)
-from pytyche.calibrate.sbc import OracleConfig, calibrate
-from pytyche.calibrate.scorecard import ScenarioScorecard, compute_scorecard
+if TYPE_CHECKING:
+    # Eager imports under TYPE_CHECKING so static analyzers (pyright, mypy)
+    # see the public surface. Not executed at runtime — __getattr__ resolves
+    # these lazily when actually accessed.
+    from pytyche.bcf.binary import fit_binary_bcf  # noqa: F401
+    from pytyche.bcf.config import (  # noqa: F401
+        BinaryGPUBCFResult,
+        ContinuousGPUBCFResult,
+        GPUBCFConfig,
+        JointGPUBCFResult,
+        compute_num_trees_tau,
+    )
+    from pytyche.bcf.continuous import fit_continuous_bcf  # noqa: F401
+    from pytyche.bcf.hurdle.compose import fit_hurdle_bcf  # noqa: F401
+    from pytyche.bcf.hurdle.correction import compute_channel_correction  # noqa: F401
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf  # noqa: F401
+    from pytyche.calibrate.sbc import OracleConfig, calibrate  # noqa: F401
+    from pytyche.calibrate.scorecard import ScenarioScorecard, compute_scorecard  # noqa: F401
+    from pytyche.compare.variants import (  # noqa: F401
+        MonitoringThresholds,
+        compare_variants,
+        monitoring_recommendation,
+    )
+    from pytyche.contracts import (  # noqa: F401
+        AnalysisResult,
+        CalibrationBundle,
+        CalibrationRecord,
+        CalibrationTruth,
+        ClaimLevel,
+        ComparisonResult,
+        Decision,
+        MonitoringRecommendation,
+        ObservedExperimentData,
+    )
+    from pytyche.generate.api import generate  # noqa: F401
+    from pytyche.generate.scenarios import PROFILES, TEMPLATES, build_catalog  # noqa: F401
+    from pytyche.target.sequential import (  # noqa: F401
+        TargetingSimConfig,
+        run_sequential_targeting,
+    )
 
-# COMPARE — variant comparison & monitoring (suffix-stripped per D5)
-from pytyche.compare.variants import (
-    MonitoringThresholds,
-    compare_variants,
-    monitoring_recommendation,
-)
 
-# CONTRACTS — typed inputs/outputs (curated subset of contracts.py)
-from pytyche.contracts import (
-    AnalysisResult,
-    CalibrationBundle,
-    CalibrationRecord,
-    CalibrationTruth,
-    ClaimLevel,
-    ComparisonResult,
-    Decision,
-    MonitoringRecommendation,
-    ObservedExperimentData,
-)
+def __getattr__(name: str):
+    """Resolve a public-API name by importing its host submodule on demand.
 
-# GENERATE — DGP generators (suffix-stripped per D5)
-from pytyche.generate.api import generate
-from pytyche.generate.scenarios import PROFILES, TEMPLATES, build_catalog
+    Caches the result on this module so subsequent accesses are direct.
+    Raises AttributeError for unknown names (standard import protocol).
+    """
+    module_path = _LAZY.get(name)
+    if module_path is None:
+        raise AttributeError(f"module 'pytyche' has no attribute {name!r}")
+    import importlib
 
-# fit_sbc_correction stays as a script; not exported as library
-# TARGET — sequential allocation
-from pytyche.target.sequential import TargetingSimConfig, run_sequential_targeting
+    module = importlib.import_module(module_path)
+    value = getattr(module, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(__all__) | set(globals()))
+
 
 __all__ = [
     "__version__",

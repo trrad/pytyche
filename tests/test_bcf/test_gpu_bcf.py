@@ -2,7 +2,16 @@
 
 Tests continuous, binary, and hurdle BCF against known ground truth.
 Uses small n (2000) for fast execution on local GPU.
+
+BCF-fit-based classes are marked `@pytest.mark.slow` so they are excluded
+from the `standard` test tier (which targets <2 min wall). Run them via
+`./scripts/run-tests.sh full` or `pytest -m slow`.
+
+Within slow classes, tests that share configs go through class-scoped
+fixtures so the fit runs once per class, not once per test.
 """
+
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -97,58 +106,61 @@ def _generate_hurdle_data(n=2000, p=5, seed=42):
     return X, Z, Y_rev, propensity, rpv_cate_true
 
 
+@pytest.fixture(scope="class")
+def continuous_bcf_fit():
+    """Single continuous BCF fit shared by TestContinuousGPUBCF tests."""
+    X, Z, y, propensity, tau_true = _generate_continuous_data()
+    config = GPUBCFConfig(
+        num_burnin=100,
+        num_mcmc=100,
+        num_trees_mu=100,
+        num_trees_tau=30,
+        random_seed=42,
+    )
+    result = fit_continuous_bcf(X, Z, y, propensity, config)
+    return SimpleNamespace(
+        result=result, X=X, Z=Z, y=y, propensity=propensity,
+        tau_true=tau_true, config=config,
+    )
+
+
+@pytest.mark.slow
 @pytest.mark.statistical
 class TestContinuousGPUBCF:
     """Phase 1: Continuous BCF validation."""
 
-    def test_cate_recovery(self):
+    def test_cate_recovery(self, continuous_bcf_fit):
         """CATE RMSE within 15% of true tau std, rank correlation ≥ 0.90."""
-        X, Z, y, propensity, tau_true = _generate_continuous_data()
-        config = GPUBCFConfig(
-            num_burnin=100,
-            num_mcmc=100,
-            num_trees_mu=100,
-            num_trees_tau=30,
-            random_seed=42,
-        )
-        result = fit_continuous_bcf(X, Z, y, propensity, config)
-
-        assert isinstance(result, ContinuousGPUBCFResult)
+        d = continuous_bcf_fit
+        assert isinstance(d.result, ContinuousGPUBCFResult)
 
         # Tau samples are on standardized scale — de-standardize
-        tau_hat = (result.tau_samples * result.y_std).mean(axis=1)
-        rmse = np.sqrt(np.mean((tau_hat - tau_true) ** 2))
-        tau_std = np.std(tau_true)
+        tau_hat = (d.result.tau_samples * d.result.y_std).mean(axis=1)
+        rmse = np.sqrt(np.mean((tau_hat - d.tau_true) ** 2))
+        tau_std = np.std(d.tau_true)
         relative_rmse = rmse / tau_std
 
         # Rank correlation
         from scipy.stats import spearmanr
-        rho, _ = spearmanr(tau_hat, tau_true)
+        rho, _ = spearmanr(tau_hat, d.tau_true)
 
         assert relative_rmse < 0.5, f"Relative RMSE too high: {relative_rmse:.3f}"
         assert rho > 0.70, f"Rank correlation too low: {rho:.3f}"
 
-    def test_sigma2_recovery(self):
+    def test_sigma2_recovery(self, continuous_bcf_fit):
         """σ² posterior mean within 50% of true value."""
-        X, Z, y, propensity, _ = _generate_continuous_data()
-        config = GPUBCFConfig(
-            num_burnin=100,
-            num_mcmc=100,
-            num_trees_mu=100,
-            num_trees_tau=30,
-            random_seed=42,
-        )
-        result = fit_continuous_bcf(X, Z, y, propensity, config)
+        d = continuous_bcf_fit
 
         # True sigma = 0.5, so true sigma² = 0.25
         # On standardized scale: sigma²_std = 0.25 / y_std²
-        sigma2_hat = result.sigma2_samples.mean()
-        true_sigma2_std = 0.25 / (result.y_std ** 2)
+        sigma2_hat = d.result.sigma2_samples.mean()
+        true_sigma2_std = 0.25 / (d.result.y_std ** 2)
         ratio = sigma2_hat / true_sigma2_std
 
         assert 0.3 < ratio < 3.0, f"σ² ratio: {ratio:.3f} (hat={sigma2_hat:.4f}, true_std={true_sigma2_std:.4f})"
 
 
+@pytest.mark.slow
 @pytest.mark.statistical
 class TestBinaryGPUBCF:
     """Phase 2: Binary (probit) BCF validation."""
@@ -180,6 +192,7 @@ class TestBinaryGPUBCF:
         assert rho > 0.40, f"Binary CATE rank correlation too low: {rho:.3f}"
 
 
+@pytest.mark.slow
 @pytest.mark.statistical
 class TestHurdleGPUBCF:
     """Phase 3: Composed hurdle BCF validation."""
@@ -226,57 +239,67 @@ class TestHurdleGPUBCF:
         assert np.all(np.isfinite(result["rpv_cates"]))
 
 
+@pytest.fixture(scope="class")
+def joint_hurdle_fit_n500():
+    """Small-n joint hurdle fit shared by shape/finiteness assertions.
+
+    Config covers result-shape and finite-output checks; diagnostic_interval=10
+    is harmless for the finiteness check and required for any caller that
+    wants the trajectory.
+    """
+    X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+    config = GPUBCFConfig(
+        num_burnin=20,
+        num_mcmc=20,
+        num_trees_mu=20,
+        num_trees_tau=10,
+        random_seed=42,
+        diagnostic_interval=10,
+    )
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    return SimpleNamespace(
+        result=result, X=X, Z=Z, Y_rev=Y_rev,
+        propensity=propensity, config=config,
+    )
+
+
+@pytest.mark.slow
 @pytest.mark.statistical
 class TestJointHurdleGPUBCF:
     """Phase 4: Joint shared-tree hurdle BCF validation."""
 
-    def test_result_shapes(self):
+    def test_result_shapes(self, joint_hurdle_fit_n500):
         """Verify JointGPUBCFResult has correct shapes (single chain)."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=20,
-            num_mcmc=20,
-            num_trees_mu=20,
-            num_trees_tau=10,
-            random_seed=42,
-            diagnostic_interval=10,
-        )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        d = joint_hurdle_fit_n500
+        assert isinstance(d.result, JointGPUBCFResult)
+        n = len(d.X)
+        S = d.config.num_mcmc
+        assert d.result.rpv_cate_samples.shape == (n, S)
+        assert d.result.p0_mean.shape == (n,)
+        assert d.result.p1_mean.shape == (n,)
+        assert d.result.sev0_mean.shape == (n,)
+        assert d.result.sev1_mean.shape == (n,)
+        assert d.result.sigma2_samples.shape == (S,)
+        assert d.result.wall_clock_seconds > 0
+        assert d.result.num_chains == 1
 
-        assert isinstance(result, JointGPUBCFResult)
-        n = len(X)
-        S = config.num_mcmc
-        assert result.rpv_cate_samples.shape == (n, S)
-        assert result.p0_mean.shape == (n,)
-        assert result.p1_mean.shape == (n,)
-        assert result.sev0_mean.shape == (n,)
-        assert result.sev1_mean.shape == (n,)
-        assert result.sigma2_samples.shape == (S,)
-        assert result.wall_clock_seconds > 0
-        assert result.num_chains == 1
-
-    def test_finite_outputs(self):
+    def test_finite_outputs(self, joint_hurdle_fit_n500):
         """All posterior samples and means should be finite."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=20,
-            num_mcmc=20,
-            num_trees_mu=20,
-            num_trees_tau=10,
-            random_seed=42,
-        )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
-
-        assert np.all(np.isfinite(result.rpv_cate_samples))
-        assert np.all(np.isfinite(result.p0_mean))
-        assert np.all(np.isfinite(result.p1_mean))
-        assert np.all(np.isfinite(result.sev0_mean))
-        assert np.all(np.isfinite(result.sev1_mean))
-        assert np.all(np.isfinite(result.sigma2_samples))
-        assert np.all(result.sigma2_samples > 0)
+        d = joint_hurdle_fit_n500
+        assert np.all(np.isfinite(d.result.rpv_cate_samples))
+        assert np.all(np.isfinite(d.result.p0_mean))
+        assert np.all(np.isfinite(d.result.p1_mean))
+        assert np.all(np.isfinite(d.result.sev0_mean))
+        assert np.all(np.isfinite(d.result.sev1_mean))
+        assert np.all(np.isfinite(d.result.sigma2_samples))
+        assert np.all(d.result.sigma2_samples > 0)
 
     def test_rpv_cate_recovery(self):
-        """Joint hurdle RPV CATE rank correlation ≥ 0.20 on hurdle data."""
+        """Joint hurdle RPV CATE rank correlation ≥ 0.20 on hurdle data.
+
+        Standalone fit — needs larger n and more iterations than the
+        shared shape/finiteness fixture to recover signal.
+        """
         X, Z, Y_rev, propensity, rpv_cate_true = _generate_hurdle_data(n=2000)
         config = GPUBCFConfig(
             num_burnin=100,
@@ -295,74 +318,63 @@ class TestJointHurdleGPUBCF:
         assert rho > 0.10, f"Joint hurdle RPV rank correlation too low: {rho:.3f}"
 
 
+@pytest.fixture(scope="class")
+def multi_chain_fit_n500():
+    """Two-chain joint hurdle fit shared by shape/finite/diagnostic tests."""
+    X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+    num_chains = 2
+    num_mcmc = 20
+    config = GPUBCFConfig(
+        num_burnin=10,
+        num_mcmc=num_mcmc,
+        num_trees_mu=20,
+        num_trees_tau=10,
+        random_seed=42,
+        num_chains=num_chains,
+        diagnostic_interval=10,
+    )
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    return SimpleNamespace(
+        result=result, X=X, Z=Z, Y_rev=Y_rev,
+        propensity=propensity, config=config,
+        num_chains=num_chains, num_mcmc=num_mcmc,
+    )
+
+
+@pytest.mark.slow
 @pytest.mark.statistical
 class TestMultiChainGPUBCF:
     """Multi-chain GPU BCF validation."""
 
-    def test_multi_chain_shapes(self):
+    def test_multi_chain_shapes(self, multi_chain_fit_n500):
         """Verify output shapes scale with num_chains."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        num_chains = 2
-        num_mcmc = 20
-        config = GPUBCFConfig(
-            num_burnin=10,
-            num_mcmc=num_mcmc,
-            num_trees_mu=20,
-            num_trees_tau=10,
-            random_seed=42,
-            num_chains=num_chains,
-            diagnostic_interval=10,
-        )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        d = multi_chain_fit_n500
+        n = len(d.X)
+        S_total = d.num_mcmc * d.num_chains
+        assert d.result.rpv_cate_samples.shape == (n, S_total)
+        assert d.result.p0_mean.shape == (n,)
+        assert d.result.sev0_mean.shape == (n,)
+        assert d.result.sigma2_samples.shape == (S_total,)
+        assert d.result.num_chains == d.num_chains
 
-        n = len(X)
-        S_total = num_mcmc * num_chains
-        assert result.rpv_cate_samples.shape == (n, S_total)
-        assert result.p0_mean.shape == (n,)
-        assert result.sev0_mean.shape == (n,)
-        assert result.sigma2_samples.shape == (S_total,)
-        assert result.num_chains == num_chains
-
-    def test_multi_chain_finite(self):
+    def test_multi_chain_finite(self, multi_chain_fit_n500):
         """All samples finite across chains."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=10,
-            num_mcmc=20,
-            num_trees_mu=20,
-            num_trees_tau=10,
-            random_seed=42,
-            num_chains=2,
-            diagnostic_interval=10,
-        )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        d = multi_chain_fit_n500
+        assert np.all(np.isfinite(d.result.rpv_cate_samples))
+        assert np.all(np.isfinite(d.result.p0_mean))
+        assert np.all(np.isfinite(d.result.p1_mean))
+        assert np.all(np.isfinite(d.result.sev0_mean))
+        assert np.all(np.isfinite(d.result.sev1_mean))
+        assert np.all(np.isfinite(d.result.sigma2_samples))
+        assert np.all(d.result.sigma2_samples > 0)
 
-        assert np.all(np.isfinite(result.rpv_cate_samples))
-        assert np.all(np.isfinite(result.p0_mean))
-        assert np.all(np.isfinite(result.p1_mean))
-        assert np.all(np.isfinite(result.sev0_mean))
-        assert np.all(np.isfinite(result.sev1_mean))
-        assert np.all(np.isfinite(result.sigma2_samples))
-        assert np.all(result.sigma2_samples > 0)
-
-    def test_multi_chain_diagnostics(self):
+    def test_multi_chain_diagnostics(self, multi_chain_fit_n500):
         """Multi-chain result includes diagnostics with R-hat."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=10,
-            num_mcmc=20,
-            num_trees_mu=20,
-            num_trees_tau=10,
-            random_seed=42,
-            num_chains=2,
-            diagnostic_interval=10,
-        )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
-
-        assert result.diagnostics is not None
-        assert "rhat_sigma2" in result.diagnostics
-        assert "ess_per_chain" in result.diagnostics
-        rhat = result.diagnostics["rhat_sigma2"]
+        d = multi_chain_fit_n500
+        assert d.result.diagnostics is not None
+        assert "rhat_sigma2" in d.result.diagnostics
+        assert "ess_per_chain" in d.result.diagnostics
+        rhat = d.result.diagnostics["rhat_sigma2"]
         assert np.isfinite(rhat)
         assert rhat > 0
 
@@ -388,6 +400,7 @@ class TestMultiChainGPUBCF:
         assert result.rpv_cate_samples.shape == (500, S_expected)
 
 
+@pytest.mark.slow
 @pytest.mark.statistical
 class TestGFRWarmStart:
     """GFR warm-start validation for joint hurdle BCF."""
@@ -540,44 +553,53 @@ class TestFusedScatterAdd:
             assert result.shape == (k, size), f"Wrong shape with num_batches={nb}"
 
 
+@pytest.fixture(scope="class")
+def hetero_precision_fit_n500():
+    """Joint hurdle fit shared by acceptance / tau0 / tau_hat assertions.
+
+    burnin=20, mcmc=20 is the strictest of the underlying tests; diagnostic_interval=10
+    is required for the trajectory and harmless for the others.
+    """
+    X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
+    config = GPUBCFConfig(
+        num_burnin=20,
+        num_mcmc=20,
+        num_trees_mu=20,
+        num_trees_tau=10,
+        random_seed=42,
+        diagnostic_interval=10,
+    )
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    return SimpleNamespace(
+        result=result, X=X, Z=Z, Y_rev=Y_rev,
+        propensity=propensity, config=config,
+    )
+
+
+@pytest.mark.slow
 @pytest.mark.statistical
 class TestHeteroscedasticPrecision:
     """Normal-Gamma heteroscedastic precision model tests."""
 
-    def test_acceptance_telemetry(self):
+    def test_acceptance_telemetry(self, hetero_precision_fit_n500):
         """Diagnostics include per-forest acceptance rates."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=10,
-            num_mcmc=20,
-            num_trees_mu=20,
-            num_trees_tau=10,
-            random_seed=42,
-            diagnostic_interval=10,
-        )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        d = hetero_precision_fit_n500
+        assert d.result.diagnostics is not None
+        assert "mu_accept_rate" in d.result.diagnostics
+        assert "tau_accept_rate" in d.result.diagnostics
 
-        assert result.diagnostics is not None
-        assert "mu_accept_rate" in result.diagnostics
-        assert "tau_accept_rate" in result.diagnostics
-
-    def test_tau0_positive(self):
+    def test_tau0_positive(self, hetero_precision_fit_n500):
         """tau_0 samples should all be positive."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=20,
-            num_mcmc=20,
-            num_trees_mu=20,
-            num_trees_tau=10,
-            random_seed=42,
-        )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
-
-        assert np.all(result.tau0_samples > 0), "tau_0 must be positive"
-        assert np.all(np.isfinite(result.tau0_samples))
+        d = hetero_precision_fit_n500
+        assert np.all(d.result.tau0_samples > 0), "tau_0 must be positive"
+        assert np.all(np.isfinite(d.result.tau0_samples))
 
     def test_sigma2_compat_property(self):
-        """sigma2_samples @property returns 1/tau0_samples for backward compat."""
+        """sigma2_samples @property returns 1/tau0_samples for backward compat.
+
+        Standalone — uses smaller burnin/mcmc than the shared fixture; the
+        property derivation is independent of fit quality.
+        """
         X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
         config = GPUBCFConfig(
             num_burnin=10,
@@ -593,23 +615,14 @@ class TestHeteroscedasticPrecision:
             rtol=1e-6,
         )
 
-    def test_tau_hat_bounded(self):
+    def test_tau_hat_bounded(self, hetero_precision_fit_n500):
         """tau_hat quantiles should stay in reasonable range (no divergence)."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=20,
-            num_mcmc=20,
-            num_trees_mu=20,
-            num_trees_tau=10,
-            random_seed=42,
-        )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
-
-        assert result.tau_hat_quantiles is not None
+        d = hetero_precision_fit_n500
+        assert d.result.tau_hat_quantiles is not None
         q05, q50, q95 = (
-            result.tau_hat_quantiles[0],
-            result.tau_hat_quantiles[2],
-            result.tau_hat_quantiles[4],
+            d.result.tau_hat_quantiles[0],
+            d.result.tau_hat_quantiles[2],
+            d.result.tau_hat_quantiles[4],
         )
         # tau_hat should be centered near 1.0 (geometric recentering)
         assert 0.01 < q50 < 100.0, f"tau_hat median {q50} out of range"
@@ -619,7 +632,10 @@ class TestHeteroscedasticPrecision:
             assert ratio < 1000, f"tau_hat q95/q05 ratio {ratio} suggests divergence"
 
     def test_freeze_gamma_finite(self):
-        """freeze_gamma=True holds gamma at 1.0 — model should still produce finite output."""
+        """freeze_gamma=True holds gamma at 1.0 — model should still produce finite output.
+
+        Standalone — exercises a distinct code path (freeze_gamma=True).
+        """
         X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
         config = GPUBCFConfig(
             num_burnin=20,
@@ -635,21 +651,11 @@ class TestHeteroscedasticPrecision:
         assert np.all(np.isfinite(result.tau0_samples))
         assert np.all(result.tau0_samples > 0)
 
-    def test_tau_hat_diagnostics_in_trajectory(self):
+    def test_tau_hat_diagnostics_in_trajectory(self, hetero_precision_fit_n500):
         """Diagnostic trajectory should include tau_hat quantile entries."""
-        X, Z, Y_rev, propensity, _ = _generate_hurdle_data(n=500)
-        config = GPUBCFConfig(
-            num_burnin=10,
-            num_mcmc=20,
-            num_trees_mu=20,
-            num_trees_tau=10,
-            random_seed=42,
-            diagnostic_interval=10,
-        )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
-
-        assert result.diagnostics is not None
-        trajectory = result.diagnostics.get("trajectory", [])
+        d = hetero_precision_fit_n500
+        assert d.result.diagnostics is not None
+        trajectory = d.result.diagnostics.get("trajectory", [])
         assert len(trajectory) > 0
         # At least some entries should have tau_hat quantile data
         has_th = any("tau_hat_q50" in t for t in trajectory)
