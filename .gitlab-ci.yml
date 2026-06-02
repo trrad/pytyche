@@ -46,6 +46,11 @@ ruff:
 pyright:
   stage: lint
   allow_failure: true   # allow until first real code lands
+  before_script:
+    # pyright-python's prebuilt node binary links against libatomic.so.1,
+    # which the python:3.11-slim base image doesn't include.
+    - apt-get update && apt-get install -y --no-install-recommends libatomic1
+    - python -m pip install --upgrade pip
   script:
     - pip install pyright
     - pyright src
