@@ -23,10 +23,11 @@ include:
 
 variables:
   SECRET_DETECTION_ENABLED: 'true'
-  # Clone the bartz submodule for every job. Submodule URL is relative
-  # (../bartz.git) so it resolves to the same GitLab namespace via the
-  # parent's transport — CI_JOB_TOKEN-authenticated HTTPS in CI.
-  GIT_SUBMODULE_STRATEGY: recursive
+  # Skip submodule clone by default — most jobs don't need vendor/bartz.
+  # The build-test-image job overrides this to `recursive` since it needs
+  # to COPY vendor/bartz into the image build context. pytest-standard runs
+  # inside the pre-built image (bartz already installed) so it also skips.
+  GIT_SUBMODULE_STRATEGY: none
   # Tag for the published CPU test image. Bumped via the build-test-image job.
   IMAGE_TEST: $CI_REGISTRY_IMAGE/test:latest
 
@@ -92,6 +93,11 @@ build-test-image:
   variables:
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
+    # Overrides the global GIT_SUBMODULE_STRATEGY=none. This job COPYs
+    # vendor/bartz into the container build context, so the submodule must
+    # be checked out. Requires the bartz project's job-token allowlist to
+    # include tradcliffe2/tyche.
+    GIT_SUBMODULE_STRATEGY: recursive
   before_script:
     - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
   script:
