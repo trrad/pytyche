@@ -6,10 +6,12 @@
 #   cd pytyche
 #   podman build -f Containerfile.gpu -t pytyche-gpu:latest .
 #
-# Requires both fork sources alongside pytyche in the build context:
-#   ../stochtree-src/   (custom stochtree with stochtree.hurdle_bcf)
-#   ../bartz-ref/       (custom bartz with prepcovars.UniqueQuantileBinner
-#                        + the nonlocal MH proposal kernels pytyche.bcf depends on)
+# Requires:
+#   - bartz is a git submodule at vendor/bartz (cloned via
+#     `git submodule update --init --recursive`).
+#   - stochtree-src/ is a sibling clone of pytyche
+#     (gitlab.com/tradcliffe2/stochtreehurdle), used only by this GPU image
+#     for the research/bench paths.
 # Both must be COPY-able from the build context root (cwd of `podman build`).
 
 # ---- Stage 1: Build stochtree + bartz wheels on Ubuntu 22.04 (GLIBC 2.35) ----
@@ -35,7 +37,7 @@ RUN python3.13 -m pip install setuptools wheel cmake ninja
 COPY stochtree-src/ /tmp/stochtree-src/
 RUN cd /tmp/stochtree-src && rm -rf build/ *.egg-info && python3.13 -m pip wheel . --no-deps -w /tmp/wheels/
 
-COPY bartz-ref/ /tmp/bartz-ref/
+COPY vendor/bartz/ /tmp/bartz-ref/
 RUN cd /tmp/bartz-ref && rm -rf build/ *.egg-info && python3.13 -m pip wheel . --no-deps -w /tmp/wheels/
 
 # ---- Stage 2: Runtime image ----

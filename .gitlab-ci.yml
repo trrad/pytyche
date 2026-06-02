@@ -12,6 +12,7 @@
 
 stages:
   - lint
+  - build-image
   - test
   - security
 
@@ -22,6 +23,12 @@ include:
 
 variables:
   SECRET_DETECTION_ENABLED: 'true'
+  # Clone the bartz submodule for every job. Submodule URL is relative
+  # (../bartz.git) so it resolves to the same GitLab namespace via the
+  # parent's transport — CI_JOB_TOKEN-authenticated HTTPS in CI.
+  GIT_SUBMODULE_STRATEGY: recursive
+  # Tag for the published CPU test image. Bumped via the build-test-image job.
+  IMAGE_TEST: $CI_REGISTRY_IMAGE/test:latest
 
 default:
   image: python:3.11-slim
@@ -62,8 +69,8 @@ pyright:
     - pyright src
 
 # ── Test: import smoke ─────────────────────────────────────────────────
-# At bootstrap there's nothing to test functionally; just verify the package
-# is importable as installed. Replace with `pytest` once src/ has real code.
+# Verifies `import pytyche` works in a minimal environment without the gpu
+# extra. After the lazy __init__ PEP 562 refactor, this should hold.
 import-smoke:
   stage: test
   before_script:
@@ -72,9 +79,46 @@ import-smoke:
     - pip install -e .
     - python -c "import pytyche; print(f'pytyche {pytyche.__version__} importable')"
 
-# ── Test: standard tier (will activate as code lands) ─────────────────
-# pytest:
-#   stage: test
-#   script:
-#     - pip install -e '.[dev]'
-#     - python -m pytest -m "not gpu and not slow and not calibration"
+# ── Build: CPU test image ──────────────────────────────────────────────
+# Builds Containerfile.test (CPU-only, bartz from vendor/bartz submodule)
+# and pushes to the GitLab Container Registry as $IMAGE_TEST. Manual trigger
+# (so users can re-cut the image when bartz SHA or deps change) and auto
+# on main when container-relevant files change.
+build-test-image:
+  stage: build-image
+  image: docker:24
+  services:
+    - docker:24-dind
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+  script:
+    - docker build -f Containerfile.test -t $IMAGE_TEST .
+    - docker push $IMAGE_TEST
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - Containerfile.test
+        - .gitmodules
+        - vendor/bartz
+        - pyproject.toml
+    - when: manual
+      allow_failure: true
+
+# ── Test: pytest standard tier ─────────────────────────────────────────
+# Runs the standard tier (statistical included; gpu/slow/calibration/benchmark
+# excluded — see scripts/run-tests.sh) in the CPU test image. Target: < 2 min.
+# Depends on build-test-image having produced $IMAGE_TEST at least once.
+pytest-standard:
+  stage: test
+  image: $IMAGE_TEST
+  variables:
+    JAX_PLATFORMS: cpu
+  script:
+    - pip install -e . --no-deps
+    - ./scripts/run-tests.sh standard
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
