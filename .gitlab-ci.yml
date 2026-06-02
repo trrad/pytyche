@@ -99,12 +99,19 @@ build-test-image:
   variables:
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
-    # Overrides the global GIT_SUBMODULE_STRATEGY=none. This job COPYs
-    # vendor/bartz into the container build context, so the submodule must
-    # be checked out. Requires the bartz project's job-token allowlist to
-    # include tradcliffe2/tyche.
-    GIT_SUBMODULE_STRATEGY: recursive
+    # GIT_SUBMODULE_STRATEGY=none here (inherited from the global default).
+    # We pull vendor/bartz manually below via a deploy-token URL stored in
+    # the `tyche_ci` CI variable — CI_JOB_TOKEN can't access the bartz repo
+    # without project-bot membership, which GitLab disallows cross-project.
+    GIT_SUBMODULE_STRATEGY: none
   before_script:
+    # Install git inside the docker:24 image (alpine base — no git by default).
+    - apk add --no-cache git
+    # Use the deploy-token URL stored in $tyche_ci in place of the upstream
+    # bartz URL. Submodule clone now succeeds for the build context COPY.
+    - git config --global url."${tyche_ci}".insteadOf "https://gitlab.com/tradcliffe2/bartz.git"
+    - git submodule sync --recursive
+    - git submodule update --init --recursive
     - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
   script:
     - docker build -f Containerfile.test -t $IMAGE_TEST .
