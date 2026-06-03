@@ -140,5 +140,12 @@ include = ["src", "tests", "bench"]
 # (only available via the fork, not in lint CI). Excluded from typecheck.
 exclude = ["src/pytyche/research", "**/__pycache__", "vendor", "**/.venv"]
 extraPaths = ["src", "."]
+# Resolve imports against the project's uv-managed virtual env so any pyright
+# instance (system install, `uv run pyright`, or an IDE LSP) sees JAX, scipy,
+# bartz, etc. and produces consistent diagnostics. Without this, a pyright
+# running outside the venv falls back to fuzzy resolution and reports
+# false-positive errors on JAX-heavy modules.
+venvPath = "."
+venv = ".venv"
 pythonVersion = "3.11"
 typeCheckingMode = "standard"
