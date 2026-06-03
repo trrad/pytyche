@@ -146,7 +146,7 @@ API` (curated autosummary over the supported public surface) and `Internal`
 - **THEN** the page contains autosummary tables for at least
   `pytyche.bcf.continuous`, `pytyche.bcf.binary`,
   `pytyche.bcf.hurdle.compose`, `pytyche.calibrate`, `pytyche.target.sequential`,
-  `pytyche.generate`, `pytyche.contracts`, and
+  `pytyche.generators`, `pytyche.contracts`, and
   `pytyche.diagnostics.run_monitor`
 
 #### Scenario: Internal autosummary covers the full tree minus bench / research infra

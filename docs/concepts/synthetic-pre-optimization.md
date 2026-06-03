@@ -3,7 +3,7 @@ title: "Synthetic Experiment Pre-Optimization"
 review-state: drafting
 last-human-review: 2026-06-03
 depends-on:
-  - src/pytyche/generate
+  - src/pytyche/generators
 owner: unowned
 quadrant: concept
 ---

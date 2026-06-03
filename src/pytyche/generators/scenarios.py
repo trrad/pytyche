@@ -36,7 +36,7 @@ import pandas as pd
 from scipy.special import expit, logit
 
 from pytyche.contracts import CartRevenueConfig, ProductCategory
-from pytyche.generate.core import (
+from pytyche.generators.core import (
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,

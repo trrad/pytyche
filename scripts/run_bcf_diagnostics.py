@@ -467,8 +467,8 @@ def generate_and_fit(
     severity_sigma: float = 0.5,
 ) -> BCFDiagnosticData:
     """Generate data, fit model, extract diagnostics."""
-    from pytyche.generate.core import compute_potential_outcomes, sample_features
-    from pytyche.generate.scenarios import TEMPLATES
+    from pytyche.generators.core import compute_potential_outcomes, sample_features
+    from pytyche.generators.scenarios import TEMPLATES
 
     t0 = time.perf_counter()
 

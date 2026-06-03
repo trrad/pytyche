@@ -4,7 +4,7 @@ review-state: drafting
 last-human-review: 2026-06-03
 depends-on:
   - src/pytyche/bcf/hurdle/model.py
-  - src/pytyche/generate/api.py
+  - src/pytyche/generators/api.py
 owner: tradcliffe
 quadrant: tutorial
 ---
@@ -71,7 +71,7 @@ os.environ["JAX_PLATFORMS"] = "cpu"
 
 ## Generate a small adaptive-enrichment dataset
 
-Pytyche ships a built-in generator at `pytyche.generate` that produces a
+Pytyche ships a built-in generator at `pytyche.generate` (re-exported from `pytyche.generators.api`) that produces a
 two-variant experiment (`control` vs `treatment`) with planted per-segment
 effects and analytical ground truth. We will plant a clear "responders"
 segment (40% of the population, treatment lifts conversion by +10pp and

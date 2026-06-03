@@ -37,11 +37,11 @@ from sklearn.tree import DecisionTreeClassifier
 # all (via pytyche/__init__.py's eager `from pytyche.target.sequential import
 # run_sequential_targeting, TargetingSimConfig`), which broke pure-GPU consumers
 # like the calibration sweep that don't touch the joint estimator.
-from pytyche.generate.core import (
+from pytyche.generators.core import (
     compute_potential_outcomes,
     sample_features,
 )
-from pytyche.generate.scenarios import TEMPLATES
+from pytyche.generators.scenarios import TEMPLATES
 
 # ---------------------------------------------------------------------------
 # Configuration

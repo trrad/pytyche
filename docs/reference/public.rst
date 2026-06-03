@@ -74,8 +74,8 @@ decision quality across rounds.
 
    pytyche.target.sequential
 
-pytyche.generate
-----------------
+pytyche.generators
+------------------
 
 Programmatic DGP generators — built-in scenarios for SBC sweeps and
 tutorials. Exposes the scenario registry and the sampling API used to
@@ -85,9 +85,9 @@ synthesize visitor-level data from a parameterized DGP.
    :toctree: _autosummary
    :recursive:
 
-   pytyche.generate.api
-   pytyche.generate.core
-   pytyche.generate.scenarios
+   pytyche.generators.api
+   pytyche.generators.core
+   pytyche.generators.scenarios
 
 pytyche.contracts
 -----------------

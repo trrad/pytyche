@@ -134,7 +134,7 @@ The `opsx:new` skill SHALL include a `## Documentation Impact` section in its pr
   the curated Public API modules (`pytyche.bcf.continuous`,
   `pytyche.bcf.binary`, `pytyche.bcf.hurdle.compose`,
   `pytyche.calibrate.*`, `pytyche.target.sequential`,
-  `pytyche.generate.*`, `pytyche.contracts`,
+  `pytyche.generators.*`, `pytyche.contracts`,
   `pytyche.diagnostics.run_monitor`) AND the `## Documentation Impact`
   section is empty or contains only placeholder text
 - **THEN** the validator refuses to advance AND names the public-surface

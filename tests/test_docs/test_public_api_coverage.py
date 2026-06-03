@@ -52,7 +52,7 @@ PUBLIC_MODULES: tuple[str, ...] = (
     "pytyche.bcf.hurdle.compose",
     "pytyche.calibrate",
     "pytyche.target.sequential",
-    "pytyche.generate",
+    "pytyche.generators",
     "pytyche.contracts",
     "pytyche.diagnostics.run_monitor",
 )

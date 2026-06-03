@@ -143,7 +143,7 @@ zero-additional-service option. The published URL is
 **Decision:** Two distinct autosummary trees in the rendered Reference section.
 - `Reference > Public API` curates `pytyche.bcf.continuous`,
   `pytyche.bcf.binary`, `pytyche.bcf.hurdle.compose`, `pytyche.calibrate.*`,
-  `pytyche.target.sequential`, `pytyche.generate.*`, `pytyche.contracts`,
+  `pytyche.target.sequential`, `pytyche.generators.*`, `pytyche.contracts`,
   `pytyche.diagnostics.run_monitor`
 - `Reference > Internal` runs full autosummary on `pytyche.*` excluding
   `pytyche.research.*` (alternative implementations kept for diagnostic
@@ -303,7 +303,7 @@ review-state: drafting   # one of: drafting | reviewed | polished
 last-human-review: 2026-06-02
 depends-on:
   - src/pytyche/bcf/continuous.py
-  - src/pytyche/generate/templates.py
+  - src/pytyche/generators/templates.py
 owner: tradcliffe
 ---
 ```
@@ -435,7 +435,7 @@ narrow proposal-time prompt with a verify-time empirical check.
   the eight curated D3 modules (`pytyche.bcf.continuous`,
   `pytyche.bcf.binary`, `pytyche.bcf.hurdle.compose`,
   `pytyche.calibrate.*`, `pytyche.target.sequential`,
-  `pytyche.generate.*`, `pytyche.contracts`,
+  `pytyche.generators.*`, `pytyche.contracts`,
   `pytyche.diagnostics.run_monitor`). A change touching only internal
   helpers, `pytyche.research.*`, `pytyche.bcf.cpu_gfr`, `vendor/`,
   `tools/`, or `tests/` does not require a populated section.

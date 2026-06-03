@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 from pytyche.contracts import CalibrationBundle
-from pytyche.generate.core import (
+from pytyche.generators.core import (
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,

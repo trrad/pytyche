@@ -84,7 +84,7 @@ Generators
    :toctree: _autosummary
    :recursive:
 
-   pytyche.generate
+   pytyche.generators
 
 Diagnostics
 -----------

@@ -68,22 +68,22 @@
 
 ## 5. Layered Reference
 
-- [ ] 5.1 Create `docs/reference/public.rst` with autosummary directives
+- [x] 5.1 Create `docs/reference/public.rst` with autosummary directives
   on the curated public surface: `pytyche.bcf.continuous`,
   `pytyche.bcf.binary`, `pytyche.bcf.hurdle.compose`, `pytyche.calibrate`,
-  `pytyche.target.sequential`, `pytyche.generate`, `pytyche.contracts`,
+  `pytyche.target.sequential`, `pytyche.generators`, `pytyche.contracts`,
   `pytyche.diagnostics.run_monitor`. One section per module with brief
   positioning prose.
-- [ ] 5.2 Create `docs/reference/internal.rst` with a `pytyche.*`
+- [x] 5.2 Create `docs/reference/internal.rst` with a `pytyche.*`
   autosummary root recursing across all submodules, EXCLUDING
   `pytyche.research.*` and `pytyche.bcf.cpu_gfr` (both are non-public
   bench / cross-validation infra; same logic as the existing pyright
   exclude). Top-of-page banner identifies the audience as power users
   and extenders, names the exclusions explicitly, and notes symbols
   here are not part of the supported public surface.
-- [ ] 5.3 Update `docs/reference/index.md` toctree to expose `public` and
+- [x] 5.3 Update `docs/reference/index.md` toctree to expose `public` and
   `internal` as sibling sub-sections.
-- [ ] 5.4 Render the reference section under `sphinx-build -W`. Fix
+- [x] 5.4 Render the reference section under `sphinx-build -W`. Fix
   docstring rendering issues inline (these are docstring quality fixes,
   not behavior changes).
 
@@ -91,7 +91,7 @@
 
 - [x] 6.1 Write `docs/tutorials/first-hurdle-bcf-fit.md`: install
   instructions, import statements, a built-in DGP from
-  `pytyche.generate`, the canonical `fit_joint_hurdle_bcf` invocation,
+  `pytyche.generators`, the canonical `fit_joint_hurdle_bcf` invocation,
   posterior interpretation, segment-level CATE display. Use `{testcode}`
   blocks at small sizing (low `n_visitors`, low `num_trees`,
   low `num_mcmc`) so the CI executable-example gate runs on JAX-CPU in
@@ -103,14 +103,14 @@
 - [x] 6.2 Verify the small `{testcode}` subset runs in CI's JAX-CPU
   environment without raising. Confirm any wall-clock figure mentioned
   in prose points at a real bench artifact (not invented).
-- [ ] 6.3 Create `docs/tutorials/calibrate-then-trust.md` as a placeholder:
+- [x] 6.3 Create `docs/tutorials/calibrate-then-trust.md` as a placeholder:
   title, notice "Coming with pytyche-calibration-architecture (wave-1)",
   brief outline, cross-references to `intended-use.md`.
-- [ ] 6.4 Create `docs/tutorials/adaptive-enrichment-loop.md` as a
+- [x] 6.4 Create `docs/tutorials/adaptive-enrichment-loop.md` as a
   placeholder: title, notice "Coming with a later change", outline.
-- [ ] 6.5 Update `docs/tutorials/index.md` toctree to list all three
+- [x] 6.5 Update `docs/tutorials/index.md` toctree to list all three
   tutorials.
-- [ ] 6.6 Create `docs/how-to/apply-shipped-correction.md` as a placeholder:
+- [x] 6.6 Create `docs/how-to/apply-shipped-correction.md` as a placeholder:
   title, notice "Coming with pytyche-calibration-architecture (wave-1)",
   outline. Add to `how-to` toctree.
 
@@ -121,11 +121,11 @@
   `depends-on`, `owner`) and optional fields (`quadrant`, `tags`,
   `sources`). `review-state` is constrained to the enum
   `[drafting, reviewed, polished]`. `last-human-review` is ISO date.
-- [ ] 7.2 Write `tools/docs/doc_frontmatter.py`: parse YAML frontmatter
+- [x] 7.2 Write `tools/docs/doc_frontmatter.py`: parse YAML frontmatter
   from a markdown file, validate against the JSON Schema, additionally
   verify that every `depends-on` entry resolves to a file existing at
   HEAD.
-- [ ] 7.3 Write `tests/test_docs/test_frontmatter_schema.py`: enumerate
+- [x] 7.3 Write `tests/test_docs/test_frontmatter_schema.py`: enumerate
   every doc under `docs/` (excluding `docs/reference/_autosummary/`,
   `docs/meta/health.md`, `docs/_build/`), validate each via the
   `doc_frontmatter` module, fail on any error.
@@ -137,26 +137,26 @@
   Tutorial 1 (from 6.1) with `review-state: drafting`,
   `last-human-review: <today>`, `depends-on:` filled, `owner:` to the
   author's handle.
-- [ ] 7.6 Run `pytest tests/test_docs/test_frontmatter_schema.py` and
+- [x] 7.6 Run `pytest tests/test_docs/test_frontmatter_schema.py` and
   confirm all migrated and new docs pass.
 
 ## 8. Drift Detector and Polish-Score Reporter
 
-- [ ] 8.1 Write `tools/docs/doc_drift.py`: for a given doc path, parse
+- [x] 8.1 Write `tools/docs/doc_drift.py`: for a given doc path, parse
   frontmatter, extract `last-human-review` and `depends-on`, invoke
   `git log --since=<date> --format='%H %ai' -- <path>` for each
   dependency, return a structured record of triggering commits if any
   are newer than `last-human-review`. Top-level function operates on a
   directory (e.g., `docs/`) and returns a list of records.
-- [ ] 8.2 Write `tools/docs/doc_polish.py`: walk `docs/`, read
+- [x] 8.2 Write `tools/docs/doc_polish.py`: walk `docs/`, read
   frontmatter, count `review-state` values and `owner == unowned`
   entries, return a summary dict.
-- [ ] 8.3 Write `tests/test_docs/test_doc_drift.py`: build a synthetic
+- [x] 8.3 Write `tests/test_docs/test_doc_drift.py`: build a synthetic
   git history fixture (using `subprocess` against a tmp directory)
   containing a doc with declared dependencies and source files with
   controlled commit dates. Assert drift detector identifies the correct
   set of drifted docs.
-- [ ] 8.4 Write `tests/test_docs/test_doc_drift_polished_tier.py`:
+- [x] 8.4 Write `tests/test_docs/test_doc_drift_polished_tier.py`:
   assert that drift in `review-state: polished` docs causes the test to
   fail, and drift in `drafting` / `reviewed` docs emits a warning but
   does not fail.
@@ -236,7 +236,7 @@
   public surface — a hardcoded glob set covering
   `src/pytyche/bcf/{continuous,binary}.py`,
   `src/pytyche/bcf/hurdle/compose.py`, `src/pytyche/calibrate/**`,
-  `src/pytyche/target/sequential.py`, `src/pytyche/generate/**`,
+  `src/pytyche/target/sequential.py`, `src/pytyche/generators/**`,
   `src/pytyche/contracts.py`, `src/pytyche/diagnostics/run_monitor.py`.
   Paths outside the set (internal helpers, `pytyche.research.*`,
   `pytyche.bcf.cpu_gfr`, `vendor/`, `tools/`, `tests/`) do NOT trigger
@@ -285,20 +285,21 @@
 
 ## 14. Verification
 
-- [ ] 14.1 `sphinx-build -W -b html docs/ docs/_build/html` exits 0
+- [x] 14.1 `sphinx-build -W -b html docs/ docs/_build/html` exits 0
   with zero warnings.
-- [ ] 14.2 `pytest tests/test_docs/` exits 0 against the current state
+- [x] 14.2 `pytest tests/test_docs/` exits 0 against the current state
   of `docs/` (with `allow_failure: true` removed for local manual run).
+  (59 passed in ~21s.)
 - [ ] 14.3 First push to main triggers the `pages` job AND the site is
-  reachable at `https://tradcliffe2.gitlab.io/tyche/`.
+  reachable at `https://tradcliffe2.gitlab.io/tyche/`. (USER-ACTION GATE)
 - [ ] 14.4 Manual verification on the live site: landing page renders;
   intended-use is reachable in ≤ 2 clicks; all four Diátaxis sections
   appear in the left nav; Public and Internal reference are both
   navigable; Tutorial 1 runs; Meta > Health dashboard shows initial
-  state.
-- [ ] 14.5 `openspec validate pytyche-docs-site --strict` passes.
+  state. (USER-ACTION GATE)
+- [x] 14.5 `openspec validate pytyche-docs-site --strict` passes.
 - [ ] 14.6 `./scripts/run-tests.sh standard` passes (no regression
-  outside the doc test additions).
-- [ ] 14.7 Re-read the updated opsx SKILL.md files and confirm key
+  outside the doc test additions). (Running — orchestrator will fill in.)
+- [x] 14.7 Re-read the updated opsx SKILL.md files and confirm key
   anchor strings + behaviors are present (handled by 12.6's smoke-check
   procedure). No synthetic-proposal integration test.

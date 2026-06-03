@@ -2,23 +2,23 @@
 
 ## Purpose
 
-The DGP generator stack produces synthetic experiment data with known ground truth, used for SBC calibration sweeps, algorithmic validation, and end-to-end regression testing. The contract here is what pytyche **produces** — typed, validated, deterministic output through the `pytyche.generate.*` public surface. What downstream integrations **consume** (event vocabulary, dbt rows, etc.) is not pytyche's concern; that's the integration-adapter boundary captured by separate partial-migration changes.
+The DGP generator stack produces synthetic experiment data with known ground truth, used for SBC calibration sweeps, algorithmic validation, and end-to-end regression testing. The contract here is what pytyche **produces** — typed, validated, deterministic output through the `pytyche.generators.*` public surface. What downstream integrations **consume** (event vocabulary, dbt rows, etc.) is not pytyche's concern; that's the integration-adapter boundary captured by separate partial-migration changes.
 
 ## Requirements
 
-### Requirement: Generator surface lives at canonical `pytyche.generate.*`
+### Requirement: Generator surface lives at canonical `pytyche.generators.*`
 
 The DGP generator API SHALL be reachable at canonical paths after this change:
 
-- `pytyche.generate.api.generate` (renamed from `generate_v2`) — high-level DGP synthesis from a config dict
-- `pytyche.generate.scenarios.TEMPLATES` — the registry of named DGP templates (`"constant"`, `"reversal"`, `"sparse_benefit"`, `"interaction_only"`, `"nonlinear"`, `"clustered"`, `"clustered_realistic"`, `"clustered_complex"`, `"monotone_gradient"`)
-- `pytyche.generate.scenarios.PROFILES` — the registry of named cluster effect profiles
-- `pytyche.generate.scenarios.build_catalog` — produces a catalog of (config, metadata) tuples for a profile
-- `pytyche.generate.core.V2GeneratorConfig` — the typed root config (frozen dataclass)
-- `pytyche.generate.core.generate_v2_core` — the lower-level entry that takes a `V2GeneratorConfig` and returns a `CalibrationBundle`
-- `pytyche.generate.core.{FeatureSpec, CopulaConfig, MixtureConfig, SurfaceConfig, AssignmentConfig, MetricMode, TruthResult}` — the typed component configs
-- `pytyche.generate.core.{sample_features, compute_potential_outcomes, build_truth, build_bundle, assign_and_observe}` — the building-block primitives consumed by `generate_v2_core` and exposed for ad-hoc / sweep use
-- Utility surface fns (`add_surfaces`, `multiply_surfaces`, `sigmoid_surface`, `threshold_surface`) at `pytyche.generate.core`
+- `pytyche.generators.api.generate` (renamed from `generate_v2`) — high-level DGP synthesis from a config dict
+- `pytyche.generators.scenarios.TEMPLATES` — the registry of named DGP templates (`"constant"`, `"reversal"`, `"sparse_benefit"`, `"interaction_only"`, `"nonlinear"`, `"clustered"`, `"clustered_realistic"`, `"clustered_complex"`, `"monotone_gradient"`)
+- `pytyche.generators.scenarios.PROFILES` — the registry of named cluster effect profiles
+- `pytyche.generators.scenarios.build_catalog` — produces a catalog of (config, metadata) tuples for a profile
+- `pytyche.generators.core.V2GeneratorConfig` — the typed root config (frozen dataclass)
+- `pytyche.generators.core.generate_v2_core` — the lower-level entry that takes a `V2GeneratorConfig` and returns a `CalibrationBundle`
+- `pytyche.generators.core.{FeatureSpec, CopulaConfig, MixtureConfig, SurfaceConfig, AssignmentConfig, MetricMode, TruthResult}` — the typed component configs
+- `pytyche.generators.core.{sample_features, compute_potential_outcomes, build_truth, build_bundle, assign_and_observe}` — the building-block primitives consumed by `generate_v2_core` and exposed for ad-hoc / sweep use
+- Utility surface fns (`add_surfaces`, `multiply_surfaces`, `sigmoid_surface`, `threshold_surface`) at `pytyche.generators.core`
 
 #### Scenario: Top-level imports resolve
 - **WHEN** `from pytyche import generate, build_catalog, TEMPLATES, PROFILES` is executed
@@ -26,9 +26,9 @@ The DGP generator API SHALL be reachable at canonical paths after this change:
 - **AND** `generate` is a callable; `build_catalog` is a callable; `TEMPLATES` and `PROFILES` are dicts
 
 #### Scenario: Submodule paths resolve
-- **WHEN** `from pytyche.generate.core import V2GeneratorConfig, generate_v2_core, sample_features, compute_potential_outcomes, build_truth, build_bundle, assign_and_observe`, `from pytyche.generate.scenarios import TEMPLATES, PROFILES, build_catalog`, and `from pytyche.generate.api import generate` are executed
+- **WHEN** `from pytyche.generators.core import V2GeneratorConfig, generate_v2_core, sample_features, compute_potential_outcomes, build_truth, build_bundle, assign_and_observe`, `from pytyche.generators.scenarios import TEMPLATES, PROFILES, build_catalog`, and `from pytyche.generators.api import generate` are executed
 - **THEN** every name resolves
-- **AND** `pytyche.generate.api.generate is pytyche.generate` (top-level re-export points to the same callable)
+- **AND** `pytyche.generators.api.generate is pytyche.generators` (top-level re-export points to the same callable)
 
 ### Requirement: V2GeneratorConfig is shape-stable
 

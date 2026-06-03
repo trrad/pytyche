@@ -65,7 +65,7 @@ Site infrastructure and content:
   "Apply a shipped calibration correction" (filled by wave-1)
 - **NEW** Layered Reference: `Public API` (curated autosummary over
   `pytyche.bcf.continuous`, `pytyche.bcf.binary`, `pytyche.bcf.hurdle.compose`,
-  `pytyche.calibrate.*`, `pytyche.target.sequential`, `pytyche.generate.*`,
+  `pytyche.calibrate.*`, `pytyche.target.sequential`, `pytyche.generators.*`,
   `pytyche.contracts`, `pytyche.diagnostics.run_monitor`) and `Internal`
   (full autosummary over `pytyche.*` excluding `pytyche.research.*` and
   `pytyche.bcf.cpu_gfr` — both are non-public bench / comparison infra,
