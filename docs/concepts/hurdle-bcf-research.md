@@ -1,4 +1,15 @@
+---
+title: "Joint Hurdle BCF: Research Notes"
+review-state: drafting
+last-human-review: 2026-06-03
+depends-on: []
+owner: unowned
+quadrant: concept
+---
+
 # Joint Hurdle BCF: Research Notes
+
+*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
 
 Research findings from the BCF spike (feat/bcf-spike, March 2026) on extending
 BCF to handle zero-inflated revenue outcomes via shared hurdle tree structure.

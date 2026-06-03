@@ -1,4 +1,16 @@
+---
+title: "Statistical Honesty"
+review-state: drafting
+last-human-review: 2026-06-03
+depends-on:
+  - src/pytyche/contracts.py
+owner: unowned
+quadrant: concept
+---
+
 # Statistical Honesty
+
+*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
 
 How Stoa prevents its experimentation system from fooling itself — at both the algorithmic and operator levels.
 

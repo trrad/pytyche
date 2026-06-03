@@ -56,8 +56,9 @@ Site infrastructure and content:
 - **NEW** Tutorial 1 ("Your first hurdle BCF fit"): install, small built-in
   DGP, fit, posterior interpretation. The canonical `fit_joint_hurdle_bcf`
   path; GPU recommended for performance, JAX-CPU works for the small
-  CI-testable subset. Sizing knob lets the reader scale on demand. Full-size
-  wall-clock cited from a `bench/` artifact
+  CI-testable subset. Tutorial body stays small-sized so the `{testcode}`
+  gate runs in minutes; any wall-clock figure mentioned in prose cites a
+  named `bench/` artifact rather than inventing a number.
 - **NEW** Reserved-slot pages for Tutorial 2 (filled by
   `pytyche-calibration-architecture` wave-1), Tutorial 3 (filled by the
   wave-2 calibration / sequential targeting change), and the how-to

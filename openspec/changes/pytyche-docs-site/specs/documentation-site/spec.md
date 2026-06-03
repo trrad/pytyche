@@ -177,12 +177,13 @@ API` (curated autosummary over the supported public surface) and `Internal`
 
 The doc site SHALL include a complete Tutorial 1 walking a new user from
 install through fitting a hurdle BCF model on a built-in DGP and
-interpreting the result. The tutorial body uses the canonical
-`fit_joint_hurdle_bcf` invocation; the realistic adaptive-enrichment-
-sized example is shown in prose with a wall-clock figure cited from a
-`bench/` artifact, and a separate small-sized variant is embedded in
-`{testcode}` blocks so the CI executable-example gate can run it on
-JAX-CPU.
+interpreting the result. The tutorial uses the canonical
+`fit_joint_hurdle_bcf` invocation at small sizing inside `{testcode}`
+blocks so the CI executable-example gate can run it on JAX-CPU in
+minutes. The tutorial MAY mention scaling considerations in prose
+(e.g., "GPU recommended for larger problems"); if it states a specific
+wall-clock figure, the figure MUST be sourced from a named `bench/`
+artifact (no invented or ad-hoc numbers).
 
 #### Scenario: Tutorial 1 page exists and is reachable
 
@@ -198,12 +199,14 @@ JAX-CPU.
 - **THEN** all blocks complete without raising AND the final block
   produces a posterior summary with non-null CATE estimates
 
-#### Scenario: Realistic-size example cites a bench wall-clock
+#### Scenario: Any wall-clock figure cites a bench artifact
 
-- **WHEN** Tutorial 1's prose presents the realistic
-  adaptive-enrichment-sized example
-- **THEN** the wall-clock figure is sourced from a named `bench/`
-  artifact (path cited in-page) AND not invented or ad-hoc measured
+- **WHEN** Tutorial 1's prose states a specific wall-clock figure
+  for a non-executed example
+- **THEN** the figure is sourced from a named `bench/` artifact (path
+  cited in-page) AND not invented or ad-hoc measured. If no
+  appropriate artifact exists, the tutorial omits the figure rather
+  than inventing one.
 
 ### Requirement: Reserved Tutorial Slots
 

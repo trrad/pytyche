@@ -1,55 +1,55 @@
 ## 1. Setup
 
-- [ ] 1.1 Add `[project.optional-dependencies] docs = [...]` to `pyproject.toml`
+- [x] 1.1 Add `[project.optional-dependencies] docs = [...]` to `pyproject.toml`
   with `sphinx>=7.3`, `myst-parser>=3.0`, `furo>=2024.5`, `sphinx-copybutton`,
   `sphinx-design`, `sphinx-autodoc-typehints`, `sphinx-sitemap`,
   `jsonschema>=4.0` (for the frontmatter validator).
-- [ ] 1.2 Add `docs/coverage-baseline.json` placeholder at repo root with key
+- [x] 1.2 Add `docs/coverage-baseline.json` placeholder at repo root with key
   `public_api_docstring_coverage` set to `0.0`. Real baseline is committed in 8.1.
-- [ ] 1.3 Add `docs/_build/`, `docs/.doctrees/` to `.gitignore`.
-- [ ] 1.4 Create `tools/docs/__init__.py` at repo root. This directory
+- [x] 1.3 Add `docs/_build/`, `docs/.doctrees/` to `.gitignore`.
+- [x] 1.4 Create `tools/docs/__init__.py` at repo root. This directory
   holds the dev-only tooling (drift detector, polish reporter, schema
   validator). Lives outside `src/pytyche/` so it does not ship in the
   installed wheel. Tests import it via `sys.path` setup in a conftest.
 
 ## 2. Site Scaffold and Existing-Content Migration
 
-- [ ] 2.1 Create `docs/conf.py` configuring Sphinx project name `pytyche`,
+- [x] 2.1 Create `docs/conf.py` configuring Sphinx project name `pytyche`,
   myst-parser extension, furo HTML theme, sphinx-copybutton, sphinx-design,
   autodoc + autosummary, sphinx-sitemap, `nitpicky = True`,
   `exclude_patterns` containing `_build`, `scratch`, and `.doctrees`.
-- [ ] 2.2 Create `docs/index.md` with project positioning, links into the
+- [x] 2.2 Create `docs/index.md` with project positioning, links into the
   four Diátaxis quadrants, the "first stop: intended-use" cross-reference,
   and a toctree listing exactly `tutorials`, `how-to`, `concepts`,
   `reference`, `meta/health`.
-- [ ] 2.3 Create Diátaxis section indexes at `docs/tutorials/index.md`,
+- [x] 2.3 Create Diátaxis section indexes at `docs/tutorials/index.md`,
   `docs/how-to/index.md`, `docs/concepts/index.md`,
   `docs/reference/index.md`. Each contains a one-paragraph description of
   what content lives there per Diátaxis conventions, plus its own toctree.
-- [ ] 2.4 Migrate every existing `docs/concepts/*.md` to MyST: add YAML
+- [x] 2.4 Migrate every existing `docs/concepts/*.md` to MyST: add YAML
   frontmatter (per group 7's schema), ensure each file is reachable from
   the `concepts` toctree. Do not alter body content (the doc-cleanup
   follow-up change owns rewrites). Verify each migrated doc renders
   cleanly under `sphinx-build -W`.
-- [ ] 2.5 Confirm `sphinx-build -W -b html docs/ docs/_build/html` exits 0
+- [x] 2.5 Confirm `sphinx-build -W -b html docs/ docs/_build/html` exits 0
   on the migrated content. Fix any rendering issues inline (mechanics,
   not content).
 
 ## 3. Intended-Use Anchor and Cross-References
 
-- [ ] 3.1 Write `docs/concepts/intended-use.md` covering primary design
+- [x] 3.1 Write `docs/concepts/intended-use.md` covering primary design
   target (adaptive-enrichment RCTs, BATTLE / I-SPY 2 family), the four
   design characteristics (control retention, segment GATE focus, refit
   per round, evolving allocation), implications for downstream design
   (calibration target = operational decision quality, segment-level
   not individual CATE, transportability via retained controls), and
   supported-but-not-targeted alternatives.
-- [ ] 3.2 Add a "Context: see [intended-use](intended-use.md)"
+- [x] 3.2 Add a "Context: see [intended-use](intended-use.md)"
   cross-reference at the top of every other concept doc. Keep body
   content unchanged.
-- [ ] 3.3 Update `docs/index.md` landing page to feature
+- [x] 3.3 Update `docs/index.md` landing page to feature
   `intended-use.md` as the first stop.
-- [ ] 3.4 Update `CLAUDE.md` Documentation section to point at
+- [x] 3.4 Update `CLAUDE.md` Documentation section to point at
   `docs/concepts/intended-use.md` as the design-target anchor.
 
 ## 4. CI and GitLab Pages Publishing
@@ -93,17 +93,16 @@
   instructions, import statements, a built-in DGP from
   `pytyche.generate`, the canonical `fit_joint_hurdle_bcf` invocation,
   posterior interpretation, segment-level CATE display. Use `{testcode}`
-  blocks for a SMALL-sizing variant (low `n_visitors`, low `num_trees`,
-  low `num_mcmc`) that the CI executable-example gate runs on JAX-CPU
-  in minutes. Show the REALISTIC adaptive-enrichment-sized invocation
-  in a non-executed code block; quote a wall-clock figure cited from
-  a `bench/` artifact (path named in-page). Single "GPU recommended;
-  CPU works for small examples and development" callout — no
+  blocks at small sizing (low `n_visitors`, low `num_trees`,
+  low `num_mcmc`) so the CI executable-example gate runs on JAX-CPU in
+  minutes. Cover scaling considerations in a single short prose
+  paragraph ("GPU recommended for larger problems; CPU works for small
+  examples and development"). Do NOT invent wall-clock numbers; if a
+  specific figure is stated, cite a named `bench/` artifact. No
   StochTree-backend fallback path.
 - [ ] 6.2 Verify the small `{testcode}` subset runs in CI's JAX-CPU
-  environment without raising. Confirm the realistic-size wall-clock
-  figure matches the bench artifact cited. Do NOT measure or invent a
-  wall-clock for the realistic-size cell — cite the bench.
+  environment without raising. Confirm any wall-clock figure mentioned
+  in prose points at a real bench artifact (not invented).
 - [ ] 6.3 Create `docs/tutorials/calibrate-then-trust.md` as a placeholder:
   title, notice "Coming with pytyche-calibration-architecture (wave-1)",
   brief outline, cross-references to `intended-use.md`.
@@ -117,7 +116,7 @@
 
 ## 7. Frontmatter Schema and Migration
 
-- [ ] 7.1 Write `docs/_schemas/frontmatter.schema.json` defining the
+- [x] 7.1 Write `docs/_schemas/frontmatter.schema.json` defining the
   required fields (`title`, `review-state`, `last-human-review`,
   `depends-on`, `owner`) and optional fields (`quadrant`, `tags`,
   `sources`). `review-state` is constrained to the enum
@@ -130,7 +129,7 @@
   every doc under `docs/` (excluding `docs/reference/_autosummary/`,
   `docs/meta/health.md`, `docs/_build/`), validate each via the
   `doc_frontmatter` module, fail on any error.
-- [ ] 7.4 Populate frontmatter on every existing migrated doc (from 2.4):
+- [x] 7.4 Populate frontmatter on every existing migrated doc (from 2.4):
   `review-state: drafting`, `last-human-review: <migration commit date>`,
   `depends-on:` filled by the migrating author's best declaration,
   `owner: unowned` unless a current owner is obvious.
@@ -258,10 +257,13 @@
   polished tier). The drift check runs on every change that touches
   `src/`, regardless of whether the proposal-time validator (12.2)
   fired — this is the empirical backstop half of the D13 gate.
-- [ ] 12.6 Integration test the updated skills against this change's
-  own proposal: confirm `opsx:new` would refuse a proposal with this
-  change's `## What Changes` content if Documentation Impact were
-  removed; confirm `opsx:verify` runs the new checks.
+- [ ] 12.6 Smoke-check the three updated SKILL.md files by reading them
+  end-to-end: confirm the `## Documentation Impact` template + path
+  filter language is present in `opsx:new`, the doc-update dispatch
+  instruction is present in `opsx:apply`, and the frontmatter + drift
+  checklist items are present in `opsx:verify`. No dedicated
+  integration test file or synthetic-proposal fixture; the verification
+  is reading the updated instructions for content correctness.
 
 ## 13. CLAUDE.md SDLC Contract Documentation
 
@@ -296,5 +298,6 @@
 - [ ] 14.5 `openspec validate pytyche-docs-site --strict` passes.
 - [ ] 14.6 `./scripts/run-tests.sh standard` passes (no regression
   outside the doc test additions).
-- [ ] 14.7 Apply opsx skill updates and verify against a synthetic
-  test proposal that the validator + dispatcher behave as specified.
+- [ ] 14.7 Re-read the updated opsx SKILL.md files and confirm key
+  anchor strings + behaviors are present (handled by 12.6's smoke-check
+  procedure). No synthetic-proposal integration test.

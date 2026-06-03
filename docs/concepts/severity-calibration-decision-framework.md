@@ -1,4 +1,17 @@
+---
+title: "Severity Calibration: Statistical Decision Framework"
+review-state: drafting
+last-human-review: 2026-06-03
+depends-on:
+  - src/pytyche/calibrate
+  - src/pytyche/bcf/hurdle
+owner: unowned
+quadrant: concept
+---
+
 # Severity Calibration: Statistical Decision Framework
+
+*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
 
 Date: 2026-04-09
 

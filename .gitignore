@@ -57,6 +57,7 @@ scripts/expl/**/logs/
 
 # Sphinx
 docs/_build/
+docs/.doctrees/
 
 # Notebooks
 .ipynb_checkpoints/

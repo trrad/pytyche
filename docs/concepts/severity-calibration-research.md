@@ -1,4 +1,15 @@
+---
+title: "Severity Channel Calibration in Hurdle BCF at Low Conversion Rates"
+review-state: drafting
+last-human-review: 2026-06-03
+depends-on: []
+owner: unowned
+quadrant: concept
+---
+
 # Severity Channel Calibration in Hurdle BCF at Low Conversion Rates
+
+*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
 
 Research summary from investigation sessions in March-April 2026. Documents
 the problem, what we tried, what we learned, and open design questions.

@@ -1,4 +1,16 @@
+---
+title: "Sequential Targeting via Segment-Based Enrichment"
+review-state: drafting
+last-human-review: 2026-06-03
+depends-on:
+  - src/pytyche/target/sequential.py
+owner: unowned
+quadrant: concept
+---
+
 # Sequential Targeting via Segment-Based Enrichment
+
+*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
 
 Design rationale for the sequential targeting simulation: proving that the
 HTE estimation → segment discovery → targeted allocation → re-estimation

@@ -51,9 +51,9 @@ reserved here, with frontmatter and `depends-on` declared from the start.
 - Tutorial 1 ("Your first hurdle BCF fit") authored end-to-end against the
   canonical `fit_joint_hurdle_bcf` path. CI-testable subset via `{testcode}`
   blocks uses a small sizing knob so the executable-example gate completes
-  in minutes on JAX-CPU; a non-tested code block shows the realistic
-  adaptive-enrichment-sized fit with a wall-clock figure cited from a
-  `bench/` artifact. Tutorial 2, Tutorial 3, and the "apply a shipped
+  in minutes on JAX-CPU. Scaling considerations covered briefly in prose;
+  any wall-clock figure mentioned in prose cites a named `bench/` artifact
+  (no invented numbers). Tutorial 2, Tutorial 3, and the "apply a shipped
   correction" how-to as reserved slot pages for later changes to fill.
 - Per-doc YAML frontmatter schema with `review-state`, `last-human-review`,
   `depends-on`, `owner` fields. Schema-validated in CI.
@@ -252,11 +252,12 @@ examples rotted, (3) links dead, (4) docs orphaned from the narrative.
 corresponding tutorial in the v0.1+ doc site. The current backlog:
 - **Tutorial 1 — "Your first hurdle BCF fit"** — install + small built-in DGP
   + fit + posterior interpretation. Single canonical
-  `fit_joint_hurdle_bcf` invocation; sizing knob lets the executable
-  `{testcode}` subset finish in CI minutes (JAX-CPU) while a non-executed
-  code block shows the realistic adaptive-enrichment-sized fit with a
-  bench-cited GPU wall-clock. GPU recommended for performance; CPU works
-  for the testable subset. Authored in this change.
+  `fit_joint_hurdle_bcf` invocation; small sizing keeps the executable
+  `{testcode}` subset finishing in CI minutes (JAX-CPU). Scaling
+  considerations covered briefly in prose; any specific wall-clock
+  figure cites a named `bench/` artifact (no invented numbers — omit
+  rather than guess). GPU recommended for performance; CPU works for
+  the testable subset. Authored in this change.
 - **Tutorial 2 — "Calibrate, then trust your intervals"** — apply a shipped
   correction; see what calibration buys at scale. Authored by
   `pytyche-calibration-architecture` wave-1 (slot reserved here).
@@ -525,10 +526,11 @@ false-positive friction, empirical safety net at close.
   Mitigation: pytyche is JAX code; JAX runs on CPU when no CUDA backend
   is present. The `{testcode}` blocks use a small sizing knob
   (small `n_visitors`, low `num_trees`, low `num_mcmc`) so the CI
-  executable-example gate completes in minutes on JAX-CPU. The realistic
-  adaptive-enrichment-sized fit is shown as a non-executed code block
-  with a wall-clock figure cited from a `bench/` artifact (not invented,
-  not measured ad-hoc).
+  executable-example gate completes in minutes on JAX-CPU. Scaling
+  prose covers GPU-recommended-for-larger-problems without invented
+  wall-clocks; the realistic adaptive-enrichment-sized fit gets its
+  own dedicated artifact in a later change if/when bench evidence is
+  ready.
 
 - **[Risk] Layered Reference (Public + Internal) maintenance burden — every
   refactor potentially affects both trees.** Mitigation: the Public list is
@@ -646,9 +648,9 @@ This change is additive — no existing library code or behavior changes — so
 5. **Phase 5 — Tutorial 1 and how-to scaffolding.**
    - Write Tutorial 1 ("Your first hurdle BCF fit") end-to-end. The
      `{testcode}` blocks use a small sizing knob and run on JAX-CPU in
-     CI in minutes. A non-executed code block shows the realistic
-     adaptive-enrichment-sized fit; the wall-clock figure is cited
-     from a `bench/` artifact (no invented numbers).
+     CI in minutes. Scaling considerations covered briefly in prose;
+     no wall-clock figure invented (cite a `bench/` artifact if one
+     applies, otherwise omit).
    - Create `docs/how-to/index.md` with a placeholder index; reserve the
      "apply a shipped correction" slot for `pytyche-calibration-architecture`
      to fill.
@@ -728,13 +730,16 @@ These are intentionally deferred unless promoted before implementation begins.
   textual reference? Default: plain textual reference at v0.1; revisit
   if OpenSpec content needs to be public.
 - **Q6.** ~~Tutorial 1 budget for runtime — what's the actual ceiling we
-  enforce?~~ **Resolved (D7):** The `{testcode}` subset uses a small
-  sizing knob so CI's JAX-CPU execution finishes in minutes (not a
-  hard ceiling — adjust at authoring time to land well under the
-  doc-tests job's wall-clock budget). The realistic adaptive-enrichment
-  fit shown in non-executed prose cites a wall-clock figure from a
-  `bench/` artifact. No invented numbers; no CPU-only constraint on
-  the documented example.
+  enforce?~~ **Resolved (D7, revised at apply time):** The `{testcode}`
+  subset uses a small sizing knob so CI's JAX-CPU execution finishes in
+  minutes (not a hard ceiling — adjust at authoring time to land well
+  under the doc-tests job's wall-clock budget). Scaling considerations
+  are covered in prose; any specific wall-clock figure cites a named
+  `bench/` artifact (no invented numbers — omit rather than guess).
+  The original design called for a realistic adaptive-enrichment-sized
+  code block with a bench-cited wall-clock; relaxed at apply time on
+  the basis that the load-bearing piece is the executable subset and
+  the cited-figure requirement was over-engineered for Tutorial 1.
 - **Q7.** Should the published site include a search index? Sphinx's
   built-in search works out of the box with Furo; no decision needed
   unless we want a third-party (Algolia DocSearch etc.). Default: built-in

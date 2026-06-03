@@ -66,10 +66,17 @@ dev = [
     "pyright",
 ]
 docs = [
-    "sphinx",
+    "sphinx>=7.3",
+    "myst-parser>=3.0",
+    "furo>=2024.5",
     "sphinx-autodoc-typehints",
-    "myst-parser",
-    "furo",
+    "sphinx-copybutton",
+    "sphinx-design",
+    "sphinx-sitemap",
+    "jsonschema>=4.0",
+    # myst-parser's `linkify` extension needs linkify-it-py at runtime; not
+    # picked up by myst-parser's own deps, so we declare it here.
+    "linkify-it-py>=2.0",
 ]
 
 [project.urls]
