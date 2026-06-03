@@ -12,8 +12,6 @@ quadrant: concept
 
 # GPU Hurdle BCF via bartz — Exploration & Implementation Plan
 
-*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
-
 ## Context
 
 ### Why GPU BCF?

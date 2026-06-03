@@ -9,9 +9,6 @@ quadrant: how-to
 
 # Apply a shipped calibration correction
 
-*Context: see [intended-use](../concepts/intended-use.md) for the
-design-target framing.*
-
 :::{admonition} Coming with `pytyche-calibration-architecture` (wave-1)
 :class: warning
 

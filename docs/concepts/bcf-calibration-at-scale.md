@@ -12,8 +12,6 @@ quadrant: concept
 
 # BCF Posterior Calibration at Scale
 
-*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
-
 Why BCF credible intervals are too narrow at large sample sizes, whether it
 matters for sequential targeting, and what to do about it.
 

@@ -11,8 +11,6 @@ quadrant: concept
 
 # Severity Calibration: Statistical Decision Framework
 
-*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
-
 Date: 2026-04-09
 
 ## Purpose

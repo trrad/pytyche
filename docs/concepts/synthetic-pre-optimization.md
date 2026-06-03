@@ -10,8 +10,6 @@ quadrant: concept
 
 # Synthetic Experiment Pre-Optimization
 
-*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
-
 Design rationale for using synthetic customer populations to screen, calibrate,
 and pre-target experiments before they touch real traffic.
 

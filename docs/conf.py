@@ -153,10 +153,9 @@ html_static_path = ["_static"]
 html_baseurl = "https://tradcliffe2.gitlab.io/tyche/"
 sitemap_url_scheme = "{link}"
 
-# Exclude scratch, build dirs, schemas, and the legacy
-# `bcf-spike-findings.md` at docs/ root (pre-existing research note; the
-# doc-cleanup follow-up change decides whether to migrate it into
-# concepts/ or move it to docs/scratch/).
+# Exclude build dirs, schemas, and the scratch tree (research notes,
+# session writeups, and other content that isn't ready for the
+# published site).
 #
 # Note: `reference/_autosummary/` is intentionally NOT excluded — those
 # are autosummary-generated module stubs that need to be built so the
@@ -169,7 +168,6 @@ exclude_patterns = [
     "scratch",
     "_schemas",
     "**/.ipynb_checkpoints",
-    "bcf-spike-findings.md",
 ]
 
 # Default role lets bare `backtick` references render as cross-refs.
