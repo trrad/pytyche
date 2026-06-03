@@ -362,7 +362,7 @@ wheels = [
 [[package]]
 name = "bartz"
 version = "0.9.0"
-source = { editable = "../bartz-ref" }
+source = { editable = "vendor/bartz" }
 dependencies = [
     { name = "equinox" },
     { name = "jax" },
@@ -3309,7 +3309,7 @@ tracking = [
 [package.metadata]
 requires-dist = [
     { name = "arviz" },
-    { name = "bartz", marker = "extra == 'gpu'", editable = "../bartz-ref" },
+    { name = "bartz", marker = "extra == 'gpu'", editable = "vendor/bartz" },
     { name = "dvc", marker = "extra == 'tracking'", specifier = ">=3.0" },
     { name = "dvclive", marker = "extra == 'tracking'", specifier = ">=3.0" },
     { name = "furo", marker = "extra == 'docs'" },
