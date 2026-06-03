@@ -11,7 +11,7 @@ quadrant: tutorial
 
 # Your First Hurdle BCF Fit
 
-*Context: see [intended-use](../concepts/intended-use.md) for the
+*Context: see [overview](../concepts/overview.md) for the
 design-target framing every tutorial inherits.*
 
 This tutorial walks you from install through fitting a joint hurdle BCF
@@ -36,37 +36,13 @@ suite, so what you see here is what the library does today.
 
 ## Install
 
-For a typical install:
-
 ```bash
-pip install pytyche
+pip install 'pytyche[gpu]'    # CUDA 12 — recommended
+# pip install pytyche         # CPU-only fallback
 ```
-
-For a development checkout (editable, with all extras):
-
-```bash
-uv sync --all-extras
-```
-
-:::{note}
-**GPU is recommended for larger problems**; pytyche's BCF kernels are
-written in JAX and target CUDA. For development, prototyping, and the
-small examples in this tutorial, the CPU path works fine. To install
-the GPU stack, use `pip install 'pytyche[gpu]'` (requires a
-CUDA-capable JAX wheel).
-:::
-
-## JAX device — CPU
-
-This tutorial runs on JAX-CPU. Setting `JAX_PLATFORMS=cpu` via the
-environment is the cleanest option because it takes effect before JAX
-is imported (the `jax.config.update` route only works if you can call
-it before any code that touches JAX, which is harder to guarantee in a
-notebook):
 
 ```{testcode}
-import os
-os.environ["JAX_PLATFORMS"] = "cpu"
+import os; os.environ["JAX_PLATFORMS"] = "cpu"   # CI runs this on CPU; drop the line in any real fit
 ```
 
 ## Generate a small adaptive-enrichment dataset
@@ -198,7 +174,7 @@ any individual visitor.
 
 The point of an adaptive-enrichment design, though, is not the average
 — it is the *segment-level* GATE. Pytyche is built around segment-level
-inference (see [intended-use](../concepts/intended-use.md) §"Segment-
+inference (see [overview](../concepts/overview.md) §"Segment-
 level GATE focus"); the posterior interpretation step that matters is
 per-segment.
 
@@ -235,7 +211,7 @@ for each visitor's individual CATE. Per-row CATEs from the joint
 hurdle BCF are noisy at this sample size; the library is calibrated
 to deliver honest segment-level GATEs, not individual-level point
 predictions. The
-[intended-use](../concepts/intended-use.md) doc explains why this is
+[overview](../concepts/overview.md) doc explains why this is
 the right level of inferential ambition.
 
 ## Scaling considerations
@@ -265,5 +241,5 @@ artifacts in `bench/` rather than trusting prose.
   — task-focused recipe for taking a calibration artifact and applying
   it to a fresh fit. Coming with `pytyche-calibration-architecture`
   (wave-1).
-- **[Intended use](../concepts/intended-use.md)** — if you haven't read
+- **[Intended use](../concepts/overview.md)** — if you haven't read
   the design-target anchor doc yet, this is the right time.

@@ -83,35 +83,37 @@ clearly marked).
   of the four Diátaxis quadrants AND each link resolves under
   `sphinx-build -W`
 
-### Requirement: Intended-Use Anchor Doc
+### Requirement: Concepts Overview Doc
 
-The site SHALL provide `docs/concepts/intended-use.md` as the narrative
-anchor identifying adaptive-enrichment RCTs in the BATTLE / I-SPY 2 family
-as pytyche's primary design target.
+The site SHALL provide `docs/concepts/overview.md` as the entry concept
+doc — a short, PM-readable framing of what pytyche does, who it's for,
+and how the multi-round loop fits together. The overview is linked
+from the landing page's Concepts card; other concept docs may link to
+it where content demands, but no doc is required to.
 
-#### Scenario: Intended-use doc exists and is reachable
+#### Scenario: Overview doc exists and is reachable
 
-- **WHEN** a reader navigates to `Concepts > Intended Use` in the doc
-  site
-- **THEN** the page loads AND its top-of-page heading identifies the
-  primary design target as "adaptive-enrichment RCT" AND the page is
-  reachable from `docs/index.md` in at most two clicks
+- **WHEN** a reader navigates to `Concepts > Overview` in the doc site
+- **THEN** the page loads AND is reachable from `docs/index.md` in at
+  most two clicks
 
-#### Scenario: Intended-use doc names the four design characteristics
+#### Scenario: Overview describes the multi-round loop
 
-- **WHEN** `docs/concepts/intended-use.md` is parsed
-- **THEN** the document body contains explicit named sections (or a
-  single labeled list) covering all four of: control retention across
-  rounds, segment-level GATE focus (not individual CATE), BCF refit per
-  round, evolving allocation across rounds
+- **WHEN** `docs/concepts/overview.md` is parsed
+- **THEN** the document body describes the per-round mechanics (fit
+  joint hurdle BCF on accumulated data → discover segments via policy
+  tree → recalibrate → allocate next round) AND identifies the
+  load-bearing data contract (observed data, optional ground truth
+  when available)
 
-#### Scenario: Intended-use doc names supported-but-not-targeted uses
+#### Scenario: Overview identifies audience without prerequisite jargon
 
-- **WHEN** `docs/concepts/intended-use.md` is parsed
-- **THEN** the document body contains a section or list naming
-  alternative uses (e.g., observational analysis, single-shot RCT,
-  individual-CATE delivery) AND explicitly labels them as
-  "supported but not the primary design target"
+- **WHEN** `docs/concepts/overview.md` is parsed
+- **THEN** the document body identifies the target audience (growth
+  PM / data scientist / experimentation engineer; Python + pandas
+  literate) WITHOUT requiring the reader to already know
+  adaptive-enrichment RCT design, BATTLE / I-SPY 2 conventions, or
+  any other clinical-trial vocabulary
 
 ### Requirement: Existing Concept-Doc Migration
 
@@ -325,25 +327,36 @@ target.
 - **THEN** the test fails AND the failure message names the source file
   and the unresolved target
 
-### Requirement: Doc Coverage — Concept Cross-References
+### Requirement: Doc Coverage — Orphan Check
 
-The repository SHALL provide a pytest test that asserts every file
-under `docs/concepts/` cross-references `intended-use.md` and is
-itself cross-referenced from at least one other doc.
+The repository SHALL provide a pytest test that asserts every doc
+built into the site is reachable: it has at least one inbound
+reference (markdown link, RST `:doc:`/`:ref:`, or toctree entry) from
+another doc under `docs/`. A doc with zero inbound references is a
+build-time orphan and fails the test.
 
-#### Scenario: Every concept doc references intended-use
+#### Scenario: Every built doc has at least one inbound reference
 
 - **WHEN** `pytest tests/test_docs/test_concept_cross_refs.py` runs
-- **THEN** for every `docs/concepts/*.md` file other than
-  `intended-use.md` itself, the test asserts at least one
-  `:doc:\`...intended-use\`` reference is present in the body
+- **THEN** for every doc under `docs/` included in the Sphinx build
+  (excluding `docs/_build/`, `docs/scratch/`, `docs/_schemas/`, and
+  `docs/reference/_autosummary/`), the test asserts at least one
+  inbound reference from another doc — markdown link, RST `:doc:`
+  reference, or toctree entry naming the doc's stem
 
-#### Scenario: Orphan concept docs are flagged
+#### Scenario: Orphans fail the test by path
 
-- **WHEN** a concept doc has zero inbound `:doc:` or `:ref:` references
-  from elsewhere in `docs/`
-- **THEN** the test emits a warning identifying the orphan AND (after
-  the warning grace period) fails the test
+- **WHEN** a doc has zero inbound references
+- **THEN** the test fails AND the failure message names the orphaned
+  doc's path so a reviewer can either link to it from the relevant
+  section index or move it to `docs/scratch/`
+
+#### Scenario: Section index files are exempt
+
+- **WHEN** the test scans for orphans
+- **THEN** files matching `docs/**/index.md` (Sphinx section indexes)
+  are exempt from the orphan check — they're toctree roots and aren't
+  expected to have inbound references
 
 ### Requirement: CI Gate — Doc Test Job
 

@@ -10,8 +10,6 @@ quadrant: concept
 
 # Statistical Honesty
 
-*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
-
 How Stoa prevents its experimentation system from fooling itself — at both the algorithmic and operator levels.
 
 ---

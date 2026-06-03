@@ -9,20 +9,16 @@ quadrant: concept
 
 # Concepts
 
-Why pytyche is built the way it is. Concept docs are
-**understanding-oriented**: they explain design choices, framing, and
-the relationships between parts, not how to use a specific API.
-
-**Start with [intended-use](intended-use.md).** It identifies the
-primary design target (adaptive-enrichment RCTs in the BATTLE / I-SPY 2
-family) and the four characteristics every other concept doc inherits.
-The cross-reference rule is enforced in CI: every other concept doc
-must link back to it.
+Why pytyche is built the way it is. Concept docs explain design
+choices, framing, and the relationships between parts — not how to
+use a specific API. Start with **[Overview](overview.md)**, then
+pick whichever section is closest to what you're trying to
+understand.
 
 ```{toctree}
 :maxdepth: 1
 
-intended-use
+overview
 bcf-calibration-at-scale
 bartz-bcf-gpu-plan
 experiment-tracking

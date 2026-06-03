@@ -10,8 +10,6 @@ quadrant: concept
 
 # Sequential Targeting via Segment-Based Enrichment
 
-*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
-
 Design rationale for the sequential targeting simulation: proving that the
 HTE estimation → segment discovery → targeted allocation → re-estimation
 flywheel compounds value over batched e-commerce experiments.

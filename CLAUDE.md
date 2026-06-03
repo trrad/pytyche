@@ -30,7 +30,7 @@ Bayesian causal inference library for zero-inflated outcomes — GPU-accelerated
 
 Documentation is a first-class output of the development process, not an afterthought. Pytyche is open-source — its docs are part of its product surface. **Documentation is a first-class SDLC artifact: code changes surface their doc impact at proposal time; doc updates ship in the same change as the code they describe.**
 
-- **Design-target anchor:** Every concept doc inherits its framing from `docs/concepts/intended-use.md`, which identifies adaptive-enrichment RCTs (BATTLE / I-SPY 2 family) as pytyche's primary design target. CI (`tests/test_docs/test_concept_cross_refs.py`) enforces that every other concept doc cross-references it.
+- **Concepts entry point:** [`docs/concepts/overview.md`](docs/concepts/overview.md) is the first concept doc — short PM-readable framing of what pytyche does, who it's for, and the design lineage. Linked from the landing page; other concept docs cross-reference it where the content actually demands it, not by mandate.
 - **Diátaxis framework:** Separate tutorials, how-to guides, reference, and explanation. Don't mix.
 - **Reference (auto-generated):** Sphinx + sphinx-autodoc + myst-parser from docstrings on every public symbol.
 - **Concept docs (`docs/concepts/`):** Why BCF for hurdle outcomes, what SBC is, the contracts.py honest-uncertainty system, the GPU/CPU backend split rationale.
@@ -45,7 +45,7 @@ Every doc under `docs/` (except auto-generated reference, `_build/`, and `meta/h
 - **Three review states:** `drafting` (initial state for migrated and new docs), `reviewed` (second human has confirmed technical accuracy; drift here warns but doesn't fail CI), `polished` (third pass has confirmed prose quality and example correctness; drift here fails CI).
 - **Drift detector** (`tools/docs/doc_drift.py`) compares each doc's `last-human-review` against `git log` of its `depends-on` paths. A doc is "drifted" when any depended-on source has commits dated after `last-human-review`. Polished-tier drift is a CI failure; lower tiers are reported on the doc-health dashboard but don't block.
 - **Polish-score reporter** (`tools/docs/doc_polish.py`) aggregates `review-state` counts plus the count of `owner: unowned` docs. Output feeds the doc-health dashboard.
-- **Doc coverage tests** (`tests/test_docs/`) run on every MR touching `docs/` or `src/`: public-symbol docstring coverage stable-or-increasing vs `docs/coverage-baseline.json`; executable `{testcode}` blocks run cleanly; intra-site `:doc:`/`:ref:` cross-references resolve; every non-anchor concept doc cross-references `intended-use.md`; frontmatter schema valid on every doc.
+- **Doc coverage tests** (`tests/test_docs/`) run on every MR touching `docs/` or `src/`: public-symbol docstring coverage stable-or-increasing vs `docs/coverage-baseline.json`; executable `{testcode}` blocks run cleanly; intra-site `:doc:`/`:ref:` cross-references resolve; orphan concept docs flagged; frontmatter schema valid on every doc.
 
 ### opsx integration
 

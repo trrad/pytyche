@@ -2,9 +2,9 @@
 
 **Faster, calibrated heterogeneous-treatment-effect (HTE) discovery in a sequential / adaptive targeting loop — built for real-world online experiments where most users don't convert and the conversion signal is noisy.**
 
-Pytyche fits a Bayesian Causal Forest (BCF) over hurdle-distributed outcomes (revenue, conversion, click-through, churn), recalibrates its posterior intervals against simulation-based ground truth, and feeds the calibrated posterior into a sequential allocator that drives the next round of an adaptive experiment. The end-to-end loop runs on a single GPU; the same primitives work for a single-shot RCT or observational analysis, but the API is shaped for the **adaptive-enrichment design family** — BATTLE / I-SPY 2 in clinical, multi-round growth experiments in online.
+Pytyche fits a Bayesian Causal Forest (BCF) over hurdle-distributed outcomes (revenue, conversion, click-through, churn), recalibrates its posterior intervals against simulation-based ground truth, and feeds the calibrated posterior into a sequential allocator that drives the next round of a multi-round experiment. The end-to-end loop runs on a single GPU. The same primitives also work for a single-shot RCT or observational analysis, but the API is shaped for multi-round growth experiments where you narrow allocation toward responder segments over time while keeping controls in every segment so measurement stays honest.
 
-**Documentation:** <https://tradcliffe2.gitlab.io/tyche/> · **First fit:** [tutorial](https://tradcliffe2.gitlab.io/tyche/tutorials/first-hurdle-bcf-fit.html) · **Design target:** [intended-use](https://tradcliffe2.gitlab.io/tyche/concepts/intended-use.html) · **Status:** alpha (0.1.0.dev) — MIT
+**Documentation:** <https://tradcliffe2.gitlab.io/tyche/> · **First fit:** [tutorial](https://tradcliffe2.gitlab.io/tyche/tutorials/first-hurdle-bcf-fit.html) · **Overview:** [concept doc](https://tradcliffe2.gitlab.io/tyche/concepts/overview.html) · **Status:** alpha (0.1.0.dev) — MIT
 
 ---
 
@@ -76,7 +76,7 @@ The published site follows the [Diátaxis](https://diataxis.fr/) information arc
 
 - **[Tutorials](https://tradcliffe2.gitlab.io/tyche/tutorials/index.html)** — hands-on walkthroughs. Start with [your first hurdle BCF fit](https://tradcliffe2.gitlab.io/tyche/tutorials/first-hurdle-bcf-fit.html).
 - **[How-to guides](https://tradcliffe2.gitlab.io/tyche/how-to/index.html)** — recipes for specific tasks.
-- **[Concepts](https://tradcliffe2.gitlab.io/tyche/concepts/index.html)** — design rationale. Read [intended-use](https://tradcliffe2.gitlab.io/tyche/concepts/intended-use.html) first.
+- **[Concepts](https://tradcliffe2.gitlab.io/tyche/concepts/index.html)** — design rationale. Start with [overview](https://tradcliffe2.gitlab.io/tyche/concepts/overview.html).
 - **[Reference](https://tradcliffe2.gitlab.io/tyche/reference/index.html)** — curated **Public** API for users, full **Internal** tree for extenders.
 
 Build locally:
