@@ -65,6 +65,10 @@ pyright:
   image: $IMAGE_TEST
   allow_failure: true   # informational until triaged per CLAUDE.md
   script:
+    # Bootstrap-race fallback: if Containerfile.test was just changed but
+    # build-test-image hasn't repushed yet, the in-registry image lacks
+    # pyright. Install on the fly (~5s). Steady-state cost: zero.
+    - command -v pyright >/dev/null || pip install pyright
     # Editable install so pyright sees the source under the mount.
     - pip install -e . --no-deps
     - pyright src
