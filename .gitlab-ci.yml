@@ -107,9 +107,11 @@ build-test-image:
   before_script:
     # Install git inside the docker:24 image (alpine base — no git by default).
     - apk add --no-cache git
-    # Use the deploy-token URL stored in $tyche_ci in place of the upstream
-    # bartz URL. Submodule clone now succeeds for the build context COPY.
-    - git config --global url."${tyche_ci}".insteadOf "https://gitlab.com/tradcliffe2/bartz.git"
+    # Build the deploy-token URL from the bartz token (CI variable $tyche_ci)
+    # and the configured deploy-token username (literal "tyche_ci"), then
+    # rewrite the upstream submodule URL to it. Submodule clone now succeeds
+    # via deploy-token auth (read_repository scope on tradcliffe2/bartz).
+    - git config --global url."https://tyche_ci:${tyche_ci}@gitlab.com/tradcliffe2/bartz.git".insteadOf "https://gitlab.com/tradcliffe2/bartz.git"
     - git submodule sync --recursive
     - git submodule update --init --recursive
     - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
