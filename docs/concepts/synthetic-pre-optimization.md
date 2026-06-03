@@ -439,7 +439,6 @@ progressive trust curve.
 
 ## What This Does Not Cover
 
-- **BCF methodology** — see `hurdle-bcf-research.md`
 - **Sequential targeting mechanics** — see `sequential-targeting.md`
 - **GPU compute for BCF** — see `bartz-bcf-gpu-plan.md`
 - **Statistical honesty framework** — see `statistical-honesty.md`
