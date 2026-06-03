@@ -1,4 +1,15 @@
+---
+title: "SharedForest Research Agent Output"
+review-state: drafting
+last-human-review: 2026-06-03
+depends-on: []
+owner: unowned
+quadrant: concept
+---
+
 # SharedForest Research Agent Output
+
+*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
 
 Date: 2026-03-02, Agent ID: a6aedecaef0add550
 

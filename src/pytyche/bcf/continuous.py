@@ -11,17 +11,17 @@ Python dispatch between iterations.
 
 Public API
 ----------
-``fit_continuous_bcf`` — entry point returning ``ContinuousGPUBCFResult``.
+- ``fit_continuous_bcf`` — entry point returning ``ContinuousGPUBCFResult``.
 
 Internal helpers
 ----------------
-``_sigma2_prior_params``     — inverse-gamma prior for σ² (df=3, scale=df).
-``_init_mu_forest``          — initialize prognostic forest state.
-``_init_tau_forest``         — initialize treatment-effect forest state with
-                               basis-weighted error scale.
-``_run_continuous_bcf_loop`` — host-side wrapper that prepares inputs and
-                               dispatches to the JIT'd scan.
-``_continuous_bcf_scan``     — JIT'd two-forest MCMC for continuous BCF.
+- ``_sigma2_prior_params`` — inverse-gamma prior for σ² (df=3, scale=df).
+- ``_init_mu_forest`` — initialize prognostic forest state.
+- ``_init_tau_forest`` — initialize treatment-effect forest state with
+  basis-weighted error scale.
+- ``_run_continuous_bcf_loop`` — host-side wrapper that prepares inputs
+  and dispatches to the JIT'd scan.
+- ``_continuous_bcf_scan`` — JIT'd two-forest MCMC for continuous BCF.
 
 Import graph
 ------------

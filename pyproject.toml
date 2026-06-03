@@ -66,10 +66,17 @@ dev = [
     "pyright",
 ]
 docs = [
-    "sphinx",
+    "sphinx>=7.3",
+    "myst-parser>=3.0",
+    "furo>=2024.5",
     "sphinx-autodoc-typehints",
-    "myst-parser",
-    "furo",
+    "sphinx-copybutton",
+    "sphinx-design",
+    "sphinx-sitemap",
+    "jsonschema>=4.0",
+    # myst-parser's `linkify` extension needs linkify-it-py at runtime; not
+    # picked up by myst-parser's own deps, so we declare it here.
+    "linkify-it-py>=2.0",
 ]
 
 [project.urls]
@@ -133,5 +140,12 @@ include = ["src", "tests", "bench"]
 # (only available via the fork, not in lint CI). Excluded from typecheck.
 exclude = ["src/pytyche/research", "**/__pycache__", "vendor", "**/.venv"]
 extraPaths = ["src", "."]
+# Resolve imports against the project's uv-managed virtual env so any pyright
+# instance (system install, `uv run pyright`, or an IDE LSP) sees JAX, scipy,
+# bartz, etc. and produces consistent diagnostics. Without this, a pyright
+# running outside the venv falls back to fuzzy resolution and reports
+# false-positive errors on JAX-heavy modules.
+venvPath = "."
+venv = ".venv"
 pythonVersion = "3.11"
 typeCheckingMode = "standard"

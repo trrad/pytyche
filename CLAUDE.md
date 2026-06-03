@@ -28,14 +28,32 @@ Bayesian causal inference library for zero-inflated outcomes — GPU-accelerated
 
 ## Documentation
 
-Documentation is a first-class output of the development process, not an afterthought. Pytyche is open-source — its docs are part of its product surface.
+Documentation is a first-class output of the development process, not an afterthought. Pytyche is open-source — its docs are part of its product surface. **Documentation is a first-class SDLC artifact: code changes surface their doc impact at proposal time; doc updates ship in the same change as the code they describe.**
 
+- **Design-target anchor:** Every concept doc inherits its framing from `docs/concepts/intended-use.md`, which identifies adaptive-enrichment RCTs (BATTLE / I-SPY 2 family) as pytyche's primary design target. CI (`tests/test_docs/test_concept_cross_refs.py`) enforces that every other concept doc cross-references it.
 - **Diátaxis framework:** Separate tutorials, how-to guides, reference, and explanation. Don't mix.
 - **Reference (auto-generated):** Sphinx + sphinx-autodoc + myst-parser from docstrings on every public symbol.
 - **Concept docs (`docs/concepts/`):** Why BCF for hurdle outcomes, what SBC is, the contracts.py honest-uncertainty system, the GPU/CPU backend split rationale.
 - **Tutorials & how-to guides — written alongside use, not upfront.** "How to run an SBC sweep" gets written WHILE we design and run the first sweep. Captures what actually worked, not what was planned.
 - **Specs vs concepts:** If it has testable scenarios → OpenSpec spec. If it explains *why* and *how things relate* → concept doc.
 - **Runnable examples:** Code samples in docs should just work. If an example can be tested, it should be.
+
+### Documentation as SDLC artifact
+
+Every doc under `docs/` (except auto-generated reference, `_build/`, and `meta/health.md`) carries YAML frontmatter conforming to `docs/_schemas/frontmatter.schema.json`. Required fields: `title`, `review-state`, `last-human-review`, `depends-on`, `owner`. Optional: `quadrant`, `tags`, `sources`.
+
+- **Three review states:** `drafting` (initial state for migrated and new docs), `reviewed` (second human has confirmed technical accuracy; drift here warns but doesn't fail CI), `polished` (third pass has confirmed prose quality and example correctness; drift here fails CI).
+- **Drift detector** (`tools/docs/doc_drift.py`) compares each doc's `last-human-review` against `git log` of its `depends-on` paths. A doc is "drifted" when any depended-on source has commits dated after `last-human-review`. Polished-tier drift is a CI failure; lower tiers are reported on the doc-health dashboard but don't block.
+- **Polish-score reporter** (`tools/docs/doc_polish.py`) aggregates `review-state` counts plus the count of `owner: unowned` docs. Output feeds the doc-health dashboard.
+- **Doc coverage tests** (`tests/test_docs/`) run on every MR touching `docs/` or `src/`: public-symbol docstring coverage stable-or-increasing vs `docs/coverage-baseline.json`; executable `{testcode}` blocks run cleanly; intra-site `:doc:`/`:ref:` cross-references resolve; every non-anchor concept doc cross-references `intended-use.md`; frontmatter schema valid on every doc.
+
+### opsx integration
+
+Documentation is wired into the change workflow itself:
+
+- **`opsx:new`** — the proposal template includes a `## Documentation Impact` section. The validator refuses proposals that lack a populated section when `## What Changes` mentions paths under the documented public surface (the eight modules curated in `Reference > Public API`). Changes touching only internal helpers, `pytyche.research.*`, `pytyche.bcf.cpu_gfr`, `vendor/`, `tools/`, or `tests/` do not trigger the requirement at proposal time.
+- **`opsx:apply`** — reads the proposal's `## Documentation Impact` section and dispatches a doc-update task per bullet alongside the code tasks in the same batch. Doc-update tasks update body content and bump `last-human-review` to today's date.
+- **`opsx:verify`** — runs the frontmatter validator against any doc the change modified, and runs the drift detector pre-vs-post on the polished tier for any change that touches `src/` (regardless of whether the proposal-time validator fired — this is the empirical backstop).
 
 ## OpenSpec
 

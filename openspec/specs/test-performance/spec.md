@@ -69,7 +69,7 @@ After this change, all test files SHALL live under `tests/` (not `pytyche/tests/
 
 #### Scenario: Test layout matches source layout
 - **WHEN** the tests/ tree is inspected
-- **THEN** `tests/test_bcf/` mirrors `src/pytyche/bcf/`, `tests/test_generate/` mirrors `src/pytyche/generate/`, `tests/test_calibrate/` mirrors `src/pytyche/calibrate/`, `tests/test_compare/` mirrors `src/pytyche/compare/`, `tests/test_target/` mirrors `src/pytyche/target/`
+- **THEN** `tests/test_bcf/` mirrors `src/pytyche/bcf/`, `tests/test_generate/` mirrors `src/pytyche/generators/`, `tests/test_calibrate/` mirrors `src/pytyche/calibrate/`, `tests/test_compare/` mirrors `src/pytyche/compare/`, `tests/test_target/` mirrors `src/pytyche/target/`
 - **AND** the contract suite is at `tests/test_bcf/test_contract.py`
 - **AND** `tests/test_v2/` does not exist after this change
 

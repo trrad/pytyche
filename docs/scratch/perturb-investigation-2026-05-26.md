@@ -411,7 +411,7 @@ of the SBC pipeline already exist:
   module.
 - `src/pytyche/target/sequential.py:466` `_apply_coverage_correction`
   + `_apply_ptau_correction` — deployment-time application.
-- `src/pytyche/generate/` — DGP generators.
+- `src/pytyche/generators/` — DGP generators.
 
 What's missing or needs cleanup before the cross-DGP SBC sweep:
 

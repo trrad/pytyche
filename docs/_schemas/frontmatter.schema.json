@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gitlab.com/tradcliffe2/tyche/-/raw/main/docs/_schemas/frontmatter.schema.json",
+  "title": "pytyche doc frontmatter",
+  "description": "Per-doc YAML frontmatter schema for the pytyche doc site. Every file under docs/ (except docs/_build/, docs/reference/_autosummary/, and docs/meta/health.md) carries a frontmatter block conforming to this schema.",
+  "type": "object",
+  "required": [
+    "title",
+    "review-state",
+    "last-human-review",
+    "depends-on",
+    "owner"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Display title for the doc; used by the polish-score reporter and rendered as the page title where Sphinx does not override it."
+    },
+    "review-state": {
+      "type": "string",
+      "enum": ["drafting", "reviewed", "polished"],
+      "description": "Three-state review machine. 'drafting' is the initial state. 'reviewed' means a second human has confirmed technical accuracy. 'polished' means a third pass has confirmed prose quality and example correctness — drift in polished docs fails CI."
+    },
+    "last-human-review": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "ISO date (YYYY-MM-DD) the doc was last reviewed by a human against its declared dependencies. The drift detector compares this against the git log of depends-on paths."
+    },
+    "depends-on": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Source paths the doc claims to cover. Each entry must resolve to a file existing at HEAD. The drift detector queries 'git log --since=<last-human-review> -- <path>' for each entry; commits newer than last-human-review trigger drift."
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Owning handle, or the literal string 'unowned' for docs without a clear current owner. The polish-score reporter counts unowned docs separately."
+    },
+    "quadrant": {
+      "type": "string",
+      "enum": ["tutorial", "how-to", "concept", "reference"],
+      "description": "Optional Diátaxis quadrant override. Defaults to inferred from the doc's path."
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Optional free-form tag list."
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Optional citation list for concept docs (papers, blog posts, related changes)."
+    }
+  }
+}

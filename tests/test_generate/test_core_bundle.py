@@ -26,7 +26,7 @@ from pytyche.contracts import (
     ObservedExperimentData,
     VariantData,
 )
-from pytyche.generate.core import (  # type: ignore[attr-defined]
+from pytyche.generators.core import (  # type: ignore[attr-defined]
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,

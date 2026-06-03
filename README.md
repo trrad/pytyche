@@ -2,6 +2,8 @@
 
 Bayesian causal inference for zero-inflated outcomes — GPU-accelerated joint hurdle BCF with simulation-based calibration.
 
+**Documentation:** <https://tradcliffe2.gitlab.io/tyche/>
+
 **Status:** alpha. API not yet stable. Open-source under MIT.
 
 ## What it is

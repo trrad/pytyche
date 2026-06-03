@@ -34,7 +34,7 @@ The missing pieces are: (1) past-ceiling handling, (2) a post-fit deployment pri
 
 **Non-Goals (this change):**
 - Cross-family transfer (Friedman synthetic, new generator templates). Requires building a generator-family abstraction; deferred.
-- DGP-class matcher for arbitrary user DGPs. Greenfield (`src/pytyche/generate/` only has the v2 family); deferred.
+- DGP-class matcher for arbitrary user DGPs. Greenfield (`src/pytyche/generators/` only has the v2 family); deferred.
 - Auto-SBC-on-fit() integration. The pilot validates the primitive standalone; integrating SBC into `fit_joint_hurdle_bcf` is a separate API question.
 - Scale-aware R(p) (conditioning on n, num_trees as features). The pilot is single-scale (n=250k); scale conditioning becomes interesting once we have multiple validated scales.
 - `ClaimLevel` provenance surfacing at calibration time.
@@ -121,7 +121,7 @@ The c-fit's role is diagnostic-only: the LSQ fit across all 12 recorded levels g
 
 **Decision:** First wave is within-family — 50 train + 10 test DGPs both sampled from `run_dgp_sweep.sample_config()` with different `--master-seed` values, with escalation to 100 train DGPs if the C.4 diagnostic shows R(p) noise at extreme nominal levels. Cross-family pilot (different generator template) deferred behind within-family green.
 
-**Why:** Within-family transfer is the easier generalization step; cross-family requires building a generator-family abstraction in `src/pytyche/generate/` (currently only the v2 family exists). If within-family fails, cross-family will also fail (cross-family is a strictly harder generalization). Starting with within-family lets us validate the layered correction mechanic before committing to the generator-abstraction work.
+**Why:** Within-family transfer is the easier generalization step; cross-family requires building a generator-family abstraction in `src/pytyche/generators/` (currently only the v2 family exists). If within-family fails, cross-family will also fail (cross-family is a strictly harder generalization). Starting with within-family lets us validate the layered correction mechanic before committing to the generator-abstraction work.
 
 **Alternatives considered:**
 - **Cross-family first**: more informative if it works, but requires generator-abstraction prerequisite. Rejected for ordering.

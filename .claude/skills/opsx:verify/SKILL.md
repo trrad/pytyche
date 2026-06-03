@@ -144,7 +144,49 @@ Verify that an implementation matches the change artifacts (specs, tasks, design
    - If found: Add WARNING: "Test quality concern: <details>"
    - Reference: `docs/concepts/testing-philosophy.md`
 
-8. **Verify Coherence**
+8. **Verify Documentation Health**
+
+   **Frontmatter validity** (every doc touched by this change):
+   - Identify docs modified by this change via `git diff --name-only` filtered
+     to `docs/**/*.md` (excluding `docs/reference/_autosummary/`,
+     `docs/meta/health.md`, and `docs/_build/`).
+   - If any docs were modified, run
+     `pytest tests/test_docs/test_frontmatter_schema.py` against the
+     modified set (or the full doc corpus; the test enumerates all docs).
+   - If the test fails for any modified doc:
+     - Add CRITICAL: "Frontmatter invalid on modified doc: <path> — <error>"
+     - Recommendation: "Fix the frontmatter on <path> (see
+       `docs/_schemas/frontmatter.schema.json`)."
+
+   **No new drift introduced** (every change touching `src/`):
+   - If any source file under `src/` was modified by this change
+     (`git diff --name-only` filtered to `src/**`), the drift check runs
+     regardless of whether the proposal-time path filter fired in
+     `opsx:new`. This is the empirical backstop half of the D13 gate.
+   - Run the drift detector against `docs/` at the post-change state.
+   - Compare the count of drifted **polished-tier** docs against the
+     pre-change state (the merge base, e.g.,
+     `git merge-base HEAD origin/main`). The drift detector is
+     deterministic from frontmatter + git log, so running it at the
+     merge base yields the pre-change baseline.
+   - If the count of drifted polished docs INCREASED:
+     - Add CRITICAL: "New polished-tier drift introduced: <count> new
+       drifted polished docs"
+     - For each newly-drifted polished doc, name the doc path, its
+       `depends-on` entries that drifted, and the triggering commits.
+     - Recommendation: "Update each newly-drifted polished doc as part
+       of this change (refresh body + frontmatter
+       `last-human-review`), or downgrade its `review-state` if a full
+       refresh is out of scope."
+   - Drift in `drafting` / `reviewed` tier docs is reported as a
+     WARNING, not CRITICAL — those tiers don't fail verify (matching
+     `test_doc_drift.py`'s polished-only gating).
+
+   **No-op skip:** If the change touches neither `docs/` nor `src/`,
+   skip both doc checks and note "No docs or src touched — doc checks
+   skipped."
+
+9. **Verify Coherence**
 
    **Design Adherence**:
    - If design.md exists in contextFiles:
@@ -162,20 +204,21 @@ Verify that an implementation matches the change artifacts (specs, tasks, design
      - Add SUGGESTION: "Code pattern deviation: <details>"
      - Recommendation: "Consider following project pattern: <example>"
 
-9. **Generate Verification Report**
+10. **Generate Verification Report**
 
    **Summary Scorecard**:
    ```
    ## Verification Report: <change-name>
 
    ### Summary
-   | Dimension      | Status           |
-   |----------------|------------------|
-   | Completeness   | X/Y tasks, N reqs|
-   | Correctness    | M/N reqs covered |
-   | Test Integrity | Contract tests intact/modified |
-   | Wiring         | Substantive/Wired/Functional |
-   | Coherence      | Followed/Issues  |
+   | Dimension      | Status                          |
+   |----------------|---------------------------------|
+   | Completeness   | X/Y tasks, N reqs               |
+   | Correctness    | M/N reqs covered                |
+   | Test Integrity | Contract tests intact/modified  |
+   | Wiring         | Substantive/Wired/Functional    |
+   | Doc Health     | Frontmatter OK; drift ∆=0       |
+   | Coherence      | Followed/Issues                 |
    ```
 
    **Issues by Priority**:
@@ -211,6 +254,7 @@ Verify that an implementation matches the change artifacts (specs, tasks, design
 - **Correctness**: Use keyword search, file path analysis, reasonable inference - don't require perfect certainty
 - **Test Integrity**: Contract tests must be unmodified. Test quality must follow testing philosophy.
 - **Wiring**: Check substantive (not stubs), wired (imported/called), functional (tests pass). Run tests via `run_tests` — don't infer from code alone
+- **Doc Health**: Frontmatter validity is a CRITICAL gate on any doc the change modified. Drift is a CRITICAL gate only when the count of drifted polished-tier docs increased; lower-tier drift is WARNING. Skip both checks when neither `docs/` nor `src/` is touched.
 - **Coherence**: Look for glaring inconsistencies, don't nitpick style
 - **False Positives**: When uncertain, prefer SUGGESTION over WARNING, WARNING over CRITICAL
 - **Actionability**: Every issue must have a specific recommendation with file/line references where applicable

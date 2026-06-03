@@ -34,8 +34,8 @@ import pandas as pd
 import pytest
 from scipy.special import expit, logit
 
-from pytyche.generate.core import MixtureConfig, sample_features
-from pytyche.generate.scenarios import (
+from pytyche.generators.core import MixtureConfig, sample_features
+from pytyche.generators.scenarios import (
     TEMPLATES,
     ClusterEffectProfile,
     DriverInfo,

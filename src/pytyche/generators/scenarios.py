@@ -3,23 +3,24 @@
 Public API
 ----------
 Template-based API:
-    TEMPLATES: dict[str, Callable] — registered scenario templates.
-        Keys: "constant", "reversal", "sparse_benefit", "nonlinear",
-              "monotone_gradient", "interaction_only", "clustered"
-    Each template callable: (metric_id, effect_scale, **kwargs) -> (V2GeneratorConfig, dict)
 
-    build_catalog(**kwargs) -> list[ScenarioSpec]
-        Build a star-sweep catalog of (scenario_fn, kwargs) tuples for run_suite_parallel.
-
-    PROFILES: dict[str, dict] — preset catalog configurations.
-        Keys: "validate", "standard", "thorough"
+- ``TEMPLATES``: ``dict[str, Callable]`` — registered scenario templates.
+  Keys: ``"constant"``, ``"reversal"``, ``"sparse_benefit"``,
+  ``"nonlinear"``, ``"monotone_gradient"``, ``"interaction_only"``,
+  ``"clustered"``. Each template callable has signature
+  ``(metric_id, effect_scale, ...) -> (V2GeneratorConfig, dict)``.
+- ``build_catalog(...)`` returns ``list[ScenarioSpec]`` — a star-sweep
+  catalog of ``(scenario_fn, kwargs)`` tuples for ``run_suite_parallel``.
+- ``PROFILES``: ``dict[str, dict]`` — preset catalog configurations.
+  Keys: ``"validate"``, ``"standard"``, ``"thorough"``.
 
 Design
 ------
 - Template callables accept ``seed`` and other knobs as kwargs so that
   ``(template_fn, kwargs)`` pairs are fully reproducible.
-- Metadata dicts carry at minimum ``"scenario_class"`` plus all control-knob
-  keys so downstream benchmarking loops can group, filter, and compare runs.
+- Metadata dicts carry at minimum ``"scenario_class"`` plus all
+  control-knob keys so downstream benchmarking loops can group, filter,
+  and compare runs.
 - Configs are ready to pass directly to ``generate_v2_core()``.
 - No imports from v1 generator internals.
 """
@@ -35,7 +36,7 @@ import pandas as pd
 from scipy.special import expit, logit
 
 from pytyche.contracts import CartRevenueConfig, ProductCategory
-from pytyche.generate.core import (
+from pytyche.generators.core import (
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,
@@ -2150,10 +2151,9 @@ TEMPLATES: dict[str, Callable[..., tuple[V2GeneratorConfig, dict]]] = {
 # Canonical sweep contract type alias
 # ---------------------------------------------------------------------------
 
-#: Canonical sweep contract: ``(scenario_fn, kwargs)`` tuple.
-#:
-#: Each tuple can be invoked as ``scenario_fn(seed=seed, **kwargs)`` to produce
-#: a ``(V2GeneratorConfig, dict)`` pair.  The kwargs dict MUST NOT include
+#: Tuple of ``(scenario_fn, kwargs)``. Each pair can be invoked as
+#: ``scenario_fn(seed=seed, **kwargs)`` to produce a
+#: ``(V2GeneratorConfig, dict)`` result. The kwargs dict MUST NOT include
 #: ``seed`` — seed is injected by ``run_suite_parallel``.
 ScenarioSpec = tuple[Callable[..., tuple[V2GeneratorConfig, dict]], dict[str, Any]]
 
@@ -2221,46 +2221,65 @@ def build_catalog(
 
     Parameters
     ----------
-    templates:
-        Template names to include.  Defaults to all 7.
-    metric_ids:
-        Metric IDs to include.  Defaults to both ``"conversion_rate"`` and
+    templates
+        Template names to include. Defaults to all 7.
+    metric_ids
+        Metric IDs to include. Defaults to both ``"conversion_rate"`` and
         ``"revenue_per_visitor"``.
-    effect_scale_grid:
-        Required.  Core grid dimension — all templates × metrics are crossed
-        with every value in this list.
-    severity_sigma_grid, n_nuisance_grid, n_visitors_grid,
-    treatment_allocation_grid, benefit_prevalence_grid, baseline_rate_grid,
-    revenue_model_grid:
-        Optional marginal sweep grids.  Each grid varies one dimension at a time
-        against the relevant reference template / metric (star sweep strategy).
-    channel_mode_grid:
+    effect_scale_grid
+        Required. Core grid dimension — all templates × metrics are
+        crossed with every value in this list.
+    severity_sigma_grid
+        Optional marginal sweep grid for ``severity_sigma``.
+    n_nuisance_grid
+        Optional marginal sweep grid for ``n_nuisance``.
+    n_visitors_grid
+        Optional marginal sweep grid for ``n_visitors``.
+    treatment_allocation_grid
+        Optional marginal sweep grid for ``treatment_allocation``.
+    benefit_prevalence_grid
+        Optional marginal sweep grid for ``benefit_prevalence``.
+    baseline_rate_grid
+        Optional marginal sweep grid for ``baseline_rate``.
+    revenue_model_grid
+        Optional marginal sweep grid for revenue-model variants.
+    channel_mode_grid
         For hurdle metrics, crosses channel_mode into the core grid.
         Defaults to ``["mirror"]`` for backward compatibility.
-    default_effect_scale:
+    default_effect_scale
         ``effect_scale`` used for marginal sweeps (default 1.0).
-    default_n_visitors, default_severity_sigma, default_n_nuisance,
-    default_treatment_allocation, default_benefit_prevalence, default_baseline_rate:
-        Default values for non-swept dimensions.
-    categorical_driver:
+    default_n_visitors
+        Default visitor count for non-swept dimensions.
+    default_severity_sigma
+        Default severity sigma for non-swept dimensions.
+    default_n_nuisance
+        Default nuisance-feature count for non-swept dimensions.
+    default_treatment_allocation
+        Default treatment allocation for non-swept dimensions.
+    default_benefit_prevalence
+        Default benefit prevalence for non-swept dimensions.
+    default_baseline_rate
+        Default baseline rate for non-swept dimensions.
+    categorical_driver
         When provided, one additional ``reversal`` spec with this driver is
-        appended per metric family (binary and hurdle) before the coverage gate
-        is validated.  Must be a categorical or binary feature from the default
-        schema (e.g. ``"is_returning"``).  Named profiles set this to
-        ``"is_returning"`` so they satisfy the coverage gate by construction.
+        appended per metric family (binary and hurdle) before the coverage
+        gate is validated. Must be a categorical or binary feature from
+        the default schema (e.g. ``"is_returning"``). Named profiles set
+        this to ``"is_returning"`` so they satisfy the coverage gate by
+        construction.
 
     Returns
     -------
-    list[ScenarioSpec]
+    list of ScenarioSpec
         List of ``(scenario_fn, kwargs)`` tuples consumable by
-        ``run_suite_parallel``.  The kwargs dicts do NOT include ``seed``.
+        ``run_suite_parallel``. The kwargs dicts do NOT include ``seed``.
 
     Raises
     ------
     ValueError
-        If the assembled spec list does not include at least one continuous-driver
-        and one categorical-driver (binary counts as categorical) scenario per
-        metric family.
+        If the assembled spec list does not include at least one
+        continuous-driver and one categorical-driver (binary counts as
+        categorical) scenario per metric family.
     """
     if templates is None:
         templates = list(TEMPLATES.keys())

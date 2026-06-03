@@ -16,7 +16,7 @@ from pytyche.contracts import (
     MetricFamily,
     ObservedExperimentData,
 )
-from pytyche.generate.api import generate
+from pytyche.generators.api import generate
 from pytyche.validation import validate_observed_data
 from tests.conftest import RECOVERY, TIGHT
 

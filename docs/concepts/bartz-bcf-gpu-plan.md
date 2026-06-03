@@ -1,4 +1,18 @@
+---
+title: "GPU Hurdle BCF via bartz — Exploration & Implementation Plan"
+review-state: drafting
+last-human-review: 2026-06-03
+depends-on:
+  - vendor/bartz
+  - src/pytyche/bcf/continuous.py
+  - src/pytyche/bcf/hurdle
+owner: unowned
+quadrant: concept
+---
+
 # GPU Hurdle BCF via bartz — Exploration & Implementation Plan
+
+*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
 
 ## Context
 
