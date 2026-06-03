@@ -56,23 +56,17 @@ ruff:
     - pip install ruff
     - ruff check src tests
 
-# ── Lint: pyright ──────────────────────────────────────────────────────
+# ── Test: pyright ──────────────────────────────────────────────────────
+# Runs in the test image (jax, bartz, numpy/pandas/scipy all baked in)
+# so pyright resolves every transitive import. The remaining errors are
+# real type signal, not infrastructure noise.
 pyright:
-  stage: lint
-  allow_failure: true   # allow until first real code lands
-  before_script:
-    # pyright-python's prebuilt node binary links against libatomic.so.1,
-    # which the python:3.11-slim base image doesn't include.
-    - apt-get update && apt-get install -y --no-install-recommends libatomic1
-    - *python_before
+  stage: test
+  image: $IMAGE_TEST
+  allow_failure: true   # informational until triaged per CLAUDE.md
   script:
-    # Install pytyche editable so pyright sees the package's transitive
-    # type information (numpy, pandas, scipy, scikit-learn, arviz, pyyaml).
-    # --no-deps then explicit deps installs in two steps so we don't pull
-    # the heavy gpu extra (jax cuda12, bartz, numpyro).
+    # Editable install so pyright sees the source under the mount.
     - pip install -e . --no-deps
-    - pip install numpy scipy pandas scikit-learn pyyaml arviz
-    - pip install pyright
     - pyright src
 
 # ── Test: import smoke ─────────────────────────────────────────────────
