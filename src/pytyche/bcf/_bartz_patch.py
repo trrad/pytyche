@@ -47,9 +47,11 @@ def _traverse_tree_unroll1(
     Bit-identical to the original modulo the unroll factor — same carry,
     same loop body, same termination condition.
     """
+    # _bartz_patch intentionally uses bartz internals; not part of public API
+    _dtype = _grove.minimal_unsigned_dtype(2 * var_tree.size - 1)  # pyright: ignore[reportAttributeAccessIssue]
     carry = (
         jnp.zeros((), bool),
-        jnp.ones((), _grove.minimal_unsigned_dtype(2 * var_tree.size - 1)),
+        jnp.ones((), _dtype),
     )
 
     def loop(carry, _):
@@ -88,7 +90,7 @@ def apply_patch() -> None:
     @functools.partial(
         jnp.vectorize, excluded=(0,), signature='(hts),(hts)->(n)',
     )
-    @functools.partial(_grove.vmap_nodoc, in_axes=(1, None, None))
+    @functools.partial(_grove.vmap_nodoc, in_axes=(1, None, None))  # pyright: ignore[reportAttributeAccessIssue] — bartz internal
     def _traverse_forest_unroll1(X, var_trees, split_trees):
         return _traverse_tree_unroll1(X, var_trees, split_trees)
 

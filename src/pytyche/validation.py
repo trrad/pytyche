@@ -16,6 +16,8 @@ Functions:
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pandas as pd
 
@@ -29,6 +31,7 @@ from pytyche.contracts import (
     ObservedExperimentData,
     RuleClause,
     SegmentRule,
+    VariantData,
 )
 
 
@@ -157,7 +160,7 @@ def validate_rule(
         RuleViolation: If a feature is missing or type-incompatible.
     """
     # Build a combined column→dtype map from all variants.
-    combined_dtypes: dict[str, np.dtype] = {}
+    combined_dtypes: dict[str, Any] = {}
     for variant in data.variants:
         for col in variant.visitors.columns:
             if col not in combined_dtypes:
@@ -237,29 +240,21 @@ def _check_unique_visitor_ids(variant_name: str, df: pd.DataFrame) -> None:
         )
 
 
-def _check_summary_consistency(variant: object) -> None:
-    """Check that summary fields match DataFrame contents.
-
-    Takes a VariantData-like object with name, visitors, n_visitors,
-    n_conversions, total_revenue attributes.
-    """
-    # Import here to avoid top-level circular — but we already import
-    # from contracts at module level, so this is safe.  We use duck typing
-    # to avoid re-importing VariantData (already imported indirectly via
-    # ObservedExperimentData).
+def _check_summary_consistency(variant: VariantData) -> None:
+    """Check that summary fields match DataFrame contents."""
     name = variant.name
     df = variant.visitors
     n_conversions = variant.n_conversions
     total_revenue = variant.total_revenue
 
-    actual_conversions = int(df["converted"].sum())
+    actual_conversions = int(df["converted"].sum().item())
     if actual_conversions != n_conversions:
         raise SchemaViolation(
             f"Variant '{name}': n_conversions={n_conversions} but "
             f"DataFrame has {actual_conversions} converted rows"
         )
 
-    actual_revenue = float(df["revenue"].sum())
+    actual_revenue = float(df["revenue"].sum().item())
     # Float comparison with tolerance for summation rounding.
     if abs(actual_revenue - total_revenue) > 1e-6:
         raise SchemaViolation(
@@ -316,7 +311,7 @@ def _check_feature_column_consistency(data: ObservedExperimentData) -> None:
     Only runs in strict mode.  Extra columns are those beyond VISITOR_SCHEMA.
     """
     schema_cols = set(VISITOR_SCHEMA)
-    variant_extras: dict[str, dict[str, np.dtype]] = {}
+    variant_extras: dict[str, dict[str, Any]] = {}
     for variant in data.variants:
         extras = {
             col: variant.visitors[col].dtype

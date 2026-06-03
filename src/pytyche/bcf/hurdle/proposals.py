@@ -59,7 +59,7 @@ def _hurdle_propose_grow(
     X_binned: jax.Array,
     max_split: jax.Array,
     p_nonterminal: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, bool]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Propose a GROW move on a single hurdle tree.
 
     Picks a random leaf, selects a random variable and split point,
@@ -140,7 +140,7 @@ def _hurdle_propose_prune(
     var_tree: jax.Array,
     split_tree: jax.Array,
     p_nonterminal: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, bool]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Propose a PRUNE move on a single hurdle tree.
 
     Picks a random singly-internal node (both children are leaves),
