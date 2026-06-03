@@ -219,6 +219,10 @@ pages:
   stage: deploy
   image: python:3.11-slim
   before_script:
+    # `git` is needed by the docs-health step: tools.docs.doc_drift shells
+    # out to `git log` to compare last-human-review dates against source
+    # commit history. The python:3.11-slim image doesn't include it.
+    - apt-get update && apt-get install -y --no-install-recommends git
     - *python_before
     - pip install -e ".[docs]"
   script:
