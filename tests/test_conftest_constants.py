@@ -5,7 +5,6 @@ TDD: Tests were written before production code.
 Verifies the tolerance hierarchy values match the spec.
 """
 
-import pytest
 
 
 class TestToleranceConstants:

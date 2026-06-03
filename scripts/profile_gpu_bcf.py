@@ -21,7 +21,8 @@ mem_limit = device.memory_stats()["bytes_limit"]
 print(f"VRAM: {mem_limit / 1e9:.1f} GB")
 print()
 
-from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+from pytyche.bcf.config import GPUBCFConfig
+from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
 
 def make_synthetic_data(n, seed=42):
@@ -51,7 +52,7 @@ def profile_fit(n, num_chains, num_gfr=5, num_burnin=20, num_mcmc=20, seed=42):
     mem_before = device.memory_stats()["bytes_in_use"]
 
     t0 = time.perf_counter()
-    result = fit_joint_hurdle_bcf_gpu(X, Z, Y, pi, config=cfg)
+    result = fit_joint_hurdle_bcf(X, Z, Y, pi, config=cfg)
     # Ensure all GPU work is done
     jax.block_until_ready(result.rpv_cate_samples)
     elapsed = time.perf_counter() - t0
@@ -125,7 +126,7 @@ cfg = GPUBCFConfig(
 )
 
 # Pre-compile
-_ = fit_joint_hurdle_bcf_gpu(X, Z, Y, pi, config=cfg)
+_ = fit_joint_hurdle_bcf(X, Z, Y, pi, config=cfg)
 jax.block_until_ready(_)
 
 # Traced run (different seed via config)
@@ -135,7 +136,7 @@ cfg2 = GPUBCFConfig(
     num_chains=1, random_seed=99,
 )
 with jax.profiler.trace("/tmp/jax-trace/"):
-    result = fit_joint_hurdle_bcf_gpu(X, Z, Y, pi, config=cfg2)
+    result = fit_joint_hurdle_bcf(X, Z, Y, pi, config=cfg2)
     jax.block_until_ready(result.rpv_cate_samples)
 
 print("Trace written. View with: tensorboard --logdir /tmp/jax-trace/")

@@ -1,0 +1,101 @@
+# DVC pipeline for the pytyche-calibration-architecture pilot.
+#
+# Per experiment-tracking spec Requirement "DVC pipeline shape (dvc.yaml)",
+# four stages with params.yaml-driven sweep IDs so DVC sees stable output
+# paths rather than timestamped sweep dirs. See params.yaml for sweep ID +
+# CLI argument defaults.
+#
+# Run via:
+#   dvc repro train_sweep         # ~5 GPU-hr for n_configs=50
+#   dvc repro test_sweep          # ~0.8 GPU-hr for n_configs=10
+#   dvc repro fit_corrections     # quick, CPU-only
+#   dvc repro evaluate_layered    # quick, CPU-only (requires 4.5 to land)
+
+# Output granularity note: DVC forbids overlapping tracked outputs (parent +
+# child of the same directory). We declare each stage's outputs at file/
+# subdir granularity so train_sweep and fit_corrections can coexist under
+# runs/<id>/ without DVC rejecting the pipeline. Side-effect artifacts (the
+# per-config config_NNNN/ directories with their summary.json + optional
+# rpv_cate_samples.npy files) are NOT declared as DVC outputs — they live
+# under runs/<id>/ as untracked side effects that downstream stages read
+# from disk directly. The canonical "this sweep completed" signal that DVC
+# uses for graph invalidation is aggregate.csv + manifest.json.
+
+stages:
+  train_sweep:
+    cmd: >
+      python scripts/calibration_sweep_v2.py
+      --output-dir runs/${train_sweep.id}
+      --sweep-kind train
+      --n-configs ${train_sweep.n_configs}
+      --scales ${train_sweep.scales}
+      --master-seed ${train_sweep.master_seed}
+    deps:
+      - scripts/calibration_sweep_v2.py
+      - src/pytyche
+    params:
+      - train_sweep.id
+      - train_sweep.n_configs
+      - train_sweep.scales
+      - train_sweep.master_seed
+    outs:
+      - runs/${train_sweep.id}/aggregate.csv
+      - runs/${train_sweep.id}/configs.json
+      - runs/${train_sweep.id}/manifest.json
+      - runs/${train_sweep.id}/dvclive
+
+  test_sweep:
+    cmd: >
+      python scripts/calibration_sweep_v2.py
+      --output-dir runs/${test_sweep.id}
+      --sweep-kind test
+      --save-samples
+      --links-trained-from ${train_sweep.id}
+      --n-configs ${test_sweep.n_configs}
+      --scales ${test_sweep.scales}
+      --master-seed ${test_sweep.master_seed}
+    deps:
+      - scripts/calibration_sweep_v2.py
+      - src/pytyche
+    params:
+      - test_sweep.id
+      - test_sweep.n_configs
+      - test_sweep.scales
+      - test_sweep.master_seed
+      - train_sweep.id
+    outs:
+      - runs/${test_sweep.id}/aggregate.csv
+      - runs/${test_sweep.id}/configs.json
+      - runs/${test_sweep.id}/manifest.json
+      - runs/${test_sweep.id}/dvclive
+
+  fit_corrections:
+    cmd: python scripts/fit_sbc_correction.py runs/${train_sweep.id}
+    deps:
+      - scripts/fit_sbc_correction.py
+      - runs/${train_sweep.id}/aggregate.csv
+    params:
+      - train_sweep.id
+    outs:
+      - runs/${train_sweep.id}/corrections
+
+  evaluate_layered:
+    # NOTE: scripts/evaluate_layered_calibration.py is implemented in task
+    # 4.5. This stage will fail with FileNotFoundError on `dvc repro` until
+    # that task lands. The stage definition is included here so the full
+    # pipeline shape is captured up-front (the spec requires all four stages).
+    cmd: >
+      python scripts/evaluate_layered_calibration.py
+      --train-corrections runs/${train_sweep.id}/corrections
+      --test-sweep runs/${test_sweep.id}
+      --output runs/${test_sweep.id}/evaluation
+    deps:
+      - scripts/evaluate_layered_calibration.py
+      - runs/${train_sweep.id}/corrections
+      - runs/${test_sweep.id}/aggregate.csv
+    params:
+      - train_sweep.id
+      - test_sweep.id
+      - evaluate.desired_levels
+    outs:
+      - runs/${test_sweep.id}/evaluation

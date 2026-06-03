@@ -27,7 +27,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from pytyche.v2.bcf_diagnostics import (
+from pytyche.bcf.diagnostics import (
     compute_channel_attribution,
     compute_scorecard,
 )

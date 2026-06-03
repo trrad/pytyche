@@ -30,7 +30,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from pytyche.v2.bcf_diagnostics import (
+from pytyche.bcf.diagnostics import (
     BCFDiagnosticData,
     compute_calibration_curve,
     compute_chain_diagnostics,
@@ -38,7 +38,6 @@ from pytyche.v2.bcf_diagnostics import (
     compute_channel_calibration,
     compute_coverage,
     compute_decile_calibration,
-    compute_ess,
     compute_miscalibration_area,
     compute_ppc_binary,
     compute_ppc_continuous,
@@ -46,11 +45,12 @@ from pytyche.v2.bcf_diagnostics import (
     compute_scorecard,
     compute_selection_bias,
     compute_sigma2_trace,
-    extract_diagnostics_joint,
     extract_diagnostics_gpu,
+    extract_diagnostics_joint,
     extract_diagnostics_proto,
     presort_samples,
 )
+from pytyche.diagnostics.convergence import compute_ess
 
 
 # --- Chart dimensions (80-col terminal constraint) ---
@@ -467,8 +467,8 @@ def generate_and_fit(
     severity_sigma: float = 0.5,
 ) -> BCFDiagnosticData:
     """Generate data, fit model, extract diagnostics."""
-    from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.generate.core import compute_potential_outcomes, sample_features
+    from pytyche.generate.scenarios import TEMPLATES
 
     t0 = time.perf_counter()
 
@@ -594,7 +594,7 @@ def generate_and_fit(
         )
 
     elif estimator == "proto":
-        from pytyche.v2.hurdle_proto import HurdleProtoConfig, fit_hurdle_bcf_proto
+        from pytyche.research.hurdle_proto import HurdleProtoConfig, fit_hurdle_bcf_proto
 
         Y_conv = (Y_rev > 0).astype(float)
         proto_config = HurdleProtoConfig(
@@ -619,7 +619,8 @@ def generate_and_fit(
         )
 
     elif estimator == "gpu":
-        from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+        from pytyche.bcf.config import GPUBCFConfig
+        from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
         gpu_config = GPUBCFConfig(
             num_burnin=num_burnin,
@@ -631,7 +632,7 @@ def generate_and_fit(
             num_gfr_sweeps=num_gfr,
             gfr_backend=gfr_backend,
         )
-        gpu_result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, gpu_config)
+        gpu_result = fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
         fit_time = time.perf_counter() - t_fit
         console.print(f"  Fit complete in {fit_time:.1f}s")
 

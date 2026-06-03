@@ -1,0 +1,1449 @@
+"""V2 generator core — single potential-outcomes pipeline.
+
+Public API
+----------
+    generate_v2_core(config: V2GeneratorConfig) -> CalibrationBundle
+
+Pipeline stages (filled in by subsequent tasks):
+    1. sample_features(config, rng) -> X: pd.DataFrame
+    2. compute_potential_outcomes(X, params) -> truth arrays
+    3. assign_and_sample(X, truth, assignment, rng) -> observed outcomes
+    4. build_bundle(observed, truth) -> CalibrationBundle
+
+Config design
+-------------
+Typed frozen dataclasses with __post_init__ fail-closed validation.
+Feature sampler is a discriminated union: CopulaConfig | MixtureConfig.
+Both strategies produce the same output shape (X: pd.DataFrame).
+Surfaces are Callable[[pd.DataFrame], np.ndarray].
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable
+from typing import Any, Literal
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from pytyche.contracts import (
+    AlignedVisitorArray,
+    CalibrationBundle,
+    CalibrationTruth,
+    CartRevenueConfig,
+    MetricFamily,
+    ObservedExperimentData,
+    VariantData,
+)
+from pytyche.validation import validate_alignment, validate_observed_data
+
+# ---------------------------------------------------------------------------
+# Feature spec
+# ---------------------------------------------------------------------------
+
+FeatureKind = Literal["continuous", "categorical", "binary"]
+
+_VALID_FEATURE_KINDS: frozenset[str] = frozenset(
+    {"continuous", "categorical", "binary"}
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class FeatureSpec:
+    """Specification for a single feature column.
+
+    Fields:
+        name: Column name.  Must be non-empty.
+        kind: Feature type — ``"continuous"``, ``"categorical"``, or
+            ``"binary"``.
+    """
+
+    name: str
+    kind: FeatureKind
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("FeatureSpec: name must be non-empty")
+        if self.kind not in _VALID_FEATURE_KINDS:
+            raise ValueError(
+                f"FeatureSpec: kind must be one of {sorted(_VALID_FEATURE_KINDS)}, "
+                f"got {self.kind!r}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Feature sampler configs
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class CopulaConfig:
+    """Gaussian copula feature sampler configuration.
+
+    Generates correlated mixed covariates via multivariate normal with
+    configured correlation matrix and marginal transforms.
+
+    Fields:
+        features: Ordered feature specifications.  Length determines the
+            dimension of the copula.
+        correlation: Square correlation matrix of shape
+            ``(len(features), len(features))``.  Must be positive semi-definite.
+    """
+
+    features: tuple[FeatureSpec, ...]
+    correlation: np.ndarray
+
+    def __post_init__(self) -> None:
+        n = len(self.features)
+        if self.correlation.shape != (n, n):
+            raise ValueError(
+                f"CopulaConfig: correlation shape {self.correlation.shape} "
+                f"must match (len(features), len(features)) = ({n}, {n})"
+            )
+        # Validate correlation matrix properties.
+        if not np.allclose(self.correlation, self.correlation.T, atol=1e-12):
+            raise ValueError(
+                "CopulaConfig: correlation matrix must be symmetric"
+            )
+        if not np.allclose(np.diag(self.correlation), 1.0, atol=1e-12):
+            raise ValueError(
+                "CopulaConfig: correlation matrix diagonal must be all 1.0"
+            )
+        if np.linalg.eigvalsh(self.correlation).min() < -1e-10:
+            raise ValueError(
+                "CopulaConfig: correlation matrix must be positive semi-definite"
+            )
+        corr_copy = self.correlation.copy()
+        corr_copy.flags.writeable = False
+        object.__setattr__(self, "correlation", corr_copy)
+
+
+@dataclasses.dataclass(frozen=True)
+class MixtureConfig:
+    """Mixture-of-populations feature sampler configuration.
+
+    Generates covariates by sampling latent cluster membership and then
+    drawing from cluster-conditional feature distributions.
+
+    Fields:
+        features: Feature specifications shared across all clusters.
+        weights: Per-cluster mixture weights.  All must be strictly positive.
+            Length must equal ``len(cluster_params)``.
+        cluster_params: Per-cluster parameter dicts keyed by feature name
+            (or by arbitrary convention per stage implementation).
+    """
+
+    features: tuple[FeatureSpec, ...]
+    weights: tuple[float, ...]
+    cluster_params: tuple[dict[str, Any], ...]
+
+    def __post_init__(self) -> None:
+        if any(w <= 0 for w in self.weights):
+            raise ValueError(
+                "MixtureConfig: all weight values must be strictly positive"
+            )
+        if len(self.weights) != len(self.cluster_params):
+            raise ValueError(
+                f"MixtureConfig: len(weights)={len(self.weights)} must equal "
+                f"len(cluster_params)={len(self.cluster_params)}"
+            )
+
+
+#: Discriminated union of feature sampler strategy configs.
+FeatureSamplerConfig = CopulaConfig | MixtureConfig
+
+
+# ---------------------------------------------------------------------------
+# Surface config
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class SurfaceConfig:
+    """HTE surface definition as a callable.
+
+    The callable receives the feature DataFrame ``X`` (one row per visitor)
+    and returns a 1-D numpy array of per-visitor values (e.g. conversion
+    probabilities, severity means).
+
+    Fields:
+        fn: ``(X: pd.DataFrame) -> np.ndarray`` — must return a 1-D array
+            of length ``len(X)``.
+    """
+
+    fn: Callable[[pd.DataFrame], np.ndarray]
+
+
+# ---------------------------------------------------------------------------
+# Assignment config
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class AssignmentConfig:
+    """Treatment assignment parameters.
+
+    Fields:
+        treatment_allocation: Fraction of visitors assigned to treatment.
+            Must be in the open interval (0, 1).  Default 0.5 (balanced).
+    """
+
+    treatment_allocation: float = 0.5
+
+    def __post_init__(self) -> None:
+        if not (0.0 < self.treatment_allocation < 1.0):
+            raise ValueError(
+                f"AssignmentConfig: treatment_allocation must be in (0, 1), "
+                f"got {self.treatment_allocation}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Metric mode
+# ---------------------------------------------------------------------------
+
+_VALID_METRIC_IDS: frozenset[str] = frozenset(
+    {"conversion_rate", "revenue_per_visitor"}
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class MetricMode:
+    """Metric-specific potential outcome surfaces.
+
+    For binary metrics (``"conversion_rate"``): only ``p0_surface`` and
+    ``p1_surface`` are required; ``m0_surface``, ``m1_surface``,
+    ``sigma0_surface``, and ``sigma1_surface`` must be ``None``.
+
+    For hurdle metrics (``"revenue_per_visitor"``): all six surfaces are
+    required — p0/p1 for conversion, m0/m1 for severity means, and
+    sigma0/sigma1 for LogNormal dispersion.
+
+    Fields:
+        metric_id: Canonical metric name.  Must be a known metric.
+        p0_surface: Control conversion probability surface.
+        p1_surface: Treatment conversion probability surface.
+        m0_surface: Control severity (AOV) surface.  Hurdle metrics only.
+        m1_surface: Treatment severity (AOV) surface.  Hurdle metrics only.
+        sigma0_surface: Control LogNormal dispersion surface.  Hurdle only.
+        sigma1_surface: Treatment LogNormal dispersion surface.  Hurdle only.
+    """
+
+    metric_id: str
+    p0_surface: SurfaceConfig
+    p1_surface: SurfaceConfig
+    m0_surface: SurfaceConfig | None = None
+    m1_surface: SurfaceConfig | None = None
+    sigma0_surface: SurfaceConfig | None = None
+    sigma1_surface: SurfaceConfig | None = None
+
+    def __post_init__(self) -> None:
+        if self.metric_id not in _VALID_METRIC_IDS:
+            raise ValueError(
+                f"MetricMode: metric_id must be one of "
+                f"{sorted(_VALID_METRIC_IDS)}, got {self.metric_id!r}"
+            )
+        if self.metric_id == "conversion_rate":
+            if self.m0_surface is not None or self.m1_surface is not None:
+                raise ValueError(
+                    "MetricMode: conversion_rate must not have hurdle surfaces "
+                    "(m0_surface and m1_surface must be None)"
+                )
+            if self.sigma0_surface is not None or self.sigma1_surface is not None:
+                raise ValueError(
+                    "MetricMode: conversion_rate must not have sigma surfaces "
+                    "(sigma0_surface and sigma1_surface must be None)"
+                )
+        if self.metric_id == "revenue_per_visitor":
+            if self.m0_surface is None or self.m1_surface is None:
+                raise ValueError(
+                    "MetricMode: revenue_per_visitor requires both hurdle surfaces "
+                    "(m0_surface and m1_surface must not be None)"
+                )
+            if self.sigma0_surface is None or self.sigma1_surface is None:
+                raise ValueError(
+                    "MetricMode: revenue_per_visitor requires both sigma surfaces "
+                    "(sigma0_surface and sigma1_surface must not be None)"
+                )
+
+
+# ---------------------------------------------------------------------------
+# Top-level generator config
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class V2GeneratorConfig:
+    """Top-level configuration for the v2 core generator pipeline.
+
+    Fields:
+        n_visitors: Total visitor count across all arms.  Must be positive.
+        feature_sampler: Feature sampling strategy config
+            (``CopulaConfig`` or ``MixtureConfig``).
+        metric_mode: Metric and potential-outcome surface definitions.
+        assignment: Treatment assignment parameters.
+        seed: Random seed for full pipeline reproducibility.
+        experiment_id: Identifier for the generated experiment.  Default
+            ``"sim-v2"``.
+        revenue_model: Revenue sampling strategy for hurdle metrics.
+            ``None`` (default) uses LogNormal sampling (existing behavior).
+            A ``CartRevenueConfig`` activates cart-based revenue sampling —
+            per-category Bernoulli draws whose prices sum to converter revenue.
+            Ignored for binary (``conversion_rate``) metrics.
+    """
+
+    n_visitors: int
+    feature_sampler: FeatureSamplerConfig
+    metric_mode: MetricMode
+    assignment: AssignmentConfig
+    seed: int
+    experiment_id: str = "sim-v2"
+    revenue_model: CartRevenueConfig | None = None
+
+    def __post_init__(self) -> None:
+        if self.n_visitors <= 0:
+            raise ValueError(
+                f"V2GeneratorConfig: n_visitors must be positive, "
+                f"got {self.n_visitors}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Feature sampling
+# ---------------------------------------------------------------------------
+
+# Number of discrete categories for "categorical" features in the copula
+# strategy.  Copula draws are uniform; we threshold into equal-probability bins.
+_COPULA_N_CATEGORIES: int = 4
+
+
+def _sample_copula(
+    config: CopulaConfig, rng: np.random.Generator, n: int
+) -> pd.DataFrame:
+    """Sample features via Gaussian copula with marginal transforms.
+
+    Algorithm:
+        1. Draw ``n`` samples from a zero-mean multivariate normal with the
+           configured correlation matrix.
+        2. Convert to uniform marginals via the standard normal CDF.
+        3. Apply per-feature inverse transforms based on ``FeatureKind``:
+           - continuous:  keep the raw normal values (standard-normal marginals).
+           - categorical: threshold uniform quantiles into ``_COPULA_N_CATEGORIES``
+                          equal-probability bins labelled as strings.
+           - binary:      threshold the raw normal value at 0 → bool.
+    """
+    d = len(config.features)
+    # Step 1: draw from zero-mean MVN with the configured correlation matrix.
+    z = rng.multivariate_normal(mean=np.zeros(d), cov=config.correlation, size=n)
+    # Step 2: convert to uniform marginals for categorical thresholding.
+    u = stats.norm.cdf(z)  # shape (n, d), values in (0, 1)
+
+    columns: dict[str, object] = {}
+    for j, feat in enumerate(config.features):
+        if feat.kind == "continuous":
+            columns[feat.name] = z[:, j].astype(float)
+        elif feat.kind == "categorical":
+            # Partition (0, 1] into equal bins; label as "cat_0", "cat_1", …
+            bins = np.linspace(0.0, 1.0, _COPULA_N_CATEGORIES + 1)
+            indices = np.digitize(u[:, j], bins[1:], right=True)
+            # np.digitize with right=True and bins[1:] gives 0-based indices.
+            label_names = [f"cat_{i}" for i in range(_COPULA_N_CATEGORIES)]
+            raw = [label_names[i] for i in np.clip(indices, 0, _COPULA_N_CATEGORIES - 1)]
+            # Use pd.Categorical so the dtype is CategoricalDtype (not StringDtype).
+            columns[feat.name] = pd.Categorical(raw, categories=label_names)
+        elif feat.kind == "binary":
+            columns[feat.name] = (z[:, j] > 0.0)
+        else:
+            raise ValueError(
+                f"sample_features: unknown feature kind {feat.kind!r} "
+                f"for feature {feat.name!r}"
+            )
+
+    return pd.DataFrame(columns)
+
+
+def _sample_mixture(
+    config: MixtureConfig, rng: np.random.Generator, n: int
+) -> pd.DataFrame:
+    """Sample features via mixture-of-populations with cluster-conditional distributions.
+
+    Algorithm:
+        1. Normalize ``config.weights`` to sum to 1.
+        2. Assign each of ``n`` visitors to a cluster using ``rng.choice`` weighted
+           by the normalized weights.
+        3. For each visitor, sample features from the cluster-conditional parameters:
+           - continuous:  ``{name}_mean`` and ``{name}_std`` from ``cluster_params``.
+           - categorical: ``{name}_probs`` dict (label -> probability) from
+                          ``cluster_params``.  Labels are drawn proportionally.
+           - binary:      ``{name}_prob`` from ``cluster_params``.
+        4. Include a ``cluster_id`` column (integer cluster index) in the output.
+    """
+    weights = np.array(config.weights, dtype=float)
+    normalized_weights = weights / weights.sum()
+    n_clusters = len(config.cluster_params)
+
+    # Assign each visitor to a cluster.
+    cluster_assignments: np.ndarray = rng.choice(n_clusters, size=n, p=normalized_weights)
+
+    columns: dict[str, object] = {}
+
+    for feat in config.features:
+        if feat.kind == "continuous":
+            values = np.empty(n, dtype=float)
+            for cluster_idx in range(n_clusters):
+                mask = cluster_assignments == cluster_idx
+                if not np.any(mask):
+                    continue
+                params = config.cluster_params[cluster_idx]
+                mean = float(params[f"{feat.name}_mean"])
+                std = float(params[f"{feat.name}_std"])
+                values[mask] = rng.normal(loc=mean, scale=std, size=int(mask.sum()))
+            columns[feat.name] = values
+
+        elif feat.kind == "categorical":
+            values_arr = np.empty(n, dtype=object)
+            for cluster_idx in range(n_clusters):
+                mask = cluster_assignments == cluster_idx
+                count = int(mask.sum())
+                if count == 0:
+                    continue
+                params = config.cluster_params[cluster_idx]
+                probs_dict: dict[str, float] = params[f"{feat.name}_probs"]
+                labels = list(probs_dict.keys())
+                probs = np.array(list(probs_dict.values()), dtype=float)
+                probs = probs / probs.sum()
+                chosen = rng.choice(labels, size=count, p=probs)
+                values_arr[mask] = chosen
+            # Use pd.Categorical so the dtype is CategoricalDtype.
+            all_labels: list[str] = []
+            for params in config.cluster_params:
+                for label in params[f"{feat.name}_probs"].keys():
+                    if label not in all_labels:
+                        all_labels.append(label)
+            columns[feat.name] = pd.Categorical(values_arr, categories=all_labels)
+
+        elif feat.kind == "binary":
+            values_bool = np.empty(n, dtype=bool)
+            for cluster_idx in range(n_clusters):
+                mask = cluster_assignments == cluster_idx
+                count = int(mask.sum())
+                if count == 0:
+                    continue
+                params = config.cluster_params[cluster_idx]
+                prob = float(params[f"{feat.name}_prob"])
+                values_bool[mask] = rng.random(size=count) < prob
+            columns[feat.name] = values_bool
+
+        else:
+            raise ValueError(
+                f"_sample_mixture: unknown feature kind {feat.kind!r} "
+                f"for feature {feat.name!r}"
+            )
+
+    columns["cluster_id"] = cluster_assignments
+    return pd.DataFrame(columns)
+
+
+def sample_features(
+    config: FeatureSamplerConfig, rng: np.random.Generator, n: int
+) -> pd.DataFrame:
+    """Sample a feature matrix from the given sampler config.
+
+    Parameters
+    ----------
+    config:
+        Either a ``CopulaConfig`` (Gaussian copula strategy) or a
+        ``MixtureConfig`` (mixture-of-populations strategy).
+    rng:
+        Explicit RNG instance — caller controls seeding for reproducibility.
+    n:
+        Number of rows to sample.
+
+    Returns
+    -------
+    pd.DataFrame
+        Shape ``(n, len(config.features))``.  Column names and dtypes follow
+        the feature specs in ``config.features``.  For ``MixtureConfig`` an
+        additional ``cluster_id`` column is included (used internally for
+        per-cluster surface dispatch; stripped before output by
+        ``generate_v2_core``).
+
+    Raises
+    ------
+    TypeError
+        Raised for unsupported config types.
+    ValueError
+        Raised for unknown feature kinds within a config.
+    """
+    if isinstance(config, CopulaConfig):
+        return _sample_copula(config, rng, n)
+    elif isinstance(config, MixtureConfig):
+        return _sample_mixture(config, rng, n)
+    else:
+        raise TypeError(
+            f"sample_features: unsupported config type {type(config).__name__!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Potential outcomes — truth computation
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class TruthResult:
+    """Internal intermediate result from compute_potential_outcomes.
+
+    Holds per-visitor CATE arrays and population summary statistics before
+    assembly into a CalibrationBundle.  This is not part of the public
+    contract — build_bundle (task 7.2) constructs CalibrationTruth from this.
+
+    Fields:
+        cate_per_visitor: Per-visitor CATE, aligned 1:1 with input rows.
+        effect: Population mean CATE (mean of cate_per_visitor.values).
+        effect_components: Named decomposition of the population effect.
+            Binary:  ``{"conv_effect": float}``
+            Hurdle:  ``{"conv_effect": float, "aov_effect": float}``
+        conv_per_visitor: Per-visitor conversion component.  Only populated
+            for hurdle metrics; ``None`` for binary.
+        aov_per_visitor: Per-visitor AOV component.  Only populated for
+            hurdle metrics; ``None`` for binary.
+        p0_values: Per-visitor control conversion probabilities.  Populated
+            by both binary and hurdle computations for use in outcome sampling.
+        p1_values: Per-visitor treatment conversion probabilities.
+        m0_values: Per-visitor control severity means (raw surface output).
+            Hurdle only; ``None`` for binary.  Used by the sampler to compute
+            severity delta.
+        m1_values: Per-visitor treatment severity means (raw surface output).
+            Hurdle only; ``None`` for binary.
+        m0_effective: Per-visitor control expected revenue conditional on
+            conversion.  For lognormal, equals ``m0_values``.  For cart, this
+            is the analytical expected cart revenue.  ``None`` for binary.
+        m1_effective: Per-visitor treatment expected revenue conditional on
+            conversion.  For lognormal, equals ``m1_values``.  For cart, this
+            is the analytical expected cart revenue.  ``None`` for binary.
+        sigma0_values: Per-visitor control LogNormal dispersion.  Hurdle only;
+            ``None`` for binary.
+        sigma1_values: Per-visitor treatment LogNormal dispersion.  Hurdle only;
+            ``None`` for binary.
+    """
+
+    cate_per_visitor: AlignedVisitorArray
+    effect: float
+    effect_components: dict[str, float]
+    conv_per_visitor: AlignedVisitorArray | None = None
+    aov_per_visitor: AlignedVisitorArray | None = None
+    p0_values: np.ndarray | None = None
+    p1_values: np.ndarray | None = None
+    m0_values: np.ndarray | None = None
+    m1_values: np.ndarray | None = None
+    m0_effective: np.ndarray | None = None
+    m1_effective: np.ndarray | None = None
+    sigma0_values: np.ndarray | None = None
+    sigma1_values: np.ndarray | None = None
+
+
+def _validate_surface_output(
+    values: object,
+    n_expected: int,
+    surface_name: str,
+    *,
+    lower_bound: float | None = None,
+    upper_bound: float | None = None,
+    strict_lower: bool = False,
+) -> np.ndarray:
+    """Validate and coerce a surface output to a well-formed 1-D ndarray.
+
+    Checks:
+        1. Coerce to ndarray via ``np.asarray``.
+        2. Must be 1-D.
+        3. Length must equal ``n_expected``.
+        4. All values must be finite (no NaN or Inf).
+        5. Optional domain bounds (inclusive or strict-lower).
+
+    Returns the validated ndarray.
+
+    Raises
+    ------
+    ValueError
+        On any violation — with a message naming the surface.
+    """
+    arr = np.asarray(values, dtype=float)
+    if arr.ndim != 1:
+        raise ValueError(
+            f"Surface '{surface_name}': expected 1-D array, got ndim={arr.ndim}"
+        )
+    if len(arr) != n_expected:
+        raise ValueError(
+            f"Surface '{surface_name}': expected length {n_expected}, got {len(arr)}"
+        )
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(
+            f"Surface '{surface_name}': contains non-finite values (NaN or Inf)"
+        )
+    if lower_bound is not None:
+        if strict_lower:
+            if not np.all(arr > lower_bound):
+                raise ValueError(
+                    f"Surface '{surface_name}': all values must be > {lower_bound}"
+                )
+        else:
+            if not np.all(arr >= lower_bound):
+                raise ValueError(
+                    f"Surface '{surface_name}': all values must be >= {lower_bound}"
+                )
+    if upper_bound is not None:
+        if not np.all(arr <= upper_bound):
+            raise ValueError(
+                f"Surface '{surface_name}': all values must be <= {upper_bound}"
+            )
+    return arr
+
+
+def _compute_binary_truth(
+    features: pd.DataFrame, metric_mode: MetricMode
+) -> TruthResult:
+    """Compute per-visitor CATE for a binary (conversion_rate) metric."""
+    n = len(features)
+    p0_values = _validate_surface_output(
+        metric_mode.p0_surface.fn(features), n, "p0", lower_bound=0.0, upper_bound=1.0
+    )
+    p1_values = _validate_surface_output(
+        metric_mode.p1_surface.fn(features), n, "p1", lower_bound=0.0, upper_bound=1.0
+    )
+    cate = p1_values - p0_values
+    effect = float(np.mean(cate))
+    return TruthResult(
+        cate_per_visitor=AlignedVisitorArray(values=cate, n_visitors=n),
+        effect=effect,
+        effect_components={"conv_effect": effect},
+        p0_values=p0_values,
+        p1_values=p1_values,
+    )
+
+
+def _compute_cart_expected_revenue(
+    cart_config: CartRevenueConfig, severity_delta: np.ndarray
+) -> np.ndarray:
+    """Analytical expected cart revenue per converter given severity delta.
+
+    For each visitor *i* and category *j*:
+
+        purchase_prob_j(i) = sigmoid(logit(base_j) + severity_delta[i] × weight_j)
+
+    Expected revenue includes the empty-cart fallback (cheapest category forced):
+
+        E[rev | convert, i] = Σ_j(purchase_prob_j(i) × base_price_j)
+                              + P(empty_cart_i) × cheapest_price
+
+    Parameters
+    ----------
+    cart_config:
+        Cart revenue model configuration.
+    severity_delta:
+        Per-visitor logit-additive shift.  Shape ``(n,)``.  Pass zeros for
+        the control arm.
+
+    Returns
+    -------
+    np.ndarray
+        Shape ``(n,)`` — expected revenue conditional on conversion.
+    """
+    categories = cart_config.categories
+    base_probs = np.array([c.base_purchase_prob for c in categories], dtype=float)
+    base_prices = np.array([c.base_price for c in categories], dtype=float)
+    price_stds = np.array([c.price_std for c in categories], dtype=float)
+    weights = base_probs / base_probs.sum()
+    logit_base = np.log(base_probs / (1.0 - base_probs))
+
+    # Compute expected price per category under the truncated normal sampling
+    # distribution: X ~ N(mu, sigma) truncated below at a = mu / 2.
+    # E[X | X > a] = mu + sigma * phi(alpha) / (1 - Phi(alpha))
+    # where alpha = (a - mu) / sigma.
+    expected_prices = np.empty_like(base_prices)
+    for j in range(len(categories)):
+        if price_stds[j] == 0.0:
+            expected_prices[j] = base_prices[j]
+        else:
+            a = base_prices[j] / 2.0
+            alpha = (a - base_prices[j]) / price_stds[j]
+            expected_prices[j] = base_prices[j] + price_stds[j] * (
+                stats.norm.pdf(alpha) / (1.0 - stats.norm.cdf(alpha))
+            )
+
+    # (n_visitors, n_categories)
+    logit_probs = (
+        logit_base[np.newaxis, :]
+        + severity_delta[:, np.newaxis] * weights[np.newaxis, :]
+    )
+    purchase_probs = 1.0 / (1.0 + np.exp(-logit_probs))  # sigmoid
+
+    # Expected revenue from each category using truncated-normal expected prices.
+    expected_per_category = purchase_probs * expected_prices[np.newaxis, :]  # (n, n_cat)
+
+    # Empty-cart probability: prod(1 - purchase_prob_j).
+    empty_prob = np.prod(1.0 - purchase_probs, axis=1)  # (n,)
+
+    # Empty-cart fallback uses the truncated mean of the cheapest category's price.
+    cheapest_idx = int(np.argmin(base_prices))
+    cheapest_expected_price = float(expected_prices[cheapest_idx])
+
+    return expected_per_category.sum(axis=1) + empty_prob * cheapest_expected_price
+
+
+def _compute_hurdle_truth(
+    features: pd.DataFrame,
+    metric_mode: MetricMode,
+    revenue_model: CartRevenueConfig | None = None,
+) -> TruthResult:
+    """Compute per-visitor CATE and additive decomposition for a hurdle metric."""
+    n = len(features)
+    p0 = _validate_surface_output(
+        metric_mode.p0_surface.fn(features), n, "p0", lower_bound=0.0, upper_bound=1.0
+    )
+    p1 = _validate_surface_output(
+        metric_mode.p1_surface.fn(features), n, "p1", lower_bound=0.0, upper_bound=1.0
+    )
+    if metric_mode.m0_surface is None or metric_mode.m1_surface is None:
+        raise ValueError(
+            "_compute_hurdle_truth: m0_surface and m1_surface must not be None"
+        )
+    m0 = _validate_surface_output(
+        metric_mode.m0_surface.fn(features), n, "m0", lower_bound=0.0, strict_lower=True
+    )
+    m1 = _validate_surface_output(
+        metric_mode.m1_surface.fn(features), n, "m1", lower_bound=0.0, strict_lower=True
+    )
+    if metric_mode.sigma0_surface is None or metric_mode.sigma1_surface is None:
+        raise ValueError(
+            "_compute_hurdle_truth: sigma0_surface and sigma1_surface must not be None"
+        )
+    sigma0 = _validate_surface_output(
+        metric_mode.sigma0_surface.fn(features), n, "sigma0", lower_bound=0.0, strict_lower=True
+    )
+    sigma1 = _validate_surface_output(
+        metric_mode.sigma1_surface.fn(features), n, "sigma1", lower_bound=0.0, strict_lower=True
+    )
+
+    # Effective "expected revenue | convert" values for the decomposition.
+    # For lognormal, the raw surface values (m0, m1) ARE the expected revenue.
+    # For cart, we compute analytical expected cart revenue per visitor.
+    if revenue_model is not None:
+        severity_delta_treat = m1 - m0
+        m0_eff = _compute_cart_expected_revenue(
+            revenue_model, np.zeros(n, dtype=float)
+        )
+        m1_eff = _compute_cart_expected_revenue(revenue_model, severity_delta_treat)
+    else:
+        m0_eff = m0
+        m1_eff = m1
+
+    cate = p1 * m1_eff - p0 * m0_eff
+    conv = (p1 - p0) * m0_eff
+    aov = p1 * (m1_eff - m0_eff)
+
+    # Per-visitor decomposition identity check (ValueError, not assert).
+    if not np.allclose(cate, conv + aov, atol=1e-10):
+        max_err = float(np.max(np.abs(cate - (conv + aov))))
+        raise ValueError(
+            f"Per-visitor decomposition identity violated: "
+            f"max |cate - (conv + aov)| = {max_err:.2e}"
+        )
+
+    effect = float(np.mean(cate))
+    return TruthResult(
+        cate_per_visitor=AlignedVisitorArray(values=cate, n_visitors=n),
+        effect=effect,
+        effect_components={
+            "conv_effect": float(np.mean(conv)),
+            "aov_effect": float(np.mean(aov)),
+        },
+        conv_per_visitor=AlignedVisitorArray(values=conv, n_visitors=n),
+        aov_per_visitor=AlignedVisitorArray(values=aov, n_visitors=n),
+        p0_values=p0,
+        p1_values=p1,
+        m0_values=m0,
+        m1_values=m1,
+        m0_effective=m0_eff,
+        m1_effective=m1_eff,
+        sigma0_values=sigma0,
+        sigma1_values=sigma1,
+    )
+
+
+def compute_potential_outcomes(
+    features: pd.DataFrame,
+    metric_mode: MetricMode,
+    revenue_model: CartRevenueConfig | None = None,
+) -> TruthResult:
+    """Compute per-visitor potential outcomes and derive truth arrays.
+
+    Dispatches to the metric-specific computation based on ``metric_mode.metric_id``.
+
+    Parameters
+    ----------
+    features:
+        Feature matrix, one row per visitor.  Produced by ``sample_features``.
+    metric_mode:
+        Metric and surface definitions.  Determines which computation path
+        to use (binary or hurdle).
+    revenue_model:
+        Cart revenue configuration.  When provided, the hurdle decomposition
+        uses analytical expected cart revenue instead of the raw severity
+        surface values.  Ignored for binary metrics.
+
+    Returns
+    -------
+    TruthResult
+        Per-visitor CATE, population effect, and decomposition components.
+
+    Raises
+    ------
+    ValueError
+        If ``metric_mode.metric_id`` is not a supported metric.
+    """
+    if metric_mode.metric_id == "conversion_rate":
+        return _compute_binary_truth(features, metric_mode)
+    elif metric_mode.metric_id == "revenue_per_visitor":
+        return _compute_hurdle_truth(features, metric_mode, revenue_model)
+    else:
+        raise ValueError(
+            f"compute_potential_outcomes: unsupported metric_id "
+            f"{metric_mode.metric_id!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Metric-family mapping
+# ---------------------------------------------------------------------------
+
+_METRIC_FAMILY: dict[str, MetricFamily] = {
+    "conversion_rate": MetricFamily.BINARY,
+    "revenue_per_visitor": MetricFamily.HURDLE_REAL,
+}
+
+
+def _metric_to_family(metric_id: str) -> MetricFamily:
+    """Map a canonical metric_id to its MetricFamily.
+
+    Raises
+    ------
+    ValueError
+        If metric_id is not a known metric.
+    """
+    try:
+        return _METRIC_FAMILY[metric_id]
+    except KeyError:
+        raise ValueError(
+            f"_metric_to_family: unknown metric_id {metric_id!r}. "
+            f"Known: {sorted(_METRIC_FAMILY)}"
+        ) from None
+
+
+# ---------------------------------------------------------------------------
+# Truth construction
+# ---------------------------------------------------------------------------
+
+
+def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> CalibrationTruth:
+    """Construct a CalibrationTruth from computed potential outcomes.
+
+    Bridges the internal ``TruthResult`` (pipeline intermediate) to the
+    public ``CalibrationTruth`` contract.
+
+    Parameters
+    ----------
+    truth_result:
+        Output of ``compute_potential_outcomes`` — holds per-visitor CATE,
+        population effect, and decomposition components.
+    metric_mode:
+        The metric configuration used to compute truth — provides
+        ``metric_id`` for family derivation.
+
+    Returns
+    -------
+    CalibrationTruth
+        Typed, frozen ground truth with aligned ``cate_per_visitor``.
+        For hurdle metrics, also carries per-visitor component arrays
+        (``conv_cate_per_visitor``, ``aov_cate_per_visitor``, and raw
+        surfaces ``p0/p1/m0/m1_per_visitor``).  Binary metrics leave
+        all component fields as ``None``.
+    """
+    family = _metric_to_family(metric_mode.metric_id)
+    n = truth_result.cate_per_visitor.n_visitors
+
+    # Wire through raw surface values as AlignedVisitorArrays for hurdle metrics.
+    p0_per_visitor = (
+        AlignedVisitorArray(values=truth_result.p0_values, n_visitors=n)
+        if truth_result.p0_values is not None and metric_mode.metric_id == "revenue_per_visitor"
+        else None
+    )
+    p1_per_visitor = (
+        AlignedVisitorArray(values=truth_result.p1_values, n_visitors=n)
+        if truth_result.p1_values is not None and metric_mode.metric_id == "revenue_per_visitor"
+        else None
+    )
+    # Use effective m values (= analytical cart expected revenue when cart,
+    # = raw surface values when lognormal) for CalibrationTruth so downstream
+    # calibration compares against the correct ground truth.
+    m0_vals = truth_result.m0_effective if truth_result.m0_effective is not None else truth_result.m0_values
+    m1_vals = truth_result.m1_effective if truth_result.m1_effective is not None else truth_result.m1_values
+    m0_per_visitor = (
+        AlignedVisitorArray(values=m0_vals, n_visitors=n)
+        if m0_vals is not None
+        else None
+    )
+    m1_per_visitor = (
+        AlignedVisitorArray(values=m1_vals, n_visitors=n)
+        if m1_vals is not None
+        else None
+    )
+
+    return CalibrationTruth(
+        effect=truth_result.effect,
+        metric_id=metric_mode.metric_id,
+        metric_family=family,
+        effect_components=truth_result.effect_components,
+        cate_per_visitor=truth_result.cate_per_visitor,
+        conv_cate_per_visitor=truth_result.conv_per_visitor,
+        aov_cate_per_visitor=truth_result.aov_per_visitor,
+        p0_per_visitor=p0_per_visitor,
+        p1_per_visitor=p1_per_visitor,
+        m0_per_visitor=m0_per_visitor,
+        m1_per_visitor=m1_per_visitor,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Composable surface helpers
+# ---------------------------------------------------------------------------
+
+
+def add_surfaces(s1: SurfaceConfig, s2: SurfaceConfig) -> SurfaceConfig:
+    """Return a surface whose output is the element-wise sum of two surfaces.
+
+    Parameters
+    ----------
+    s1, s2:
+        Input surfaces.  Both receive the same feature DataFrame ``X``.
+
+    Returns
+    -------
+    SurfaceConfig
+        Surface computing ``s1(X) + s2(X)``.
+    """
+    return SurfaceConfig(fn=lambda X: s1.fn(X) + s2.fn(X))
+
+
+def multiply_surfaces(s1: SurfaceConfig, s2: SurfaceConfig) -> SurfaceConfig:
+    """Return a surface whose output is the element-wise product of two surfaces.
+
+    Parameters
+    ----------
+    s1, s2:
+        Input surfaces.  Both receive the same feature DataFrame ``X``.
+
+    Returns
+    -------
+    SurfaceConfig
+        Surface computing ``s1(X) * s2(X)``.
+    """
+    return SurfaceConfig(fn=lambda X: s1.fn(X) * s2.fn(X))
+
+
+def sigmoid_surface(s: SurfaceConfig) -> SurfaceConfig:
+    """Return a surface applying the sigmoid transform to an inner surface.
+
+    The sigmoid maps any real value to the open interval (0, 1)::
+
+        sigmoid(z) = 1 / (1 + exp(-z))
+
+    Useful for composing linear or nonlinear terms into a valid probability
+    surface without manual clipping.
+
+    Parameters
+    ----------
+    s:
+        Inner surface whose output is passed through sigmoid.
+
+    Returns
+    -------
+    SurfaceConfig
+        Surface computing ``sigmoid(s(X))``.
+    """
+    return SurfaceConfig(fn=lambda X: 1.0 / (1.0 + np.exp(-s.fn(X))))
+
+
+def threshold_surface(
+    s: SurfaceConfig,
+    cutoff: float,
+    above: float,
+    below: float,
+) -> SurfaceConfig:
+    """Return a step-function surface based on a threshold applied to an inner surface.
+
+    Produces a discontinuous surface suitable for stress-testing HTE
+    estimators that assume smooth effect functions::
+
+        result[i] = above  if s(X)[i] > cutoff
+                    below  otherwise
+
+    Parameters
+    ----------
+    s:
+        Inner surface to threshold.
+    cutoff:
+        Decision boundary.  Strict ``>`` comparison.
+    above:
+        Output value where ``s(X) > cutoff``.
+    below:
+        Output value where ``s(X) <= cutoff``.
+
+    Returns
+    -------
+    SurfaceConfig
+        Step-function surface.
+    """
+    return SurfaceConfig(fn=lambda X: np.where(s.fn(X) > cutoff, above, below))
+
+
+# ---------------------------------------------------------------------------
+# Cart-based revenue sampler (Task 15.2)
+# ---------------------------------------------------------------------------
+
+
+def _sample_cart_revenue(
+    cart_config: CartRevenueConfig,
+    severity_delta: np.ndarray,
+    converter_mask: np.ndarray,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Sample revenue for each visitor using the cart-based model.
+
+    For each converter, fires a Bernoulli for each product category.  The
+    purchase probability for category ``j`` and visitor ``i`` is:
+
+        ``purchase_prob_j(i) = sigmoid(logit(base_purchase_prob_j)
+                                       + severity_delta[i] × weight_j)``
+
+    where ``weight_j = base_purchase_prob_j / sum(base_purchase_prob_k)``
+    distributes the scalar severity delta across categories proportionally
+    to their base purchase probability (design doc D9).
+
+    ``severity_delta`` is the arm-specific severity delta:
+    - Control arm: ``np.zeros(n_control)`` (no treatment effect).
+    - Treatment arm: ``m1[treatment_indices] - m0[treatment_indices]``.
+
+    Revenue for each converter = sum of ``price_j ~ Normal(base_price_j, price_std_j)``
+    clipped to ``base_price_j / 2`` minimum, for all categories that fired.
+    Empty-cart fallback forces the cheapest category.
+    Non-converters always get zero revenue.
+
+    Parameters
+    ----------
+    cart_config:
+        Cart revenue model configuration with category definitions.
+    severity_delta:
+        Per-visitor scalar severity delta (logit-additive shift on category
+        purchase probabilities).  Control arm passes zeros; treatment arm
+        passes ``m1 - m0``.  Shape: ``(n_arm,)``.
+    converter_mask:
+        Boolean mask of shape ``(n_arm,)`` — ``True`` for converters.
+    rng:
+        Caller-controlled RNG for reproducibility.
+
+    Returns
+    -------
+    np.ndarray
+        Shape ``(n_arm,)`` — revenue for each visitor. Non-converters have
+        zero revenue.
+    """
+    categories = cart_config.categories
+    n_visitors = len(converter_mask)
+    revenue = np.zeros(n_visitors, dtype=float)
+
+    if not np.any(converter_mask):
+        return revenue
+
+    # Pre-compute category weights for distributing severity delta.
+    base_probs = np.array([c.base_purchase_prob for c in categories], dtype=float)
+    total_base_prob = base_probs.sum()
+    weights = base_probs / total_base_prob  # shape: (n_categories,)
+
+    # Logit of base purchase probabilities.
+    logit_base = np.log(base_probs / (1.0 - base_probs))  # shape: (n_categories,)
+
+    converter_indices = np.where(converter_mask)[0]
+    n_converters = len(converter_indices)
+
+    # severity_delta for each converter: shape (n_converters,)
+    conv_delta = severity_delta[converter_indices]
+
+    # Purchase probabilities: shape (n_converters, n_categories)
+    # For each converter i and category j:
+    #   logit_prob_j(i) = logit(base_j) + conv_delta[i] * weight_j
+    logit_probs = logit_base[np.newaxis, :] + conv_delta[:, np.newaxis] * weights[np.newaxis, :]
+    purchase_probs = 1.0 / (1.0 + np.exp(-logit_probs))  # sigmoid
+
+    # Fire Bernoulli for each (converter, category) pair.
+    # fired[i, j] = True if converter i buys category j.
+    fired = rng.random((n_converters, len(categories))) < purchase_probs
+
+    # Sample prices for each (converter, category) pair.
+    # Price ~ Normal(base_price_j, price_std_j), clipped to base_price_j / 2 minimum.
+    base_prices = np.array([c.base_price for c in categories], dtype=float)
+    price_stds = np.array([c.price_std for c in categories], dtype=float)
+
+    if np.any(price_stds > 0):
+        raw_prices = rng.normal(
+            loc=base_prices[np.newaxis, :],
+            scale=np.maximum(price_stds[np.newaxis, :], 1e-12),
+            size=(n_converters, len(categories)),
+        )
+        min_prices = base_prices / 2.0
+        prices = np.maximum(raw_prices, min_prices[np.newaxis, :])
+    else:
+        # All price_std == 0: deterministic prices.
+        prices = np.broadcast_to(base_prices[np.newaxis, :], (n_converters, len(categories))).copy()
+
+    # Revenue = sum of prices for fired categories.
+    conv_revenue = (fired * prices).sum(axis=1)  # shape: (n_converters,)
+
+    # Empty-cart fallback: if no categories fired, force cheapest category.
+    empty_cart = ~np.any(fired, axis=1)  # shape: (n_converters,)
+    if np.any(empty_cart):
+        cheapest_idx = int(np.argmin(base_prices))
+        cheapest_price = prices[np.where(empty_cart)[0], cheapest_idx]
+        conv_revenue[empty_cart] = cheapest_price
+
+    revenue[converter_indices] = conv_revenue
+    return revenue
+
+
+# ---------------------------------------------------------------------------
+# Assignment and observed outcome sampling (Task 7.1)
+# ---------------------------------------------------------------------------
+
+
+def _make_variant_from_observed(
+    name: str,
+    experiment_id: str,
+    features: pd.DataFrame,
+    converted: np.ndarray,
+    revenue: np.ndarray,
+) -> VariantData:
+    """Build a VariantData from raw outcome arrays and the feature DataFrame.
+
+    The visitor DataFrame includes all feature columns from ``features`` plus
+    the required VISITOR_SCHEMA columns.  No truth-derived columns are included.
+    """
+    n = len(converted)
+    converted_bool = converted.astype(bool)
+    data: dict[str, object] = {
+        "visitor_id": [f"{name}-v{i}" for i in range(n)],
+        "experiment_id": experiment_id,
+        "variant": name,
+        "converted": converted_bool,
+        "revenue": revenue.astype(float),
+        "orders_count": converted_bool.astype(np.int64),
+        "sessions_count": np.ones(n, dtype=np.int64),
+    }
+    # Append feature columns (no truth fields — features are observed).
+    for col in features.columns:
+        data[col] = features[col].values
+    visitors = pd.DataFrame(data)
+    return VariantData(
+        name=name,
+        visitors=visitors,
+        n_visitors=n,
+        n_conversions=int(converted_bool.sum()),
+        total_revenue=float(revenue.sum()),
+    )
+
+
+def assign_and_observe(
+    features: pd.DataFrame,
+    truth_result: TruthResult,
+    assignment: AssignmentConfig,
+    metric_id: str,
+    rng: np.random.Generator,
+    revenue_model: CartRevenueConfig | None = None,
+) -> tuple[VariantData, VariantData]:
+    """Assign visitors to arms and sample observed outcomes.
+
+    Uses the potential outcome probabilities stored in ``truth_result`` (p0/p1
+    for conversion, m0/m1 for severity means, sigma0/sigma1 for LogNormal
+    dispersion) to draw Bernoulli conversion outcomes and revenue for converters.
+    Revenue for non-converters is always zero (hurdle invariant).
+
+    When ``revenue_model`` is a ``CartRevenueConfig``, cart-based revenue
+    sampling is used instead of LogNormal.  The cart sampler fires a Bernoulli
+    per product category (with purchase probability derived from the severity
+    surface shift) and sums the resulting prices.
+
+    Parameters
+    ----------
+    features:
+        Feature matrix produced by ``sample_features``, one row per visitor.
+    truth_result:
+        Output of ``compute_potential_outcomes`` — must carry ``p0_values``
+        and ``p1_values`` (and ``m0_values``/``m1_values`` for hurdle metrics).
+    assignment:
+        Treatment assignment parameters (allocation fraction).
+    metric_id:
+        Canonical metric identifier — determines revenue sampling path.
+    rng:
+        Caller-controlled RNG for reproducible assignment and sampling.
+    revenue_model:
+        Revenue sampling strategy for hurdle metrics.  ``None`` (default)
+        uses LogNormal sampling.  A ``CartRevenueConfig`` activates cart-based
+        sampling.  Ignored for binary metrics.
+
+    Returns
+    -------
+    tuple[VariantData, VariantData]
+        ``(control, treatment)`` — each a validated VariantData with observed
+        columns and feature columns only (no truth fields).
+
+    Raises
+    ------
+    ValueError
+        If ``truth_result`` is missing required potential outcome arrays.
+    """
+    if truth_result.p0_values is None or truth_result.p1_values is None:
+        raise ValueError(
+            "assign_and_observe: truth_result must carry p0_values and p1_values. "
+            "Ensure compute_potential_outcomes populated these fields."
+        )
+
+    n = len(features)
+    p0 = truth_result.p0_values
+    p1 = truth_result.p1_values
+
+    # Step 1: assign each visitor to control (False) or treatment (True).
+    treatment_mask = rng.random(n) < assignment.treatment_allocation
+    control_mask = ~treatment_mask
+
+    control_indices = np.where(control_mask)[0]
+    treatment_indices = np.where(treatment_mask)[0]
+
+    # Step 2: sample observed conversions from per-visitor Bernoulli.
+    ctrl_converted = rng.random(len(control_indices)) < p0[control_indices]
+    treat_converted = rng.random(len(treatment_indices)) < p1[treatment_indices]
+
+    # Step 3: sample revenue — zero for binary, hurdle draw (lognormal or cart).
+    if metric_id == "revenue_per_visitor":
+        if truth_result.m0_values is None or truth_result.m1_values is None:
+            raise ValueError(
+                "assign_and_observe: hurdle metric requires m0_values and m1_values "
+                "in truth_result."
+            )
+        m0 = truth_result.m0_values
+        m1 = truth_result.m1_values
+
+        if isinstance(revenue_model, CartRevenueConfig):
+            # Cart-based revenue: distribute severity delta across categories.
+            # Control arm has zero severity delta (baseline purchase probabilities).
+            # Treatment arm delta is (m1 - m0) distributed across categories.
+            ctrl_severity_delta = np.zeros(len(control_indices), dtype=float)
+            treat_severity_delta = m1[treatment_indices] - m0[treatment_indices]
+            ctrl_revenue = _sample_cart_revenue(
+                cart_config=revenue_model,
+                severity_delta=ctrl_severity_delta,
+                converter_mask=ctrl_converted,
+                rng=rng,
+            )
+            treat_revenue = _sample_cart_revenue(
+                cart_config=revenue_model,
+                severity_delta=treat_severity_delta,
+                converter_mask=treat_converted,
+                rng=rng,
+            )
+        else:
+            # Default: LogNormal sampling for converters.
+            if truth_result.sigma0_values is None or truth_result.sigma1_values is None:
+                raise ValueError(
+                    "assign_and_observe: hurdle metric with lognormal requires "
+                    "sigma0_values and sigma1_values in truth_result."
+                )
+            sigma0 = truth_result.sigma0_values
+            sigma1 = truth_result.sigma1_values
+
+            # Control arm: LogNormal sampling for converters.
+            ctrl_sigma = sigma0[control_indices]
+            ctrl_mu = np.log(m0[control_indices]) - ctrl_sigma**2 / 2
+            ctrl_sampled = np.exp(rng.normal(ctrl_mu, ctrl_sigma))
+            ctrl_revenue = np.where(ctrl_converted, ctrl_sampled, 0.0)
+            if not np.all(np.isfinite(ctrl_revenue)):
+                raise ValueError(
+                    "Sampled control revenue contains non-finite values (extreme sigma?)"
+                )
+
+            # Treatment arm: LogNormal sampling for converters.
+            treat_sigma = sigma1[treatment_indices]
+            treat_mu = np.log(m1[treatment_indices]) - treat_sigma**2 / 2
+            treat_sampled = np.exp(rng.normal(treat_mu, treat_sigma))
+            treat_revenue = np.where(treat_converted, treat_sampled, 0.0)
+            if not np.all(np.isfinite(treat_revenue)):
+                raise ValueError(
+                    "Sampled treatment revenue contains non-finite values (extreme sigma?)"
+                )
+    elif metric_id == "conversion_rate":
+        ctrl_revenue = np.zeros(len(control_indices), dtype=float)
+        treat_revenue = np.zeros(len(treatment_indices), dtype=float)
+    else:
+        raise ValueError(
+            f"assign_and_observe: unsupported metric_id {metric_id!r}"
+        )
+
+    # Step 4: build VariantData for each arm.
+    # Use the experiment_id placeholder "sim-v2" — caller provides via config;
+    # the bundle assembly step sets the real experiment_id via build_bundle.
+    # We need a placeholder here; the bundle assembly step will produce the
+    # ObservedExperimentData with the real experiment_id.
+    # Per-visitor feature slices (no truth columns).
+    ctrl_features = features.iloc[control_indices].reset_index(drop=True)
+    treat_features = features.iloc[treatment_indices].reset_index(drop=True)
+
+    control = _make_variant_from_observed(
+        name="control",
+        experiment_id="sim-v2",
+        features=ctrl_features,
+        converted=ctrl_converted,
+        revenue=ctrl_revenue,
+    )
+    treatment = _make_variant_from_observed(
+        name="treatment",
+        experiment_id="sim-v2",
+        features=treat_features,
+        converted=treat_converted,
+        revenue=treat_revenue,
+    )
+
+    return control, treatment
+
+
+# ---------------------------------------------------------------------------
+# Bundle assembly (Task 7.2)
+# ---------------------------------------------------------------------------
+
+
+def build_bundle(
+    control: VariantData,
+    treatment: VariantData,
+    truth_result: TruthResult,
+    metric_mode: MetricMode,
+    experiment_id: str,
+) -> CalibrationBundle:
+    """Assemble a CalibrationBundle from arm data and truth.
+
+    Runs ``validate_observed_data`` and ``validate_alignment`` before returning.
+    Fail-closed: raises on any validation violation.
+
+    Parameters
+    ----------
+    control:
+        VariantData for the control arm.
+    treatment:
+        VariantData for the treatment arm.
+    truth_result:
+        Internal truth intermediate from ``compute_potential_outcomes``.
+    metric_mode:
+        Metric configuration — provides ``metric_id`` for family derivation.
+    experiment_id:
+        Canonical experiment identifier stamped onto observed data.
+
+    Returns
+    -------
+    CalibrationBundle
+        ``(observed, truth)`` — observed is validated and truth-free.
+
+    Raises
+    ------
+    SchemaViolation
+        If observed data violates the visitor schema contract.
+    AlignmentViolation
+        If CATE array length doesn't match total observed visitors.
+    ValueError
+        If CATE alignment check fails at the n_visitors level.
+    """
+    # Rebuild VariantData with the real experiment_id stamped on each row.
+    def _restamped(variant: VariantData, exp_id: str) -> VariantData:
+        df = variant.visitors.copy()
+        df["experiment_id"] = exp_id
+        return VariantData(
+            name=variant.name,
+            visitors=df,
+            n_visitors=variant.n_visitors,
+            n_conversions=variant.n_conversions,
+            total_revenue=variant.total_revenue,
+        )
+
+    stamped_control = _restamped(control, experiment_id)
+    stamped_treatment = _restamped(treatment, experiment_id)
+
+    observed = ObservedExperimentData(
+        experiment_id=experiment_id,
+        metric=metric_mode.metric_id,
+        variants=[stamped_control, stamped_treatment],
+    )
+
+    truth = build_truth(truth_result, metric_mode)
+
+    # Fail-closed validation.
+    validate_observed_data(observed, strict=True)
+    validate_alignment(truth.cate_per_visitor, observed)
+
+    return CalibrationBundle(observed=observed, truth=truth)
+
+
+# ---------------------------------------------------------------------------
+# Public entrypoint
+# ---------------------------------------------------------------------------
+
+
+def generate_v2_core(config: V2GeneratorConfig) -> CalibrationBundle:
+    """Generate a CalibrationBundle via the v2 potential-outcomes pipeline.
+
+    Pipeline stages:
+        1. sample_features   — draw correlated mixed covariates X.
+        2. compute_potential_outcomes — derive per-visitor truth arrays.
+        3. assign_and_observe — assign treatment, sample observed outcomes.
+        4. build_bundle      — assemble CalibrationBundle(observed, truth).
+
+    Parameters
+    ----------
+    config:
+        Fully specified v2 generator configuration.
+
+    Returns
+    -------
+    CalibrationBundle
+        ``(observed, truth)`` — observed is truth-free, truth contains
+        per-visitor CATE aligned with concatenated visitor rows.
+    """
+    rng = np.random.default_rng(config.seed)
+    features = sample_features(config.feature_sampler, rng, config.n_visitors)
+    truth_result = compute_potential_outcomes(
+        features, config.metric_mode, revenue_model=config.revenue_model
+    )
+    # Strip cluster_id before output — surfaces used it for per-cluster dispatch,
+    # but it must not be visible to estimators (latent structure, not observed).
+    features = features.drop(columns=["cluster_id"], errors="ignore")
+    control, treatment = assign_and_observe(
+        features,
+        truth_result,
+        config.assignment,
+        config.metric_mode.metric_id,
+        rng,
+        revenue_model=config.revenue_model,
+    )
+    return build_bundle(
+        control=control,
+        treatment=treatment,
+        truth_result=truth_result,
+        metric_mode=config.metric_mode,
+        experiment_id=config.experiment_id,
+    )

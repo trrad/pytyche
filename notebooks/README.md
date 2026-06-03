@@ -2,6 +2,10 @@
 
 Marimo notebooks for interactive experiment analysis. Run with `marimo edit <notebook>.py` or headless with `python <notebook>.py`.
 
+## Namespace status (establish-canonical-api)
+
+The remaining v2-prefixed notebooks (`v2_slice.py`, `v2_visual_confidence.py`, `v2_power.py`) reference the pre-rename `pytyche.v2.*` namespace and will not run as-is after this change. They are preserved as references for a later notebooks-triage change that will port the salvageable ones to `docs/tutorials/`. The v1 notebooks (`prove_loop.py`, `analyze.py`, `discover_hte.py`, `calibration_scorecard_demo.py`) were deleted in this change — they had been broken since the v1 strip pre-extraction.
+
 ## Notebooks
 
 ### prove_loop.py — The Virtuous Experimentation Loop

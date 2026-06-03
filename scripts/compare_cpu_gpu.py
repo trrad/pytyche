@@ -27,7 +27,7 @@ from rich.table import Table
 from rich.text import Text
 from scipy.stats import spearmanr
 
-from pytyche.v2.bcf_diagnostics import (
+from pytyche.bcf.diagnostics import (
     BCFDiagnosticData,
     compute_channel_attribution,
     compute_coverage,
@@ -55,8 +55,8 @@ def generate_data(
     seed: int,
 ) -> dict:
     """Generate features, truth, treatment assignment, and outcomes."""
-    from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.generate.core import compute_potential_outcomes, sample_features
+    from pytyche.generate.scenarios import TEMPLATES
     import pandas as pd
 
     template_fn = TEMPLATES[template_name]
@@ -307,7 +307,8 @@ def fit_gpu(
     num_chains: int = 1,
 ) -> BCFDiagnosticData:
     """Fit GPU (bartz/JAX) hurdle BCF."""
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
     console.print(f"  [GPU] Fitting: max_depth={max_depth}, "
                   f"trees={num_trees_mu}+{num_trees_tau}, "
@@ -329,7 +330,7 @@ def fit_gpu(
         num_gfr_sweeps=num_gfr,
     )
     t0 = time.perf_counter()
-    gpu_result = fit_joint_hurdle_bcf_gpu(
+    gpu_result = fit_joint_hurdle_bcf(
         data["X"], data["Z"], data["Y_rev"], data["pi"], gpu_config,
     )
     elapsed = time.perf_counter() - t0

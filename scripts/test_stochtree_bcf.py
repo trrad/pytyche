@@ -17,7 +17,7 @@ import time
 import numpy as np
 import pandas as pd
 
-from pytyche.v2.generate_core import (
+from pytyche.generate.core import (
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,
@@ -26,7 +26,7 @@ from pytyche.v2.generate_core import (
     V2GeneratorConfig,
     generate_v2_core,
 )
-from pytyche.v2.stochtree_bcf import (
+from pytyche.research.stochtree_bcf import (
     StochTreeBCFConfig,
     extract_binary_cates_st,
     fit_binary_bcf_st,

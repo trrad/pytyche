@@ -1,14 +1,20 @@
 # GPU runtime image for RunPod calibration sweeps.
-# Multi-stage: builds stochtree from source in Ubuntu 22.04 (GLIBC 2.35)
-# so the wheel is compatible with the CUDA 12.4 runtime base.
+# Multi-stage: builds stochtree + bartz wheels from source in Ubuntu 22.04
+# (GLIBC 2.35) so the wheels are compatible with the CUDA 12.4 runtime base.
 #
 # Build:
 #   cd pytyche
 #   podman build -f Containerfile.gpu -t pytyche-gpu:latest .
 #
-# Requires stochtree source at ../stochtree-src/ (feat/hurdle-bcf-two-phase branch)
+# Requires:
+#   - bartz is a git submodule at vendor/bartz (cloned via
+#     `git submodule update --init --recursive`).
+#   - stochtree-src/ is a sibling clone of pytyche
+#     (gitlab.com/tradcliffe2/stochtreehurdle), used only by this GPU image
+#     for the research/bench paths.
+# Both must be COPY-able from the build context root (cwd of `podman build`).
 
-# ---- Stage 1: Build stochtree wheel on Ubuntu 22.04 (GLIBC 2.35) ----
+# ---- Stage 1: Build stochtree + bartz wheels on Ubuntu 22.04 (GLIBC 2.35) ----
 FROM docker.io/ubuntu:22.04 AS wheel-builder
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -30,6 +36,9 @@ RUN python3.13 -m pip install setuptools wheel cmake ninja
 
 COPY stochtree-src/ /tmp/stochtree-src/
 RUN cd /tmp/stochtree-src && rm -rf build/ *.egg-info && python3.13 -m pip wheel . --no-deps -w /tmp/wheels/
+
+COPY vendor/bartz/ /tmp/bartz-ref/
+RUN cd /tmp/bartz-ref && rm -rf build/ *.egg-info && python3.13 -m pip wheel . --no-deps -w /tmp/wheels/
 
 # ---- Stage 2: Runtime image ----
 FROM docker.io/nvidia/cuda:12.4.1-runtime-ubuntu22.04
@@ -61,7 +70,10 @@ RUN curl -sS https://bootstrap.pypa.io/get-pip.py | python3.13
 RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.13 1 && \
     update-alternatives --install /usr/bin/python python /usr/bin/python3.13 1
 
-# Install stochtree wheel built in stage 1 (GLIBC 2.35 compatible)
+# Install stochtree + bartz wheels built in stage 1 (GLIBC 2.35 compatible).
+# Both forks land here; the subsequent `pip install ".[gpu]"` sees them as
+# satisfying the bartz>=0.8.0 / stochtree dep specs and skips re-resolving
+# from PyPI.
 COPY --from=wheel-builder /tmp/wheels/ /tmp/wheels/
 RUN pip install /tmp/wheels/*.whl && rm -rf /tmp/wheels
 

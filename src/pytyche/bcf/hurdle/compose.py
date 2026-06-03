@@ -1,0 +1,177 @@
+"""Composed (independent) hurdle BCF: public API and CATE composition helpers.
+
+Extracted from ``pytyche.v2.gpu_bcf`` at Stage I of establish-canonical-api.
+Contains:
+  - ``fit_hurdle_bcf`` (renamed from ``fit_hurdle_bcf_gpu`` per design D5)
+  - ``_compose_hurdle_cates`` — CPU NumPy composition from independent BCF results
+  - ``_compose_rpv_cate_jax`` — GPU JAX composition (avoids 4x (n,S) CPU transfer)
+
+Import graph (canonical paths, post-Stage I):
+    pytyche.bcf.config      → GPUBCFConfig, BinaryGPUBCFResult, ContinuousGPUBCFResult
+    pytyche.bcf.continuous  → fit_continuous_bcf
+    pytyche.bcf.binary      → fit_binary_bcf
+    jax, jax.numpy          → GPU composition
+    numpy, scipy            → CPU composition
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from scipy.stats import norm as sp_norm
+
+from pytyche.bcf.binary import fit_binary_bcf
+from pytyche.bcf.config import (
+    BinaryGPUBCFResult,
+    ContinuousGPUBCFResult,
+    GPUBCFConfig,
+)
+from pytyche.bcf.continuous import fit_continuous_bcf
+
+
+def fit_hurdle_bcf(
+    X: np.ndarray,
+    Z: np.ndarray,
+    Y_rev: np.ndarray,
+    propensity: np.ndarray,
+    config: GPUBCFConfig,
+) -> dict:
+    """Fit independent hurdle BCF (binary + continuous) on GPU.
+
+    Same decomposition as stochtree_bcf.fit_hurdle_bcf_st:
+    1. Binary BCF (probit) for conversion on all visitors.
+    2. Continuous BCF (Gaussian) for log-severity on converters only.
+    3. Compose RPV CATEs from posterior samples.
+
+    Returns dict matching _fit_bcf interface:
+        rpv_cates: (n,) posterior mean
+        rpv_cate_samples: (n, S) full posterior
+    """
+    n_total = len(X)
+    Y_conv = (Y_rev > 0).astype(bool)
+    converter_mask = Y_conv
+
+    # 1. Binary BCF on all visitors
+    binary_result = fit_binary_bcf(X, Z, Y_conv, propensity, config)
+
+    # 2. Continuous BCF on converters only (log-revenue)
+    mask = converter_mask
+    X_conv = X[mask]
+    Z_conv = Z[mask]
+    prop_conv = propensity[mask]
+    Y_log = np.log(np.clip(Y_rev[mask], 1e-10, None)).astype(np.float32)
+    continuous_result = fit_continuous_bcf(
+        X_conv, Z_conv, Y_log, prop_conv, config,
+    )
+
+    # 3. Compose RPV CATEs from posterior samples
+    return _compose_hurdle_cates(
+        binary_result, continuous_result, mask, n_total,
+    )
+
+
+def _compose_hurdle_cates(
+    binary_result: BinaryGPUBCFResult,
+    continuous_result: ContinuousGPUBCFResult,
+    converter_mask: np.ndarray,
+    n_total: int,
+) -> dict:
+    """Compose RPV CATEs from independent binary + continuous BCF results.
+
+    Matches stochtree_bcf composition logic (lines 452-527).
+    """
+    b0, b1 = -0.5, 0.5
+
+    # Conversion probabilities from probit posterior
+    # mu_samples / tau_samples are on probit (latent z) scale
+    mu_b = binary_result.mu_samples  # (n_total, S)
+    tau_b = binary_result.tau_samples  # (n_total, S)
+    p0 = sp_norm.cdf(mu_b + b0 * tau_b)
+    p1 = sp_norm.cdf(mu_b + b1 * tau_b)
+
+    # Expected severity from continuous posterior (log-revenue scale)
+    mu_c = continuous_result.mu_samples  # (n_conv, S)
+    tau_c = continuous_result.tau_samples  # (n_conv, S)
+    sigma2 = continuous_result.sigma2_samples  # (S,)
+    # De-standardize to original log-revenue scale
+    y_std = continuous_result.y_std
+    y_bar = continuous_result.y_bar
+    mu_c_orig = mu_c * y_std + y_bar
+    tau_c_orig = tau_c * y_std
+    sigma2_orig = sigma2 * y_std * y_std
+
+    # Lognormal E[Y] = exp(mu + sigma²/2)
+    sev0 = np.exp(mu_c_orig + b0 * tau_c_orig + 0.5 * sigma2_orig[np.newaxis, :])
+    sev1 = np.exp(mu_c_orig + b1 * tau_c_orig + 0.5 * sigma2_orig[np.newaxis, :])
+
+    n_samples = min(p0.shape[1], sev0.shape[1])
+
+    # Compose RPV at converter positions
+    p0_conv = p0[converter_mask, :n_samples]
+    p1_conv = p1[converter_mask, :n_samples]
+    sev0_s = sev0[:, :n_samples]
+    sev1_s = sev1[:, :n_samples]
+    rpv_samples_conv = p1_conv * sev1_s - p0_conv * sev0_s
+
+    # Non-converters: use population mean severity
+    mean_sev0 = float(sev0_s.mean())
+    mean_sev1 = float(sev1_s.mean())
+    non_mask = ~converter_mask
+    p0_non = p0[non_mask, :n_samples]
+    p1_non = p1[non_mask, :n_samples]
+    rpv_samples_non = p1_non * mean_sev1 - p0_non * mean_sev0
+
+    # Assemble full arrays
+    rpv_cate_samples = np.zeros((n_total, n_samples))
+    rpv_cate_samples[converter_mask] = rpv_samples_conv
+    rpv_cate_samples[non_mask] = rpv_samples_non
+
+    return {
+        "rpv_cates": rpv_cate_samples.mean(axis=1),
+        "rpv_cate_samples": rpv_cate_samples,
+    }
+
+
+def _compose_rpv_cate_jax(
+    mu_b: jax.Array,
+    tau_b: jax.Array,
+    mu_c: jax.Array,
+    tau_c: jax.Array,
+    s2: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compose RPV CATE on GPU from channel-level posteriors.
+
+    Inputs: mu_b, tau_b, mu_c, tau_c have shape (S, C, n) float32.
+            s2 has shape (S, C) float32.
+
+    Returns:
+        rpv_cate: (S, C, n) float32 — per-sample composed RPV CATE
+        p0:       (S, C, n) float32 — P(convert|control) per draw
+        p1:       (S, C, n) float32 — P(convert|treated) per draw
+        sev0:     (S, C, n) float32 — E[sev|control,convert] per draw
+        sev1:     (S, C, n) float32 — E[sev|treated,convert] per draw
+        p0_sum:   (n,) float32 — sum of P(convert|control) across (S, C)
+        p1_sum:   (n,) float32 — sum of P(convert|treated) across (S, C)
+        sev0_sum: (n,) float32 — sum of E[sev|control] across (S, C)
+        sev1_sum: (n,) float32 — sum of E[sev|treated] across (S, C)
+    """
+    b0, b1 = -0.5, 0.5
+    s2_exp = s2[:, :, None]  # (S, C, 1) — broadcast over n
+
+    p0 = jax.scipy.special.ndtr(mu_b + b0 * tau_b)
+    p1 = jax.scipy.special.ndtr(mu_b + b1 * tau_b)
+    sev0 = jnp.exp(mu_c + b0 * tau_c + s2_exp / 2.0)
+    sev1 = jnp.exp(mu_c + b1 * tau_c + s2_exp / 2.0)
+
+    rpv0 = p0 * sev0
+    rpv1 = p1 * sev1
+    rpv_cate = rpv1 - rpv0
+
+    # Sum over (S, C) for running-mean accumulation on CPU
+    p0_sum = p0.sum(axis=(0, 1))
+    p1_sum = p1.sum(axis=(0, 1))
+    sev0_sum = sev0.sum(axis=(0, 1))
+    sev1_sum = sev1.sum(axis=(0, 1))
+
+    return rpv_cate, p0, p1, sev0, sev1, p0_sum, p1_sum, sev0_sum, sev1_sum

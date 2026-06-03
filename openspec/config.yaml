@@ -5,7 +5,7 @@ context: |
   Stack: JAX (bartz) + NumPy + SciPy + scikit-learn + arviz. Optional: StochTree (CPU BCF backend).
   Target: pip-installable Python library (3.11+). Optional GPU container for SBC sweeps.
   License: MIT (matches bartz). Open-source on GitLab.
-  TDD is mandatory — subagents follow AGENTS.md which enforces test-first development.
+  TDD is mandatory — subagents follow CLAUDE-AGENT.md which enforces test-first development.
   The four-layer contract suite (public surface / pure-math / fingerprint / invariants)
   from `gpu-bcf-public-api` is the canonical regression contract for the BCF code.
 

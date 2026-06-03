@@ -10,11 +10,27 @@ BCF/BART credible intervals systematically undercover at large n. Segment-mean
 concentrates at O(1/sqrt(n)) around a biased estimate whose error is O(1) — set
 by the piecewise-constant partition resolution, not the sample size.
 
-**Root cause**: BART's piecewise-constant tree structure fails the Donsker
-smoothness condition for multivariate functions (Breunig, Liu & Yu 2025). The
-posterior satisfies a Bernstein-von Mises theorem but with a non-vanishing bias
-term. This is not a bug — it's a fundamental property of step-function
-ensembles applied to smooth targets.
+**Working hypothesis (originally posited as the root cause)**: BART's
+piecewise-constant tree structure fails the Donsker smoothness condition for
+multivariate functions (Breunig, Liu & Yu 2025). Under this hypothesis the
+posterior satisfies a Bernstein-von Mises theorem but with a non-vanishing
+bias term — a structural property of step-function ensembles applied to
+smooth targets, not a bug.
+
+**Competing hypothesis (added 2026-05-17): tree-structure mixing failure,
+not a model-class limit.** Empirical evidence increasingly cuts against the
+pure-Donsker reading: (a) Pratola's plain-perturb MCMC move recovered cov90
+from 0.640 to 0.884 on an n=5000 single-channel Friedman fit — a
+sampling-level fix should not be able to repair a model-class limitation;
+(b) increasing num_trees has had diminishing returns in our sweeps, contrary
+to the Donsker prescription; (c) bartz's own author (Petrillo 2024)
+explicitly states the MCMC "moves the tree structures slowly, and in
+practice in most problems it will not reach convergence." The Stage B
+perturb performance refactor (`docs/scratch/perturb-perf-redesign.md`) plus
+a large-n perturb cov90 sweep is the deciding experiment between the two
+hypotheses. If perturb at n=250k–750k closes the cov90 gap, mixing was the
+cause and perturb is the fix. If not, Donsker / model-class remedies
+(ridgeBART, EIF correction) become the next path.
 
 **Point estimates are fine.** Decision accuracy (CATE sign) improves with n
 from 0.69 to 0.91. Overconfident-wrong allocation decisions are rare (2-4%,
@@ -62,7 +78,11 @@ Result: the posterior concentrates tightly around a biased estimate. Width/RMSE
 drops from 0.88 to 0.31 while decision accuracy improves from 0.69 to 0.91.
 
 
-## Root Cause: Donsker Failure in Piecewise-Constant Ensembles
+## Working Hypothesis: Donsker Failure in Piecewise-Constant Ensembles
+
+This section presents the originally-posited Donsker-failure root cause. See
+the Executive Summary for the competing tree-structure-mixing hypothesis added
+2026-05-17; the Stage B perturb experiment is the deciding test between them.
 
 ### The single-leaf posterior
 
@@ -287,6 +307,75 @@ the composed RPV GATE = E[p₁·m₁ - p₀·m₀] isn't sufficiently improved.
 calibrated RPV? The product composition p·m is nonlinear — residual binary
 bias gets amplified through multiplication by severity. The per-channel
 correction doesn't account for cross-channel coupling in the product.
+
+#### Why IPW noise blows up under zero-inflation (theoretical, needs empirical re-confirmation)
+
+**Empirical anchors:**
+- DR pseudo-outcome variance ~39× CATE for zero-inflated revenue, ~1.4×
+  for continuous (`conformal_calibration.py` spike).
+- Naive RPV decomposition's scale factors 20–60×, leading to 100% overcoverage.
+- Yiu et al. semiparametric correction tried in 4 variants, all failed to
+  calibrate RPV.
+
+**Conjectured mechanism — the explanation below is a reasoned account
+of why we observed the empirical findings; the variance-decomposition steps
+have not been independently re-derived against fresh data and should be
+verified before being relied on.** The argument:
+
+1. **IPW weights blow up as π → 0 or 1.** The efficient influence function
+   has the form `φ_i = (R_i/π - (1-R_i)/(1-π))·(Y_i - μ̂(x_i, R_i)) + τ̂(x_i)`.
+   For non-converters (R=0), the weight is 1/(1-π) ≈ 1.1 at π=0.1 conversion
+   — fine. For converters (R=1), the weight is 1/π ≈ 10× at π=0.1. So
+   converters' residuals are amplified by 10× in the EIF.
+2. **Revenue is heavy-tailed.** Log-normal severity (or our approximate
+   log-normal generators) puts substantial mass in the tail. The residual
+   `Y_i - μ̂(x_i, R_i)` is itself large for converters, especially in
+   regions where the mean estimate is biased.
+3. **The product is multiplicative**: 10× weight amplification × 5–10×
+   residual amplitude gives ~50–100× contribution to the EIF variance for
+   converted observations. For continuous outcomes (no zero-inflation,
+   R≡1), this multiplier doesn't compound — π is constant, residuals are
+   bounded by Gaussian assumption — so the variance ratio stays near 1.
+4. **The Bayesian-bootstrap variance inflation step in Yiu's correction
+   uses this EIF.** When the EIF variance is itself unstable, the bootstrap
+   inflation adds noise faster than it adds calibration — wider intervals
+   that don't track truth.
+
+**Implications, also conjectural:**
+
+- **Any post-hoc estimator that consumes IPW or DR pseudo-outcomes** likely
+  has the same failure mode for zero-inflated semicontinuous outcomes:
+  conformal meta-learners (Alaa et al. 2023), augmented IPW, doubly-robust
+  ATE/CATE estimators. Our experiments only confirmed this for Yiu and
+  Alaa; we extrapolate to the class.
+- **Calibration corrections must operate on regression-based residuals,
+  not IPW residuals.** Candidates: causal isotonic calibration (van der
+  Laan et al. 2023, regression-based), GATE corrections that don't
+  reweight by propensity, or doing the inference better in the first place
+  (BCF prior structure, more tau trees).
+- **Channel-separated correction (gate_dp pattern) is structurally
+  promising but the cross-channel coupling at composition is unaccounted
+  for.** A correction that explicitly handled the product covariance might
+  work — has not been tried.
+
+**What needs empirical re-confirmation before this section can be cited:**
+
+- [ ] Replicate the 39× / 1.4× variance ratio with fresh `conformal_calibration.py`
+      run on the current hurdle DGPs.
+- [ ] Profile the EIF variance contribution per observation (converter vs
+      non-converter, by propensity bin) — the 1/π amplification claim is
+      mechanical but our actual implementation may use a different
+      EIF parameterization.
+- [ ] Test whether a regression-based calibration (e.g., causal isotonic)
+      avoids the failure mode we attribute to IPW.
+- [ ] Confirm that other DR estimators (not Yiu specifically) fail
+      similarly on the same DGPs — the "kills any IPW/DR method"
+      generalization is an extrapolation from our N=2 (Yiu, Alaa) sample.
+
+The summary lesson — "IPW residuals are too noisy in the zero-inflated
+hurdle regime to drive calibration corrections" — is empirically well-
+supported. The mechanistic story above is consistent with that observation
+but is not independently verified.
 
 ### More MCMC iterations: better estimates of the wrong thing
 
@@ -748,10 +837,18 @@ Depth relaxation allows trees to capture interaction effects that stumps
 miss. Longer chains (200+400 MCMC) gave no improvement (+0.02/-0.02),
 confirming the issue is structural (tree expressiveness) not convergence.
 
-### Fit diagnostics: mixing is fine, posteriors are too narrow
+### Fit diagnostics: σ² is mixed, but tree-structure mixing was not measured
 
-σ² split-half ratio = 1.000 across all fits. Chains are mixed. The problem
-is the *converged posterior is too narrow*:
+σ² split-half ratio = 1.000 across all fits, so the **noise variance** has
+converged. This was originally interpreted as "chains are mixed" full-stop —
+but σ² split-half ratios do not measure **tree-structure** mixing, which is
+the relevant diagnostic for the perturb hypothesis (Petrillo 2024: bartz's
+MCMC "moves the tree structures slowly, and in practice in most problems it
+will not reach convergence"). Reframed (2026-05-17): σ² is converged; whether
+tree structure has converged is **untested by these diagnostics** and is
+what the Stage B large-n perturb experiment will settle. Under either
+hypothesis the symptom is the same — the *converged-on-its-own-terms*
+posterior is too narrow:
 
 | T_tau | 100k w/sp | 250k w/sp | 500k w/sp |
 |-------|-----------|-----------|-----------|
@@ -763,9 +860,19 @@ CATE spread. Quintile analysis shows the undercoverage is non-uniform:
 visitors near the CATE sign boundary (small |τ|) are worst, while high-CATE
 visitors (q4-q5) have better coverage.
 
-### Root cause: Donsker condition failure (literature confirmation)
+### Root cause: Donsker condition failure (literature support — but see 2026-05-17 reframe)
 
-Literature review identified the dominant mechanism. Key sources:
+Literature review identified Donsker failure as the candidate mechanism (and
+the inferred mechanism at the time this section was written). Note (added
+2026-05-17): the perturb n=5000 result (cov90 0.640 → 0.884 from a
+sampling-level fix), the diminishing returns from increasing num_trees, and
+Petrillo's bartz-author acknowledgment of poor tree-structure mixing have
+shifted the framing — tree-structure mixing failure is now a competing
+root-cause hypothesis on at least equal footing. The literature support
+below remains relevant *under the Donsker hypothesis*; it does not refute
+the mixing hypothesis.
+
+Key sources:
 
 **Breunig & Yu (2025, RoBART):** BART's piecewise-constant function class
 fails the Donsker condition (requires smoothness α > dimension/2). The

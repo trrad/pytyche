@@ -50,13 +50,14 @@ gpu = [
     "numpyro",
     "bartz>=0.8.0",
 ]
-gpu13 = [
-    "jax[cuda13]",
-    "numpyro",
-    "bartz>=0.8.0",
-]
 cpu-bcf = [
     "stochtree",
+]
+tracking = [
+    "dvc>=3.0",
+    "dvclive>=3.0",
+    "matplotlib>=3.7",
+    "plotext>=5",
 ]
 dev = [
     "pytest",
@@ -76,11 +77,35 @@ Homepage = "https://gitlab.com/tradcliffe2/tyche"
 Repository = "https://gitlab.com/tradcliffe2/tyche"
 Issues = "https://gitlab.com/tradcliffe2/tyche/-/issues"
 
+# Local editable sources for bartz + stochtree forks. The published PyPI versions
+# diverge from the forks (PyPI bartz 0.9.0 lacks bartz.prepcovars.UniqueQuantileBinner;
+# PyPI stochtree 0.4.x lacks stochtree.hurdle_bcf) — pytyche's BCF + targeting paths
+# need the fork APIs. uv respects these on `uv sync` and won't clobber the editables.
+#
+# bartz lives as a git submodule at `vendor/bartz` (pinned at a specific SHA on
+# tradcliffe2/bartz). Clone pytyche with `--recurse-submodules` or run
+# `git submodule update --init --recursive` after a plain clone. CI relies on
+# the same submodule mechanism.
+#
+# stochtree is still a local sibling at `../stochtree-src/` (only required for
+# the research / bench paths; not on the standard CI test path). Clone the fork
+# from gitlab.com/tradcliffe2/stochtreehurdle as a sibling of pytyche if you
+# need it. If you don't, drop the stochtree line below; uv won't try to install
+# what isn't sourced.
+#
+# Container builds use `pip install` (not uv) and ignore this block; the GPU
+# image's Containerfile.gpu and the CPU test image's Containerfile.test each
+# COPY the relevant fork source into the build context.
+[tool.uv.sources]
+bartz = { path = "vendor/bartz", editable = true }
+stochtree = { path = "../stochtree-src", editable = true }
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src", "."]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
@@ -103,6 +128,10 @@ select = ["E", "F", "W", "I", "UP", "B", "C4"]
 ignore = ["E501"]
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "bench"]
+# src/pytyche/research holds alternative implementations that pull stochtree
+# (only available via the fork, not in lint CI). Excluded from typecheck.
+exclude = ["src/pytyche/research", "**/__pycache__", "vendor", "**/.venv"]
+extraPaths = ["src", "."]
 pythonVersion = "3.11"
 typeCheckingMode = "standard"

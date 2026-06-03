@@ -1,0 +1,10 @@
+# Patterns DVC should ignore. See https://dvc.org/doc/user-guide/dvcignore.
+#
+# Per-fit posterior arrays are not version-tracked: they are large, deterministic
+# from (config, master_seed), and live in memory during fits. The --save-samples
+# CLI flag (see openspec/changes/pytyche-calibration-architecture tasks Z.13) writes
+# rpv_cate_samples.npy + true_cate.npy into per-fit dirs for the test sweep's
+# evaluation pipeline, but DVC should not attempt to checksum or version them.
+runs/**/rpv_cate_samples*
+runs/**/*_samples.npy
+runs/**/true_cate.npy
