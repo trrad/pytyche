@@ -223,13 +223,13 @@
 
 ## 12. opsx Skill Updates
 
-- [ ] 12.1 Update `.claude/skills/opsx:new/SKILL.md`: add the
+- [x] 12.1 Update `.claude/skills/opsx:new/SKILL.md`: add the
   `## Documentation Impact` section to the proposal template that the
   skill emits. Section template explains bullet format:
   `<path>: <action> [— <rationale>]` where action is one of `create`,
   `update`, `archive`, `unchanged-confirmed`. `unchanged-confirmed`
   requires the trailing rationale.
-- [ ] 12.2 Update the skill's validator with path-filtered
+- [x] 12.2 Update the skill's validator with path-filtered
   enforcement (per D13). The validator fires ONLY when
   `## What Changes` mentions `src/` paths matching the documented
   public surface — a hardcoded glob set covering
@@ -241,23 +241,23 @@
   `pytyche.bcf.cpu_gfr`, `vendor/`, `tools/`, `tests/`) do NOT trigger
   the requirement. When fired, the validator refuses to advance until
   the section has at least one bullet matching the format.
-- [ ] 12.3 Update `.claude/skills/opsx:apply/SKILL.md`: skill reads
+- [x] 12.3 Update `.claude/skills/opsx:apply/SKILL.md`: skill reads
   `proposal.md` for the Documentation Impact section, constructs a
   doc-update task per bullet, dispatches alongside the code tasks
   in the same batch. Doc-update task prompts include the affected
   doc path and instruct the implementer to update body content and
   frontmatter (`last-human-review: <today>`).
-- [ ] 12.4 Update the apply skill's failure handling: doc-update task
+- [x] 12.4 Update the apply skill's failure handling: doc-update task
   failures are recorded and reported but do not block code-task
   completion. Failures are surfaced in the apply summary.
-- [ ] 12.5 Update `.claude/skills/opsx:verify/SKILL.md`: verify
+- [x] 12.5 Update `.claude/skills/opsx:verify/SKILL.md`: verify
   checklist gains "frontmatter present and valid on every doc touched
   by this change" (calls `test_frontmatter_schema.py` on the changeset)
   and "no new drift introduced" (calls `doc_drift` pre-vs-post on the
   polished tier). The drift check runs on every change that touches
   `src/`, regardless of whether the proposal-time validator (12.2)
   fired — this is the empirical backstop half of the D13 gate.
-- [ ] 12.6 Smoke-check the three updated SKILL.md files by reading them
+- [x] 12.6 Smoke-check the three updated SKILL.md files by reading them
   end-to-end: confirm the `## Documentation Impact` template + path
   filter language is present in `opsx:new`, the doc-update dispatch
   instruction is present in `opsx:apply`, and the frontmatter + drift
