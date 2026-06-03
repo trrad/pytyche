@@ -298,7 +298,7 @@
   navigable; Tutorial 1 runs; Meta > Health dashboard shows initial
   state. (USER-ACTION GATE)
 - [x] 14.5 `openspec validate pytyche-docs-site --strict` passes.
-- [ ] 14.6 `./scripts/run-tests.sh standard` passes (no regression
+- [x] 14.6 `./scripts/run-tests.sh standard` passes (no regression
   outside the doc test additions). (Running — orchestrator will fill in.)
 - [x] 14.7 Re-read the updated opsx SKILL.md files and confirm key
   anchor strings + behaviors are present (handled by 12.6's smoke-check
