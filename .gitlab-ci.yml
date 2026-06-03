@@ -148,7 +148,10 @@ pytest-standard:
     - pip install -e . --no-deps
     # Run pytest directly (not via run-tests.sh) so we don't invoke uv,
     # which would try to sync stochtree from ../stochtree-src/ — a path
-    # that doesn't exist in CI (stochtree is dev/bench-only).
-    - python -m pytest -m "not gpu and not slow and not calibration and not benchmark"
+    # that doesn't exist in CI (stochtree is dev/bench-only). Ignore
+    # tests/test_bench/ explicitly: the module top-level import of
+    # stochtree in bench/stochtree_workers.py would break collection
+    # even though the bench tests themselves are marker-excluded.
+    - python -m pytest --ignore=tests/test_bench -m "not gpu and not slow and not calibration and not benchmark"
   rules:
     - if: $CI_COMMIT_BRANCH
