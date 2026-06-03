@@ -16,7 +16,7 @@ optimizing for the reader's specific situation. For "I know what I want,
 how do I do it?" jump to [how-to guides](../how-to/index.md).
 
 Tutorials inherit the design framing from
-[intended-use](../concepts/intended-use.md) — pytyche is built for
+[overview](../concepts/overview.md) — pytyche is built for
 adaptive-enrichment RCTs first.
 
 ```{toctree}

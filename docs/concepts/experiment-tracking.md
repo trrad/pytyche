@@ -12,8 +12,6 @@ quadrant: concept
 
 # Experiment Tracking
 
-*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
-
 How pytyche's calibration SBC sweeps + their downstream artifacts are versioned, logged, and reproduced. Thin seed — expand post-pilot once the conventions have settled.
 
 The full normative contract lives in `openspec/specs/experiment-tracking/spec.md` once the `pytyche-calibration-architecture` change archives. This doc is the *concept* companion: what each piece is for, how the pieces fit, and the canonical invocations.

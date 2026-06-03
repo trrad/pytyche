@@ -9,70 +9,81 @@ owner: tradcliffe
 
 # pytyche
 
-Bayesian causal inference for zero-inflated outcomes — GPU-accelerated joint
-hurdle BCF, simulation-based calibration, and sequential targeting for
-adaptive-enrichment RCTs.
-
-## First stop
-
-Before anything else, read [intended-use](concepts/intended-use.md). It
-identifies the primary design target (adaptive-enrichment RCTs in the
-BATTLE / I-SPY 2 family), names the four design characteristics the library
-is built around, and lists supported-but-not-targeted uses. Every concept doc
-inherits its framing from there.
-
-## The four quadrants
-
-This site follows the [Diátaxis](https://diataxis.fr/) information
-architecture: every page sits in exactly one of four quadrants based on what
-the reader is trying to do.
+Smarter, calibrated multi-round A/B tests for online experimentation.
+Pytyche tells you *which customer segments* drive a treatment's lift
+and which don't respond, discovers those segments from your data,
+and over a series of rounds proposes redirecting more traffic toward
+responders while keeping controls everywhere so measurement stays
+honest.
 
 ::::{grid} 2
 :gutter: 3
+
+:::{grid-item-card} 🚀 Getting Started
+:link: getting-started/index
+:link-type: doc
+
+Install pytyche, run your first fit in five minutes. The shortest
+runnable path from `pip install` to a posterior you can interpret.
+:::
 
 :::{grid-item-card} 🎓 Tutorials
 :link: tutorials/index
 :link-type: doc
 
-Hands-on learning. Start with **Your first hurdle BCF fit** — install,
-small built-in DGP, fit, posterior interpretation.
+End-to-end walk-throughs. **Your first hurdle BCF fit** takes you
+through install, a synthetic adaptive-enrichment dataset, the
+canonical fit, and per-segment posterior interpretation.
 :::
 
 :::{grid-item-card} 🔧 How-to guides
 :link: how-to/index
 :link-type: doc
 
-Recipes for specific tasks. Apply a shipped calibration correction; run an
-SBC sweep; wire a new generator template.
+Goal-oriented recipes for specific tasks: apply a shipped calibration
+correction, run a power sweep, configure a custom DGP for SBC.
 :::
 
 :::{grid-item-card} 💡 Concepts
 :link: concepts/index
 :link-type: doc
 
-Why the library is built the way it is. Intended use, BCF for hurdle
-outcomes, the honest-uncertainty contract, the calibration architecture.
+Why the library is built the way it is. Start with
+[overview](concepts/overview.md): what pytyche does, who it's for,
+and the design lineage. Then drill into the
+calibration / hurdle BCF / sequential targeting concept docs.
 :::
 
-:::{grid-item-card} 📖 Reference
+:::{grid-item-card} 📖 API Reference
 :link: reference/index
 :link-type: doc
 
-The full API. Curated **Public** surface for typical users; full
-**Internal** tree for extenders.
+The full API. **Public API** for typical users (the curated surface
+the library commits to); **Internal** for extenders and contributors
+who need the full module tree.
+:::
+
+:::{grid-item-card} 📊 Doc Health
+:link: meta/index
+:link-type: doc
+
+Live status of the documentation corpus — polish-state breakdown,
+drift list, and the per-doc `last-human-review` audit.
 :::
 
 ::::
 
 ## Project status
 
-Pre-v0.1. The public API is the curated Reference surface; everything else
-is internal and may change without notice.
+Pre-v0.1. The public API is the curated Reference surface; internal
+modules may change without notice. MIT licensed; source on
+[GitLab](https://gitlab.com/tradcliffe2/tyche).
 
 ```{toctree}
 :hidden:
 :maxdepth: 2
 
+getting-started/index
 tutorials/index
 how-to/index
 concepts/index

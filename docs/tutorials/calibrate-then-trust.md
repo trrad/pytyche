@@ -9,7 +9,7 @@ quadrant: tutorial
 
 # Calibrate, then trust your intervals
 
-*Context: see [intended-use](../concepts/intended-use.md) for the
+*Context: see [overview](../concepts/overview.md) for the
 design-target framing every tutorial inherits.*
 
 :::{admonition} Coming with `pytyche-calibration-architecture` (wave-1)
