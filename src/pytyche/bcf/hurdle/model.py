@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import jax.numpy as jnp
 import numpy as np
@@ -212,11 +212,14 @@ def _single_chain_step(
     if retain_topology_history:
         # Concatenate per-forest retention along the trees axis. The leading
         # num_trees_mu columns are the mu forest; the remainder is tau.
-        forest_hash_lo = jnp.concatenate([mu_hash_lo, tau_hash_lo])
-        forest_hash_hi = jnp.concatenate([mu_hash_hi, tau_hash_hi])
-        forest_move_type = jnp.concatenate([mu_move_type, tau_move_type])
+        # The {mu,tau}_hash_* / move_type / internal_node_count vars are bound
+        # in the earlier `if retain_topology_history:` branches; pyright can't
+        # cross-link the two blocks via the parameter.
+        forest_hash_lo = jnp.concatenate([mu_hash_lo, tau_hash_lo])  # pyright: ignore[reportPossiblyUnboundVariable]
+        forest_hash_hi = jnp.concatenate([mu_hash_hi, tau_hash_hi])  # pyright: ignore[reportPossiblyUnboundVariable]
+        forest_move_type = jnp.concatenate([mu_move_type, tau_move_type])  # pyright: ignore[reportPossiblyUnboundVariable]
         forest_internal_node_count = jnp.concatenate(
-            [mu_internal_node_count, tau_internal_node_count],
+            [mu_internal_node_count, tau_internal_node_count],  # pyright: ignore[reportPossiblyUnboundVariable]
         )
         forest_accepted = jnp.concatenate([mu_acc, tau_acc])
         return (mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
@@ -706,7 +709,8 @@ def fit_joint_hurdle_bcf(
 
         # Combine the two uint32 lanes into a single uint64 hash on host
         # (JAX runs with x64 disabled; NumPy supports uint64 freely).
-        hashes_uint64 = combine_lanes(hash_lo_full, hash_hi_full)
+        # combine_lanes returns uint64|ndarray; the ndarray branch applies here.
+        hashes_uint64 = cast(np.ndarray, combine_lanes(hash_lo_full, hash_hi_full))
 
         topology_history = TopologyHistory(
             hashes=hashes_uint64,

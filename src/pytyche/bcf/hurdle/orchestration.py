@@ -179,7 +179,9 @@ def _make_chunk_fn(
              tvt, tst, tat, tbt, tgt, tli,
              z_, tau0_, th_, k) = carry
             if retain_topology_history:
-                (mvt, mst, mat, mbt, mgt, mli,
+                # _single_chain_step returns a 29-tuple here vs 24-tuple in
+                # the else; pyright can't track the branch-conditional arity.
+                (mvt, mst, mat, mbt, mgt, mli,  # pyright: ignore[reportAssignmentType]
                  tvt, tst, tat, tbt, tgt, tli,
                  z_, tau0_, th_, k,
                  _, _, _, _, tau0_out,
@@ -203,7 +205,7 @@ def _make_chunk_fn(
                     hash_lo, hash_hi, move_type, internal_node_count,
                     accepted_forest,
                 )
-            (mvt, mst, mat, mbt, mgt, mli,
+            (mvt, mst, mat, mbt, mgt, mli,  # pyright: ignore[reportAssignmentType] — branch-conditional arity
              tvt, tst, tat, tbt, tgt, tli,
              z_, tau0_, th_, k,
              _, _, _, _, tau0_out,
@@ -227,7 +229,7 @@ def _make_chunk_fn(
 
         vmapped_scan = jax.vmap(chain_scan, in_axes=(0, None))
         if retain_topology_history:
-            new_carry, (
+            new_carry, (  # pyright: ignore[reportAssignmentType] — branch-conditional arity
                 tau0_trace, mu_ar_trace, tau_ar_trace,
                 hash_lo_trace, hash_hi_trace, move_type_trace,
                 internal_node_count_trace, accepted_trace,
@@ -238,7 +240,7 @@ def _make_chunk_fn(
                     mu_ar_trace.T, tau_ar_trace.T,
                     hash_lo_trace, hash_hi_trace, move_type_trace,
                     internal_node_count_trace, accepted_trace)
-        new_carry, (tau0_trace, mu_ar_trace, tau_ar_trace) = vmapped_scan(
+        new_carry, (tau0_trace, mu_ar_trace, tau_ar_trace) = vmapped_scan(  # pyright: ignore[reportAssignmentType] — branch-conditional arity
             carry, None,
         )
         # tau0_trace: (num_chains, chunk_length)
@@ -264,7 +266,7 @@ def _make_chunk_fn(
              tvt, tst, tat, tbt, tgt, tli,
              z_, tau0_, th_, k) = carry
             if retain_topology_history:
-                (mvt, mst, mat, mbt, mgt, mli,
+                (mvt, mst, mat, mbt, mgt, mli,  # pyright: ignore[reportAssignmentType] — branch-conditional arity
                  tvt, tst, tat, tbt, tgt, tli,
                  z_, tau0_, th_, k,
                  mu_conv, tau_conv, mu_sev, tau_sev, tau0_out,
@@ -290,7 +292,7 @@ def _make_chunk_fn(
                      hash_lo, hash_hi, move_type, internal_node_count,
                      accepted_forest),
                 )
-            (mvt, mst, mat, mbt, mgt, mli,
+            (mvt, mst, mat, mbt, mgt, mli,  # pyright: ignore[reportAssignmentType] — branch-conditional arity
              tvt, tst, tat, tbt, tgt, tli,
              z_, tau0_, th_, k,
              mu_conv, tau_conv, mu_sev, tau_sev, tau0_out,
@@ -320,13 +322,13 @@ def _make_chunk_fn(
 
         vmapped_scan = jax.vmap(chain_scan, in_axes=(0, None))
         if retain_topology_history:
-            new_carry, (
+            new_carry, (  # pyright: ignore[reportAssignmentType] — branch-conditional arity
                 mu_b, tau_b, mu_c, tau_c, tau0, mu_ar, tau_ar,
                 hash_lo_trace, hash_hi_trace, move_type_trace,
                 internal_node_count_trace, accepted_trace,
             ) = vmapped_scan(carry, None)
         else:
-            new_carry, (mu_b, tau_b, mu_c, tau_c, tau0,
+            new_carry, (mu_b, tau_b, mu_c, tau_c, tau0,  # pyright: ignore[reportAssignmentType] — branch-conditional arity
                         mu_ar, tau_ar) = vmapped_scan(carry, None)
         # Shapes: mu_b etc. = (num_chains, chunk_length, n)
         #         tau0 = (num_chains, chunk_length)
@@ -353,10 +355,13 @@ def _make_chunk_fn(
         if retain_topology_history:
             # Retention traces remain (num_chains, chunk_length, num_trees_total)
             # — unthinned, so all iters are kept for metric aggregation.
+            # hash_*_trace / move_type_trace / accepted_trace are bound only in
+            # the matching retain_topology_history branch above; pyright can't
+            # cross-link the two branches.
             return (new_carry, tau0_trace, mu_b, tau_b, mu_c, tau_c, tau0_kept,
                     mu_ar_trace, tau_ar_trace,
-                    hash_lo_trace, hash_hi_trace, move_type_trace,
-                    internal_node_count_trace, accepted_trace)
+                    hash_lo_trace, hash_hi_trace, move_type_trace,  # pyright: ignore[reportPossiblyUnboundVariable]
+                    internal_node_count_trace, accepted_trace)  # pyright: ignore[reportPossiblyUnboundVariable]
         return (new_carry, tau0_trace, mu_b, tau_b, mu_c, tau_c, tau0_kept,
                 mu_ar_trace, tau_ar_trace)
 
