@@ -89,7 +89,7 @@
 
 ## 6. Tutorial 1 and Reserved Slots
 
-- [ ] 6.1 Write `docs/tutorials/first-hurdle-bcf-fit.md`: install
+- [x] 6.1 Write `docs/tutorials/first-hurdle-bcf-fit.md`: install
   instructions, import statements, a built-in DGP from
   `pytyche.generate`, the canonical `fit_joint_hurdle_bcf` invocation,
   posterior interpretation, segment-level CATE display. Use `{testcode}`
@@ -100,7 +100,7 @@
   examples and development"). Do NOT invent wall-clock numbers; if a
   specific figure is stated, cite a named `bench/` artifact. No
   StochTree-backend fallback path.
-- [ ] 6.2 Verify the small `{testcode}` subset runs in CI's JAX-CPU
+- [x] 6.2 Verify the small `{testcode}` subset runs in CI's JAX-CPU
   environment without raising. Confirm any wall-clock figure mentioned
   in prose points at a real bench artifact (not invented).
 - [ ] 6.3 Create `docs/tutorials/calibrate-then-trust.md` as a placeholder:
@@ -163,43 +163,43 @@
 
 ## 9. Doc Coverage Tests
 
-- [ ] 9.1 Public API docstring coverage test
+- [x] 9.1 Public API docstring coverage test
   (`tests/test_docs/test_public_api_coverage.py`): enumerate symbols
   in the curated Public surface (same module list as 5.1), count
   symbols with docstring length ≥ 32 chars (excluding docstrings whose
   first line is identical to the symbol name), emit the coverage
   ratio, fail if ratio is strictly less than the value in
   `docs/coverage-baseline.json`.
-- [ ] 9.2 Executable example test
+- [x] 9.2 Executable example test
   (`tests/test_docs/test_executable_examples.py`): walk `docs/`, parse
   every `{testcode}` block, execute each in a fresh Python namespace,
   fail on any exception. When a `{testoutput}` block follows, assert
   stdout matches exactly.
-- [ ] 9.3 Intra-site link validation test
+- [x] 9.3 Intra-site link validation test
   (`tests/test_docs/test_intra_site_links.py`): walk `docs/`, parse
   every `:doc:` and `:ref:` cross-reference, resolve each against the
   set of existing doc files and declared labels. Fail with named
   source-file and target on unresolved references.
-- [ ] 9.4 Concept cross-reference test
+- [x] 9.4 Concept cross-reference test
   (`tests/test_docs/test_concept_cross_refs.py`): for every
   `docs/concepts/*.md` other than `intended-use.md`, assert at least
   one cross-reference to `intended-use.md`. Emit warnings for orphan
   concept docs.
-- [ ] 9.5 Run the four coverage tests against post-migration state.
+- [x] 9.5 Run the four coverage tests against post-migration state.
   Record measured public API docstring coverage ratio into
   `docs/coverage-baseline.json` (overwriting the 1.2 placeholder).
 
 ## 10. Doc Health Dashboard
 
-- [ ] 10.1 Create `docs/meta/index.md` and `docs/meta/health.md`.
+- [x] 10.1 Create `docs/meta/index.md` and `docs/meta/health.md`.
   `health.md` includes a templated section consuming JSON from
   `docs/meta/_health_data.json` (written by the `pages` job).
-- [ ] 10.2 Add `docs/meta/health.md` to the top-level toctree under
+- [x] 10.2 Add `docs/meta/health.md` to the top-level toctree under
   a `Meta` entry.
-- [ ] 10.3 Write a build helper script (`docs/_ext/health_dashboard.py`
+- [x] 10.3 Write a build helper script (`docs/_ext/health_dashboard.py`
   or a `conf.py` hook) that reads `_health_data.json` and renders the
   counts and drift list into the page at build time.
-- [ ] 10.4 Add a `docs-health` step INSIDE the existing `pages` job in
+- [x] 10.4 Add a `docs-health` step INSIDE the existing `pages` job in
   `.gitlab-ci.yml`. The step runs `python -m tools.docs.doc_drift` and
   `python -m tools.docs.doc_polish` against `docs/`, writes the
   combined JSON to `docs/meta/_health_data.json`, and the same job's
@@ -207,7 +207,8 @@
   `main` — the dashboard refreshes whenever Pages refreshes.
 - [ ] 10.5 Verify a `pages` run on a test branch produces a populated
   `_health_data.json` and the rendered site's health page displays
-  the data.
+  the data. (USER-ACTION GATE — verified locally; live pages job
+  requires push to main.)
 
 ## 11. CI Wiring for Doc Tests
 

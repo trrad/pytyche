@@ -761,11 +761,13 @@ class CartRevenueConfig:
 
     Revenue for a converter is computed as the sum of prices for categories
     where a per-visitor Bernoulli event fires.  The purchase probability for
-    category ``j`` and visitor ``i`` is:
+    category ``j`` and visitor ``i`` is::
 
-        ``purchase_prob_j(i) = sigmoid(logit(base_purchase_prob_j)
-                                       + visitor_affinity_j(i)
-                                       + effect_scale × treatment_delta_j(i))``
+        purchase_prob_j(i) = sigmoid(
+            logit(base_purchase_prob_j)
+            + visitor_affinity_j(i)
+            + effect_scale * treatment_delta_j(i)
+        )
 
     The cart sampler distributes the severity surface scalar shift across
     categories proportionally to each category's ``base_purchase_prob``

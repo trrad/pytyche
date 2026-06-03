@@ -27,16 +27,17 @@ class CellRegretStats:
 class DecisionSummary:
     """Summary of oracle-vs-actual decision accuracy.
 
-    Convenience fields (`n_correct`, `n_false_ship`, `n_missed_win`) are
-    derived views of `decision_matrix` for the current 2-arm phase.  When
-    multi-arm support lands, the matrix naturally extends without API breakage.
+    Convenience fields (``n_correct``, ``n_false_ship``, ``n_missed_win``)
+    are derived views of ``decision_matrix`` for the current 2-arm phase.
+    When multi-arm support lands, the matrix naturally extends without API
+    breakage.
 
     Fields:
         n_correct: Number of decisions that matched the oracle.
         n_false_ship: Shipped when oracle says don't (oracle != SHIP, actual == SHIP).
         n_missed_win: Didn't ship when oracle says ship (oracle == SHIP, actual != SHIP).
-        decision_matrix: {oracle_decision_value: {actual_decision_value: count}}.
-            Keys are `Decision` enum values (strings).
+        decision_matrix: ``{oracle_decision_value: {actual_decision_value: count}}``.
+            Keys are ``Decision`` enum values (strings).
     """
 
     n_correct: int
@@ -50,8 +51,8 @@ class DecisionSummary:
 class ScenarioScorecard:
     """Per-scenario aggregated calibration metrics.
 
-    All 7 metric fields are `float | None`.  When `n_records_used == 0`,
-    all metrics are `None`.
+    All 7 metric fields are ``float | None``. When ``n_records_used == 0``,
+    all metrics are ``None``.
 
     Fields:
         scenario_id: Scenario identifier (from CalibrationRecord).
@@ -142,9 +143,9 @@ def _build_decision_summary(records: list[CalibrationRecord]) -> DecisionSummary
 def compute_scorecard(records: list[CalibrationRecord]) -> list[ScenarioScorecard]:
     """Group CalibrationRecords by scenario_id and compute per-group metrics.
 
-    Filters records to `analysis_mode == ClaimLevel.HONEST_ESTIMATE` before
-    computing metrics.  Both `n_records_total` (pre-filter) and
-    `n_records_used` (post-filter) are surfaced on each ScenarioScorecard.
+    Filters records to ``analysis_mode == ClaimLevel.HONEST_ESTIMATE`` before
+    computing metrics.  Both ``n_records_total`` (pre-filter) and
+    ``n_records_used`` (post-filter) are surfaced on each ScenarioScorecard.
 
     Args:
         records: Flat list of CalibrationRecords from one or more scenarios.

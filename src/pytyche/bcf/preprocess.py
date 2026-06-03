@@ -1,10 +1,11 @@
 """Covariate preprocessing for GPU BCF.
 
-Extracted from `pytyche.v2.gpu_bcf` to break the circular-import dance: the
-continuous and binary BCF modules need these utilities, but they used to live
-in the orchestrator module that imports them — forcing function-level lazy
-imports inside `fit_continuous_bcf` / `fit_binary_bcf`. Hosting them here
-lets siblings under `pytyche.bcf.*` import at module top.
+Extracted from ``pytyche.v2.gpu_bcf`` to break the circular-import dance:
+the continuous and binary BCF modules need these utilities, but they used
+to live in the orchestrator module that imports them — forcing
+function-level lazy imports inside ``fit_continuous_bcf`` /
+``fit_binary_bcf``. Hosting them here lets siblings under
+``pytyche.bcf.*`` import at module top.
 """
 
 from __future__ import annotations

@@ -4,14 +4,17 @@ These validators make the contract types executable — they enforce
 invariants at construction time rather than discovering violations
 downstream.
 
-Used by both generators and loaders.  Fail-closed: no silent acceptance
+Used by both generators and loaders. Fail-closed: no silent acceptance
 of malformed data.
 
 Functions:
-    validate_observed_data(data) — checks visitor schema, dtypes, invariants.
-    validate_alignment(array, data) — confirms array length matches visitors.
-    validate_rule(rule, data) — confirms rule features exist and are type-
-        compatible.
+
+- ``validate_observed_data(data)`` — checks visitor schema, dtypes,
+  invariants.
+- ``validate_alignment(array, data)`` — confirms array length matches
+  visitors.
+- ``validate_rule(rule, data)`` — confirms rule features exist and are
+  type-compatible.
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ def validate_observed_data(
     """Validate that all variant DataFrames conform to ``VISITOR_SCHEMA``.
 
     Per-variant checks:
+
     1. All required columns are present.
     2. Column dtypes are compatible with the schema.
     3. ``revenue >= 0`` for all rows.
@@ -65,10 +69,12 @@ def validate_observed_data(
     7. Every row's ``experiment_id`` matches ``data.experiment_id``.
 
     Cross-variant checks:
+
     8. No ``visitor_id`` appears in more than one variant (a visitor can
        only be assigned to one arm).
 
     Strict-mode checks (``strict=True``, the default):
+
     9. All variants have the same set of extra feature columns (beyond
        ``VISITOR_SCHEMA``).
     10. Extra feature columns have consistent dtypes across variants.
@@ -142,6 +148,7 @@ def validate_rule(
     have compatible types.
 
     Checks:
+
     1. Each clause's ``feature`` column exists in at least one variant's
        DataFrame.
     2. Numeric rules (``ComparisonRule``, ``BetweenRule``) reference numeric

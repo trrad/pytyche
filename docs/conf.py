@@ -56,14 +56,33 @@ myst_heading_anchors = 3
 
 # Autodoc / autosummary
 autosummary_generate = True
+# `autosummary_ignore_module_all = True` is the default; we keep it so the
+# generated stubs list every public symbol on a module regardless of whether
+# `__all__` is declared (some modules use `__all__` only for re-export
+# bookkeeping and we still want autodoc to render the in-module definitions).
 autodoc_default_options = {
     "members": True,
     "show-inheritance": True,
     "member-order": "bysource",
+    # Mirror autosummary's behavior on the autodoc side so `__all__` does
+    # not silently hide in-module definitions. Without this, autosummary
+    # lists symbols autodoc then refuses to document, producing dangling
+    # references.
+    "ignore-module-all": True,
 }
 autodoc_typehints = "description"
 typehints_fully_qualified = False
 always_document_param_types = True
+
+# Napoleon — recognize `Fields:` as an alias for the standard `Attributes`
+# section. Many dataclass docstrings in `pytyche.contracts` use `Fields:`
+# (a more natural term for dataclass fields). Aliasing to `Attributes`
+# (instead of the `params_style` custom rendering) lets napoleon parse the
+# section body with its tolerant attributes parser, which handles the
+# `name: description` lines without tripping docutils' def-list rules.
+napoleon_custom_sections = [
+    ("Fields", "Attributes"),
+]
 
 # Strictness — warn on missing cross-references; convert warnings to errors via
 # the `-W` flag in CI. nitpick_ignore lives here so suppressions are centrally
@@ -71,8 +90,41 @@ always_document_param_types = True
 # preceding line.
 nitpicky = True
 nitpick_ignore: list[tuple[str, str]] = [
-    # No suppressions yet; add entries as `("py:class", "FullyQualifiedName")`
-    # with a comment above explaining why the reference cannot be resolved.
+    # `_HasCateDraws` is a private Protocol used as a structural-typing
+    # bound on `apply_layered_calibration`'s `result` argument. It is not
+    # autodoc-rendered (leading underscore), so the cross-ref from the
+    # function signature cannot resolve. The signature still renders the
+    # type name as plain text, which is the desired user-facing behavior.
+    ("py:class", "pytyche.calibrate.layered._HasCateDraws"),
+]
+
+# Regex-based ignores for external library types. Intersphinx is intentionally
+# disabled (see the comment above `extensions`), so any cross-reference into
+# numpy / pandas / jax / sklearn / stdlib typing or pathlib cannot resolve.
+# These are suppressed here rather than in source docstrings because they
+# arise from type annotations on documented signatures — the annotations are
+# correct; only the cross-reference resolution is unavailable.
+nitpick_ignore_regex: list[tuple[str, str]] = [
+    # numpy types referenced in annotations (numpy.ndarray, numpy.uint32, etc.
+    # and the `np.ndarray` short form that survives via napoleon parsing).
+    (r"py:class", r"numpy\..*"),
+    (r"py:class", r"np\.ndarray"),
+    # pandas types (DataFrame, Series) in annotations.
+    (r"py:class", r"pandas\..*"),
+    # jax / xarray types in annotations.
+    (r"py:class", r"jax\..*"),
+    (r"py:class", r"xarray\..*"),
+    # sklearn types in annotations (DecisionTreeClassifier in sequential
+    # targeting signatures).
+    (r"py:class", r"sklearn\..*"),
+    # stdlib typing / pathlib / datetime / collections / enum — annotated
+    # types that need intersphinx to resolve to the Python docs.
+    (r"py:class", r"pathlib\..*"),
+    (r"py:class", r"datetime\..*"),
+    (r"py:class", r"collections\..*"),
+    (r"py:class", r"enum\..*"),
+    (r"py:data", r"typing\..*"),
+    (r"py:data", r"Ellipsis"),
 ]
 
 # Warning suppressions for legacy migrated concept docs whose bodies the
@@ -101,17 +153,22 @@ html_static_path = ["_static"]
 html_baseurl = "https://tradcliffe2.gitlab.io/tyche/"
 sitemap_url_scheme = "{link}"
 
-# Exclude scratch, build dirs, schemas, the autosummary stub dir, and the
-# legacy `bcf-spike-findings.md` at docs/ root (pre-existing research note;
-# the doc-cleanup follow-up change decides whether to migrate it into
+# Exclude scratch, build dirs, schemas, and the legacy
+# `bcf-spike-findings.md` at docs/ root (pre-existing research note; the
+# doc-cleanup follow-up change decides whether to migrate it into
 # concepts/ or move it to docs/scratch/).
+#
+# Note: `reference/_autosummary/` is intentionally NOT excluded — those
+# are autosummary-generated module stubs that need to be built so the
+# autosummary tables in public.rst / internal.rst have valid xref
+# targets. The directory is gitignored (docs/_build, docs/.doctrees,
+# and reference/_autosummary stubs are regenerated each build).
 exclude_patterns = [
     "_build",
     ".doctrees",
     "scratch",
     "_schemas",
     "**/.ipynb_checkpoints",
-    "reference/_autosummary",
     "bcf-spike-findings.md",
 ]
 

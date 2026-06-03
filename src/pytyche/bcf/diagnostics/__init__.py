@@ -2,19 +2,24 @@
 
 Structured diagnostic workflow for BCF model development, following
 Betancourt's principled Bayesian workflow adapted for BART/BCF:
-    1. Computational faithfulness — σ² convergence, ESS, stability
-    2. Retrodictive checks — posterior predictive vs observed
-    3. Calibration — coverage, P(τ>0) calibration (requires ground truth)
-    4. Model critique — channel attribution, quintile calibration
+
+1. Computational faithfulness — σ² convergence, ESS, stability.
+2. Retrodictive checks — posterior predictive vs observed.
+3. Calibration — coverage, P(τ>0) calibration (requires ground truth).
+4. Model critique — channel attribution, quintile calibration.
 
 Public API
 ----------
-    BCFDiagnosticData — structured container for posterior samples + metadata
-    extract_diagnostics_joint(model, ...) — populate from HurdleBCFModel
-    extract_diagnostics_proto(result, ...) — populate from HurdleProtoResult
-    extract_diagnostics_gpu(result, ...) — populate from JointGPUBCFResult
-    compute_*(...) — pure diagnostic computation functions
-    render_diagnostic_report(diag, run_dir) — terminal report to disk
+- ``BCFDiagnosticData`` — structured container for posterior samples
+  and metadata.
+- ``extract_diagnostics_joint(model, ...)`` — populate from
+  ``HurdleBCFModel``.
+- ``extract_diagnostics_proto(result, ...)`` — populate from
+  ``HurdleProtoResult``.
+- ``extract_diagnostics_gpu(result, ...)`` — populate from
+  ``JointGPUBCFResult``.
+- ``compute_*(...)`` — pure diagnostic computation functions.
+- ``render_diagnostic_report(diag, run_dir)`` — terminal report to disk.
 """
 
 from __future__ import annotations
@@ -245,13 +250,14 @@ def extract_diagnostics_proto(
     rpv_cate_samples computation path).
 
     Since the proto result doesn't expose tau_alpha_mcmc / tau_beta_mcmc
-    directly, we derive mu/tau from the composite predictions:
-        f_conv = mu_alpha + tau_basis * tau_alpha
-        → we need to run the extraction inline, or accept the composite.
+    directly, we derive mu/tau from the composite predictions
+    (``f_conv = mu_alpha + tau_basis * tau_alpha``); we need to run the
+    extraction inline, or accept the composite.
 
     For the proto, we work with the composite predictions and derive
-    channel-level quantities via finite-difference:
-        tau_binary ≈ f_conv with Z=1 minus f_conv with Z=0 decomposition
+    channel-level quantities via finite-difference
+    (``tau_binary`` is approximated from ``f_conv`` evaluated at Z=1
+    minus ``f_conv`` evaluated at Z=0).
     """
     # Proto stores: f_conv_samples (n, S), f_sev_samples (n, S), sigma2_samples (S,)
     f_conv = result.f_conv_samples      # (n, S)
@@ -624,11 +630,15 @@ def compute_segment_diagnostics(
 
     Returns
     -------
-    Dict with keys:
-        seg_coverage_{level} — size-weighted segment-mean coverage at each level
-        seg_n_segments — number of segments (leaves)
-        seg_ptau_bin{k}_predicted, seg_ptau_bin{k}_actual, seg_ptau_bin{k}_n —
-            per-bin segment-mean P(τ>0) calibration data
+    dict
+        Keys include:
+
+        - ``seg_coverage_{level}`` — size-weighted segment-mean coverage
+          at each level.
+        - ``seg_n_segments`` — number of segments (leaves).
+        - ``seg_ptau_bin{k}_predicted``, ``seg_ptau_bin{k}_actual``,
+          ``seg_ptau_bin{k}_n`` — per-bin segment-mean P(τ>0)
+          calibration data.
     """
     from sklearn.tree import DecisionTreeClassifier
 
@@ -729,7 +739,7 @@ def compute_miscalibration_area(
     *,
     sorted_samples: np.ndarray | None = None,
 ) -> float:
-    """Integrated |actual - nominal| coverage across levels.
+    r"""Integrated \|actual - nominal\| coverage across levels.
 
     Returns a scalar in [0, 1]: 0 = perfectly calibrated, 1 = maximally off.
     """
