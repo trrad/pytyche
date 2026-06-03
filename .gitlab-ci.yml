@@ -1,14 +1,19 @@
 # Pytyche CI
 #
-# Skeleton pipeline established at bootstrap. Will expand as code lands:
-# - test job runs the standard tier on push
-# - lint job runs ruff
-# - typecheck job runs pyright
-# - (future) build + publish jobs on tag
+# Layout:
+# - lint stage runs ruff (light, no science deps required)
+# - build-image stage produces a content-addressed CPU test image
+# - test stage runs pyright + pytest-standard inside that image,
+#   plus a minimal-install import-smoke check on a vanilla python:slim
+# - security stage runs the GitLab-provided scanner templates
 #
-# GPU tests live behind @pytest.mark.gpu and require a self-hosted runner with
-# CUDA. Skipped when no GPU is available; will be re-introduced as a separate
-# manual job once the gpu runner is wired up.
+# The CPU test image is content-addressed: its tag is a hash of
+# Containerfile.test + pyproject.toml + the pinned vendor/bartz SHA.
+# Same inputs → same tag → same bytes. The build job is idempotent —
+# it pulls the tag from the registry if it exists and skips the build.
+#
+# GPU tests live behind @pytest.mark.gpu and require a self-hosted runner
+# with CUDA. Out of scope for the public shared runners.
 
 stages:
   - lint
@@ -23,13 +28,9 @@ include:
 
 variables:
   SECRET_DETECTION_ENABLED: 'true'
-  # Skip submodule clone by default — most jobs don't need vendor/bartz.
-  # The build-test-image job overrides this to `recursive` since it needs
-  # to COPY vendor/bartz into the image build context. pytest-standard runs
-  # inside the pre-built image (bartz already installed) so it also skips.
+  # Skip submodule clone by default — only build-test-image needs vendor/bartz,
+  # and it manages its own clone with the deploy-token URL rewrite.
   GIT_SUBMODULE_STRATEGY: none
-  # Tag for the published CPU test image. Bumped via the build-test-image job.
-  IMAGE_TEST: $CI_REGISTRY_IMAGE/test:latest
 
 default:
   image: python:3.11-slim
@@ -56,39 +57,14 @@ ruff:
     - pip install ruff
     - ruff check src tests
 
-# ── Test: pyright ──────────────────────────────────────────────────────
-# Runs in the test image (jax, bartz, numpy/pandas/scipy all baked in)
-# so pyright resolves every transitive import. The remaining errors are
-# real type signal, not infrastructure noise.
-pyright:
-  stage: test
-  image: $IMAGE_TEST
-  allow_failure: true   # informational until triaged per CLAUDE.md
-  script:
-    # Bootstrap-race fallback: if Containerfile.test was just changed but
-    # build-test-image hasn't repushed yet, the in-registry image lacks
-    # pyright. Install on the fly (~5s). Steady-state cost: zero.
-    - command -v pyright >/dev/null || pip install pyright
-    # Editable install so pyright sees the source under the mount.
-    - pip install -e . --no-deps
-    - pyright src
-
-# ── Test: import smoke ─────────────────────────────────────────────────
-# Verifies `import pytyche` works in a minimal environment without the gpu
-# extra. After the lazy __init__ PEP 562 refactor, this should hold.
-import-smoke:
-  stage: test
-  before_script:
-    - *python_before
-  script:
-    - pip install -e .
-    - python -c "import pytyche; print(f'pytyche {pytyche.__version__} importable')"
-
-# ── Build: CPU test image ──────────────────────────────────────────────
-# Builds Containerfile.test (CPU-only, bartz from vendor/bartz submodule)
-# and pushes to the GitLab Container Registry as $IMAGE_TEST. Manual trigger
-# (so users can re-cut the image when bartz SHA or deps change) and auto
-# on main when container-relevant files change.
+# ── Build: content-addressed CPU test image ────────────────────────────
+# Tag is sha256(bartz_sha ++ Containerfile.test ++ pyproject.toml) truncated.
+# If the tag already exists in the registry, the build is skipped — the
+# job becomes a cheap registry probe (~5s). Otherwise we clone vendor/bartz
+# via the deploy-token URL and run the multi-stage build.
+#
+# IMAGE_FULL is exported via dotenv so dependent jobs (pyright,
+# pytest-standard) pick up the exact tag built/probed in this pipeline.
 build-test-image:
   stage: build-image
   image: docker:24
@@ -97,59 +73,85 @@ build-test-image:
   variables:
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
-    # GIT_SUBMODULE_STRATEGY=none here (inherited from the global default).
-    # We pull vendor/bartz manually below via a deploy-token URL stored in
-    # the `tyche_ci` CI variable — CI_JOB_TOKEN can't access the bartz repo
-    # without project-bot membership, which GitLab disallows cross-project.
-    GIT_SUBMODULE_STRATEGY: none
   before_script:
-    # Install git inside the docker:24 image (alpine base — no git by default).
-    - apk add --no-cache git
-    # Sanity check + URL rewrite + submodule clone in one block.
-    # GitLab Runner pre-configures git with its own insteadOf rule pointing
-    # at gitlab-ci-token, which beats anything we add via `git config --global`.
-    # Surgical fix: rewrite the URL directly in .gitmodules.
+    # docker:24 alpine base lacks git and the gnu coreutils — install both.
+    - apk add --no-cache git coreutils
     - |
       if [ -z "$tyche_ci" ]; then
         echo "FATAL: tyche_ci CI variable is empty or not exposed to this branch (Protected flag?)"
         exit 1
       fi
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+  script:
+    # Compute the content hash of the build inputs.
+    - BARTZ_SHA=$(git ls-tree HEAD vendor/bartz | awk '{print $3}')
+    - IMAGE_TAG=$(printf 'bartz=%s\n' "$BARTZ_SHA" | cat - Containerfile.test pyproject.toml | sha256sum | cut -c1-12)
+    - IMAGE_FULL="$CI_REGISTRY_IMAGE/test:$IMAGE_TAG"
+    - echo "IMAGE_FULL=$IMAGE_FULL" > image.env
+    - echo "Resolved image tag = $IMAGE_TAG"
+    # Idempotent: if the registry already has this image, skip the build.
+    - |
+      if docker manifest inspect "$IMAGE_FULL" >/dev/null 2>&1; then
+        echo "Image $IMAGE_FULL already in registry — skipping build."
+        exit 0
+      fi
+    # No cached image — clone the bartz submodule via deploy-token URL,
+    # build, and push.
+    - |
       sed -i "s|url = \.\./bartz\.git|url = https://tyche_ci:${tyche_ci}@gitlab.com/tradcliffe2/bartz.git|" .gitmodules
       git submodule sync --recursive
       git submodule update --init --recursive
-    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
-  script:
-    - docker build -f Containerfile.test -t $IMAGE_TEST .
-    - docker push $IMAGE_TEST
+    - docker build -f Containerfile.test -t "$IMAGE_FULL" .
+    - docker push "$IMAGE_FULL"
+  artifacts:
+    reports:
+      dotenv: image.env
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
-      changes:
-        - Containerfile.test
-        - .gitmodules
-        - vendor/bartz
-        - pyproject.toml
-    - when: manual
-      allow_failure: true
+    - if: $CI_COMMIT_BRANCH
+
+# ── Lint: pyright ──────────────────────────────────────────────────────
+# Runs in the test image (jax, bartz, numpy/pandas/scipy all baked in)
+# so pyright resolves every transitive import. The remaining errors are
+# real type signal, not infrastructure noise.
+pyright:
+  stage: test
+  image: $IMAGE_FULL
+  needs:
+    - job: build-test-image
+      artifacts: true
+  allow_failure: true   # informational until triaged per CLAUDE.md
+  script:
+    - pip install -e . --no-deps
+    - pyright src
+
+# ── Test: import smoke ─────────────────────────────────────────────────
+# Verifies `import pytyche` works in a minimal environment without the gpu
+# extra. Stays on python:3.11-slim deliberately — this job exists exactly
+# to test the lightweight-install path, not the full test image.
+import-smoke:
+  stage: test
+  before_script:
+    - *python_before
+  script:
+    - pip install -e .
+    - python -c "import pytyche; print(f'pytyche {pytyche.__version__} importable')"
 
 # ── Test: pytest standard tier ─────────────────────────────────────────
-# Runs the standard tier (statistical included; gpu/slow/calibration/benchmark
-# excluded — see scripts/run-tests.sh) in the CPU test image. Target: < 2 min.
-# Depends on build-test-image having produced $IMAGE_TEST at least once.
+# Standard tier inside the CPU test image. Target wall: < 2 min.
 pytest-standard:
   stage: test
-  image: $IMAGE_TEST
+  image: $IMAGE_FULL
+  needs:
+    - job: build-test-image
+      artifacts: true
   variables:
     JAX_PLATFORMS: cpu
   script:
-    # Editable install picks up the source mount. --no-deps because the
-    # test image already has the science stack baked in.
     - pip install -e . --no-deps
-    # Run pytest directly (not via run-tests.sh) so we don't invoke uv,
-    # which would try to sync stochtree from ../stochtree-src/ — a path
-    # that doesn't exist in CI (stochtree is dev/bench-only). Ignore
-    # tests/test_bench/ explicitly: the module top-level import of
-    # stochtree in bench/stochtree_workers.py would break collection
-    # even though the bench tests themselves are marker-excluded.
+    # Bypass uv (would try to sync stochtree from ../stochtree-src/ which
+    # doesn't exist in CI). Ignore tests/test_bench/ — bench/stochtree_workers.py
+    # imports stochtree at module top, breaking collection even though the
+    # bench tests themselves are marker-excluded.
     - python -m pytest --ignore=tests/test_bench -m "not gpu and not slow and not calibration and not benchmark"
   rules:
     - if: $CI_COMMIT_BRANCH
