@@ -143,7 +143,12 @@ pytest-standard:
   variables:
     JAX_PLATFORMS: cpu
   script:
+    # Editable install picks up the source mount. --no-deps because the
+    # test image already has the science stack baked in.
     - pip install -e . --no-deps
-    - ./scripts/run-tests.sh standard
+    # Run pytest directly (not via run-tests.sh) so we don't invoke uv,
+    # which would try to sync stochtree from ../stochtree-src/ — a path
+    # that doesn't exist in CI (stochtree is dev/bench-only).
+    - python -m pytest -m "not gpu and not slow and not calibration and not benchmark"
   rules:
     - if: $CI_COMMIT_BRANCH
