@@ -107,15 +107,18 @@ build-test-image:
   before_script:
     # Install git inside the docker:24 image (alpine base — no git by default).
     - apk add --no-cache git
-    # Sanity check: ensure the deploy-token variable is set (failing here
-    # surfaces a clearer error than a 403 mid-clone).
-    - if [ -z "$tyche_ci" ]; then echo "FATAL: tyche_ci CI variable is empty or not exposed to this branch (Protected flag?)"; exit 1; fi
+    # Sanity check + URL rewrite + submodule clone in one block.
     # GitLab Runner pre-configures git with its own insteadOf rule pointing
-    # at gitlab-ci-token, which beats anything we add globally. Surgical fix:
-    # rewrite the URL directly in .gitmodules to the deploy-token URL.
-    - sed -i "s|url = \.\./bartz\.git|url = https://tyche_ci:${tyche_ci}@gitlab.com/tradcliffe2/bartz.git|" .gitmodules
-    - git submodule sync --recursive
-    - git submodule update --init --recursive
+    # at gitlab-ci-token, which beats anything we add via `git config --global`.
+    # Surgical fix: rewrite the URL directly in .gitmodules.
+    - |
+      if [ -z "$tyche_ci" ]; then
+        echo "FATAL: tyche_ci CI variable is empty or not exposed to this branch (Protected flag?)"
+        exit 1
+      fi
+      sed -i "s|url = \.\./bartz\.git|url = https://tyche_ci:${tyche_ci}@gitlab.com/tradcliffe2/bartz.git|" .gitmodules
+      git submodule sync --recursive
+      git submodule update --init --recursive
     - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
   script:
     - docker build -f Containerfile.test -t $IMAGE_TEST .
