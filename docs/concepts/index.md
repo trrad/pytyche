@@ -26,11 +26,8 @@ intended-use
 bcf-calibration-at-scale
 bartz-bcf-gpu-plan
 experiment-tracking
-hurdle-bcf-research
 sequential-targeting
 severity-calibration-decision-framework
-severity-calibration-research
-sharedforest-research-agent
 statistical-honesty
 synthetic-pre-optimization
 testing-philosophy
