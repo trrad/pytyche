@@ -308,7 +308,10 @@ def _fit_bcf_joint(
     return_model: bool = False,
 ) -> dict[str, Any]:
     """Fit joint hurdle BCF (C++ HurdleBCFModel)."""
-    from stochtree.hurdle_bcf import HurdleBCFModel  # noqa: PLC0415  # pyright: ignore[reportMissingImports] — lazy import; stochtree optional
+    # Lazy import — stochtree is an optional dep (cpu-bcf extra).
+    from stochtree.hurdle_bcf import (  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
+        HurdleBCFModel,
+    )
 
     total_mcmc = config.num_burnin + config.num_mcmc
 
