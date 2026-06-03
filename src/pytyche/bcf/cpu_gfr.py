@@ -37,9 +37,12 @@ from jax import random
 from pytyche.bcf.config import GPUBCFConfig, _leaf_index_dtype
 
 try:
-    from stochtree.hurdle_bcf import HurdleBCFModel
+    # stochtree is optional (research/CPU-BCF path). Pyright in CI doesn't have
+    # it installed; gated at runtime by _HAS_STOCHTREE.
+    from stochtree.hurdle_bcf import HurdleBCFModel  # pyright: ignore[reportMissingImports]
     _HAS_STOCHTREE = True
 except ImportError:
+    HurdleBCFModel = None  # type: ignore[misc,assignment]
     _HAS_STOCHTREE = False
 
 
@@ -95,7 +98,11 @@ def _convert_stochtree_forest_to_bartz(
             st_node, bartz_idx = queue.popleft()
 
             if st_node in leaves_set:
-                if bartz_idx < tree_size and leaf_vector is not None:
+                if (
+                    bartz_idx < tree_size
+                    and leaf_vector is not None
+                    and lv_begin is not None
+                ):
                     start = lv_begin[st_node]  # offset into leaf_vector
                     alpha_trees[t, bartz_idx] = leaf_vector[start]
                     beta_trees[t, bartz_idx] = leaf_vector[start + 1]
@@ -152,6 +159,9 @@ def _run_cpu_gfr(
             "(feat/hurdle-bcf-two-phase branch). Install from "
             "stochtree-src or set gfr_backend='gpu'."
         )
+    # Narrows HurdleBCFModel from `type | None` to `type` for pyright.
+    # _HAS_STOCHTREE guarantees the import succeeded above.
+    assert HurdleBCFModel is not None
 
     half_size = 2 ** (config.max_depth - 1)
     tree_size = 2 ** config.max_depth

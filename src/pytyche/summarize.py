@@ -12,6 +12,7 @@ and production-loaded data identically, since both produce
 from __future__ import annotations
 
 import dataclasses
+from typing import cast
 
 import pandas as pd
 
@@ -66,8 +67,8 @@ def summarize_hurdle_components(observed: ObservedExperimentData) -> dict[str, f
     # Mean AOV among converters (0.0 if no converters).
     ctrl_converters = ctrl.visitors[ctrl.visitors["converted"]]
     treat_converters = treat.visitors[treat.visitors["converted"]]
-    m0 = float(ctrl_converters["revenue"].mean()) if len(ctrl_converters) > 0 else 0.0
-    m1 = float(treat_converters["revenue"].mean()) if len(treat_converters) > 0 else 0.0
+    m0 = ctrl_converters["revenue"].mean().item() if len(ctrl_converters) > 0 else 0.0
+    m1 = treat_converters["revenue"].mean().item() if len(treat_converters) > 0 else 0.0
 
     conv_effect = (p1 - p0) * m0
     aov_effect = p1 * (m1 - m0)
@@ -142,12 +143,12 @@ def _apply_clause(df: pd.DataFrame, clause: RuleClause) -> pd.Series:
 
     NaN semantics: NaN values produce False for all clause types.
     """
+    col = cast(pd.Series, df[clause.feature])
     if isinstance(clause, EqRule):
-        mask = df[clause.feature] == clause.value
+        mask = col == clause.value
     elif isinstance(clause, InRule):
-        mask = df[clause.feature].isin(clause.values)
+        mask = col.isin(clause.values)
     elif isinstance(clause, ComparisonRule):
-        col = df[clause.feature]
         if clause.operator == "gt":
             mask = col > clause.threshold
         elif clause.operator == "gte":
@@ -159,7 +160,6 @@ def _apply_clause(df: pd.DataFrame, clause: RuleClause) -> pd.Series:
         else:
             raise ValueError(f"Unknown comparison operator: {clause.operator!r}")
     elif isinstance(clause, BetweenRule):
-        col = df[clause.feature]
         mask = (col >= clause.low) & (col <= clause.high)
     else:
         raise TypeError(f"Unknown clause type: {type(clause).__name__}")
@@ -196,8 +196,8 @@ def _variant_summary(name: str, df: pd.DataFrame) -> VariantSummary:
             total_revenue=0.0,
             revenue_per_visitor=0.0,
         )
-    n_conversions = int(df["converted"].sum())
-    total_revenue = float(df["revenue"].sum())
+    n_conversions = int(df["converted"].sum().item())
+    total_revenue = float(df["revenue"].sum().item())
     return VariantSummary(
         name=name,
         n_visitors=n,
@@ -310,7 +310,7 @@ def summarize_v2(
             # Split by variant.
             seg_variants = []
             for v in observed.variants:
-                v_df = seg_df[seg_df["variant"] == v.name]
+                v_df = cast(pd.DataFrame, seg_df[seg_df["variant"] == v.name])
                 seg_variants.append(_variant_summary(v.name, v_df))
 
             seg_lift = _lift_summary(seg_variants[0], seg_variants[1], observed.metric)

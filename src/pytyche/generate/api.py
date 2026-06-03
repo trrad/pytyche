@@ -266,8 +266,8 @@ def generate(
 
     # --- Ground truth (analytical, not empirical) ---
 
+    segment_rpv: dict[str, dict[str, float]] = {}
     if metric == "revenue_per_visitor":
-        segment_rpv: dict[str, dict[str, float]] = {}
         for seg_name in seg_names:
             cfg = segments[seg_name]
             aov_mu = cfg["aov_mu"]
@@ -312,8 +312,9 @@ def generate(
         )
 
     # Effect components.
+    effect_components: dict[str, float]
     if metric == "conversion_rate":
-        effect_components = {"conv_effect": truth_lift}
+        effect_components = {"conv_effect": float(truth_lift)}
     else:
         weighted_conv_effect = sum(
             float(pcts[i])

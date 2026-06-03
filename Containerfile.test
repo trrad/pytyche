@@ -59,7 +59,7 @@ RUN pip install \
       "numpyro" \
       "numpy" "scipy" "pandas" "scikit-learn" "pyyaml" "arviz" \
       "matplotlib" \
-      "pytest" "ruff" "uv"
+      "pytest" "ruff" "uv" "pyright"
 
 WORKDIR /workspace
 
