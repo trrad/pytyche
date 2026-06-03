@@ -27,8 +27,8 @@ from scipy.stats import norm as sp_norm
 from scipy.stats import spearmanr
 
 from pytyche.contracts import VISITOR_SCHEMA
-from pytyche.generate.core import generate_v2_core
-from pytyche.generate.scenarios import PROFILES, TEMPLATES, build_catalog
+from pytyche.generators.core import generate_v2_core
+from pytyche.generators.scenarios import PROFILES, TEMPLATES, build_catalog
 from pytyche.research.hurdle_proto import HurdleProtoConfig, fit_hurdle_bcf_proto
 from pytyche.research.stochtree_bcf import (
     StochTreeBCFConfig,
@@ -374,7 +374,7 @@ def _truth_reorder(config) -> np.ndarray:
     assign_and_observe, then reproduces the treatment_mask to get the
     control/treatment index split.
     """
-    from pytyche.generate.core import sample_features
+    from pytyche.generators.core import sample_features
 
     rng = np.random.default_rng(config.seed)
     sample_features(config.feature_sampler, rng, config.n_visitors)

@@ -54,6 +54,10 @@ Implement tasks from an OpenSpec change.
    Read **only** the lightweight context needed for dispatch decisions:
    - `openspec/changes/<name>/context-brief.md` — compressed summary (~2K tokens) written by `/ff`
    - `tasks.md` — for progress tracking (checkboxes) and task descriptions
+   - `proposal.md` — JUST the `## Documentation Impact` section, for
+     constructing doc-update tasks (see step 6). If the section is missing
+     or empty, no doc-update tasks are dispatched; do not read the rest of
+     the proposal.
 
    **Do NOT read full proposal, specs, or design files into the orchestrator context.** The subagent reads those from disk in its own fresh context window. The orchestrator's job is dispatch and quality gates, not holding the full artifact chain.
 
@@ -94,6 +98,62 @@ Implement tasks from an OpenSpec change.
    - Independent requirements, even if touching shared files → parallel OK
    - One task's output is the other's input → still sequential
    - Shared database state or external services → still sequential
+
+   **Doc-update task dispatch (from proposal.md `## Documentation Impact`):**
+
+   If the proposal contains a populated `## Documentation Impact` section,
+   construct one doc-update task per bullet AND dispatch them alongside the
+   code tasks in the same batch (parallel where worktree isolation allows;
+   sequential when multiple bullets target the same doc).
+
+   Each doc-update task uses the implementer Task tool with this prompt
+   shape:
+
+   ```
+   Task (implementer, model: glm-4.5-flash):
+     description: "Doc-update: <doc path> (<action>)"
+     prompt: |
+       You are updating a documentation file as part of an OpenSpec change.
+
+       ## Affected doc
+       <absolute path to the doc, e.g. docs/concepts/intended-use.md>
+
+       ## Action
+       <create | update | archive | unchanged-confirmed>
+
+       ## Rationale (if provided in the proposal bullet)
+       <rationale text or "none">
+
+       ## Body content
+       Update the doc's body to match the code change in this OpenSpec
+       change. Read the relevant source files (named in the proposal's
+       `## What Changes` and in this change's spec deltas) to understand
+       what shifted. If the action is `create`, scaffold a new doc that
+       matches the surrounding Diátaxis quadrant's conventions. If the
+       action is `archive`, follow the project's doc-archival convention
+       (see CLAUDE.md). If the action is `unchanged-confirmed`, do NOT
+       modify body content — only refresh frontmatter as below.
+
+       ## Frontmatter
+       Update the doc's YAML frontmatter:
+       - `last-human-review`: set to today's ISO date.
+       - `review-state`: bump if the update materially changed the doc
+         (e.g., demote `polished` → `reviewed` if the doc now needs a
+         re-polish pass; leave unchanged for typo-level or
+         `unchanged-confirmed` updates).
+       - Other fields: leave unchanged unless the update genuinely
+         invalidates them (e.g., `depends-on` if the doc now covers a
+         different set of source files).
+
+       ## Reporting
+       Report files modified and any concerns about the update.
+   ```
+
+   **Doc-update tasks run alongside code tasks** in the same batch — they
+   do not block code-task completion. Doc-update task failures are RECORDED
+   but DO NOT BLOCK the code apply. Failures surface in the apply summary
+   (step 7) so the human notices and so the verify-phase drift detector
+   can catch any doc that ended up not updated.
 
    **Per-task flow (three phases):**
 
@@ -367,8 +427,17 @@ Review...
 - [x] Task 2
 ...
 
+### Doc updates
+- docs/<path>: <action> — ✓ updated
+- docs/<other>: <action> — ✗ FAILED (<reason>)
+
 All tasks complete! Ready to archive this change.
 ```
+
+If any doc-update task failed, the summary lists each failure inline. The
+failures do not block reporting "tasks complete," but they will be picked
+up by `opsx:verify`'s drift / frontmatter checks if not addressed before
+verify runs.
 
 **Guardrails**
 - Keep going through tasks until done or blocked
@@ -386,6 +455,7 @@ All tasks complete! Ready to archive this change.
 - Subagents read full spec + design files from disk (orchestrator provides paths, not content)
 - Never skip review
 - Evidence before claims: run full test suite before reporting "all done"
+- Doc-update task failures are RECORDED but DO NOT BLOCK code-task completion. They appear in the apply summary so the human notices; verify-phase drift / frontmatter checks are the definitive gate.
 
 **Fluid Workflow Integration**
 

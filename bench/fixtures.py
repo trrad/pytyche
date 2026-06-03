@@ -9,7 +9,7 @@ Three fixtures, each ``(n, seed) -> FixtureData``:
   ``causal_inference_binary_outcome.py``. Binary outcome via probit link,
   ``mu_x = (1 + g(x5) + x1*x3)*0.25``, ``tau_x = (1 + 2*x2*x4)*0.5``, p=5.
 - ``pytyche_clustered_realistic``: pytyche's own joint-hurdle DGP via
-  ``pytyche.generate.scenarios.TEMPLATES["clustered_realistic"]`` with
+  ``pytyche.generators.scenarios.TEMPLATES["clustered_realistic"]`` with
   ``metric_id="revenue_per_visitor"``.
 
 All three return numpy arrays only — no pandas, no I/O. Truth values are
@@ -120,7 +120,7 @@ def stochtree_canonical_binary(n: int, seed: int) -> FixtureData:
 def pytyche_clustered_realistic(n: int, seed: int) -> FixtureData:
     """Joint hurdle DGP from pytyche's own clustered_realistic scenario.
 
-    Wraps ``pytyche.generate.scenarios.TEMPLATES["clustered_realistic"]`` with
+    Wraps ``pytyche.generators.scenarios.TEMPLATES["clustered_realistic"]`` with
     ``metric_id="revenue_per_visitor"`` and pulls the resulting
     ``CalibrationBundle`` apart into bench-compatible arrays.
 
@@ -129,8 +129,8 @@ def pytyche_clustered_realistic(n: int, seed: int) -> FixtureData:
     used in ``pytyche.research.stochtree_bcf._prepare_bcf_data``. ``true_cate``
     is the ground-truth RPV CATE per visitor on the revenue scale (dollars).
     """
-    from pytyche.generate.core import generate_v2_core
-    from pytyche.generate.scenarios import TEMPLATES
+    from pytyche.generators.core import generate_v2_core
+    from pytyche.generators.scenarios import TEMPLATES
 
     template = TEMPLATES["clustered_realistic"]
     config, _ = template(

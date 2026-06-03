@@ -248,5 +248,9 @@ class JointGPUBCFResult:
 
     @property
     def sigma2_samples(self) -> np.ndarray:
-        """Backward-compat shim: return 1/tau0 as sigma2 for downstream code."""
+        """Return ``1 / tau0_samples`` as a sigma² view.
+
+        Backward-compat shim for downstream code that consumes the
+        variance parameterisation rather than the precision one.
+        """
         return 1.0 / self.tau0_samples

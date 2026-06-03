@@ -94,7 +94,7 @@ class LayeredCalibrationCorrection:
     - ``"r_of_p_only"``: only R(p) is available. Past-ceiling deployment
       raises rather than silently degrading. ``scale_family`` MUST be None.
 
-    The construction-time invariant is validated in :meth:`__post_init__`
+    The construction-time invariant is validated in ``__post_init__``
     and at load time by :meth:`from_directory`. No silent fallback: a
     caller wanting r_of_p_only semantics on a sweep that DOES have a
     scale-family file must pass ``mode="r_of_p_only"`` explicitly and

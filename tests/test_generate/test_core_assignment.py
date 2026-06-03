@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pytyche.generate.core import (
+from pytyche.generators.core import (
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,

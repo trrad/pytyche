@@ -1,17 +1,23 @@
 """Composed (independent) hurdle BCF: public API and CATE composition helpers.
 
 Extracted from ``pytyche.v2.gpu_bcf`` at Stage I of establish-canonical-api.
-Contains:
-  - ``fit_hurdle_bcf`` (renamed from ``fit_hurdle_bcf_gpu`` per design D5)
-  - ``_compose_hurdle_cates`` — CPU NumPy composition from independent BCF results
-  - ``_compose_rpv_cate_jax`` — GPU JAX composition (avoids 4x (n,S) CPU transfer)
+
+Contents:
+
+- ``fit_hurdle_bcf`` (renamed from ``fit_hurdle_bcf_gpu`` per design D5).
+- ``_compose_hurdle_cates`` — CPU NumPy composition from independent
+  BCF results.
+- ``_compose_rpv_cate_jax`` — GPU JAX composition (avoids 4x (n, S) CPU
+  transfer).
 
 Import graph (canonical paths, post-Stage I):
-    pytyche.bcf.config      → GPUBCFConfig, BinaryGPUBCFResult, ContinuousGPUBCFResult
-    pytyche.bcf.continuous  → fit_continuous_bcf
-    pytyche.bcf.binary      → fit_binary_bcf
-    jax, jax.numpy          → GPU composition
-    numpy, scipy            → CPU composition
+
+- ``pytyche.bcf.config`` → ``GPUBCFConfig``, ``BinaryGPUBCFResult``,
+  ``ContinuousGPUBCFResult``.
+- ``pytyche.bcf.continuous`` → ``fit_continuous_bcf``.
+- ``pytyche.bcf.binary`` → ``fit_binary_bcf``.
+- ``jax``, ``jax.numpy`` → GPU composition.
+- ``numpy``, ``scipy`` → CPU composition.
 """
 
 from __future__ import annotations

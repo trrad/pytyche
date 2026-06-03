@@ -21,11 +21,11 @@ os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.95")
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from pytyche.generate.core import (  # noqa: E402
+from pytyche.generators.core import (  # noqa: E402
     compute_potential_outcomes,
     sample_features,
 )
-from pytyche.generate.scenarios import TEMPLATES  # noqa: E402
+from pytyche.generators.scenarios import TEMPLATES  # noqa: E402
 
 TEMPLATES_TO_RUN = ["clustered_realistic", "monotone_gradient", "sparse_benefit"]
 SEEDS_PER_TEMPLATE = 5

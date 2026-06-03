@@ -20,6 +20,8 @@ stages:
   - build-image
   - test
   - security
+  - docs
+  - deploy
 
 include:
   # GitLab security scanners (added at project init; kept for OSS hygiene)
@@ -151,7 +153,86 @@ pytest-standard:
     # Bypass uv (would try to sync stochtree from ../stochtree-src/ which
     # doesn't exist in CI). Ignore tests/test_bench/ — bench/stochtree_workers.py
     # imports stochtree at module top, breaking collection even though the
-    # bench tests themselves are marker-excluded.
-    - python -m pytest --ignore=tests/test_bench -m "not gpu and not slow and not calibration and not benchmark"
+    # bench tests themselves are marker-excluded. Ignore tests/test_docs/ —
+    # those tests own the doc-coverage gates and are run by the docs-tests
+    # job in the docs stage; their `from tools.docs import ...` collection
+    # needs the [docs] extra (sphinx, jsonschema), which is not baked in here.
+    - python -m pytest --ignore=tests/test_bench --ignore=tests/test_docs -m "not gpu and not slow and not calibration and not benchmark"
   rules:
     - if: $CI_COMMIT_BRANCH
+
+# ── Docs: build (MR validation) ────────────────────────────────────────
+# Sphinx strict (-W) build on every MR. No publish. Fails the pipeline if
+# the build emits any warning.
+#
+# Runs inside the cached CPU test image so autodoc can actually import
+# every pytyche module (jax + bartz + scipy stubs etc. are baked in).
+# A slim image without those would surface ~70 autodoc "py:class not
+# found" warnings that don't reflect real doc rot.
+docs-build:
+  stage: docs
+  image: $IMAGE_FULL
+  needs:
+    - job: build-test-image
+      artifacts: true
+  before_script:
+    # Install the [docs] extra ON TOP of the baked-in test image.
+    # No --no-deps here — the image has pytyche/jax/bartz/scipy etc.,
+    # but NOT sphinx/myst-parser/jsonschema (the [docs] surface). Let
+    # pip resolve; already-satisfied deps are no-ops.
+    - pip install -e ".[docs]"
+  script:
+    - sphinx-build -W -b html docs/ docs/_build/html
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
+# ── Docs: pytest (test_docs/ tier) ─────────────────────────────────────
+# Runs the four doc-coverage tests plus the frontmatter + drift checks.
+# Initially allow_failure: true per phased rollout (D6, design Phase 10
+# promotes to blocking).
+#
+# Same image rationale as docs-build: needs jax / bartz / git available
+# because test_executable_examples runs the tutorial's {testcode}
+# blocks, test_public_api_coverage imports the curated public surface,
+# and test_doc_drift shells out to git.
+docs-tests:
+  stage: docs
+  image: $IMAGE_FULL
+  needs:
+    - job: build-test-image
+      artifacts: true
+  before_script:
+    - pip install -e ".[docs,dev]"
+  variables:
+    JAX_PLATFORMS: cpu
+  script:
+    - pytest tests/test_docs/ -v
+  allow_failure: true
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
+# ── Pages: build + publish on main ─────────────────────────────────────
+# Runs only on push to main. Builds the site into `public/` (GitLab Pages
+# convention), runs the docs-health step which feeds the dashboard data
+# into the same build, and publishes the result.
+pages:
+  stage: deploy
+  image: python:3.11-slim
+  before_script:
+    - *python_before
+    - pip install -e ".[docs]"
+  script:
+    # docs-health step: run the polish reporter + drift detector and write
+    # the combined JSON (with `generated_at` timestamp) that the
+    # `health-dashboard` Sphinx directive consumes during sphinx-build
+    # later in this same job. The build_health_data helper raises on any
+    # error (no `|| true`) — drift detector failures should be loud.
+    - mkdir -p docs/meta
+    - python -m tools.docs.build_health_data --docs-root docs/ --out docs/meta/_health_data.json
+    # Build the site into public/ (the GitLab Pages artifact path).
+    - sphinx-build -W -b html docs/ public/
+  artifacts:
+    paths:
+      - public
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"

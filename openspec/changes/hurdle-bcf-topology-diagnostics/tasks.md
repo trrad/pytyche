@@ -91,7 +91,7 @@
 
 ## 16. calibration_sweep_v2 CLI — Tests
 
-- [x] 16.1 CLI flag-plumbing test — call `PYTHONPATH=src python scripts/calibration_sweep_v2.py --n-configs 1 --scales 50000 --retain-topology --dry-run` and assert it parses without error; spot-check that the propagated `GPUBCFConfig` has `retain_topology_history=True`. The `PYTHONPATH=src` prefix is required because `scripts/calibration_sweep_v2.py` does not add `src/` to `sys.path` at module load (unlike `bench/runs/wallclock_bench_grid.py:22-24`), so a bare invocation from the repo root will fail with `ModuleNotFoundError: pytyche.generate` when pytyche is not installed in the active environment.
+- [x] 16.1 CLI flag-plumbing test — call `PYTHONPATH=src python scripts/calibration_sweep_v2.py --n-configs 1 --scales 50000 --retain-topology --dry-run` and assert it parses without error; spot-check that the propagated `GPUBCFConfig` has `retain_topology_history=True`. The `PYTHONPATH=src` prefix is required because `scripts/calibration_sweep_v2.py` does not add `src/` to `sys.path` at module load (unlike `bench/runs/wallclock_bench_grid.py:22-24`), so a bare invocation from the repo root will fail with `ModuleNotFoundError: pytyche.generators` when pytyche is not installed in the active environment.
 
 ## 17. calibration_sweep_v2 CLI — Implementation
 

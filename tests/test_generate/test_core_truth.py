@@ -19,7 +19,7 @@ import pandas as pd
 import pytest
 
 from pytyche.contracts import CalibrationTruth, MetricFamily
-from pytyche.generate.core import (
+from pytyche.generators.core import (
     CopulaConfig,
     FeatureSpec,
     MetricMode,

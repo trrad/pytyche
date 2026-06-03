@@ -23,8 +23,8 @@ from rich.table import Table
 from rich.text import Text
 
 from pytyche.contracts import CalibrationTruth, ObservedExperimentData, VariantData
-from pytyche.generate.core import V2GeneratorConfig, generate_v2_core
-from pytyche.generate.scenarios import TEMPLATES, CartRevenueConfig
+from pytyche.generators.core import V2GeneratorConfig, generate_v2_core
+from pytyche.generators.scenarios import TEMPLATES, CartRevenueConfig
 
 console = Console(width=120)
 DIVIDER = "─" * 100

@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from dvclive.live import Live
 
 from pytyche.experiments.manifest import build_manifest, write_manifest
-from pytyche.generate.core import compute_potential_outcomes, sample_features
+from pytyche.generators.core import compute_potential_outcomes, sample_features
 
 from run_dgp_sweep import (
     SweepConfig,

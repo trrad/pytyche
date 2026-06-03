@@ -36,7 +36,7 @@ from pytyche.bcf.diagnostics import (
     compute_miscalibration_area,
     presort_samples,
 )
-from pytyche.generate.core import compute_potential_outcomes, sample_features
+from pytyche.generators.core import compute_potential_outcomes, sample_features
 
 
 # ---------------------------------------------------------------------------

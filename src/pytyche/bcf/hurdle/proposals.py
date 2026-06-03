@@ -28,19 +28,10 @@ class HurdleMove(NamedTuple):
     Mirrors bartz's ``Moves`` Module but as a JAX-pytree NamedTuple so it
     threads through ``vmap`` and ``lax.scan`` carries naturally.
 
-    Fields:
-        grow: True for a GROW proposal, False for PRUNE.
-        node: heap index of the leaf being split (GROW) or the singly-internal
-            node being pruned (PRUNE).
-        left, right: heap indices of the two children involved. For GROW
-            these are the leaves created by the split (= 2*node, 2*node+1).
-            For PRUNE these are the leaves being merged (already exist in
-            the current tree).
-        log_ratio_struct: log of the structural+proposal ratio (everything
-            except the likelihood factor).
-        allowed: whether the move passed gating checks (heap fits, leaf
-            counts, min_samples_leaf).
-        log_u: log of a U(0,1] draw used for the MH accept comparison.
+    Carries the proposal direction (``grow``), the heap indices of the
+    node and its two children, the structural + proposal log-ratio for
+    Metropolis-Hastings, a gating bit (``allowed``), and the U(0,1] draw
+    used for the accept comparison.
     """
 
     grow: jax.Array

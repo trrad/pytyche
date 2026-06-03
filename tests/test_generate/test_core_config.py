@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from pytyche.generate.core import (
+from pytyche.generators.core import (
     AssignmentConfig,
     CopulaConfig,
     FeatureSpec,

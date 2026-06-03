@@ -1,14 +1,14 @@
 """Visual confidence payload for generator verification.
 
 Provides a tested payload function that backs all panels of the visual
-confidence notebook.  The notebook renders from the payload; unit tests
+confidence notebook. The notebook renders from the payload; unit tests
 assert on the payload directly without notebook rendering.
 
 Public API
 ----------
-    VisualConfidencePayload  — frozen dataclass with required sections.
-    build_visual_confidence_payload(bundle, bootstrap_seed, n_bootstrap=200)
-        -> VisualConfidencePayload
+- ``VisualConfidencePayload`` — frozen dataclass with required sections.
+- ``build_visual_confidence_payload(bundle, bootstrap_seed,
+  n_bootstrap=200) -> VisualConfidencePayload``.
 """
 
 from __future__ import annotations

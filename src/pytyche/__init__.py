@@ -52,10 +52,10 @@ _LAZY: dict[str, str] = {
     "MonitoringRecommendation": "pytyche.contracts",
     "ObservedExperimentData": "pytyche.contracts",
     # GENERATE
-    "generate": "pytyche.generate.api",
-    "PROFILES": "pytyche.generate.scenarios",
-    "TEMPLATES": "pytyche.generate.scenarios",
-    "build_catalog": "pytyche.generate.scenarios",
+    "generate": "pytyche.generators.api",
+    "PROFILES": "pytyche.generators.scenarios",
+    "TEMPLATES": "pytyche.generators.scenarios",
+    "build_catalog": "pytyche.generators.scenarios",
     # TARGET
     "run_sequential_targeting": "pytyche.target.sequential",
     "TargetingSimConfig": "pytyche.target.sequential",
@@ -95,8 +95,8 @@ if TYPE_CHECKING:
         MonitoringRecommendation,
         ObservedExperimentData,
     )
-    from pytyche.generate.api import generate  # noqa: F401
-    from pytyche.generate.scenarios import PROFILES, TEMPLATES, build_catalog  # noqa: F401
+    from pytyche.generators.api import generate  # noqa: F401
+    from pytyche.generators.scenarios import PROFILES, TEMPLATES, build_catalog  # noqa: F401
     from pytyche.target.sequential import (  # noqa: F401
         TargetingSimConfig,
         run_sequential_targeting,

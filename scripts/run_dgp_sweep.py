@@ -26,13 +26,13 @@ from pathlib import Path
 
 import numpy as np
 
-from pytyche.generate.core import (
+from pytyche.generators.core import (
     MixtureConfig,
     V2GeneratorConfig,
     compute_potential_outcomes,
     sample_features,
 )
-from pytyche.generate.scenarios import (
+from pytyche.generators.scenarios import (
     ClusterEffectProfile,
     SignalTerm,
     _build_4cluster_ecommerce,
@@ -530,7 +530,7 @@ def run_one(
     t0 = time.perf_counter()
 
     # Register our custom template temporarily
-    from pytyche.generate.scenarios import TEMPLATES
+    from pytyche.generators.scenarios import TEMPLATES
 
     # Build the generator config for this DGP
     gen_config, _meta = build_generator_config(sc)

@@ -142,7 +142,7 @@ class TestContinuousGPUBCF:
 
         # Rank correlation
         from scipy.stats import spearmanr
-        rho, _ = spearmanr(tau_hat, d.tau_true)
+        rho = float(spearmanr(tau_hat, d.tau_true).statistic)  # type: ignore[union-attr]
 
         assert relative_rmse < 0.5, f"Relative RMSE too high: {relative_rmse:.3f}"
         assert rho > 0.70, f"Rank correlation too low: {rho:.3f}"
@@ -187,7 +187,7 @@ class TestBinaryGPUBCF:
         cate_hat = (p1_hat - p0_hat).mean(axis=1)
 
         from scipy.stats import spearmanr
-        rho, _ = spearmanr(cate_hat, cate_true)
+        rho = float(spearmanr(cate_hat, cate_true).statistic)  # type: ignore[union-attr]
 
         assert rho > 0.40, f"Binary CATE rank correlation too low: {rho:.3f}"
 
@@ -215,7 +215,7 @@ class TestHurdleGPUBCF:
         assert result["rpv_cate_samples"].shape[0] == len(X)
 
         from scipy.stats import spearmanr
-        rho, _ = spearmanr(result["rpv_cates"], rpv_cate_true)
+        rho = float(spearmanr(result["rpv_cates"], rpv_cate_true).statistic)  # type: ignore[union-attr]
         assert rho > 0.20, f"RPV CATE rank correlation too low: {rho:.3f}"
 
     def test_interface_contract(self):
@@ -314,7 +314,7 @@ class TestJointHurdleGPUBCF:
         rpv_hat = result.rpv_cate_samples.mean(axis=1)
 
         from scipy.stats import spearmanr
-        rho, _ = spearmanr(rpv_hat, rpv_cate_true)
+        rho = float(spearmanr(rpv_hat, rpv_cate_true).statistic)  # type: ignore[union-attr]
         assert rho > 0.10, f"Joint hurdle RPV rank correlation too low: {rho:.3f}"
 
 

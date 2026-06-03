@@ -1,4 +1,17 @@
+---
+title: "Testing Philosophy"
+review-state: drafting
+last-human-review: 2026-06-03
+depends-on:
+  - tests
+  - CLAUDE-AGENT.md
+owner: unowned
+quadrant: concept
+---
+
 # Testing Philosophy
+
+*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
 
 Why we test the way we do, and how AI agents change the calculus.
 

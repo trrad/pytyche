@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The power loop is the operational pipeline that takes pytyche from "library primitives" to "calibrated, deployed Bayesian inference": generate synthetic DGPs → fit BCF → calibrate via SBC → apply corrections at deployment. In pytyche the power loop is realized by **sweep scripts**, not a library runner. The library provides the primitives (`pytyche.bcf.*` fits, `pytyche.generate.*` data, `pytyche.calibrate.sbc.calibrate`, `pytyche.contracts.CalibrationRecord`); the operational orchestration lives in `scripts/`.
+The power loop is the operational pipeline that takes pytyche from "library primitives" to "calibrated, deployed Bayesian inference": generate synthetic DGPs → fit BCF → calibrate via SBC → apply corrections at deployment. In pytyche the power loop is realized by **sweep scripts**, not a library runner. The library provides the primitives (`pytyche.bcf.*` fits, `pytyche.generators.*` data, `pytyche.calibrate.sbc.calibrate`, `pytyche.contracts.CalibrationRecord`); the operational orchestration lives in `scripts/`.
 
 This spec locks the operational surface: the canonical inner-fit kernel, the three sweep families (raw BCF capability / SBC calibration training / targeting policy evaluation), the cloud-orchestration entry point, and the SBC-correction artifact pipeline that bridges sweep output to deployment-time targeting.
 

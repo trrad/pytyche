@@ -1,4 +1,18 @@
+---
+title: "Experiment Tracking"
+review-state: drafting
+last-human-review: 2026-06-03
+depends-on:
+  - scripts/calibration_sweep_v2.py
+  - dvc.yaml
+  - params.yaml
+owner: unowned
+quadrant: concept
+---
+
 # Experiment Tracking
+
+*Context: see [intended-use](intended-use.md) for the design-target framing every concept doc inherits.*
 
 How pytyche's calibration SBC sweeps + their downstream artifacts are versioned, logged, and reproduced. Thin seed — expand post-pilot once the conventions have settled.
 

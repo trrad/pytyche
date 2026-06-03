@@ -55,6 +55,25 @@ Start a new change using the experimental artifact-driven approach.
    ```
    This outputs the template and context for creating the first artifact.
 
+   **If the first artifact is `proposal`:** When you draft the proposal, the
+   template MUST include a `## Documentation Impact` section placed
+   immediately after `## Impact`. Use this template:
+
+   ```markdown
+   ## Documentation Impact
+
+   <!--
+   One bullet per affected doc, in the form:
+       <path>: <action> [— <rationale>]
+   where action is one of: create, update, archive, unchanged-confirmed.
+   `unchanged-confirmed` REQUIRES the trailing rationale.
+   For documentation-only changes (touching only docs/), this section may
+   be omitted or replaced with a single line: "Documentation-only change".
+   -->
+
+   - docs/<path>: <action> [— <rationale>]
+   ```
+
 6. **STOP and wait for user direction**
 
 **Output**
@@ -72,3 +91,37 @@ After completing the steps, summarize:
 - If the name is invalid (not kebab-case), ask for a valid name
 - If a change with that name already exists, suggest continuing that change instead
 - Pass --schema if using a non-default workflow
+
+**Documentation Impact validator (path-filtered)**
+
+When (later) the orchestrator is asked to advance a proposal from this skill,
+it MUST refuse to advance if BOTH of the following are true:
+
+1. The proposal's `## What Changes` section mentions one or more `src/` paths
+   matching the **documented public surface**. The documented public surface
+   is the following hardcoded glob set (do not infer; do not extend without a
+   spec delta to `documentation-site`):
+
+   - `src/pytyche/bcf/continuous.py`
+   - `src/pytyche/bcf/binary.py`
+   - `src/pytyche/bcf/hurdle/compose.py`
+   - `src/pytyche/calibrate/**`
+   - `src/pytyche/target/sequential.py`
+   - `src/pytyche/generate/**`
+   - `src/pytyche/contracts.py`
+   - `src/pytyche/diagnostics/run_monitor.py`
+
+2. The proposal's `## Documentation Impact` section is missing, empty, or
+   contains only placeholder text (no bullet matching the
+   `<path>: <action> [— <rationale>]` format).
+
+If both conditions hold, the orchestrator refuses to advance and names the
+public-surface paths that triggered the requirement so the author can populate
+the section.
+
+The validator does NOT fire when `## What Changes` mentions ONLY paths outside
+the public surface — internal helpers (e.g.,
+`src/pytyche/bcf/hurdle/orchestration.py`), `src/pytyche/research/**`,
+`src/pytyche/bcf/cpu_gfr.py`, `vendor/`, `tools/`, `tests/`, or
+documentation-only changes (paths under `docs/` and not under `src/`). Those
+cases are caught at verify time by the drift detector (see `opsx:verify`).
