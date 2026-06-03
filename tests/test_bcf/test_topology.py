@@ -949,9 +949,11 @@ def test_calibration_sweep_v2_retain_topology_flag_plumbing():
     when it prints/logs the propagated config, retain_topology_history is True.
     """
     import os
+    import pathlib
     import subprocess
     import sys
 
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
     cmd = [
         sys.executable,
         "scripts/calibration_sweep_v2.py",
@@ -961,12 +963,10 @@ def test_calibration_sweep_v2_retain_topology_flag_plumbing():
         "--dry-run",
     ]
     env = os.environ.copy()
-    env["PYTHONPATH"] = (
-        "/var/home/tim/projects/pytyche/src:/var/home/tim/projects/pytyche/scripts"
-    )
+    env["PYTHONPATH"] = f"{repo_root / 'src'}:{repo_root / 'scripts'}"
     proc = subprocess.run(
         cmd, capture_output=True, text=True,
-        cwd="/var/home/tim/projects/pytyche", env=env, timeout=60,
+        cwd=str(repo_root), env=env, timeout=60,
     )
     # The dry-run mode should exit 0 (just parse and configure, no fit).
     assert proc.returncode == 0, (
