@@ -171,7 +171,7 @@ def _build_data_summary(
         df = variant.visitors
         n = variant.n_visitors
         conversion_rate = (
-            float(df["converted"].sum()) / n if n > 0 else 0.0
+            df["converted"].sum().item() / n if n > 0 else 0.0
         )
         entry: dict[str, object] = {
             "n_visitors": n,
@@ -179,7 +179,7 @@ def _build_data_summary(
         }
         if is_hurdle:
             entry["mean_revenue"] = (
-                float(df["revenue"].sum()) / n if n > 0 else 0.0
+                df["revenue"].sum().item() / n if n > 0 else 0.0
             )
         result[variant.name] = entry
     return result

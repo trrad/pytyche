@@ -424,25 +424,28 @@ def _hurdle_step_forest(
             allowed_all,
             log_u_all,
             # Per-tree prelkv_conv fields (T_left/right/total + log_sqrt).
-            prelkv_conv.T_left,
-            prelkv_conv.T_right,
-            prelkv_conv.T_total,
-            prelkv_conv.log_sqrt_term,
+            # prelkv_conv/prelkv_sev/prelf_alpha/prelf_beta are bound in the
+            # earlier `if not per_leaf_gamma:` block at lines 168-181; pyright
+            # can't cross-link the two same-condition branches.
+            prelkv_conv.T_left,       # pyright: ignore[reportPossiblyUnboundVariable]
+            prelkv_conv.T_right,      # pyright: ignore[reportPossiblyUnboundVariable]
+            prelkv_conv.T_total,      # pyright: ignore[reportPossiblyUnboundVariable]
+            prelkv_conv.log_sqrt_term,  # pyright: ignore[reportPossiblyUnboundVariable]
             # Per-tree prelkv_sev fields.
-            prelkv_sev.T_left,
-            prelkv_sev.T_right,
-            prelkv_sev.T_total,
-            prelkv_sev.log_sqrt_term,
+            prelkv_sev.T_left,        # pyright: ignore[reportPossiblyUnboundVariable]
+            prelkv_sev.T_right,       # pyright: ignore[reportPossiblyUnboundVariable]
+            prelkv_sev.T_total,       # pyright: ignore[reportPossiblyUnboundVariable]
+            prelkv_sev.log_sqrt_term, # pyright: ignore[reportPossiblyUnboundVariable]
             # Per-tree prelf factors (mean_factor, centered_leaves).
-            prelf_alpha.mean_factor,
-            prelf_alpha.centered_leaves,
-            prelf_beta.mean_factor,
-            prelf_beta.centered_leaves,
+            prelf_alpha.mean_factor,    # pyright: ignore[reportPossiblyUnboundVariable]
+            prelf_alpha.centered_leaves,  # pyright: ignore[reportPossiblyUnboundVariable]
+            prelf_beta.mean_factor,     # pyright: ignore[reportPossiblyUnboundVariable]
+            prelf_beta.centered_leaves,   # pyright: ignore[reportPossiblyUnboundVariable]
         )
     init_carry = (resid_conv, resid_sev, alpha_trees, beta_trees,
                   gamma_trees, leaf_indices_all, tau_hat)
     if retain_topology_history:
-        (_, _, new_ats, new_bts, new_gts, new_lis, new_tau_hat), scan_outs = lax.scan(
+        (_, _, new_ats, new_bts, new_gts, new_lis, new_tau_hat), scan_outs = lax.scan(  # pyright: ignore[reportAssignmentType] — branch-conditional scan output shape
             sequential_body, init_carry, scan_inputs,
         )
         (accepted_all, hash_lo_per_tree, hash_hi_per_tree,
@@ -453,16 +456,22 @@ def _hurdle_step_forest(
         )
 
     # === Stage 3: Parallel structural updates (vmap across trees) ===
+    # jnp.newaxis is None; numpy stubs don't accept it as an indexing key but
+    # JAX runtime handles it as the standard broadcast-axis idiom.
     new_vts = jnp.where(
-        accepted_all[:, jnp.newaxis], prop_var_trees, var_trees,
+        accepted_all[:, jnp.newaxis], prop_var_trees, var_trees,  # pyright: ignore[reportCallIssue, reportArgumentType]
     )
     new_sts = jnp.where(
-        accepted_all[:, jnp.newaxis], prop_split_trees, split_trees,
+        accepted_all[:, jnp.newaxis], prop_split_trees, split_trees,  # pyright: ignore[reportCallIssue, reportArgumentType]
     )
 
     if retain_topology_history:
-        return (
-            new_vts, new_sts, new_ats, new_bts, new_gts, new_lis, new_tau_hat, accepted_all,
-            hash_lo_per_tree, hash_hi_per_tree, move_type_per_tree, internal_node_count_per_tree,
+        # hash_*_per_tree etc. are bound in the matching `if
+        # retain_topology_history:` branch above; pyright can't cross-link.
+        # Return-type ignore: accepted_all is unpacked from a wider tuple shape
+        # in the if branch above (carrying topology history outputs).
+        return (  # pyright: ignore[reportReturnType, reportPossiblyUnboundVariable]
+            new_vts, new_sts, new_ats, new_bts, new_gts, new_lis, new_tau_hat, accepted_all,  # pyright: ignore[reportReturnType]
+            hash_lo_per_tree, hash_hi_per_tree, move_type_per_tree, internal_node_count_per_tree,  # pyright: ignore[reportPossiblyUnboundVariable]
         )
-    return new_vts, new_sts, new_ats, new_bts, new_gts, new_lis, new_tau_hat, accepted_all
+    return new_vts, new_sts, new_ats, new_bts, new_gts, new_lis, new_tau_hat, accepted_all  # pyright: ignore[reportReturnType]

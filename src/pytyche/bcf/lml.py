@@ -30,7 +30,7 @@ Contents
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -386,7 +386,8 @@ def _solve_gamma_prior(
     target_var = var_tau / num_trees_total
     def f(a):
         return float(polygamma(1, a) - target_var)
-    a_gamma = float(brentq(f, 1e-4, 1e6))
+    # brentq is overloaded float|tuple based on full_output; cast for pyright.
+    a_gamma = float(cast(float, brentq(f, 1e-4, 1e6)))
     b_gamma = float(np.exp(digamma(a_gamma)))
     return a_gamma, b_gamma
 

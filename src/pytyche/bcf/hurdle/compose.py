@@ -87,8 +87,9 @@ def _compose_hurdle_cates(
     # mu_samples / tau_samples are on probit (latent z) scale
     mu_b = binary_result.mu_samples  # (n_total, S)
     tau_b = binary_result.tau_samples  # (n_total, S)
-    p0 = sp_norm.cdf(mu_b + b0 * tau_b)
-    p1 = sp_norm.cdf(mu_b + b1 * tau_b)
+    # np.asarray narrows scipy.stats.norm.cdf's float | ndarray return for pyright.
+    p0 = np.asarray(sp_norm.cdf(mu_b + b0 * tau_b))
+    p1 = np.asarray(sp_norm.cdf(mu_b + b1 * tau_b))
 
     # Expected severity from continuous posterior (log-revenue scale)
     mu_c = continuous_result.mu_samples  # (n_conv, S)
