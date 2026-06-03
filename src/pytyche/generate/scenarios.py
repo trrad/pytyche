@@ -28,13 +28,11 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any, cast
 
 import numpy as np
+import pandas as pd
 from scipy.special import expit, logit
-
-if TYPE_CHECKING:
-    import pandas as pd
 
 from pytyche.contracts import CartRevenueConfig, ProductCategory
 from pytyche.generate.core import (
@@ -742,6 +740,10 @@ def _resolve_categorical_target(
     Returns ``(target_value, "auto"|"explicit")``.  Auto-selects the most
     frequent level when ``driver_target_level`` is ``None``.
     """
+    assert driver_info.levels is not None, (
+        f"_resolve_categorical_target called for non-categorical driver "
+        f"{driver_info.name!r}"
+    )
     if driver_target_level is None:
         return driver_info.levels[0], "auto"
     if driver_target_level not in driver_info.levels:
@@ -771,16 +773,14 @@ def _build_signal(
     """
     if driver_info.kind == "continuous":
         _mu = driver_info.mean
-        def signal_fn(X, _d=driver, _m=_mu):
-            return (X[_d].values.astype(float) - _m)
-        return signal_fn, {}
+        def signal_fn_continuous(X, _d=driver, _m=_mu):
+            return np.asarray(X[_d], dtype=float) - _m
+        return signal_fn_continuous, {}
     else:
         _t, _src = _resolve_categorical_target(driver_info, driver_target_level, template_name)
-        def signal_fn(X, _d=driver, _tgt=_t, _tv=cat_target_val, _ov=cat_other_val):
-            return (
-                    np.where(X[_d].values == _tgt, _tv, _ov).astype(float)
-                )
-        return signal_fn, {"driver_target_level": _t, "driver_target_source": _src}
+        def signal_fn_categorical(X, _d=driver, _tgt=_t, _tv=cat_target_val, _ov=cat_other_val):
+            return np.where(np.asarray(X[_d]) == _tgt, _tv, _ov).astype(float)
+        return signal_fn_categorical, {"driver_target_level": _t, "driver_target_source": _src}
 
 
 def _evaluate_signal(
@@ -850,12 +850,12 @@ def _evaluate_signal(
                 f"but driver={driver!r} has kind={info.kind!r}. "
                 f"Use a continuous feature for quadratic terms."
             )
-        centered = X[driver].values.astype(float) - info.mean
+        centered = np.asarray(X[driver], dtype=float) - info.mean
         return term.amplitude * (centered ** 2)
 
     elif term.signal_type == "step":
         driver = term.drivers[0]
-        col = X[driver].values
+        col = np.asarray(X[driver])
         values = np.zeros(len(X), dtype=float)
         for level, val in (term.level_values or {}).items():
             values[col == level] = val
@@ -1736,18 +1736,18 @@ def _build_clustered_surfaces(
         _di: dict[str, DriverInfo] = driver_info_map,
         _cols: list[str] = _driver_col_list,
     ) -> np.ndarray:
-        X_slim = X[_cols]
-        cid = X_slim["cluster_id"].values
+        X_slim = cast(pd.DataFrame, X[_cols])
+        cid = np.asarray(X_slim["cluster_id"])
         logit_p0 = np.full(len(X), _lp0, dtype=float)
         for k, prof in enumerate(_profs):
-            mask = cid == k
+            mask = np.asarray(cid == k)
             if not np.any(mask):
                 continue
             # Latent type component: per-cluster baseline shift
             logit_p0[mask] += prof.prognostic_conv_base
             # Within-cluster feature gradients
             logit_p0[mask] += _eval_prognostic_signals(
-                X_slim[mask], prof.prognostic_conv_signals, _di,
+                X_slim.loc[mask], prof.prognostic_conv_signals, _di,
             )
         return expit(logit_p0)
 
@@ -1767,16 +1767,16 @@ def _build_clustered_surfaces(
         _floor: float = _log_m0_floor,
         _ceil: float = _log_m0_ceil,
     ) -> np.ndarray:
-        X_slim = X[_cols]
-        cid = X_slim["cluster_id"].values
+        X_slim = cast(pd.DataFrame, X[_cols])
+        cid = np.asarray(X_slim["cluster_id"])
         log_m0 = np.full(len(X), _lm0, dtype=float)
         for k, prof in enumerate(_profs):
-            mask = cid == k
+            mask = np.asarray(cid == k)
             if not np.any(mask):
                 continue
             log_m0[mask] += prof.prognostic_sev_base
             log_m0[mask] += _eval_prognostic_signals(
-                X_slim[mask], prof.prognostic_sev_signals, _di,
+                X_slim.loc[mask], prof.prognostic_sev_signals, _di,
             )
         np.clip(log_m0, _floor, _ceil, out=log_m0)
         return np.exp(log_m0)
@@ -1798,13 +1798,13 @@ def _build_clustered_surfaces(
             # Start from individual heterogeneous baselines
             p0_vals = _p0(X)
             logit_p1 = logit(p0_vals)
-            X_slim = X[_cols]
-            cid = X_slim["cluster_id"].values
+            X_slim = cast(pd.DataFrame, X[_cols])
+            cid = np.asarray(X_slim["cluster_id"])
             for k, (shift, prof) in enumerate(zip(_shifts, _profs, strict=False)):
-                mask = cid == k
+                mask = np.asarray(cid == k)
                 if not np.any(mask):
                     continue
-                X_k = X_slim[mask]
+                X_k = X_slim.loc[mask]
                 within = _eval_all_signals(X_k, prof.conversion_signals, _hs, _di)
                 logit_p1[mask] += _es * (shift + within)
             return expit(logit_p1)
@@ -1825,14 +1825,14 @@ def _build_clustered_surfaces(
         ) -> np.ndarray:
             # Start from individual heterogeneous baselines
             m0_vals = _m0(X)
-            X_slim = X[_cols]
-            cid = X_slim["cluster_id"].values
+            X_slim = cast(pd.DataFrame, X[_cols])
+            cid = np.asarray(X_slim["cluster_id"])
             m1 = np.copy(m0_vals)
             for k, (factor, prof) in enumerate(zip(_factors, _profs, strict=False)):
-                mask = cid == k
+                mask = np.asarray(cid == k)
                 if not np.any(mask):
                     continue
-                X_k = X_slim[mask]
+                X_k = X_slim.loc[mask]
                 within = _eval_all_signals(X_k, prof.severity_signals, _hs, _di)
                 cluster_delta = _es * ((factor - 1.0) + within)
                 m1[mask] = np.maximum(m0_vals[mask] * (1.0 + cluster_delta), 1e-3)
@@ -2371,6 +2371,7 @@ def build_catalog(
                 f"build_catalog: categorical_driver={categorical_driver!r} resolved as "
                 f"continuous. Must be a categorical or binary feature."
             )
+        assert cat_info.levels is not None  # non-continuous drivers carry levels
         cat_target = cat_info.levels[0]
 
         for metric_id in metric_ids:
