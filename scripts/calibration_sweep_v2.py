@@ -1,15 +1,21 @@
-"""Segment-mean SBC calibration sweep.
+"""Variable-DGP SBC calibration sweep — production default for R(p) training.
 
-Generates diverse DGPs (variable cluster structure), fits BCF (4ch GPU),
-then computes both individual-level AND segment-level diagnostics for
-SBC correction training.
+Generates diverse DGPs (variable cluster structure, cluster count, positive
+fraction, effect contrast, signal complexity, cluster weights), fits BCF
+(4ch GPU), then computes both individual-level AND segment-level diagnostics
+for SBC R(p) correction training.
+
+This is the RunPod default sweep script (calibration_sweep_v2.py). It
+produces the R(p) artifact consumed by pytyche.target.sequential at deployment
+time via TargetingSimConfig.sbc_correction_path.
 
 Unlike calibration_sweep.py (fixed templates), this uses run_dgp_sweep.py's
-random DGP generation. Unlike run_dgp_sweep.py (sequential targeting rounds),
-this does a single BCF fit per config (no rounds, no allocation — just
-calibration metrics).
+random DGP generation — variable-DGP topology sampling is the
+methodologically correct sampling for SBC theory, avoiding overfit to known
+DGP shapes. It also adds segment-level diagnostics on top of
+individual-level, relevant for Thompson allocation gates.
 
-Reliability features (matching v1):
+Reliability features:
   --resume         Skip configs with existing summary.json
   --aggregate-only Re-aggregate from disk without fitting
   Error isolation  Failed configs get error stubs, sweep continues
@@ -29,22 +35,51 @@ import argparse
 import csv
 import json
 import math
+import os
+import subprocess
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
+
+# Configure JAX memory fraction before any transitive jax import. JAX's
+# default of 0.75 (~12 GB on a 16 GB card) leaves the GFR autotuner short
+# of headroom at large scales (6+ GB transient allocations); 0.95 matches
+# the container path in runpod_sweep.py and is required for 4ch fits at
+# n_visitors >= ~500k.
+os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.95")
 
 import numpy as np
 import pandas as pd
 
-from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
+# `from dvclive.live import Live` is lazy — imported inside main()'s sweep loop
+# after the early-return paths (--dry-run, --aggregate-only) finish. dvclive is
+# only used inside the `with Live(...)` block (per-fit metrics logging); making
+# it module-top forced subprocess invocations of this script from Python envs
+# without the `tracking` extra installed (e.g. system python, CI dry-run smokes
+# in tests/test_bcf/test_topology.py) to fail with ModuleNotFoundError before
+# even reaching --dry-run's early-return.
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from dvclive.live import Live
+
+from pytyche.experiments.manifest import build_manifest, write_manifest
+from pytyche.generate.core import compute_potential_outcomes, sample_features
 
 from run_dgp_sweep import (
     SweepConfig,
     build_generator_config,
-    sample_config,
+    sample_calibration_config,
 )
+
+#: Generator-family identifier surfaced in dvclive params and in
+#: ``manifest.json``'s ``pytyche.calibration.generator_family`` field.
+#: This script uses the variable-DGP v2 family from ``run_dgp_sweep``.
+_GENERATOR_FAMILY: str = "v2"
+
+from pytyche.calibrate._coverage_levels import COVERAGE_LEVELS, level_suffix
 
 
 # ---------------------------------------------------------------------------
@@ -65,27 +100,57 @@ def fit_and_diagnose(
     num_burnin: int = 100,
     num_mcmc: int = 200,
     num_gfr_sweeps: int = 5,
+    num_chains: int = 4,
+    retain_topology_history: bool = False,
+    save_samples_dir: Path | None = None,
+    save_channel_traces_dir: Path | None = None,
 ) -> dict:
-    """Generate data, fit BCF, compute individual + segment diagnostics."""
-    from pytyche.v2.bcf_diagnostics import (
+    """Generate data, fit BCF, compute individual + segment diagnostics.
+
+    ``save_samples_dir`` (from ``--save-samples``) writes the consolidated
+    ``rpv_cate_samples.npy`` + ``true_cate.npy`` after the fit — the single
+    mechanism ``scripts/evaluate_layered_calibration.py`` reads from.
+
+    ``save_channel_traces_dir`` (from ``--save-channel-traces``) sets
+    ``GPUBCFConfig.trace_path`` so the per-chunk raw channel ``.npz`` files
+    (mu_b/tau_b/mu_c/tau_c/tau0) are persisted for offline diagnostics. The
+    two flags are independent: typical pilot use is ``--save-samples`` only
+    on the test sweep (~4× less disk than wiring both), with
+    ``--save-channel-traces`` opt-in when investigating MCMC behavior.
+    """
+    from pytyche.bcf.diagnostics import (
         compute_segment_diagnostics,
         compute_slim_diagnostics,
         extract_diagnostics_gpu,
     )
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
     t0 = time.perf_counter()
 
     # 1. Generate data from DGP spec
-    gen_config, _meta = build_generator_config(sc)
+    gen_config, _ = build_generator_config(sc)
     rng = np.random.default_rng(sc.seed + 1)
 
     features_df = sample_features(gen_config.feature_sampler, rng, n_visitors)
     truth = compute_potential_outcomes(
         features_df, gen_config.metric_mode, gen_config.revenue_model,
     )
-    rpv0 = truth.p0_values * truth.m0_values
-    rpv1 = truth.p1_values * truth.m1_values
+    # TruthResult fields are Optional because the dataclass is shared across metric
+    # modes; this script only handles revenue_per_visitor where all six are populated.
+    # Bind to local names so the type narrowing carries through the rest of the function.
+    p0, p1 = truth.p0_values, truth.p1_values
+    m0, m1 = truth.m0_values, truth.m1_values
+    sigma0, sigma1 = truth.sigma0_values, truth.sigma1_values
+    if (p0 is None or p1 is None or m0 is None or m1 is None
+            or sigma0 is None or sigma1 is None):
+        raise RuntimeError(
+            "fit_and_diagnose requires a revenue_per_visitor truth with all "
+            "p0/p1/m0/m1/sigma0/sigma1 fields populated; got a TruthResult "
+            "with some fields None — check gen_config.metric_mode."
+        )
+    rpv0 = p0 * m0
+    rpv1 = p1 * m1
     true_tau = rpv1 - rpv0
 
     # Encode features
@@ -99,10 +164,10 @@ def fit_and_diagnose(
 
     # 50/50 uniform assignment
     Z = rng.integers(0, 2, size=len(X)).astype(float)
-    p_convert = np.where(Z, truth.p1_values, truth.p0_values)
+    p_convert = np.where(Z, p1, p0)
     converted = rng.random(len(Z)) < p_convert
-    m_z = np.where(Z, truth.m1_values, truth.m0_values)
-    sigma_z = np.where(Z, truth.sigma1_values, truth.sigma0_values)
+    m_z = np.where(Z, m1, m0)
+    sigma_z = np.where(Z, sigma1, sigma0)
     log_mu = np.log(m_z) - sigma_z**2 / 2
     severity = np.exp(rng.normal(log_mu, sigma_z))
     Y_rev = np.where(converted, severity, 0.0)
@@ -123,18 +188,25 @@ def fit_and_diagnose(
         bcf_overrides["num_trees_mu"] = num_trees_mu
     if focal_severity:
         bcf_overrides["focal_severity"] = True
+
+    trace_path = (
+        str(save_channel_traces_dir) if save_channel_traces_dir is not None else None
+    )
+
     gpu_config = GPUBCFConfig(
         num_burnin=num_burnin,
         num_mcmc=num_mcmc,
         num_gfr_sweeps=num_gfr_sweeps,
-        num_chains=4,
+        num_chains=num_chains,
         random_seed=sc.seed,
         retain_channel_samples=True,
+        retain_topology_history=retain_topology_history,
+        trace_path=trace_path,
         **bcf_overrides,
     )
 
     t_fit = time.perf_counter()
-    result = fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, gpu_config)
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
     fit_time = time.perf_counter() - t_fit
     gfr_s = result.phase_timing.get("gfr_seconds", 0) if result.phase_timing else 0
     log_fn(f"BCF fit {fit_time:.1f}s (gfr={gfr_s:.1f}s, sweeps={gpu_config.num_gfr_sweeps})")
@@ -194,6 +266,16 @@ def fit_and_diagnose(
     # Segment metrics (prefixed with "seg.")
     for k, v in seg_metrics.items():
         summary[f"seg.{k}"] = v
+
+    # --save-samples: persist the consolidated posterior arrays the test-sweep
+    # evaluation harness (scripts/evaluate_layered_calibration.py) reads via
+    # np.load. The chunked channel .npz files written by GPUBCFConfig.trace_path
+    # capture raw per-chain channels for offline analysis; rpv_cate_samples.npy
+    # is the single mechanism the evaluation pipeline consumes.
+    if save_samples_dir is not None:
+        save_samples_dir.mkdir(parents=True, exist_ok=True)
+        np.save(save_samples_dir / "rpv_cate_samples.npy", rpv_cate_samples)
+        np.save(save_samples_dir / "true_cate.npy", true_tau)
 
     return summary
 
@@ -273,6 +355,158 @@ def _aggregate_from_disk(sweep_dir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Per-sweep manifest + per-fit dvclive logging helpers
+# ---------------------------------------------------------------------------
+
+
+def _compute_experiment_id() -> str:
+    """Build the ``{iso8601}_{short_sha}`` experiment_id required by the manifest schema.
+
+    Matches the regex
+    ``^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z_[0-9a-f]{7,40}$``
+    declared in ``docs/specs/experiment-manifest-schema.json``.
+    """
+    iso = datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
+    short_sha = subprocess.run(
+        ["git", "rev-parse", "--short=7", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    return f"{iso}_{short_sha}"
+
+
+def _write_sweep_manifest(
+    sweep_dir: Path,
+    args: argparse.Namespace,
+    scales: list[int],
+) -> None:
+    """Build + write ``manifest.json`` to ``sweep_dir``.
+
+    Populates the ``pytyche.calibration`` namespace with master_seed,
+    n_configs, scales, generator_family, sweep_kind, save_samples, plus
+    links.trained_correction_from when set.
+    """
+    calibration_ext: dict[str, object] = {
+        "master_seed": args.master_seed,
+        "n_configs": args.n_configs,
+        "scales": list(scales),
+        "generator_family": _GENERATOR_FAMILY,
+        "sweep_kind": args.sweep_kind,
+        "save_samples": bool(args.save_samples),
+    }
+    if args.links_trained_from is not None:
+        # Carry both identifiers: sweep_id is locatable from params.yaml +
+        # `runs/<sweep_id>/`; experiment_id is globally unique (timestamp+sha)
+        # and matches the train sweep's `manifest.json[experiment_id]`. The
+        # train sweep's manifest is read here so the experiment_id resolves at
+        # link time rather than asking the caller to provide both.
+        link: dict[str, str] = {"trained_correction_from": args.links_trained_from}
+        train_manifest_path = (
+            sweep_dir.parent / args.links_trained_from / "manifest.json"
+        )
+        if train_manifest_path.exists():
+            with open(train_manifest_path) as f:
+                link["trained_correction_experiment_id"] = json.load(f)["experiment_id"]
+        calibration_ext["links"] = link
+
+    # Resolve GPUBCFConfig defaults so the manifest is self-describing — a
+    # consumer reading manifest.json alone sees the actual values used, not
+    # `null` placeholders meaning "no CLI override." Imports inside the
+    # function so this script's --help / --dry-run paths don't drag in JAX.
+    from pytyche.bcf.config import GPUBCFConfig  # noqa: PLC0415
+    _default = GPUBCFConfig()
+
+    manifest = build_manifest(
+        experiment_id=_compute_experiment_id(),
+        params={
+            "n_burnin": args.num_burnin,
+            "num_mcmc": args.num_mcmc,
+            "num_gfr_sweeps": args.num_gfr_sweeps,
+            "num_chains": args.num_chains,
+            # CLI override OR GPUBCFConfig default, resolved at write time.
+            "alpha_tau": (
+                args.alpha_tau if args.alpha_tau is not None else _default.alpha_tau
+            ),
+            "beta_tau": (
+                args.beta_tau if args.beta_tau is not None else _default.beta_tau
+            ),
+            "num_trees_tau": (
+                args.num_trees_tau if args.num_trees_tau is not None
+                else _default.num_trees_tau
+            ),
+            "num_trees_mu": (
+                args.num_trees_mu if args.num_trees_mu is not None
+                else _default.num_trees_mu
+            ),
+            # GPUBCFConfig defaults the harness doesn't override (captured for
+            # reproducibility — alpha_mu/beta_mu/max_depth/etc.).
+            "alpha_mu": _default.alpha_mu,
+            "beta_mu": _default.beta_mu,
+            "max_depth": _default.max_depth,
+            "num_cuts": _default.num_cuts,
+            "min_samples_leaf": _default.min_samples_leaf,
+            "gfr_backend": _default.gfr_backend,
+            "focal_severity": bool(args.focal_severity),
+            "patch_bartz": bool(args.patch_bartz),
+            "retain_topology": bool(args.retain_topology),
+        },
+        pytyche_extensions={"calibration": calibration_ext},
+        data_provenance={"kind": "synthetic", "seed": args.master_seed},
+    )
+    write_manifest(manifest, sweep_dir / "manifest.json")
+
+
+def _log_fit_to_dvclive(
+    live: Live,
+    sc: SweepConfig,
+    n_visitors: int,
+    summary: dict,
+) -> None:
+    """Log the per-fit metrics + params enumerated in the experiment-tracking spec.
+
+    Metrics: ``coverage_<suffix>`` for each level in ``COVERAGE_LEVELS``,
+    plus ``rmse``, ``bias``, ``wall_seconds``. Params: ``config_seed``
+    (per-fit derived seed), ``n_visitors``, ``generator_family``.
+    """
+    for level in COVERAGE_LEVELS:
+        key = f"metrics.coverage_{level_suffix(level)}"
+        if key in summary:
+            live.log_metric(f"coverage_{level_suffix(level)}", float(summary[key]))
+
+    if "metrics.rmse" in summary:
+        live.log_metric("rmse", float(summary["metrics.rmse"]))
+    if "metrics.bias" in summary:
+        live.log_metric("bias", float(summary["metrics.bias"]))
+    if "total_seconds" in summary:
+        live.log_metric("wall_seconds", float(summary["total_seconds"]))
+
+    live.log_param("config_seed", sc.seed)
+    live.log_param("n_visitors", n_visitors)
+    live.log_param("generator_family", _GENERATOR_FAMILY)
+
+
+def _log_fit_failure_to_dvclive(
+    live: Live,
+    sc: SweepConfig,
+    n_visitors: int,
+) -> None:
+    """Log NaN metrics + 0.0 wall for a failed fit.
+
+    Keeps the metrics file aligned step-for-step with the per-config grid so
+    downstream readers don't have to special-case missing rows. Params are
+    still logged so the failed fit is identifiable.
+    """
+    for level in COVERAGE_LEVELS:
+        live.log_metric(f"coverage_{level_suffix(level)}", float("nan"))
+    live.log_metric("rmse", float("nan"))
+    live.log_metric("bias", float("nan"))
+    live.log_metric("wall_seconds", 0.0)
+
+    live.log_param("config_seed", sc.seed)
+    live.log_param("n_visitors", n_visitors)
+    live.log_param("generator_family", _GENERATOR_FAMILY)
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -280,8 +514,25 @@ def _aggregate_from_disk(sweep_dir: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Segment-mean SBC calibration sweep")
     parser.add_argument("--n-configs", type=int, default=100)
-    parser.add_argument("--scales", type=str, default="250000",
-                        help="Comma-separated visitor counts (e.g., 250000,500000,1000000)")
+    parser.add_argument(
+        "--scales",
+        type=str,
+        default="250000",
+        help=(
+            "Comma-separated visitor counts (e.g., 250000,500000,1000000), or "
+            "'auto' to use each config's v2-sampled n_visitors_per_round."
+        ),
+    )
+    parser.add_argument(
+        "--replicates-per-config",
+        type=int,
+        default=1,
+        help=(
+            "Number of replicate fits per (config, scale) cell. Replicates "
+            "share the SweepConfig DGP-class but offset the seed deterministically "
+            "(seed += rep_idx * 1_000_003), so data draws + MCMC chains differ."
+        ),
+    )
     parser.add_argument("--output-dir", type=str, default="")
     parser.add_argument("--master-seed", type=int, default=2026_0325)
     parser.add_argument("--dry-run", action="store_true")
@@ -302,11 +553,82 @@ def main() -> None:
     parser.add_argument("--num-burnin", type=int, default=100)
     parser.add_argument("--num-mcmc", type=int, default=200)
     parser.add_argument("--num-gfr-sweeps", type=int, default=5)
+    parser.add_argument("--num-chains", type=int, default=4)
+    parser.add_argument("--patch-bartz", action="store_true",
+                        help="Apply pytyche.bcf._bartz_patch.apply_patch() before fitting "
+                             "(traverse_tree unroll=1; required for >=750k×4ch on 16 GB cards)")
+    parser.add_argument(
+        "--retain-topology",
+        action="store_true",
+        help=(
+            "Retain per-iter per-tree topology hashes + move metadata across "
+            "the full burn-in + MCMC trace, surfaced as topology.* / topology.mu.* / "
+            "topology.tau.* keys in summary.json via compute_slim_diagnostics. "
+            "Memory cost: ~14 bytes per (chain, iter, tree) entry — ~4 MB at "
+            "production defaults (4 chains x 300 iters x 250 trees), ~140 MB at "
+            "10000 iters with the same shape. Off by default."
+        ),
+    )
     parser.add_argument("--worker-id", type=int, default=0,
                         help="Worker index for manifest partitioning (0-indexed)")
     parser.add_argument("--num-workers", type=int, default=1,
                         help="Total number of workers")
+    parser.add_argument(
+        "--sweep-kind",
+        choices=["train", "test", "exploratory"],
+        default="exploratory",
+        help=(
+            "Sweep kind, surfaced in manifest.json's "
+            "pytyche.calibration.sweep_kind field. Default 'exploratory' for "
+            "ad-hoc runs; 'train' for sweeps that produce R(p) corrections "
+            "and 'test' for sweeps that evaluate them."
+        ),
+    )
+    parser.add_argument(
+        "--links-trained-from",
+        type=str,
+        default=None,
+        help=(
+            "experiment_id of the train sweep this test sweep evaluates. "
+            "Populates manifest.json's "
+            "pytyche.calibration.links.trained_correction_from. Only "
+            "meaningful when --sweep-kind test."
+        ),
+    )
+    parser.add_argument(
+        "--save-samples",
+        action="store_true",
+        help=(
+            "Persist per-fit rpv_cate_samples.npy + true_cate.npy under each "
+            "config dir. Required for the test sweep's evaluation pipeline; "
+            "off by default — train sweeps don't need the per-fit posterior "
+            "arrays on disk. ~800MB per fit."
+        ),
+    )
+    parser.add_argument(
+        "--save-channel-traces",
+        action="store_true",
+        help=(
+            "Persist per-chunk raw channel traces (mu_b/tau_b/mu_c/tau_c/tau0 "
+            ".npz files) under each config dir via GPUBCFConfig.trace_path. "
+            "For offline MCMC diagnostics — NOT required by the evaluation "
+            "pipeline. Independent of --save-samples; can be combined. "
+            "~3.2GB per fit."
+        ),
+    )
     args = parser.parse_args()
+
+    # Reject malformed flag combos loudly (per CLAUDE.md "errors must be visible").
+    if args.links_trained_from is not None and args.sweep_kind != "test":
+        parser.error(
+            "--links-trained-from is only meaningful with --sweep-kind test "
+            f"(got --sweep-kind {args.sweep_kind!r})"
+        )
+
+    if args.patch_bartz:
+        from pytyche.bcf import _bartz_patch
+        _bartz_patch.apply_patch()
+        print("[cal_sweep_v2] applied pytyche.bcf._bartz_patch (unroll=1)", file=sys.stderr)
 
     # Aggregate-only mode: re-read from disk, no fitting
     if args.aggregate_only:
@@ -317,7 +639,11 @@ def main() -> None:
         _aggregate_from_disk(sweep_dir)
         return
 
-    scales = [int(s.strip()) for s in args.scales.split(",")]
+    scales_auto = args.scales.strip().lower() == "auto"
+    scales = (
+        [] if scales_auto
+        else [int(s.strip()) for s in args.scales.split(",")]
+    )
     tau_tree_values = (
         [int(t.strip()) for t in args.num_trees_tau.split(",")]
         if args.num_trees_tau else [None]
@@ -328,15 +654,23 @@ def main() -> None:
     )
 
     rng = np.random.default_rng(args.master_seed)
-    base_configs = [sample_config(i, rng) for i in range(args.n_configs)]
+    base_configs = [sample_calibration_config(i, rng) for i in range(args.n_configs)]
 
-    # Expand: each base config × each scale × each num_trees_tau × each num_trees_mu
+    # Expand: base config × scale × num_trees_tau × num_trees_mu × replicate.
+    # In auto-scale mode, each config contributes a single scale (its v2-sampled
+    # n_visitors_per_round) instead of multiplying across a CLI-supplied list.
     all_configs: list[tuple[SweepConfig, int, int | None, int | None]] = []
     for sc in base_configs:
-        for n_vis in scales:
+        per_config_scales = [sc.n_visitors_per_round] if scales_auto else scales
+        for n_vis in per_config_scales:
             for n_tau in tau_tree_values:
                 for n_mu in mu_tree_values:
-                    all_configs.append((sc, n_vis, n_tau, n_mu))
+                    for rep_idx in range(args.replicates_per_config):
+                        sc_rep = (
+                            sc if rep_idx == 0
+                            else replace(sc, seed=sc.seed + rep_idx * 1_000_003)
+                        )
+                        all_configs.append((sc_rep, n_vis, n_tau, n_mu))
 
     # Sort by n_visitors to distribute load evenly across workers via modulo
     all_configs.sort(key=lambda c: c[1])
@@ -347,7 +681,10 @@ def main() -> None:
             [c for i, c in enumerate(all_configs) if i % args.num_workers == args.worker_id]
             if args.num_workers > 1 else all_configs
         )
-        grid_dims = f"{len(base_configs)} DGPs × {len(scales)} scales"
+        scale_str = "auto (per-config)" if scales_auto else f"{len(scales)} scales"
+        grid_dims = f"{len(base_configs)} DGPs × {scale_str}"
+        if args.replicates_per_config > 1:
+            grid_dims += f" × {args.replicates_per_config} replicates"
         if len(tau_tree_values) > 1:
             grid_dims += f" × {len(tau_tree_values)} tau_trees"
         if len(mu_tree_values) > 1:
@@ -355,7 +692,13 @@ def main() -> None:
         print(f"Sampled {grid_dims} = {len(all_configs)} total configs")
         if args.num_workers > 1:
             print(f"Worker {args.worker_id}/{args.num_workers}: {len(configs)} configs")
-        print(f"Scales: {', '.join(f'{s:,d}' for s in scales)}")
+        if scales_auto:
+            unique_n_vis = sorted({n_vis for _, n_vis, _, _ in all_configs})
+            print(f"Scales: auto — sampled {len(unique_n_vis)} unique values from v2 "
+                  f"(range {min(unique_n_vis):,d}–{max(unique_n_vis):,d})")
+        else:
+            print(f"Scales: {', '.join(f'{s:,d}' for s in scales)}")
+        print(f"retain_topology_history={args.retain_topology}")
         if len(tau_tree_values) > 1:
             print(f"Tau trees: {', '.join(str(t) for t in tau_tree_values)}")
         if len(mu_tree_values) > 1:
@@ -387,6 +730,14 @@ def main() -> None:
         timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
         sweep_dir = Path("runs") / f"cal_sweep_v2_{timestamp}"
     sweep_dir.mkdir(parents=True, exist_ok=True)
+
+    # Build + write per-sweep manifest.json. The experiment_id format
+    # ({iso8601}_{short_sha}) matches the JSON Schema pattern at
+    # docs/specs/experiment-manifest-schema.json. We compute it independently
+    # of the sweep-dir timestamp so the legacy `cal_sweep_v2_<stamp>/` naming
+    # stays stable — the manifest's experiment_id is the canonical cross-sweep
+    # identifier (used by --links-trained-from etc.).
+    _write_sweep_manifest(sweep_dir, args, scales)
 
     # Save full manifest BEFORE partitioning (recoverable if any worker crashes)
     full_configs_data = []
@@ -432,93 +783,131 @@ def main() -> None:
     sweep_t0 = time.perf_counter()
     total = len(configs)
 
-    for idx, (sc, n_vis, n_tau, n_mu) in enumerate(configs):
-        config_dir = sweep_dir / f"config_{idx:04d}"
-        summary_path = config_dir / "summary.json"
-        config_label = f"config_{idx:04d}"
+    # Wrap the per-fit loop with dvclive.Live so each fit gets a step entry
+    # under <sweep_dir>/dvclive/. dvcyaml=False and save_dvc_exp=False keep
+    # this from auto-creating dvc.yaml stages — the pipeline (dvc.yaml at
+    # repo root) is managed separately.
+    #
+    # Lazy import: --dry-run and --aggregate-only return earlier (lines 569,
+    # 601) without ever reaching this loop, so we don't need dvclive at module
+    # load. Keeping the import here means subprocess invocations from Python
+    # envs without the `tracking` extra (system python in test_topology, etc.)
+    # can still exercise the dry-run path.
+    from dvclive.live import Live  # noqa: PLC0415
 
-        # Resume: skip if summary.json already exists
-        if args.resume and summary_path.exists():
-            print(f"[{idx + 1}/{total}] {config_label} — skipped (exists)", file=sys.stderr)
-            skipped += 1
+    with Live(
+        dir=str(sweep_dir / "dvclive"),
+        save_dvc_exp=False,
+        dvcyaml=False,
+    ) as live:
+        for idx, (sc, n_vis, n_tau, n_mu) in enumerate(configs):
+            config_dir = sweep_dir / f"config_{idx:04d}"
+            summary_path = config_dir / "summary.json"
+            config_label = f"config_{idx:04d}"
+
+            # Resume: skip if summary.json already exists
+            if args.resume and summary_path.exists():
+                print(f"[{idx + 1}/{total}] {config_label} — skipped (exists)", file=sys.stderr)
+                skipped += 1
+                _write_progress(
+                    sweep_dir, completed, failed, skipped, total,
+                    config_label, time.perf_counter() - sweep_t0,
+                )
+                continue
+
+            elapsed = time.perf_counter() - sweep_t0
+            rate = completed / elapsed if elapsed > 0 and completed > 0 else 0
+            remaining = total - idx
+            eta_h = (remaining / rate / 3600) if rate > 0 else 0
+
+            tau_desc = f" T_tau={n_tau}" if n_tau is not None else ""
+            mu_desc = f" T_mu={n_mu}" if n_mu is not None else ""
+            print(
+                f"[{idx + 1}/{total}] "
+                f"{sc.n_clusters}clust pos={sc.positive_fraction:.2f} "
+                f"eff={sc.effect_scale:.2f} n={n_vis:,d}{tau_desc}{mu_desc} "
+                f"(ETA {eta_h:.1f}h)",
+                file=sys.stderr,
+            )
+
+            def log_fn(msg: str) -> None:
+                print(f"    {msg}", file=sys.stderr)
+
+            try:
+                summary = fit_and_diagnose(
+                    sc, n_vis, log_fn,
+                    alpha_tau=args.alpha_tau,
+                    beta_tau=args.beta_tau,
+                    num_trees_tau=n_tau,
+                    num_trees_mu=n_mu,
+                    focal_severity=args.focal_severity,
+                    num_burnin=args.num_burnin,
+                    num_mcmc=args.num_mcmc,
+                    num_gfr_sweeps=args.num_gfr_sweeps,
+                    num_chains=args.num_chains,
+                    retain_topology_history=args.retain_topology,
+                    save_samples_dir=config_dir if args.save_samples else None,
+                    save_channel_traces_dir=(
+                        config_dir if args.save_channel_traces else None
+                    ),
+                )
+
+                # Save per-config JSON
+                config_dir.mkdir(exist_ok=True)
+                summary_path.write_text(
+                    json.dumps(summary, indent=2, default=str) + "\n"
+                )
+
+                completed += 1
+
+                # Per-fit dvclive logging. Params logged every step are
+                # idempotent; dvclive deduplicates.
+                _log_fit_to_dvclive(live, sc, n_vis, summary)
+
+                cov90 = summary.get("metrics.coverage_90", "?")
+                seg_cov90 = summary.get("seg.seg_coverage_90", "?")
+                print(
+                    f"    done — cov90={cov90} seg_cov90={seg_cov90} "
+                    f"({summary['total_seconds']:.0f}s)",
+                    file=sys.stderr,
+                )
+
+            except Exception as e:
+                # Write error stub so resume skips this config
+                config_dir.mkdir(exist_ok=True)
+                summary_path.write_text(json.dumps({
+                    "config_id": getattr(sc, "config_id", config_label),
+                    "error": str(e),
+                    "n_visitors": n_vis,
+                    "seed": sc.seed,
+                }, indent=2) + "\n")
+                failed += 1
+                print(f"    FAILED: {e}", file=sys.stderr)
+                import traceback
+                traceback.print_exc(file=sys.stderr)
+                # Log the failure to dvclive too so the metrics file has an
+                # entry for every config (per-step alignment). Coverage +
+                # rmse + bias are NaN; wall_seconds is 0.0; params still
+                # describe what was attempted.
+                _log_fit_failure_to_dvclive(live, sc, n_vis)
+
+            # Advance the dvclive step counter once per config (completed or
+            # failed). Skipped configs (resume hit) do not advance the step
+            # so the metrics file reflects only fits actually attempted in
+            # this invocation.
+            live.next_step()
+
             _write_progress(
                 sweep_dir, completed, failed, skipped, total,
                 config_label, time.perf_counter() - sweep_t0,
             )
-            continue
 
-        elapsed = time.perf_counter() - sweep_t0
-        rate = completed / elapsed if elapsed > 0 and completed > 0 else 0
-        remaining = total - idx
-        eta_h = (remaining / rate / 3600) if rate > 0 else 0
-
-        tau_desc = f" T_tau={n_tau}" if n_tau is not None else ""
-        mu_desc = f" T_mu={n_mu}" if n_mu is not None else ""
-        print(
-            f"[{idx + 1}/{total}] "
-            f"{sc.n_clusters}clust pos={sc.positive_fraction:.2f} "
-            f"eff={sc.effect_scale:.2f} n={n_vis:,d}{tau_desc}{mu_desc} "
-            f"(ETA {eta_h:.1f}h)",
-            file=sys.stderr,
-        )
-
-        def log_fn(msg: str) -> None:
-            print(f"    {msg}", file=sys.stderr)
-
-        try:
-            summary = fit_and_diagnose(
-                sc, n_vis, log_fn,
-                alpha_tau=args.alpha_tau,
-                beta_tau=args.beta_tau,
-                num_trees_tau=n_tau,
-                num_trees_mu=n_mu,
-                focal_severity=args.focal_severity,
-                num_burnin=args.num_burnin,
-                num_mcmc=args.num_mcmc,
-                num_gfr_sweeps=args.num_gfr_sweeps,
-            )
-
-            # Save per-config JSON
-            config_dir.mkdir(exist_ok=True)
-            summary_path.write_text(
-                json.dumps(summary, indent=2, default=str) + "\n"
-            )
-
-            completed += 1
-
-            cov90 = summary.get("metrics.coverage_90", "?")
-            seg_cov90 = summary.get("seg.seg_coverage_90", "?")
-            print(
-                f"    done — cov90={cov90} seg_cov90={seg_cov90} "
-                f"({summary['total_seconds']:.0f}s)",
-                file=sys.stderr,
-            )
-
-        except Exception as e:
-            # Write error stub so resume skips this config
-            config_dir.mkdir(exist_ok=True)
-            summary_path.write_text(json.dumps({
-                "config_id": getattr(sc, "config_id", config_label),
-                "error": str(e),
-                "n_visitors": n_vis,
-                "seed": sc.seed,
-            }, indent=2) + "\n")
-            failed += 1
-            print(f"    FAILED: {e}", file=sys.stderr)
-            import traceback
-            traceback.print_exc(file=sys.stderr)
-
-        _write_progress(
-            sweep_dir, completed, failed, skipped, total,
-            config_label, time.perf_counter() - sweep_t0,
-        )
-
-        # Clear JAX caches between fits to prevent memory accumulation
-        try:
-            import jax
-            jax.clear_caches()
-        except ImportError:
-            pass
+            # Clear JAX caches between fits to prevent memory accumulation
+            try:
+                import jax
+                jax.clear_caches()
+            except ImportError:
+                pass
 
     # Aggregate from disk (not in-memory list) — safe after crashes
     print(f"\nAggregating results from disk...", file=sys.stderr)

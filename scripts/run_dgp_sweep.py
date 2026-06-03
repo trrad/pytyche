@@ -26,13 +26,13 @@ from pathlib import Path
 
 import numpy as np
 
-from pytyche.v2.generate_core import (
+from pytyche.generate.core import (
     MixtureConfig,
     V2GeneratorConfig,
     compute_potential_outcomes,
     sample_features,
 )
-from pytyche.v2.generate_scenarios import (
+from pytyche.generate.scenarios import (
     ClusterEffectProfile,
     SignalTerm,
     _build_4cluster_ecommerce,
@@ -41,7 +41,7 @@ from pytyche.v2.generate_scenarios import (
     _build_scenario,
     _collect_driver_info_for_profiles,
 )
-from pytyche.v2.sequential_targeting import (
+from pytyche.target.sequential import (
     SimulationResult,
     TargetingSimConfig,
     run_sequential_targeting,
@@ -283,7 +283,7 @@ def _sample_dgp(
 
 
 def sample_config(config_id: int, rng: np.random.Generator) -> SweepConfig:
-    """Sample one full sweep config."""
+    """Sample one full sweep config (for sequential-targeting use cases)."""
     for _ in range(1000):
         n_clusters = int(rng.choice([2, 3, 4, 5, 6, 8]))
         positive_fraction = float(rng.uniform(0.10, 0.95))
@@ -339,6 +339,61 @@ def sample_config(config_id: int, rng: np.random.Generator) -> SweepConfig:
                 dgp_spec=dgp,
             )
     raise RuntimeError("Failed to sample valid config")
+
+
+def sample_calibration_config(
+    config_id: int, rng: np.random.Generator
+) -> SweepConfig:
+    """Sample a single-fit calibration sweep config.
+
+    Same DGP-class randomization as ``sample_config`` but with no
+    sequential-targeting machinery:
+
+    - ``n_rounds`` fixed to 1 (the calibration sweep does one BCF fit
+      per config; rounds don't apply).
+    - ``visitor_schedule`` fixed to ``"fixed"`` and no geometric branch.
+    - ``n_visitors_per_round`` drawn log-uniform [30k, 750k] — the 4-chain
+      hardware ceiling, with no cumulative-VRAM rejection.
+    - ``correction`` / ``allocation_basis`` set to neutral defaults
+      (they're vestigial for single-fit calibration).
+    """
+    n_clusters = int(rng.choice([2, 3, 4, 5, 6, 8]))
+    positive_fraction = float(rng.uniform(0.10, 0.95))
+    effect_contrast = float(rng.uniform(0.05, 0.50))
+    signal_complexity = str(rng.choice(["none", "linear", "mixed"]))
+    baseline_rate = float(rng.uniform(0.02, 0.12))
+    effect_scale = float(np.exp(rng.uniform(np.log(0.2), np.log(5.0))))
+    hte_scale = float(rng.uniform(0.0, 1.0))
+    prognostic_scale = float(rng.uniform(0.3, 1.0))
+    max_aov_ratio = float(rng.uniform(50.0, 200.0))
+    n_nuisance = int(rng.choice([0, 3, 5, 8, 12]))
+    n_visitors = int(np.exp(rng.uniform(np.log(30_000), np.log(750_000))))
+    n_visitors = round(n_visitors / 10_000) * 10_000
+    seed = int(rng.integers(20_000, 90_000))
+    dgp = _sample_dgp(
+        rng, n_clusters, positive_fraction, effect_contrast,
+        signal_complexity, hte_scale, prognostic_scale,
+    )
+    return SweepConfig(
+        config_id=config_id,
+        n_clusters=n_clusters,
+        positive_fraction=round(positive_fraction, 3),
+        effect_contrast=round(effect_contrast, 3),
+        signal_complexity=signal_complexity,
+        baseline_rate=round(baseline_rate, 3),
+        effect_scale=round(effect_scale, 3),
+        hte_scale=round(hte_scale, 3),
+        prognostic_scale=round(prognostic_scale, 3),
+        max_aov_ratio=round(max_aov_ratio, 1),
+        n_nuisance=n_nuisance,
+        n_visitors_per_round=n_visitors,
+        n_rounds=1,
+        correction=False,
+        allocation_basis="segment_mean",
+        visitor_schedule="fixed",
+        seed=seed,
+        dgp_spec=dgp,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -475,7 +530,7 @@ def run_one(
     t0 = time.perf_counter()
 
     # Register our custom template temporarily
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.generate.scenarios import TEMPLATES
 
     # Build the generator config for this DGP
     gen_config, _meta = build_generator_config(sc)

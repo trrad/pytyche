@@ -5,8 +5,8 @@ Usage:
   py-spy record -o profile.json --format speedscope --native -- python scripts/profile_hurdle.py
 """
 import numpy as np
-from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
-from pytyche.v2.generate_scenarios import TEMPLATES
+from pytyche.generate.core import compute_potential_outcomes, sample_features
+from pytyche.generate.scenarios import TEMPLATES
 from stochtree.hurdle_bcf import HurdleBCFModel
 
 N = 50_000

@@ -31,12 +31,12 @@ import pandas as pd
 from sklearn.linear_model import LinearRegression
 from sklearn.tree import DecisionTreeRegressor
 
-from pytyche.v2.bcf_diagnostics import (
+from pytyche.bcf.diagnostics import (
     compute_coverage,
     compute_miscalibration_area,
     presort_samples,
 )
-from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
+from pytyche.generate.core import compute_potential_outcomes, sample_features
 
 
 # ---------------------------------------------------------------------------
@@ -111,7 +111,8 @@ def fit_bcf(
     cfg: OracleTestConfig,
 ):
     """Fit BCF with channel sample retention. Returns JointGPUBCFResult."""
-    from pytyche.v2.gpu_bcf import GPUBCFConfig, fit_joint_hurdle_bcf_gpu
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
 
     gpu_config = GPUBCFConfig(
         num_burnin=cfg.num_burnin,
@@ -126,7 +127,7 @@ def fit_bcf(
         retain_channel_samples=True,
     )
 
-    return fit_joint_hurdle_bcf_gpu(X, Z, Y_rev, pi, gpu_config)
+    return fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
 
 
 # ---------------------------------------------------------------------------

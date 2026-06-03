@@ -15,10 +15,10 @@ import numpy as np
 import pandas as pd
 from rich.console import Console
 
-from pytyche.v2.bcf_diagnostics import (
+from pytyche.bcf.diagnostics import (
     BCFDiagnosticData,
-    compute_scorecard,
     compute_channel_attribution,
+    compute_scorecard,
     extract_diagnostics_joint,
 )
 
@@ -38,8 +38,8 @@ NUM_TREES_TAU = 50
 
 def generate_data():
     """Generate shared data for all configs."""
-    from pytyche.v2.generate_core import compute_potential_outcomes, sample_features
-    from pytyche.v2.generate_scenarios import TEMPLATES
+    from pytyche.generate.core import compute_potential_outcomes, sample_features
+    from pytyche.generate.scenarios import TEMPLATES
 
     console.print(f"Generating {N:,d} visitors...")
     template_fn = TEMPLATES["clustered_realistic"]

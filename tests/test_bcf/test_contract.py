@@ -1,0 +1,1814 @@
+"""
+Contract tests for the BCF public surface — locks in the public symbols and numerical
+behavior of the GPU BCF inference engine across the establish-canonical-api refactor
+(originally written for gpu-bcf-decomposition; migrated here at change-start).
+
+Tests are organized into four layers, each catching a different class of regression:
+
+- **Layer 0: Public surface** — Pure import and attribute checks. CPU only (no JAX
+  backend required); runs in seconds. Catches missing re-exports, signature drift,
+  and dataclass-field-set drift after module moves.
+
+- **Layer 1: Pure-math characterization** — Hand-constructed inputs with known
+  outputs for `_solve_gamma_prior`, `compute_num_trees_tau`, `_log_marginal_*`, and
+  `_hurdle_sufficient_stats*`. CPU JAX, runs in seconds. Catches off-by-one bugs in
+  array reshaping and conjugate-formula breaks.
+
+- **Layer 2: End-to-end numerical fingerprints** — Tiny seeded fits whose aggregate
+  statistics are pinned to baseline values within `1e-3` tolerance. GPU required;
+  marked `@pytest.mark.gpu` and skipped at collection time when no CUDA-capable JAX
+  backend is present. Catches behavioral regression — the killer case for a refactor.
+
+- **Layer 3: Module-level invariants** — JIT cache hit on identical config, RPV
+  decomposition identity, probability bounds, variance positivity, multi-chain shape.
+  GPU required; marked `@pytest.mark.gpu`. Catches "subtle thing the move broke that
+  recovery tests would still pass."
+
+JAX is NOT imported at module top — Layer 0 is pure CPU and we don't want JAX import
+overhead bleeding into the fast tier. Layer 1+ imports JAX inside the test body or via
+fixtures.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import inspect
+import math
+
+import numpy as np
+import pytest
+from scipy.special import digamma
+
+# ============== BASELINE constants — populated by Stage 0 (group 6 of the change) ==============
+# These dicts are filled in by `_record_baselines.py` (or its fixture form,
+# activated by `RECORD_BASELINES=1`) running on the canonical dev GPU. Each dict holds
+# the aggregate statistics and first-five-element fingerprints captured from a single
+# seeded fit; the Layer 2 tests assert post-refactor results match within `1e-3`.
+
+BASELINE_CONTINUOUS: dict = {
+    "tau_mean": 0.4198019207,
+    "tau_std": 0.2359005213,
+    "mu_first5": np.array([-0.7412909269, 1.190177798, -0.09451934695, 0.2724478245, -0.2619576156], dtype=np.float32),
+    "sigma2_mean": 0.07343154401,
+}
+
+BASELINE_BINARY: dict = {
+    "tau_mean": 0.2260295749,
+    "tau_std": 0.2297384888,
+    "mu_first5": np.array([-0.7749548554, -0.3359378576, 0.1744225621, -0.1481308192, 0.8583193421], dtype=np.float32),
+}
+
+BASELINE_HURDLE: dict = {
+    "rpv_cate_mean": 6.534084026,
+    "rpv_cate_std": 3.671299789,
+    "rpv_cate_first5": np.array([2.39401412, 6.731520653, 7.875614643, 8.945425034, 5.702384472], dtype=np.float32),
+}
+
+BASELINE_JOINT_SINGLE: dict = {
+    # Captured at default `per_leaf_gamma=False` — see the docstring on
+    # `BASELINE_JOINT_SINGLE_NG` below for the legacy `True` baseline.
+    "rpv_cate_mean": 8.991653442,
+    "rpv_cate_std": 8.68981266,
+    "rpv_cate_first5": np.array([-4.175003052, 7.721179962, 7.845097542, 5.859951019, 21.07295036], dtype=np.float32),
+    "tau0_mean": 12.13070679,
+    "p0_first5": np.array([0.4135223925, 0.6764889956, 0.4407669008, 0.3713783622, 0.4311722815], dtype=np.float32),
+    "p1_first5": np.array([0.4114254415, 0.676797092, 0.4715856016, 0.5030084848, 0.5805687308], dtype=np.float32),
+    "sev0_first5": np.array([28.82816696, 28.81012535, 31.62696075, 31.43951225, 22.4830246], dtype=np.float32),
+    "sev1_first5": np.array([34.04325867, 35.30105972, 36.32989883, 44.48461533, 39.91298294], dtype=np.float32),
+}
+
+BASELINE_JOINT_MULTI: dict = {
+    # Captured at default `per_leaf_gamma=False`.
+    "rpv_cate_mean": 9.411773682,
+    "rpv_cate_std": 8.292996407,
+    "rpv_cate_first5": np.array([-4.175003052, 7.721179962, 7.845090866, 5.859945297, 21.07294464], dtype=np.float32),
+    "rpv_cate_shape": (200, 120),
+}
+
+# Legacy Normal-Gamma (per_leaf_gamma=True) fingerprints — captured before the
+# gpu-hurdle-parallel-lml change. Preserves the per-leaf precision behaviour
+# accessible via `GPUBCFConfig(per_leaf_gamma=True)`.
+BASELINE_JOINT_SINGLE_NG: dict = {
+    "rpv_cate_mean": 7.750570297,
+    "rpv_cate_std": 8.723360062,
+    "rpv_cate_first5": np.array([0.2808818817, 3.576171875, 9.403691292, 7.637253284, 18.60096169], dtype=np.float32),
+    "tau0_mean": 11.77742958,
+    "p0_first5": np.array([0.4408337474, 0.7006208301, 0.3916338086, 0.3978553414, 0.402248174], dtype=np.float32),
+    "p1_first5": np.array([0.4100252092, 0.7425776124, 0.4948867261, 0.4389463365, 0.4851101041], dtype=np.float32),
+    "sev0_first5": np.array([28.56898308, 29.77160454, 30.93128777, 27.93446732, 22.83191109], dtype=np.float32),
+    "sev1_first5": np.array([38.12156677, 37.53290558, 39.24950027, 40.11262131, 41.52558136], dtype=np.float32),
+}
+
+BASELINE_JOINT_MULTI_NG: dict = {
+    "rpv_cate_mean": 9.387649536,
+    "rpv_cate_std": 7.597405434,
+    "rpv_cate_first5": np.array([0.280921936, 3.576171875, 9.403690338, 7.637246132, 18.60095215], dtype=np.float32),
+    "rpv_cate_shape": (200, 120),
+}
+
+
+# Each entry is (name, str(field.type), repr(field.default)) in the order
+# `dataclasses.fields(GPUBCFConfig)` returns them. Matches the non-exhaustive
+# snapshot in the spec (gpu-bcf-public-api line 39).
+CONFIG_FIELDS_SNAPSHOT: list[tuple[str, str, str]] = [
+    ("num_burnin", "int", "200"),
+    ("num_mcmc", "int", "200"),
+    ("num_trees_mu", "int", "200"),
+    ("num_trees_tau", "int", "50"),
+    ("max_depth", "int", "6"),
+    ("alpha_mu", "float", "0.95"),
+    ("beta_mu", "float", "2.0"),
+    ("alpha_tau", "float", "0.75"),
+    ("beta_tau", "float", "3.0"),
+    ("num_cuts", "int", "100"),
+    ("random_seed", "int", "42"),
+    ("num_chains", "int", "1"),
+    ("diagnostic_interval", "int", "50"),
+    ("thin_factor", "int", "1"),
+    ("num_gfr_sweeps", "int", "5"),
+    ("min_samples_leaf", "int", "5"),
+    ("gfr_backend", "str", "'gpu'"),
+    ("trace_path", "str | None", "None"),
+    ("var_tau_sev", "float", "0.5"),
+    ("kappa_sev", "float", "1.0"),
+    ("tau0_a_prior", "float", "1.0"),
+    ("tau0_b_prior", "float", "1.0"),
+    ("freeze_gamma", "bool", "False"),
+    ("retain_channel_samples", "bool", "False"),
+    ("focal_severity", "bool", "False"),
+    ("per_leaf_gamma", "bool", "False"),
+    ("retain_topology_history", "bool", "False"),
+]
+
+
+# Each entry is a list of (name, str(field.type), default_repr) in the order
+# `dataclasses.fields()` returns them. Convention: fields without a default get
+# the literal string `"<no_default>"` (cleaner than `repr(dataclasses.MISSING)`,
+# whose representation includes a process-specific memory address).
+RESULT_FIELDS_SNAPSHOTS: dict[str, list[tuple[str, str, str]]] = {
+    "ContinuousGPUBCFResult": [
+        ("mu_samples", "np.ndarray", "<no_default>"),
+        ("tau_samples", "np.ndarray", "<no_default>"),
+        ("sigma2_samples", "np.ndarray", "<no_default>"),
+        ("y_bar", "float", "<no_default>"),
+        ("y_std", "float", "<no_default>"),
+        ("wall_clock_seconds", "float", "<no_default>"),
+    ],
+    "BinaryGPUBCFResult": [
+        ("mu_samples", "np.ndarray", "<no_default>"),
+        ("tau_samples", "np.ndarray", "<no_default>"),
+        ("wall_clock_seconds", "float", "<no_default>"),
+    ],
+    "JointGPUBCFResult": [
+        ("rpv_cate_samples", "np.ndarray", "<no_default>"),
+        ("p0_mean", "np.ndarray", "<no_default>"),
+        ("p1_mean", "np.ndarray", "<no_default>"),
+        ("sev0_mean", "np.ndarray", "<no_default>"),
+        ("sev1_mean", "np.ndarray", "<no_default>"),
+        ("tau0_samples", "np.ndarray", "<no_default>"),
+        ("tau_hat_quantiles", "np.ndarray | None", "<no_default>"),
+        ("wall_clock_seconds", "float", "<no_default>"),
+        ("num_chains", "int", "1"),
+        ("num_gfr_sweeps", "int", "0"),
+        ("diagnostics", "dict | None", "None"),
+        ("phase_timing", "dict | None", "None"),
+        ("p0_samples", "Any | None", "None"),
+        ("p1_samples", "Any | None", "None"),
+        ("sev0_samples", "Any | None", "None"),
+        ("sev1_samples", "Any | None", "None"),
+        ("topology_history", "'TopologyHistory | None'", "None"),
+    ],
+}
+
+
+# Snapshot of `compute_num_trees_tau(n)` at default parameters, captured at
+# change-start in the pytyche-gpu container. The Layer 1 table-snapshot test
+# asserts post-refactor introspection matches these values exactly. Keys are
+# inserted in increasing-`n` order so the monotone non-decreasing check below
+# can iterate `sorted(NUM_TREES_TAU_SNAPSHOT.items())` without re-sorting noise.
+NUM_TREES_TAU_SNAPSHOT: dict[int, int] = {
+    1_000: 50,
+    10_000: 50,
+    100_000: 50,
+    1_000_000: 60,
+}
+
+# Snapshot of `_solve_gamma_prior(num_trees_total=50, var_tau=0.5)` captured at
+# change-start. The function's git history shows a single commit (`6fe9d37`),
+# never modified — this snapshot reflects the implementation since inception.
+# The earlier spec scenario hardcoded `(99.26, 98.89)` but the implementation
+# always returned `(100.50, 100.00)`; the spec was updated to lock against this
+# captured snapshot rather than the (incorrect) hand-calculated values.
+GAMMA_PRIOR_SNAPSHOT: tuple[float, float] = (100.4991666819432, 99.9995833456586)
+
+
+# Snapshot of `_log_marginal_leaves` summed over the hand-constructed two-leaf
+# scenario described in the gpu-bcf-public-api spec (scenario "Hurdle sufficient
+# statistics are linear in basis"'s sibling, the `_log_marginal_leaves` closed-
+# form fingerprint). The fingerprint test below recomputes the expected value
+# analytically from the Normal-Normal conjugate formula in the function's
+# docstring and asserts both the implementation and the analytic result agree
+# with this snapshot within `1e-5`.
+#
+# Scenario inputs (per leaf):
+#   leaf 0: sum_hr=4.0, sum_h2=2.0, sum_r2=8.0, count=2  (e.g., basis=1, r=[2, 2])
+#   leaf 1: sum_hr=-1.0, sum_h2=1.0, sum_r2=1.0, count=1 (e.g., basis=1, r=[-1])
+#   sigma2=1.0, tau_prior=1.0
+#
+# Closed form: lml = -0.5*log(precision*tau) - sum_r2/(2*sigma2)
+#                    + sum_hr^2/(2*sigma2^2*precision)
+#                    - count/2 * log(2*pi*sigma2)
+#   where precision = sum_h2/sigma2 + 1/tau.
+LOG_MARGINAL_LEAVES_SNAPSHOT: float = -5.236022472381592
+
+
+# ============== Layer 0: Public Surface ==============
+# Pure import / attribute / signature / dataclass-field checks. CPU only, no JAX.
+# Tests added in group 2 of the change.
+#
+# The 4 original orchestrator-walking Layer 0 tests (test_public_symbols_importable,
+# test_exported_callable_signatures, test_gpubcf_config_field_inventory,
+# test_result_dataclass_field_inventories) were deleted at Stage I when
+# pytyche.v2.gpu_bcf was removed. The post-rename equivalents below replace them.
+
+
+# ============== Layer 0 (post-rename): canonical shape lock ==============
+# Tests for the establish-canonical-api refactor — describe the post-rename
+# canonical shape per design D5/D6 (no `_v2` or `_gpu` suffix on public callables;
+# bcf/ subpackage with hurdle/ substructure; suffix-stripped names; explicit
+# __all__ in the top-level __init__.py).
+#
+# These tests are marked `xfail(strict=True)` until the rename lands. They xfail
+# now (the canonical paths don't exist yet — the v2/* shape is still live).
+# After Stages B–I land the source moves and Stage K writes __init__.py, the
+# xfail markers are removed in task 12.18.
+#
+# Imports MUST live inside the test bodies (not at module top) so collection
+# isn't blocked by the missing post-rename shape — xfail catches the ImportError
+# at run time, marking the test as expected-to-fail (i.e., suite-passing).
+
+# Suffix-stripped public-symbol set (per D5). Callable names have `_gpu` removed;
+# result/config dataclasses retain their `GPU` qualifier (snapshot types — D5).
+_POSTRENAME_PUBLIC_SYMBOLS: tuple[str, ...] = (
+    # Configuration and result dataclasses (retain GPU per D5)
+    "GPUBCFConfig",
+    "ContinuousGPUBCFResult",
+    "BinaryGPUBCFResult",
+    "JointGPUBCFResult",
+    # Public callables (suffix-stripped per D5)
+    "compute_num_trees_tau",
+    "compute_channel_correction",
+    "fit_continuous_bcf",
+    "fit_binary_bcf",
+    "fit_hurdle_bcf",
+    "fit_joint_hurdle_bcf",
+)
+
+# Signature snapshots keyed by suffix-stripped names. Bodies are bit-identical
+# to the `_gpu`-suffixed originals (per D5: rename is name-only); same string
+# snapshots, just rekeyed.
+_POSTRENAME_SIGNATURE_SNAPSHOTS: dict[str, str] = {
+    "fit_continuous_bcf": (
+        "(X: 'np.ndarray', Z: 'np.ndarray', y: 'np.ndarray', "
+        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'ContinuousGPUBCFResult'"
+    ),
+    "fit_binary_bcf": (
+        "(X: 'np.ndarray', Z: 'np.ndarray', y_binary: 'np.ndarray', "
+        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'BinaryGPUBCFResult'"
+    ),
+    "fit_hurdle_bcf": (
+        "(X: 'np.ndarray', Z: 'np.ndarray', Y_rev: 'np.ndarray', "
+        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'dict'"
+    ),
+    "fit_joint_hurdle_bcf": (
+        "(X: 'np.ndarray', Z: 'np.ndarray', Y_rev: 'np.ndarray', "
+        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'JointGPUBCFResult'"
+    ),
+    "compute_channel_correction": (
+        "(p0: 'jax.Array', p1: 'jax.Array', sev0: 'jax.Array', sev1: 'jax.Array', "
+        "Y: 'jax.Array', Z: 'jax.Array', pi: 'jax.Array', leaf_ids: 'jax.Array', "
+        "key: 'jax.Array', num_segments: 'int', sigma2: 'jax.Array | None' = None)"
+        " -> 'dict[str, jax.Array]'"
+    ),
+    "compute_num_trees_tau": (
+        "(n: 'int', d_tau: 'float' = 3.0, sigma_tau: 'float' = 0.5, "
+        "coverage: 'float' = 0.9, floor: 'int' = 50, ceiling: 'int' = 400) -> 'int'"
+    ),
+}
+
+# Per-canonical-module home for each underscore-prefixed helper (per
+# bcf-public-api/spec.md "Underscore-prefixed helpers" requirement).
+_POSTRENAME_CANONICAL_HELPERS: tuple[tuple[str, str], ...] = (
+    ("_compute_basis", "pytyche.bcf.preprocess"),
+    ("_preprocess_covariates", "pytyche.bcf.preprocess"),
+    ("_fused_scatter_add", "pytyche.bcf.kernels"),
+    ("_solve_gamma_prior", "pytyche.bcf.lml"),
+    ("_log_marginal_leaves", "pytyche.bcf.lml"),
+    ("_hurdle_sufficient_stats", "pytyche.bcf.lml"),
+    ("_init_hurdle_forest", "pytyche.bcf.hurdle.proposals"),
+    ("_hurdle_propose_grow", "pytyche.bcf.hurdle.proposals"),
+    ("_hurdle_propose_prune", "pytyche.bcf.hurdle.proposals"),
+    ("_propose_single_tree", "pytyche.bcf.hurdle.proposals"),
+    ("_hurdle_step_forest", "pytyche.bcf.hurdle.step"),
+)
+
+
+def test_postrename_top_level_public_imports_resolve() -> None:
+    """Every name from the verified D6 export list resolves via top-level pytyche.
+
+    Anchors on `pytyche` (not the dead `pytyche.v2.gpu_bcf` orchestrator) per
+    bcf-public-api/spec.md scenario "Top-level package imports succeed" and
+    design D6's `__init__.py` shape. After the rename lands, this is the
+    primary public-surface lock.
+    """
+    from pytyche import (  # noqa: F401  # pyright: ignore[reportAttributeAccessIssue]
+        PROFILES,
+        TEMPLATES,
+        AnalysisResult,
+        BinaryGPUBCFResult,
+        CalibrationBundle,
+        CalibrationRecord,
+        CalibrationTruth,
+        ClaimLevel,
+        ComparisonResult,
+        ContinuousGPUBCFResult,
+        Decision,
+        GPUBCFConfig,
+        JointGPUBCFResult,
+        MonitoringRecommendation,
+        MonitoringThresholds,
+        ObservedExperimentData,
+        OracleConfig,
+        ScenarioScorecard,
+        TargetingSimConfig,
+        build_catalog,
+        calibrate,
+        compare_variants,
+        compute_channel_correction,
+        compute_num_trees_tau,
+        compute_scorecard,
+        fit_binary_bcf,
+        fit_continuous_bcf,
+        fit_hurdle_bcf,
+        fit_joint_hurdle_bcf,
+        generate,
+        monitoring_recommendation,
+        run_sequential_targeting,
+    )
+
+
+def test_postrename_top_level_callable_signatures() -> None:
+    """Suffix-stripped callables retain their pre-rename signatures bit-for-bit.
+
+    Anchored on top-level `pytyche` per the D6 export shape. Signatures are the
+    same as `SIGNATURE_SNAPSHOTS`'s `_gpu`-suffixed entries — D5's strip is
+    name-only, no parameter changes.
+    """
+    import pytyche
+
+    mismatches: list[str] = []
+    for name, expected in _POSTRENAME_SIGNATURE_SNAPSHOTS.items():
+        f = getattr(pytyche, name)
+        actual = str(inspect.signature(f))
+        if actual != expected:
+            mismatches.append(
+                f"\n  {name}:\n    expected: {expected}\n    actual:   {actual}"
+            )
+    assert not mismatches, (
+        "Post-rename suffix-stripped callable signature(s) drifted from "
+        "change-start snapshot:" + "".join(mismatches)
+    )
+
+
+def test_postrename_gpubcf_config_field_inventory() -> None:
+    """`GPUBCFConfig` keeps its frozen-dataclass field inventory at the top level.
+
+    Same shape as the orchestrator-anchored test, anchored on `pytyche` instead.
+    """
+    import pytyche
+
+    config_cls = pytyche.GPUBCFConfig
+    dc_params = config_cls.__dataclass_params__
+    assert dc_params.frozen is True, (
+        "GPUBCFConfig must remain frozen=True per the bcf-public-api spec."
+    )
+    actual = [
+        (f.name, str(f.type), repr(f.default))
+        for f in dataclasses.fields(config_cls)
+    ]
+    assert actual == CONFIG_FIELDS_SNAPSHOT, (
+        "GPUBCFConfig field inventory drifted from change-start snapshot."
+    )
+
+
+def test_per_leaf_gamma_default_and_construction() -> None:
+    """`per_leaf_gamma` flag defaults to False and accepts True opt-in.
+
+    Pinned by the gpu-hurdle-parallel-lml change: the new default routes the
+    severity channel through the parallel-LML Normal-Normal path; `True` opts
+    into the legacy per-leaf Normal-Gamma path with the multiplicative tau_hat
+    update.
+    """
+    from pytyche.bcf.config import GPUBCFConfig
+
+    default_cfg = GPUBCFConfig()
+    assert default_cfg.per_leaf_gamma is False
+    assert isinstance(default_cfg.per_leaf_gamma, bool)
+
+    opt_in_cfg = GPUBCFConfig(per_leaf_gamma=True)
+    assert opt_in_cfg.per_leaf_gamma is True
+
+    field_map = {f.name: f for f in dataclasses.fields(GPUBCFConfig)}
+    assert "per_leaf_gamma" in field_map
+    assert str(field_map["per_leaf_gamma"].type) == "bool"
+
+
+def test_postrename_result_dataclass_field_inventories() -> None:
+    """Three result dataclasses keep field inventories + sigma2 property.
+
+    Anchored on `pytyche` (top-level). Same content as the orchestrator-anchored
+    version; just resolves the classes from the new entry point.
+    """
+    import pytyche
+
+    for cls_name, expected_fields in RESULT_FIELDS_SNAPSHOTS.items():
+        cls = getattr(pytyche, cls_name)
+        dc_params = cls.__dataclass_params__
+        assert dc_params.frozen is True, f"{cls_name} must remain frozen=True."
+
+        actual = [
+            (
+                f.name,
+                str(f.type),
+                "<no_default>" if f.default is dataclasses.MISSING else repr(f.default),
+            )
+            for f in dataclasses.fields(cls)
+        ]
+        assert actual == expected_fields, (
+            f"{cls_name} field inventory drifted from change-start snapshot."
+        )
+
+    sigma2_descriptor = inspect.getattr_static(
+        pytyche.JointGPUBCFResult, "sigma2_samples"
+    )
+    assert isinstance(sigma2_descriptor, property)
+    assert sigma2_descriptor.fget is not None
+    src = inspect.getsource(sigma2_descriptor.fget)
+    assert "1" in src and "tau0_samples" in src
+
+
+def test_postrename_canonical_submodule_helpers_resolve() -> None:
+    """Underscore helpers resolve at their canonical submodule paths (D2 + D6).
+
+    Per bcf-public-api/spec.md scenario "Canonical submodule paths resolve".
+    """
+    import importlib
+
+    missing: list[str] = []
+    for sym, mod_path in _POSTRENAME_CANONICAL_HELPERS:
+        try:
+            mod = importlib.import_module(mod_path)
+        except ImportError:
+            missing.append(f"{mod_path} (module not importable)")
+            continue
+        if not hasattr(mod, sym):
+            missing.append(f"{mod_path}.{sym} (attribute missing)")
+    assert not missing, (
+        "Canonical submodule paths missing expected helpers:\n  "
+        + "\n  ".join(missing)
+    )
+
+
+def test_postrename_v2_namespace_is_gone() -> None:
+    """`pytyche.v2.*` MUST NOT be importable after the namespace flatten.
+
+    Per bcf-public-api/spec.md scenario "Old namespace is gone".
+    """
+    with pytest.raises(ModuleNotFoundError):
+        import pytyche.v2  # noqa: F401
+
+
+def test_postrename_top_level_dunder_all_matches_d6() -> None:
+    """`pytyche.__all__` matches the D6 export list with no orphan entries.
+
+    Every name in `__all__` MUST also be a real attribute on the `pytyche`
+    module (no orphan entries pointing nowhere). Per design D6 + tasks 13.1/13.2.
+    """
+    import pytyche
+
+    expected_in_all = {
+        # FIT
+        "fit_continuous_bcf", "fit_binary_bcf", "fit_hurdle_bcf",
+        "fit_joint_hurdle_bcf", "GPUBCFConfig", "ContinuousGPUBCFResult",
+        "BinaryGPUBCFResult", "JointGPUBCFResult", "compute_num_trees_tau",
+        "compute_channel_correction",
+        # COMPARE
+        "compare_variants", "monitoring_recommendation", "MonitoringThresholds",
+        # GENERATE
+        "generate", "TEMPLATES", "PROFILES", "build_catalog",
+        # CALIBRATE
+        "calibrate", "OracleConfig", "ScenarioScorecard", "compute_scorecard",
+        # TARGET
+        "run_sequential_targeting", "TargetingSimConfig",
+        # CONTRACTS
+        "ClaimLevel", "Decision", "ObservedExperimentData", "AnalysisResult",
+        "CalibrationRecord", "CalibrationTruth", "CalibrationBundle",
+        "ComparisonResult", "MonitoringRecommendation",
+    }
+    actual = set(pytyche.__all__)
+    missing = expected_in_all - actual
+    assert not missing, f"D6-required exports missing from __all__: {sorted(missing)}"
+    # `DecisionSummary` and `CellRegretStats` are submodule-only by D6 design.
+    assert "DecisionSummary" not in actual, (
+        "DecisionSummary must NOT be in pytyche.__all__ — submodule-only per D6."
+    )
+    assert "CellRegretStats" not in actual, (
+        "CellRegretStats must NOT be in pytyche.__all__ — submodule-only per D6."
+    )
+    # Every entry in __all__ must resolve as a module attribute.
+    orphan = [name for name in pytyche.__all__ if not hasattr(pytyche, name)]
+    assert not orphan, f"`__all__` entries with no corresponding attribute: {orphan}"
+
+
+# ============== Layer 1: Pure-Math Characterization ==============
+# CPU-runnable JAX tests for `_solve_gamma_prior`, `compute_num_trees_tau`,
+# `_log_marginal_*`, `_hurdle_sufficient_stats*`. Import JAX inside the test body.
+# Tests added in group 3 of the change.
+
+
+def test_solve_gamma_prior_fingerprint() -> None:
+    """`_solve_gamma_prior(num_trees_total=50, var_tau=0.5)` is deterministic.
+
+    Pins the moment-matching root finder per the gpu-bcf-public-api spec
+    scenario "Gamma prior moment-matching is deterministic":
+    - returns the same `(a, b)` on every call (deterministic root finder)
+    - the returned `(a, b)` matches `GAMMA_PRIOR_SNAPSHOT` within `0.05` per element
+    - the invariant `b ≈ exp(digamma(a))` holds within `1e-4`
+    """
+    from pytyche.bcf.lml import _solve_gamma_prior
+
+    a, b = _solve_gamma_prior(num_trees_total=50, var_tau=0.5)
+    expected_a, expected_b = GAMMA_PRIOR_SNAPSHOT
+
+    # Determinism: same inputs → same outputs on a second call.
+    a2, b2 = _solve_gamma_prior(num_trees_total=50, var_tau=0.5)
+    assert (a, b) == (a2, b2), (
+        f"_solve_gamma_prior should be deterministic but returned "
+        f"({a!r}, {b!r}) then ({a2!r}, {b2!r})."
+    )
+
+    # Snapshot fingerprint (captured at change-start, see GAMMA_PRIOR_SNAPSHOT).
+    assert abs(a - expected_a) < 0.05, (
+        f"_solve_gamma_prior(50, 0.5) returned a={a!r}; "
+        f"snapshot locks `a ≈ {expected_a!r}` within 0.05."
+    )
+    assert abs(b - expected_b) < 0.05, (
+        f"_solve_gamma_prior(50, 0.5) returned b={b!r}; "
+        f"snapshot locks `b ≈ {expected_b!r}` within 0.05."
+    )
+
+    # Invariant: by construction the solver sets b = exp(digamma(a)) so that
+    # E[log(gamma)] = 0 (Linero's choice). Tighter tolerance than the value
+    # fingerprint above.
+    assert abs(b - math.exp(digamma(a))) < 1e-4, (
+        f"Invariant `b ≈ exp(digamma(a))` violated: a={a!r}, b={b!r}, "
+        f"exp(digamma(a))={math.exp(digamma(a))!r}"
+    )
+
+
+def test_compute_num_trees_tau_table() -> None:
+    """`compute_num_trees_tau(n)` returns the change-start table at default params.
+
+    Locks in the formula at four representative `n` values per the spec
+    scenario "compute_num_trees_tau returns table values":
+    - returned values match `NUM_TREES_TAU_SNAPSHOT` exactly (integer-returning
+      function, so equality is the right comparison)
+    - values are monotone non-decreasing in `n`
+    """
+    from pytyche.bcf.config import compute_num_trees_tau
+
+    mismatches: list[str] = []
+    for n, expected in NUM_TREES_TAU_SNAPSHOT.items():
+        actual = compute_num_trees_tau(n)
+        if actual != expected:
+            mismatches.append(f"  n={n}: expected={expected}, actual={actual}")
+    assert not mismatches, (
+        "compute_num_trees_tau drifted from change-start snapshot:\n"
+        + "\n".join(mismatches)
+    )
+
+    # Monotone non-decreasing in n. Sort by key so we don't depend on dict
+    # iteration order even though insertion order would suffice on 3.7+.
+    sorted_items = sorted(NUM_TREES_TAU_SNAPSHOT.items())
+    for (n_prev, t_prev), (n_curr, t_curr) in zip(sorted_items, sorted_items[1:], strict=False):
+        assert t_curr >= t_prev, (
+            f"compute_num_trees_tau is not monotone non-decreasing: "
+            f"n={n_prev} -> {t_prev}, but n={n_curr} -> {t_curr}."
+        )
+
+
+def test_hurdle_sufficient_stats_basis_linearity() -> None:
+    """`_hurdle_sufficient_stats` scales linearly in basis for `sum_hr`, quadratically for `sum_h2`.
+
+    Locks in the basis linearity invariant per the gpu-bcf-public-api spec
+    scenario "Hurdle sufficient statistics are linear in basis":
+    - `sum_hr_2 == 2 * sum_hr_1` (basis-weighted residual sum is linear)
+    - `sum_h2_2 == 4 * sum_h2_1` (basis-squared sum is quadratic)
+
+    Calls the function twice on identical residuals/leaf-assignments/mask but
+    with `basis` and `2*basis`; checks the linearity/quadraticity element-wise
+    over the per-leaf output arrays within `1e-5` absolute tolerance.
+
+    `sum_r2` and `count` are basis-independent and therefore not asserted on
+    here — the spec scenario covers only the basis-weighted and basis-squared
+    sums.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _hurdle_sufficient_stats
+
+    # Hand-constructed scenario: 8 observations across 4 leaves, deterministic
+    # values. Mask is all-True so every observation contributes (matches the
+    # conversion-channel call site in `_log_marginal_hurdle_tree`).
+    leaf_indices = jnp.array([0, 1, 2, 3, 0, 1, 2, 3], dtype=jnp.int32)
+    resid = jnp.array([1.0, -2.0, 0.5, 3.0, -1.5, 2.5, -0.25, 1.25], dtype=jnp.float32)
+    mask = jnp.ones(8, dtype=bool)
+    basis = jnp.array(
+        [0.7, -0.3, 1.1, -0.9, 0.4, 0.8, -1.2, 0.5], dtype=jnp.float32
+    )
+    tree_size = 4
+
+    sum_hr_1, sum_h2_1, sum_r2_1, count_1 = _hurdle_sufficient_stats(
+        leaf_indices, resid, mask, basis, tree_size,
+    )
+    sum_hr_2, sum_h2_2, sum_r2_2, count_2 = _hurdle_sufficient_stats(
+        leaf_indices, resid, mask, 2.0 * basis, tree_size,
+    )
+
+    # Basis-weighted sum is linear in basis: doubling basis doubles sum_hr.
+    np.testing.assert_allclose(
+        np.asarray(sum_hr_2),
+        2.0 * np.asarray(sum_hr_1),
+        atol=1e-5,
+        err_msg=(
+            "sum_hr should scale linearly with basis: doubling basis must "
+            "double the basis-weighted residual sum element-wise."
+        ),
+    )
+
+    # Basis-squared sum is quadratic in basis: doubling basis quadruples sum_h2.
+    np.testing.assert_allclose(
+        np.asarray(sum_h2_2),
+        4.0 * np.asarray(sum_h2_1),
+        atol=1e-5,
+        err_msg=(
+            "sum_h2 should scale quadratically with basis: doubling basis "
+            "must quadruple the basis-squared sum element-wise."
+        ),
+    )
+
+    # Sanity: the basis-independent outputs should be identical between calls.
+    # Not part of the spec scenario but cheap to assert and catches scatter-add
+    # nondeterminism (which would invalidate the linearity assertions above).
+    np.testing.assert_array_equal(
+        np.asarray(sum_r2_1),
+        np.asarray(sum_r2_2),
+        err_msg="sum_r2 is basis-independent and must be identical across calls.",
+    )
+    np.testing.assert_array_equal(
+        np.asarray(count_1),
+        np.asarray(count_2),
+        err_msg="count is basis-independent and must be identical across calls.",
+    )
+
+
+def test_log_marginal_leaves_closed_form_fingerprint() -> None:
+    """`_log_marginal_leaves` matches the Normal-Normal conjugate closed form.
+
+    Locks in the per-leaf log-marginal formula per the gpu-bcf-public-api spec
+    Layer 1 requirement (closed-form fingerprint test for `_log_marginal_leaves`).
+
+    Hand-constructed two-leaf scenario:
+      leaf 0: sum_hr=4.0, sum_h2=2.0, sum_r2=8.0, count=2
+      leaf 1: sum_hr=-1.0, sum_h2=1.0, sum_r2=1.0, count=1
+      sigma2=1.0, tau_prior=1.0
+
+    Asserts:
+    1. The implementation total (summed across leaves) matches the snapshot
+       `LOG_MARGINAL_LEAVES_SNAPSHOT` within `1e-5` absolute tolerance.
+    2. The analytic Normal-Normal conjugate closed form (computed independently
+       with `math.log`) matches the implementation total within `1e-5`. This
+       guards against the snapshot accidentally locking in a buggy formula.
+    """
+    import jax.numpy as jnp
+
+    from pytyche.bcf.lml import _log_marginal_leaves
+
+    # Per-leaf vectorized inputs (length 2 — one entry per leaf).
+    sum_hr = jnp.array([4.0, -1.0], dtype=jnp.float32)
+    sum_h2 = jnp.array([2.0, 1.0], dtype=jnp.float32)
+    sum_r2 = jnp.array([8.0, 1.0], dtype=jnp.float32)
+    count = jnp.array([2.0, 1.0], dtype=jnp.float32)
+    sigma2 = jnp.float32(1.0)
+    tau_prior = jnp.float32(1.0)
+
+    per_leaf = _log_marginal_leaves(sum_hr, sum_h2, sum_r2, count, sigma2, tau_prior)
+    impl_total = float(jnp.sum(per_leaf))
+
+    # Snapshot fingerprint — locks the implementation output bit-stable across
+    # the upcoming module decomposition.
+    assert abs(impl_total - LOG_MARGINAL_LEAVES_SNAPSHOT) < 1e-5, (
+        f"_log_marginal_leaves total ({impl_total!r}) drifted from the "
+        f"change-start snapshot ({LOG_MARGINAL_LEAVES_SNAPSHOT!r}); "
+        f"diff={impl_total - LOG_MARGINAL_LEAVES_SNAPSHOT!r}."
+    )
+
+    # Independent analytic recomputation using the documented closed form:
+    #     precision = sum_h2/sigma2 + 1/tau_prior
+    #     log_det = -0.5 * log(precision * tau_prior)
+    #     data_fit = -sum_r2/(2*sigma2) + sum_hr^2/(2*sigma2^2*precision)
+    #     normalizer = -count/2 * log(2*pi*sigma2)
+    #     lml = log_det + data_fit + normalizer  (zero where count==0)
+    sigma2_v, tau_v = 1.0, 1.0
+    sums = [
+        (4.0, 2.0, 8.0, 2.0),  # leaf 0
+        (-1.0, 1.0, 1.0, 1.0),  # leaf 1
+    ]
+    analytic_total = 0.0
+    for s_hr, s_h2, s_r2, c in sums:
+        prec = s_h2 / sigma2_v + 1.0 / tau_v
+        log_det = -0.5 * math.log(prec * tau_v)
+        data_fit = -s_r2 / (2.0 * sigma2_v) + s_hr ** 2 / (2.0 * sigma2_v ** 2 * prec)
+        normalizer = -c / 2.0 * math.log(2.0 * math.pi * sigma2_v)
+        analytic_total += log_det + data_fit + normalizer
+
+    assert abs(impl_total - analytic_total) < 1e-5, (
+        f"_log_marginal_leaves implementation total ({impl_total!r}) disagrees "
+        f"with independent analytic Normal-Normal closed form ({analytic_total!r}); "
+        f"diff={impl_total - analytic_total!r}. The docstring's documented "
+        "formula and the implementation have drifted apart."
+    )
+
+
+def test_log_marginal_hurdle_ratio_ng_matches_dual_lml() -> None:
+    """`_log_marginal_hurdle_ratio_ng` equals the dual `_log_marginal_hurdle_tree_ng`.
+
+    Pinned by the gpu-hurdle-parallel-lml change: the new ratio function fuses
+    conv+sev sufficient stats into one scatter-add per tree state, so it must
+    produce a value mathematically equivalent to::
+
+        _log_marginal_hurdle_tree_ng(prop_li, ...) - _log_marginal_hurdle_tree_ng(old_li, ...)
+
+    Tolerance `1e-4` (float32 ordering effects can introduce ~1e-5 drift on
+    the difference of two large lml sums; behavioural lock).
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import (
+        _log_marginal_hurdle_ratio_ng,
+        _log_marginal_hurdle_tree_ng,
+    )
+
+    rng = np.random.default_rng(20260508)
+    n = 64
+    tree_size = 8
+
+    # Synthetic forest: assign observations to leaves under two distinct
+    # structures (current vs proposed). Use distinct distributions so the
+    # ratio is non-trivial.
+    old_li = jnp.asarray(rng.integers(0, tree_size, size=n), dtype=jnp.uint8)
+    prop_li = jnp.asarray(rng.integers(0, tree_size, size=n), dtype=jnp.uint8)
+    resid_conv = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    resid_sev = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    conv_mask = jnp.asarray(rng.random(n) < 0.6, dtype=bool)
+    basis = jnp.asarray(np.where(rng.random(n) < 0.5, -0.5, 0.5), dtype=jnp.float32)
+    precision = jnp.asarray(np.exp(0.3 * rng.standard_normal(n)), dtype=jnp.float32)
+    tau_conv = jnp.float32(0.05)
+    a_tau = jnp.float32(2.5)
+    b_tau = jnp.float32(1.7)
+    kappa = jnp.float32(1.2)
+    sev_weight = 1.0
+
+    lml_old = _log_marginal_hurdle_tree_ng(
+        old_li, resid_conv, resid_sev, conv_mask, basis,
+        precision, tau_conv, a_tau, b_tau, kappa, tree_size, n, sev_weight,
+    )
+    lml_prop = _log_marginal_hurdle_tree_ng(
+        prop_li, resid_conv, resid_sev, conv_mask, basis,
+        precision, tau_conv, a_tau, b_tau, kappa, tree_size, n, sev_weight,
+    )
+    expected = float(lml_prop - lml_old)
+
+    actual = float(_log_marginal_hurdle_ratio_ng(
+        old_li, prop_li, resid_conv, resid_sev, conv_mask, basis,
+        precision, tau_conv, a_tau, b_tau, kappa, tree_size, sev_weight,
+    ))
+
+    assert abs(actual - expected) < 1e-4, (
+        f"_log_marginal_hurdle_ratio_ng ({actual!r}) disagrees with dual "
+        f"_log_marginal_hurdle_tree_ng difference ({expected!r}); "
+        f"diff={actual - expected!r}."
+    )
+
+
+def test_hurdle_move_log_lk_ratio_grow_matches_full_lml_diff() -> None:
+    """`_hurdle_move_log_lk_ratio_grow` reproduces the per-channel lml diff for a known move.
+
+    Construct a synthetic two-leaf split: ``move.node`` is a parent leaf in
+    the current tree with all observations; in the proposed tree those
+    observations split into ``move.left`` and ``move.right``. The O(1)
+    move-aware ratio (using only counts at left/right/total + sum_hr at the
+    same three leaves) must agree within `1e-4` with the full
+    Normal-Normal lml diff computed via per-leaf scatter sums.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import (
+        _hurdle_move_log_lk_ratio_grow,
+        _hurdle_move_resids_and_counts,
+        _hurdle_sufficient_stats,
+        _log_marginal_leaves,
+    )
+
+    rng = np.random.default_rng(20260508)
+    n = 80
+    tree_size = 8
+    move_node = 1
+    move_left = 2
+    move_right = 3
+
+    # OLD tree: all observations at move.node.
+    old_li = np.full(n, move_node, dtype=np.uint8)
+    # PROPOSED tree: split into move_left vs move_right.
+    prop_li = np.where(rng.random(n) < 0.45, move_left, move_right).astype(np.uint8)
+    old_li_j = jnp.asarray(old_li)
+    prop_li_j = jnp.asarray(prop_li)
+
+    resid = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    basis = jnp.asarray(np.full(n, 0.5, dtype=np.float32))  # uniform-magnitude basis
+    all_true = jnp.ones(n, dtype=bool)
+
+    sigma2 = jnp.float32(1.0)
+    tau_prior = jnp.float32(0.05)
+    basis_sq = jnp.float32(0.25)  # 0.5²
+
+    # Full per-leaf lml diff via scatter-add.
+    sh_old, s2_old, sr_old, c_old = _hurdle_sufficient_stats(
+        old_li_j, resid, all_true, basis, tree_size,
+    )
+    sh_prop, s2_prop, sr_prop, c_prop = _hurdle_sufficient_stats(
+        prop_li_j, resid, all_true, basis, tree_size,
+    )
+    lml_old = float(jnp.sum(_log_marginal_leaves(sh_old, s2_old, sr_old, c_old, sigma2, tau_prior)))
+    lml_prop = float(jnp.sum(_log_marginal_leaves(sh_prop, s2_prop, sr_prop, c_prop, sigma2, tau_prior)))
+    expected_diff = lml_prop - lml_old
+
+    # O(1) move-aware ratio. Uses li_deep = prop_li (post-grow, deeper).
+    sum_hr_c, count_c, _, _ = _hurdle_move_resids_and_counts(
+        prop_li_j, resid, jnp.zeros(n, jnp.float32), all_true, basis, tree_size,
+    )
+    L = jnp.int32(move_left)
+    R = jnp.int32(move_right)
+    log_lk_grow = float(_hurdle_move_log_lk_ratio_grow(
+        sum_hr_c[L], sum_hr_c[R], sum_hr_c[L] + sum_hr_c[R],
+        count_c[L], count_c[R], count_c[L] + count_c[R],
+        sigma2, tau_prior, basis_sq,
+    ))
+
+    assert abs(log_lk_grow - expected_diff) < 1e-4, (
+        f"O(1) move-grow lml ratio ({log_lk_grow!r}) disagrees with full "
+        f"per-leaf lml diff ({expected_diff!r}); diff={log_lk_grow - expected_diff!r}."
+    )
+
+
+def test_precompute_likelihood_terms_hurdle_matches_inline_formula() -> None:
+    """`_precompute_likelihood_terms_hurdle` reproduces the inline T/log_sqrt formulas.
+
+    Pinned by tasks.md §6.1: the parallel-stage prelkv factors must equal
+    what the per-tree sequential path would compute given the proposal
+    structure and hyperparameters. Tolerance `1e-5` (pure arithmetic
+    equivalence; no float-ordering noise expected).
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _precompute_likelihood_terms_hurdle
+
+    rng = np.random.default_rng(20260509)
+    num_trees = 5
+    tree_size = 8
+
+    count_conv = jnp.asarray(rng.integers(0, 30, size=(num_trees, tree_size)), dtype=jnp.float32)
+    count_sev = jnp.asarray(rng.integers(0, 15, size=(num_trees, tree_size)), dtype=jnp.float32)
+    moves_left = jnp.asarray(rng.integers(2, tree_size, size=num_trees), dtype=jnp.int32)
+    moves_right = jnp.asarray(rng.integers(2, tree_size, size=num_trees), dtype=jnp.int32)
+
+    tau_conv = jnp.float32(0.05)
+    tau_sev = jnp.float32(0.10)
+    sigma2_sev = jnp.float32(2.5)  # = 1/tau_0 for some tau_0
+    basis_sq = jnp.float32(0.25)
+
+    prelkv_conv, prelkv_sev = _precompute_likelihood_terms_hurdle(
+        count_conv, count_sev, moves_left, moves_right,
+        tau_conv, tau_sev, sigma2_sev, basis_sq,
+    )
+
+    for t in range(num_trees):
+        L = int(moves_left[t])
+        R = int(moves_right[t])
+        # Conv channel (sigma2 = 1.0)
+        cL = float(count_conv[t, L])
+        cR = float(count_conv[t, R])
+        sigma2 = 1.0
+        T_L = sigma2 + cL * 0.25 * 0.05
+        T_R = sigma2 + cR * 0.25 * 0.05
+        T_T = sigma2 + (cL + cR) * 0.25 * 0.05
+        log_sqrt = 0.5 * np.log(sigma2 * T_T / max(T_L * T_R, 1e-30))
+        exp_factor = 0.05 / (2.0 * sigma2)
+
+        assert abs(float(prelkv_conv.T_left[t]) - T_L) < 1e-5
+        assert abs(float(prelkv_conv.T_right[t]) - T_R) < 1e-5
+        assert abs(float(prelkv_conv.T_total[t]) - T_T) < 1e-5
+        assert abs(float(prelkv_conv.log_sqrt_term[t]) - log_sqrt) < 1e-5
+        assert abs(float(prelkv_conv.exp_factor) - exp_factor) < 1e-6
+
+        # Sev channel (sigma2 = sigma2_sev)
+        cL_s = float(count_sev[t, L])
+        cR_s = float(count_sev[t, R])
+        sigma2_s = 2.5
+        T_L_s = sigma2_s + cL_s * 0.25 * 0.10
+        T_R_s = sigma2_s + cR_s * 0.25 * 0.10
+        T_T_s = sigma2_s + (cL_s + cR_s) * 0.25 * 0.10
+        log_sqrt_s = 0.5 * np.log(sigma2_s * T_T_s / max(T_L_s * T_R_s, 1e-30))
+        exp_factor_s = 0.10 / (2.0 * sigma2_s)
+
+        assert abs(float(prelkv_sev.T_left[t]) - T_L_s) < 1e-5
+        assert abs(float(prelkv_sev.T_right[t]) - T_R_s) < 1e-5
+        assert abs(float(prelkv_sev.T_total[t]) - T_T_s) < 1e-5
+        assert abs(float(prelkv_sev.log_sqrt_term[t]) - log_sqrt_s) < 1e-5
+        assert abs(float(prelkv_sev.exp_factor) - exp_factor_s) < 1e-6
+
+
+def test_precompute_leaf_terms_hurdle_deterministic_and_correct() -> None:
+    """`_precompute_leaf_terms_hurdle` is deterministic and reproduces the per-leaf posterior.
+
+    Pinned by tasks.md §6.2: same `(noise, count_trees, priors)` inputs produce
+    bit-identical outputs; per-leaf factors satisfy
+    ``new_leaf = mean_factor * sum_hr + centered_leaves`` matching the
+    sequential body's posterior sample. Empty leaves get zero factors.
+    """
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _precompute_leaf_terms_hurdle
+
+    rng = np.random.default_rng(20260510)
+    num_trees = 3
+    tree_size = 8
+
+    # Some leaves zero on purpose to exercise the populated-mask branch.
+    count_conv_raw = rng.integers(0, 25, size=(num_trees, tree_size))
+    count_conv_raw[0, 0] = 0  # explicit empty
+    count_conv_raw[1, 4] = 0
+    count_conv = jnp.asarray(count_conv_raw, dtype=jnp.float32)
+    count_sev = jnp.asarray(
+        rng.integers(0, 12, size=(num_trees, tree_size)), dtype=jnp.float32,
+    )
+    noise_alpha = jax.random.normal(jax.random.key(7), (num_trees, tree_size))
+    noise_beta = jax.random.normal(jax.random.key(8), (num_trees, tree_size))
+
+    tau_conv = jnp.float32(0.05)
+    tau_sev = jnp.float32(0.10)
+    sigma2_sev = jnp.float32(2.5)
+    basis_sq = jnp.float32(0.25)
+
+    prelf_alpha_a, prelf_beta_a = _precompute_leaf_terms_hurdle(
+        count_conv, count_sev, tau_conv, tau_sev, sigma2_sev, basis_sq,
+        noise_alpha, noise_beta,
+    )
+    # Determinism: same inputs → same outputs.
+    prelf_alpha_b, prelf_beta_b = _precompute_leaf_terms_hurdle(
+        count_conv, count_sev, tau_conv, tau_sev, sigma2_sev, basis_sq,
+        noise_alpha, noise_beta,
+    )
+    np.testing.assert_array_equal(
+        np.asarray(prelf_alpha_a.mean_factor),
+        np.asarray(prelf_alpha_b.mean_factor),
+    )
+    np.testing.assert_array_equal(
+        np.asarray(prelf_alpha_a.centered_leaves),
+        np.asarray(prelf_alpha_b.centered_leaves),
+    )
+
+    # Empty leaves zero out.
+    assert float(prelf_alpha_a.mean_factor[0, 0]) == 0.0
+    assert float(prelf_alpha_a.centered_leaves[0, 0]) == 0.0
+    assert float(prelf_alpha_a.mean_factor[1, 4]) == 0.0
+    assert float(prelf_alpha_a.centered_leaves[1, 4]) == 0.0
+
+    # Spot-check populated-leaf formula on conv channel (sigma2 = 1).
+    for t, leaf in [(0, 1), (2, 5)]:
+        c = float(count_conv[t, leaf])
+        if c == 0:
+            continue
+        T = 1.0 + c * 0.25 * 0.05
+        var_post = 1.0 * 0.05 / T
+        expected_mf = 0.05 / T
+        expected_cl = float(noise_alpha[t, leaf]) * np.sqrt(var_post)
+        assert abs(float(prelf_alpha_a.mean_factor[t, leaf]) - expected_mf) < 1e-6
+        assert abs(float(prelf_alpha_a.centered_leaves[t, leaf]) - expected_cl) < 1e-5
+
+
+def test_log_marginal_hurdle_ratio_matches_inline_path() -> None:
+    """`_log_marginal_hurdle_ratio` (prelkv-driven) matches the inline-formula reference.
+
+    Verifies the spec'd ratio function (proposal.md:54-58, design.md:233-240)
+    composes prelkv_conv and prelkv_sev into the same scalar log-ratio that
+    the inline-arithmetic path produces.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import (
+        _hurdle_move_log_lk_ratio_grow,
+        _log_marginal_hurdle_ratio,
+        _precompute_lk_one_channel,
+    )
+
+    rng = np.random.default_rng(20260511)
+    sum_hr_c_L = jnp.float32(rng.standard_normal())
+    sum_hr_c_R = jnp.float32(rng.standard_normal())
+    sum_hr_c_T = sum_hr_c_L + sum_hr_c_R
+    sum_hr_s_L = jnp.float32(rng.standard_normal())
+    sum_hr_s_R = jnp.float32(rng.standard_normal())
+    sum_hr_s_T = sum_hr_s_L + sum_hr_s_R
+
+    count_c_L = jnp.float32(8.0)
+    count_c_R = jnp.float32(11.0)
+    count_s_L = jnp.float32(5.0)
+    count_s_R = jnp.float32(7.0)
+
+    sigma2_one = jnp.float32(1.0)
+    sigma2_sev = jnp.float32(2.5)
+    tau_conv = jnp.float32(0.05)
+    tau_sev = jnp.float32(0.10)
+    basis_sq = jnp.float32(0.25)
+
+    prelkv_conv = _precompute_lk_one_channel(
+        count_c_L, count_c_R, sigma2_one, tau_conv, basis_sq,
+    )
+    prelkv_sev = _precompute_lk_one_channel(
+        count_s_L, count_s_R, sigma2_sev, tau_sev, basis_sq,
+    )
+
+    composed = float(_log_marginal_hurdle_ratio(
+        sum_hr_c_L, sum_hr_c_R, sum_hr_c_T,
+        sum_hr_s_L, sum_hr_s_R, sum_hr_s_T,
+        prelkv_conv, prelkv_sev, sev_weight=1.0,
+    ))
+
+    # Reference: the inline-arithmetic ratio used by the existing per-tree body.
+    inline_conv = float(_hurdle_move_log_lk_ratio_grow(
+        sum_hr_c_L, sum_hr_c_R, sum_hr_c_T,
+        count_c_L, count_c_R, count_c_L + count_c_R,
+        sigma2_one, tau_conv, basis_sq,
+    ))
+    inline_sev = float(_hurdle_move_log_lk_ratio_grow(
+        sum_hr_s_L, sum_hr_s_R, sum_hr_s_T,
+        count_s_L, count_s_R, count_s_L + count_s_R,
+        sigma2_sev, tau_sev, basis_sq,
+    ))
+    expected = inline_conv + inline_sev
+
+    assert abs(composed - expected) < 1e-5, (
+        f"prelkv-driven ratio {composed!r} disagrees with inline ratio {expected!r}; "
+        f"diff={composed - expected!r}"
+    )
+
+
+def test_log_marginal_hurdle_ratio_ng_zero_when_structures_match() -> None:
+    """`_log_marginal_hurdle_ratio_ng` returns zero when prop_li == old_li.
+
+    Edge case: identity move. The lml(proposed) - lml(current) must be exactly
+    zero when the leaf assignments are identical.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _log_marginal_hurdle_ratio_ng
+
+    rng = np.random.default_rng(20260509)
+    n = 50
+    tree_size = 4
+    li = jnp.asarray(rng.integers(0, tree_size, size=n), dtype=jnp.uint8)
+    resid_conv = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    resid_sev = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    conv_mask = jnp.asarray(rng.random(n) < 0.5, dtype=bool)
+    basis = jnp.asarray(np.where(rng.random(n) < 0.5, -0.5, 0.5), dtype=jnp.float32)
+    precision = jnp.ones(n, dtype=jnp.float32)
+
+    actual = float(_log_marginal_hurdle_ratio_ng(
+        li, li, resid_conv, resid_sev, conv_mask, basis, precision,
+        jnp.float32(0.05), jnp.float32(2.0), jnp.float32(1.0), jnp.float32(1.0),
+        tree_size, sev_weight=1.0,
+    ))
+    assert abs(actual) < 1e-5, (
+        f"identity move should give zero log-ratio, got {actual!r}"
+    )
+
+
+# ============== Layer 2: End-to-End Numerical Fingerprints ==============
+# `@pytest.mark.gpu` — skipped at collection time when no CUDA-capable JAX backend
+# is present. Locks aggregate statistics from tiny seeded fits to BASELINE_* within
+# `1e-3` tolerance. Tests added in group 4 of the change.
+#
+# Single source of truth for synthetic data: each test imports the canonical
+# `_generate_*_data` helpers from `_record_baselines.py`. Stage 0 uses
+# the same helpers when capturing baselines, so the post-refactor fits below
+# are seeded identically to whatever the BASELINE_* dicts captured.
+#
+# When the BASELINE_* dicts are still empty placeholders (i.e., Stage 0 has not
+# yet been run), each test fails loudly with a clear "run Stage 0" message
+# rather than skipping silently — this preserves the "zero skipped tests"
+# stage-gate rule.
+
+
+@pytest.mark.gpu
+def test_continuous_bcf_fingerprint() -> None:
+    """`fit_continuous_bcf_gpu` aggregate statistics match the change-start baseline.
+
+    Locks the four aggregate metrics defined by the gpu-bcf-public-api spec
+    scenario "Continuous BCF fingerprint matches baseline" and task 4.1:
+    `tau_samples.mean()`, `tau_samples.std()`, the first five elements of
+    `mu_samples[:, 0]`, and `sigma2_samples.mean()`. Each compared against the
+    pinned `BASELINE_CONTINUOUS` value within absolute tolerance `1e-3`.
+    """
+    if not BASELINE_CONTINUOUS:
+        pytest.fail(
+            "BASELINE_CONTINUOUS is empty — run Stage 0 (task 6.1) to capture "
+            "baselines via `_record_baselines.py` and paste the output "
+            "into BASELINE_CONTINUOUS at the top of this file before this test "
+            "can verify against the lock."
+        )
+
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.continuous import fit_continuous_bcf
+
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_continuous_data,
+    )
+
+    X, Z, y, propensity = _generate_continuous_data()
+    config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
+    result = fit_continuous_bcf(X, Z, y, propensity, config)
+
+    actual_tau_mean = float(result.tau_samples.mean())
+    expected_tau_mean = BASELINE_CONTINUOUS["tau_mean"]
+    assert abs(actual_tau_mean - expected_tau_mean) < 1e-3, (
+        f"continuous tau_samples.mean() drifted: actual={actual_tau_mean!r}, "
+        f"baseline={expected_tau_mean!r}, diff={actual_tau_mean - expected_tau_mean!r}."
+    )
+
+    actual_tau_std = float(result.tau_samples.std())
+    expected_tau_std = BASELINE_CONTINUOUS["tau_std"]
+    assert abs(actual_tau_std - expected_tau_std) < 1e-3, (
+        f"continuous tau_samples.std() drifted: actual={actual_tau_std!r}, "
+        f"baseline={expected_tau_std!r}, diff={actual_tau_std - expected_tau_std!r}."
+    )
+
+    actual_mu_first5 = np.asarray(result.mu_samples[:5, 0], dtype=np.float32)
+    expected_mu_first5 = np.asarray(BASELINE_CONTINUOUS["mu_first5"], dtype=np.float32)
+    np.testing.assert_allclose(
+        actual_mu_first5,
+        expected_mu_first5,
+        atol=1e-3,
+        err_msg=(
+            f"continuous mu_samples[:5, 0] drifted from baseline: "
+            f"actual={actual_mu_first5!r}, baseline={expected_mu_first5!r}."
+        ),
+    )
+
+    actual_sigma2_mean = float(result.sigma2_samples.mean())
+    expected_sigma2_mean = BASELINE_CONTINUOUS["sigma2_mean"]
+    assert abs(actual_sigma2_mean - expected_sigma2_mean) < 1e-3, (
+        f"continuous sigma2_samples.mean() drifted: actual={actual_sigma2_mean!r}, "
+        f"baseline={expected_sigma2_mean!r}, "
+        f"diff={actual_sigma2_mean - expected_sigma2_mean!r}."
+    )
+
+
+@pytest.mark.gpu
+def test_binary_bcf_fingerprint() -> None:
+    """`fit_binary_bcf_gpu` aggregate statistics match the change-start baseline.
+
+    Locks the three aggregate metrics defined by the gpu-bcf-public-api spec
+    scenario "Binary BCF fingerprint matches baseline" and task 4.2:
+    `tau_samples.mean()`, `tau_samples.std()`, and the first five elements of
+    `mu_samples[:, 0]`. Each compared against the pinned `BASELINE_BINARY`
+    value within absolute tolerance `1e-3`.
+    """
+    if not BASELINE_BINARY:
+        pytest.fail(
+            "BASELINE_BINARY is empty — run Stage 0 (task 6.1) to capture "
+            "baselines via `_record_baselines.py` and paste the output "
+            "into BASELINE_BINARY at the top of this file before this test "
+            "can verify against the lock."
+        )
+
+    import numpy as np
+
+    from pytyche.bcf.binary import fit_binary_bcf
+    from pytyche.bcf.config import GPUBCFConfig
+
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_binary_data,
+    )
+
+    X, Z, y_binary, propensity = _generate_binary_data()
+    config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
+    result = fit_binary_bcf(X, Z, y_binary, propensity, config)
+
+    actual_tau_mean = float(result.tau_samples.mean())
+    expected_tau_mean = BASELINE_BINARY["tau_mean"]
+    assert abs(actual_tau_mean - expected_tau_mean) < 1e-3, (
+        f"binary tau_samples.mean() drifted: actual={actual_tau_mean!r}, "
+        f"baseline={expected_tau_mean!r}, diff={actual_tau_mean - expected_tau_mean!r}."
+    )
+
+    actual_tau_std = float(result.tau_samples.std())
+    expected_tau_std = BASELINE_BINARY["tau_std"]
+    assert abs(actual_tau_std - expected_tau_std) < 1e-3, (
+        f"binary tau_samples.std() drifted: actual={actual_tau_std!r}, "
+        f"baseline={expected_tau_std!r}, diff={actual_tau_std - expected_tau_std!r}."
+    )
+
+    actual_mu_first5 = np.asarray(result.mu_samples[:5, 0], dtype=np.float32)
+    expected_mu_first5 = np.asarray(BASELINE_BINARY["mu_first5"], dtype=np.float32)
+    np.testing.assert_allclose(
+        actual_mu_first5,
+        expected_mu_first5,
+        atol=1e-3,
+        err_msg=(
+            f"binary mu_samples[:5, 0] drifted from baseline: "
+            f"actual={actual_mu_first5!r}, baseline={expected_mu_first5!r}."
+        ),
+    )
+
+
+@pytest.mark.gpu
+def test_hurdle_bcf_composed_fingerprint() -> None:
+    """`fit_hurdle_bcf_gpu` (composed-from-independent path) fingerprint.
+
+    Locks the three aggregate metrics defined by the gpu-bcf-public-api spec
+    scenario "Composed hurdle BCF fingerprint matches baseline" and task 4.3:
+    `rpv_cate_samples.mean()`, `rpv_cate_samples.std()`, and the first five
+    elements of `rpv_cate_samples[:, 0]`. Each compared against the pinned
+    `BASELINE_HURDLE` value within absolute tolerance `1e-3`.
+
+    `fit_hurdle_bcf_gpu` returns a `dict` (the composed Phase-3 path, distinct
+    from the joint-tree Phase-4 `fit_joint_hurdle_bcf_gpu` which returns a
+    `JointGPUBCFResult` dataclass), so we access `result["rpv_cate_samples"]`
+    via dict subscript rather than attribute access.
+    """
+    if not BASELINE_HURDLE:
+        pytest.fail(
+            "BASELINE_HURDLE is empty — run Stage 0 (task 6.1) to capture "
+            "baselines via `_record_baselines.py` and paste the output "
+            "into BASELINE_HURDLE at the top of this file before this test "
+            "can verify against the lock."
+        )
+
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
+
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
+    result = fit_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    rpv_samples = np.asarray(result["rpv_cate_samples"])
+
+    actual_mean = float(rpv_samples.mean())
+    expected_mean = BASELINE_HURDLE["rpv_cate_mean"]
+    assert abs(actual_mean - expected_mean) < 1e-3, (
+        f"hurdle rpv_cate_samples.mean() drifted: actual={actual_mean!r}, "
+        f"baseline={expected_mean!r}, diff={actual_mean - expected_mean!r}."
+    )
+
+    actual_std = float(rpv_samples.std())
+    expected_std = BASELINE_HURDLE["rpv_cate_std"]
+    assert abs(actual_std - expected_std) < 1e-3, (
+        f"hurdle rpv_cate_samples.std() drifted: actual={actual_std!r}, "
+        f"baseline={expected_std!r}, diff={actual_std - expected_std!r}."
+    )
+
+    actual_first5 = np.asarray(rpv_samples[:5, 0], dtype=np.float32)
+    expected_first5 = np.asarray(
+        BASELINE_HURDLE["rpv_cate_first5"], dtype=np.float32
+    )
+    np.testing.assert_allclose(
+        actual_first5,
+        expected_first5,
+        atol=1e-3,
+        err_msg=(
+            f"hurdle rpv_cate_samples[:5, 0] drifted from baseline: "
+            f"actual={actual_first5!r}, baseline={expected_first5!r}."
+        ),
+    )
+
+
+@pytest.mark.gpu
+def test_joint_hurdle_bcf_single_chain_fingerprint() -> None:
+    """`fit_joint_hurdle_bcf_gpu` (single chain) aggregate statistics match the baseline.
+
+    Locks the eight aggregate metrics defined by the gpu-bcf-public-api spec
+    scenario "Joint hurdle BCF fingerprint matches baseline" and task 4.4:
+    `rpv_cate_samples.mean()`, `rpv_cate_samples.std()`, the first five elements
+    of `rpv_cate_samples[:, 0]`, `tau0_samples.mean()`, and the first five
+    elements of `p0_mean`, `p1_mean`, `sev0_mean`, `sev1_mean`. Each compared
+    against the pinned `BASELINE_JOINT_SINGLE` value within absolute tolerance
+    `1e-3`.
+
+    Config matches `record_joint_single` in `_record_baselines.py`:
+    `num_chains=1`, `retain_channel_samples=True` (the latter is required so
+    `p*_mean` / `sev*_mean` are populated on the result).
+    """
+    if not BASELINE_JOINT_SINGLE:
+        pytest.fail(
+            "BASELINE_JOINT_SINGLE is empty — run Stage 0 (task 6.1) to capture "
+            "baselines via `_record_baselines.py` and paste the output "
+            "into BASELINE_JOINT_SINGLE at the top of this file before this test "
+            "can verify against the lock."
+        )
+
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
+    )
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+
+    rpv_samples = np.asarray(result.rpv_cate_samples)
+
+    actual_mean = float(rpv_samples.mean())
+    expected_mean = BASELINE_JOINT_SINGLE["rpv_cate_mean"]
+    assert abs(actual_mean - expected_mean) < 1e-3, (
+        f"joint single rpv_cate_samples.mean() drifted: actual={actual_mean!r}, "
+        f"baseline={expected_mean!r}, diff={actual_mean - expected_mean!r}."
+    )
+
+    actual_std = float(rpv_samples.std())
+    expected_std = BASELINE_JOINT_SINGLE["rpv_cate_std"]
+    assert abs(actual_std - expected_std) < 1e-3, (
+        f"joint single rpv_cate_samples.std() drifted: actual={actual_std!r}, "
+        f"baseline={expected_std!r}, diff={actual_std - expected_std!r}."
+    )
+
+    actual_first5 = np.asarray(rpv_samples[:5, 0], dtype=np.float32)
+    expected_first5 = np.asarray(
+        BASELINE_JOINT_SINGLE["rpv_cate_first5"], dtype=np.float32
+    )
+    np.testing.assert_allclose(
+        actual_first5,
+        expected_first5,
+        atol=1e-3,
+        err_msg=(
+            f"joint single rpv_cate_samples[:5, 0] drifted from baseline: "
+            f"actual={actual_first5!r}, baseline={expected_first5!r}."
+        ),
+    )
+
+    actual_tau0_mean = float(np.asarray(result.tau0_samples).mean())
+    expected_tau0_mean = BASELINE_JOINT_SINGLE["tau0_mean"]
+    assert abs(actual_tau0_mean - expected_tau0_mean) < 1e-3, (
+        f"joint single tau0_samples.mean() drifted: actual={actual_tau0_mean!r}, "
+        f"baseline={expected_tau0_mean!r}, "
+        f"diff={actual_tau0_mean - expected_tau0_mean!r}."
+    )
+
+    for key, attr in (
+        ("p0_first5", "p0_mean"),
+        ("p1_first5", "p1_mean"),
+        ("sev0_first5", "sev0_mean"),
+        ("sev1_first5", "sev1_mean"),
+    ):
+        actual_arr = np.asarray(getattr(result, attr)[:5], dtype=np.float32)
+        expected_arr = np.asarray(BASELINE_JOINT_SINGLE[key], dtype=np.float32)
+        np.testing.assert_allclose(
+            actual_arr,
+            expected_arr,
+            atol=1e-3,
+            err_msg=(
+                f"joint single result.{attr}[:5] drifted from baseline: "
+                f"actual={actual_arr!r}, baseline={expected_arr!r}."
+            ),
+        )
+
+
+@pytest.mark.gpu
+def test_joint_hurdle_bcf_multi_chain_fingerprint() -> None:
+    """`fit_joint_hurdle_bcf_gpu` (4 chains) shape lock and aggregate fingerprint.
+
+    Locks the metrics defined by the gpu-bcf-public-api spec scenario
+    "Multi-chain output preserves expected shape" and task 4.5:
+    - `result.rpv_cate_samples.shape == BASELINE_JOINT_MULTI["rpv_cate_shape"]`
+      (the spec lock is `(n, num_mcmc * num_chains)`; we use the BASELINE shape
+      rather than a hardcoded tuple so the lock follows canonical-data/config
+      drift consistently)
+    - `result.num_chains == 4`
+    - `rpv_cate_samples.mean()`, `rpv_cate_samples.std()`, and
+      `rpv_cate_samples[:5, 0]` match `BASELINE_JOINT_MULTI` within `1e-3`.
+
+    Config matches `record_joint_multi` in `_record_baselines.py`:
+    same as the single-chain fingerprint above but with `num_chains=4`.
+    """
+    if not BASELINE_JOINT_MULTI:
+        pytest.fail(
+            "BASELINE_JOINT_MULTI is empty — run Stage 0 (task 6.1) to capture "
+            "baselines via `_record_baselines.py` and paste the output "
+            "into BASELINE_JOINT_MULTI at the top of this file before this test "
+            "can verify against the lock."
+        )
+
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=4, retain_channel_samples=True
+    )
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+
+    rpv_samples = np.asarray(result.rpv_cate_samples)
+
+    expected_shape = tuple(BASELINE_JOINT_MULTI["rpv_cate_shape"])
+    actual_shape = tuple(rpv_samples.shape)
+    assert actual_shape == expected_shape, (
+        f"joint multi rpv_cate_samples.shape drifted: actual={actual_shape!r}, "
+        f"baseline={expected_shape!r}. The spec locks shape "
+        "(n, num_mcmc * num_chains) — n=200 from canonical hurdle data, "
+        "num_mcmc=30 from _SMALL_FIT_KWARGS, num_chains=4 → expected (200, 120)."
+    )
+
+    assert result.num_chains == 4, (
+        f"joint multi result.num_chains drifted: actual={result.num_chains!r}, "
+        "expected 4 (config explicitly sets num_chains=4)."
+    )
+
+    actual_mean = float(rpv_samples.mean())
+    expected_mean = BASELINE_JOINT_MULTI["rpv_cate_mean"]
+    assert abs(actual_mean - expected_mean) < 1e-3, (
+        f"joint multi rpv_cate_samples.mean() drifted: actual={actual_mean!r}, "
+        f"baseline={expected_mean!r}, diff={actual_mean - expected_mean!r}."
+    )
+
+    actual_std = float(rpv_samples.std())
+    expected_std = BASELINE_JOINT_MULTI["rpv_cate_std"]
+    assert abs(actual_std - expected_std) < 1e-3, (
+        f"joint multi rpv_cate_samples.std() drifted: actual={actual_std!r}, "
+        f"baseline={expected_std!r}, diff={actual_std - expected_std!r}."
+    )
+
+    actual_first5 = np.asarray(rpv_samples[:5, 0], dtype=np.float32)
+    expected_first5 = np.asarray(
+        BASELINE_JOINT_MULTI["rpv_cate_first5"], dtype=np.float32
+    )
+    np.testing.assert_allclose(
+        actual_first5,
+        expected_first5,
+        atol=1e-3,
+        err_msg=(
+            f"joint multi rpv_cate_samples[:5, 0] drifted from baseline: "
+            f"actual={actual_first5!r}, baseline={expected_first5!r}."
+        ),
+    )
+
+
+@pytest.mark.gpu
+def test_joint_hurdle_bcf_legacy_per_leaf_gamma_single_chain() -> None:
+    """`fit_joint_hurdle_bcf` with explicit `per_leaf_gamma=True` matches the legacy NG baseline.
+
+    Pinned by the gpu-hurdle-parallel-lml change, scenario "Joint hurdle BCF
+    (legacy per_leaf_gamma=True path) fingerprint matches preserved baseline".
+    Same canonical fixture as the single-chain default test, but config sets
+    `per_leaf_gamma=True` so the result must reproduce `BASELINE_JOINT_SINGLE_NG`
+    (the pre-change Normal-Gamma per-leaf precision behaviour).
+    """
+    if not BASELINE_JOINT_SINGLE_NG:
+        pytest.fail("BASELINE_JOINT_SINGLE_NG is empty; capture via _record_baselines.py.")
+
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True,
+        per_leaf_gamma=True,
+    )
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    rpv_samples = np.asarray(result.rpv_cate_samples)
+
+    assert abs(float(rpv_samples.mean()) - BASELINE_JOINT_SINGLE_NG["rpv_cate_mean"]) < 1e-3
+    assert abs(float(rpv_samples.std()) - BASELINE_JOINT_SINGLE_NG["rpv_cate_std"]) < 1e-3
+    np.testing.assert_allclose(
+        np.asarray(rpv_samples[:5, 0], dtype=np.float32),
+        np.asarray(BASELINE_JOINT_SINGLE_NG["rpv_cate_first5"], dtype=np.float32),
+        atol=1e-3,
+    )
+    assert abs(float(np.asarray(result.tau0_samples).mean())
+               - BASELINE_JOINT_SINGLE_NG["tau0_mean"]) < 1e-3
+    for key, attr in (
+        ("p0_first5", "p0_mean"),
+        ("p1_first5", "p1_mean"),
+        ("sev0_first5", "sev0_mean"),
+        ("sev1_first5", "sev1_mean"),
+    ):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, attr)[:5], dtype=np.float32),
+            np.asarray(BASELINE_JOINT_SINGLE_NG[key], dtype=np.float32),
+            atol=1e-3,
+        )
+
+
+@pytest.mark.gpu
+def test_joint_hurdle_bcf_legacy_per_leaf_gamma_multi_chain() -> None:
+    """`fit_joint_hurdle_bcf` (4 chains) with `per_leaf_gamma=True` matches `BASELINE_JOINT_MULTI_NG`."""
+    if not BASELINE_JOINT_MULTI_NG:
+        pytest.fail("BASELINE_JOINT_MULTI_NG is empty; capture via _record_baselines.py.")
+
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=4, retain_channel_samples=True,
+        per_leaf_gamma=True,
+    )
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    rpv_samples = np.asarray(result.rpv_cate_samples)
+
+    assert tuple(rpv_samples.shape) == tuple(BASELINE_JOINT_MULTI_NG["rpv_cate_shape"])
+    assert result.num_chains == 4
+    assert abs(float(rpv_samples.mean()) - BASELINE_JOINT_MULTI_NG["rpv_cate_mean"]) < 1e-3
+    assert abs(float(rpv_samples.std()) - BASELINE_JOINT_MULTI_NG["rpv_cate_std"]) < 1e-3
+    np.testing.assert_allclose(
+        np.asarray(rpv_samples[:5, 0], dtype=np.float32),
+        np.asarray(BASELINE_JOINT_MULTI_NG["rpv_cate_first5"], dtype=np.float32),
+        atol=1e-3,
+    )
+
+
+# ============== Layer 3: Module-Level Invariants ==============
+# `@pytest.mark.gpu` — JIT cache hit, RPV decomposition identity, probability bounds,
+# variance positivity, multi-chain shape. Tests added in group 5 of the change.
+
+
+@pytest.mark.gpu
+def test_chunk_function_cache_hits_on_identical_config() -> None:
+    """Calling `fit_joint_hurdle_bcf_gpu` twice with identical config and shape
+    does not grow the module-level chunk function cache.
+
+    Locks the invariant per the gpu-bcf-public-api spec scenario "Chunk function
+    cache hits on identical config" and task 5.1: the JIT-compiled chunk
+    functions are keyed by config + input shape, so a second call with the same
+    inputs must reuse the cached pair (no recompilation).
+
+    Implementation: run two fits with identical config and inputs, assert the
+    cache size after the second equals the size after the first. This is the
+    literal spec scenario — no recompilation on identical second call. We do
+    NOT assert that the first call grows the cache, because earlier Layer 2
+    tests in the same session populate the cache with the same canonical
+    config, so the first call here is itself a cache hit (which is fine and
+    actually demonstrates the cache works across tests). All we need is: a
+    second call with the same config does not add to the cache.
+
+    Unlike the Layer 2 fingerprint tests, this test does not depend on the
+    `BASELINE_*` dicts — it exercises module-level invariants on real fits.
+    """
+    import pytyche.bcf.hurdle.orchestration as _orch
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
+    )
+
+    fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    size_after_first = len(_orch._chunk_fn_cache)
+
+    fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    size_after_second = len(_orch._chunk_fn_cache)
+
+    assert size_after_second == size_after_first, (
+        f"chunk function cache grew on the second fit with identical config "
+        f"and input shape (size_after_first={size_after_first}, "
+        f"size_after_second={size_after_second}); the cache key in "
+        "`_get_chunk_fns` is no longer stable across identical calls — "
+        "spec scenario 'Chunk function cache hits on identical config' violated."
+    )
+
+
+# Shared joint-hurdle fit for the Layer 3 invariant tests below (5.2/5.3/5.4).
+# A single `fit_joint_hurdle_bcf_gpu` call costs ~30–60s on the canonical dev
+# GPU; running three independent fits would multiply that ~3x for the same
+# invariants. Module-scoped fixture amortizes one fit across the three tests.
+#
+# The fit is configured to mirror `record_joint_single` in
+# `_record_baselines.py` (single chain, retain_channel_samples=True) so
+# the channel-sample fields used by tests 5.2 and 5.3 are populated.
+#
+# Fixtures don't inherit pytest markers, so this fixture is "GPU-only" by
+# virtue of being consumed exclusively from `@pytest.mark.gpu` tests below.
+# pytest will only instantiate it when those tests are selected — i.e., inside
+# the GPU container. The lazy imports keep CPU collection cheap.
+@pytest.fixture(scope="module")
+def _joint_hurdle_with_channels():  # pyright: ignore  # pytest fixture discovered by name
+    """One joint-hurdle fit shared across Layer 3 invariant tests 5.2/5.3/5.4.
+
+    Returns a `JointGPUBCFResult` with `retain_channel_samples=True` so callers
+    can assert on `p0_samples`, `p1_samples`, `sev0_samples`, `sev1_samples` in
+    addition to `rpv_cate_samples` and `tau0_samples`.
+    """
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    from ._record_baselines import (  # pyright: ignore[reportMissingImports]
+        _SMALL_FIT_KWARGS,
+        _generate_hurdle_data,
+    )
+
+    X, Z, Y_rev, propensity = _generate_hurdle_data()
+    config = GPUBCFConfig(
+        **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
+    )
+    return fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+
+
+@pytest.mark.gpu
+def test_rpv_decomposition_identity_per_draw(_joint_hurdle_with_channels) -> None:
+    """`rpv_cate_samples` equals `p1*sev1 - p0*sev0` exactly, per-draw and per-visitor.
+
+    Locks the algebraic identity per the gpu-bcf-public-api spec scenario
+    "RPV decomposition identity holds in joint hurdle fit (exact per-draw)" and
+    task 5.2: this is not a Jensen approximation — the joint hurdle fit composes
+    `rpv_cate_samples` from the retained channel samples by construction, so the
+    identity must hold within float32 numerical precision (`1e-5` absolute).
+
+    A failure here means either:
+    1. The composition no longer happens at the per-draw level (e.g., it now
+       collapses through posterior means somewhere), or
+    2. `retain_channel_samples=True` returns a different set of samples than the
+       ones used to compose `rpv_cate_samples`.
+
+    Either way, this is a real contract violation, not a tolerance-tuning issue.
+    """
+    import numpy as np
+
+    result = _joint_hurdle_with_channels
+    expected = (
+        np.asarray(result.p1_samples) * np.asarray(result.sev1_samples)
+        - np.asarray(result.p0_samples) * np.asarray(result.sev0_samples)
+    )
+    np.testing.assert_allclose(
+        np.asarray(result.rpv_cate_samples),
+        expected,
+        atol=1e-5,
+        err_msg=(
+            "Per-draw RPV decomposition identity violated: "
+            "result.rpv_cate_samples must equal "
+            "result.p1_samples * result.sev1_samples "
+            "- result.p0_samples * result.sev0_samples "
+            "within 1e-5 absolute tolerance for every draw and every visitor "
+            "(spec: 'RPV decomposition identity holds in joint hurdle fit "
+            "(exact per-draw)'). The composition is exact at the per-draw level "
+            "by construction — a mismatch indicates a real implementation drift."
+        ),
+    )
+
+
+@pytest.mark.gpu
+def test_probability_samples_in_unit_interval(_joint_hurdle_with_channels) -> None:
+    """`p0_samples`, `p1_samples`, `p0_mean`, `p1_mean` are all in `[0, 1]`.
+
+    Locks the unit-interval invariant per the gpu-bcf-public-api spec scenario
+    "Probability outputs stay in unit interval" and task 5.3: the probit-CDF
+    construction guarantees this mathematically; if it fails, something has
+    bypassed the CDF (e.g., raw latent values leaking into `p*_samples`).
+    """
+    import numpy as np
+
+    result = _joint_hurdle_with_channels
+
+    p0_samples = np.asarray(result.p0_samples)
+    p1_samples = np.asarray(result.p1_samples)
+    p0_mean = np.asarray(result.p0_mean)
+    p1_mean = np.asarray(result.p1_mean)
+
+    p0_smin, p0_smax = float(p0_samples.min()), float(p0_samples.max())
+    assert p0_smin >= 0.0 and p0_smax <= 1.0, (
+        f"p0_samples out of [0, 1]: min={p0_smin!r}, max={p0_smax!r}. "
+        "Probability draws must lie in the unit interval (probit CDF output)."
+    )
+
+    p1_smin, p1_smax = float(p1_samples.min()), float(p1_samples.max())
+    assert p1_smin >= 0.0 and p1_smax <= 1.0, (
+        f"p1_samples out of [0, 1]: min={p1_smin!r}, max={p1_smax!r}. "
+        "Probability draws must lie in the unit interval (probit CDF output)."
+    )
+
+    p0_mmin, p0_mmax = float(p0_mean.min()), float(p0_mean.max())
+    assert p0_mmin >= 0.0 and p0_mmax <= 1.0, (
+        f"p0_mean out of [0, 1]: min={p0_mmin!r}, max={p0_mmax!r}. "
+        "Posterior-mean conversion probabilities must lie in [0, 1]."
+    )
+
+    p1_mmin, p1_mmax = float(p1_mean.min()), float(p1_mean.max())
+    assert p1_mmin >= 0.0 and p1_mmax <= 1.0, (
+        f"p1_mean out of [0, 1]: min={p1_mmin!r}, max={p1_mmax!r}. "
+        "Posterior-mean conversion probabilities must lie in [0, 1]."
+    )
+
+
+@pytest.mark.gpu
+def test_variance_traces_strictly_positive(_joint_hurdle_with_channels) -> None:
+    """`tau0_samples > 0` and `sigma2_samples = 1/tau0_samples > 0` strictly.
+
+    Locks the variance positivity invariant per the gpu-bcf-public-api spec
+    scenario "Variance traces are strictly positive" and task 5.4: `tau0` is a
+    Gamma-distributed precision parameter and must be strictly positive at every
+    posterior draw. `sigma2_samples` is a property returning `1.0 / tau0_samples`;
+    its strict positivity is implied by `tau0 > 0` but we assert it directly so
+    the failure mode (if it ever occurs) is unambiguous.
+
+    This test reuses `_joint_hurdle_with_channels` even though it doesn't need
+    channel samples — sharing the fixture amortizes the fit cost across all
+    three Layer 3 invariant tests.
+    """
+    import numpy as np
+
+    result = _joint_hurdle_with_channels
+
+    tau0 = np.asarray(result.tau0_samples)
+    tau0_min = float(tau0.min())
+    assert tau0_min > 0.0, (
+        f"tau0_samples min was {tau0_min!r}, expected > 0. "
+        "tau0 is a Gamma-distributed precision and must be strictly positive "
+        "at every posterior draw."
+    )
+
+    sigma2 = np.asarray(result.sigma2_samples)
+    sigma2_min = float(sigma2.min())
+    assert sigma2_min > 0.0, (
+        f"sigma2_samples min was {sigma2_min!r}, expected > 0. "
+        "sigma2_samples = 1/tau0_samples must be strictly positive — implied by "
+        "tau0 > 0 but asserted directly to disambiguate failure mode."
+    )

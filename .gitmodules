@@ -1,0 +1,7 @@
+[submodule "vendor/bartz"]
+	path = vendor/bartz
+	# Relative URL — resolves against the parent repo's origin. Lets a local
+	# SSH clone use git@gitlab.com:tradcliffe2/bartz.git and a CI HTTPS clone
+	# use https://gitlab.com/tradcliffe2/bartz.git automatically.
+	url = ../bartz.git
+	branch = feat/hurdle-bcf-nonlocal-mh-moves

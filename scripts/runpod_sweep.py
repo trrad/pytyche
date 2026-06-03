@@ -1,8 +1,12 @@
 """RunPod GPU pod orchestrator for calibration sweeps.
 
-Launches GPU pods on RunPod to run calibration_sweep.py in parallel,
-monitors status (with progress), and collects results via S3-compatible
-network volume API.
+Launches GPU pods on RunPod to run calibration_sweep_v2.py in parallel
+(default), monitors status (with progress), and collects results via
+S3-compatible network volume API.
+
+Default sweep script: calibration_sweep_v2.py (variable-DGP; production
+default for SBC R(p) training). Use --sweep-script calibration_sweep.py
+for prior-sensitivity studies (fixed templates, --sweep-hyperparams).
 
 Subcommands:
   launch   — Create N pods (or attach to existing), each running a sweep partition
@@ -388,7 +392,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
             "volume_mount_path": NETWORK_VOLUME_MOUNT,
             "env": {
                 "XLA_PYTHON_CLIENT_MEM_FRACTION": "0.95",
-                **({"SWEEP_SCRIPT": args.sweep_script} if args.sweep_script != "calibration_sweep.py" else {}),
+                **({"SWEEP_SCRIPT": args.sweep_script} if args.sweep_script != "calibration_sweep_v2.py" else {}),
             },
         }
 
@@ -653,7 +657,7 @@ def _cmd_collect_multi_s3(args: argparse.Namespace) -> None:
         print(f"\nAggregating {total_downloaded} results...")
         subprocess.run(
             [
-                sys.executable, "scripts/calibration_sweep.py",
+                sys.executable, "scripts/calibration_sweep_v2.py",
                 "--aggregate-only",
                 "--output-dir", str(results_dir),
             ],
@@ -899,8 +903,8 @@ def main() -> None:
         help="Chain group name for split-chain mode (each worker gets different --chain-seed-offset)",
     )
     p_launch.add_argument(
-        "--sweep-script", type=str, default="calibration_sweep.py",
-        help="Script name to run on pod (default: calibration_sweep.py)",
+        "--sweep-script", type=str, default="calibration_sweep_v2.py",
+        help="Script name to run on pod (default: calibration_sweep_v2.py; use calibration_sweep.py for prior-sensitivity studies)",
     )
 
     # status

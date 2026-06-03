@@ -1,0 +1,66 @@
+# CPU test image for CI standard tier.
+# Builds bartz from the vendor/bartz submodule, installs pytyche + jax (CPU),
+# skips stochtree (only needed for research/bench paths, not standard tests).
+#
+# Build:
+#   cd pytyche
+#   podman build -f Containerfile.test -t pytyche-test:latest .
+#
+# Requires the bartz submodule to be checked out:
+#   git submodule update --init --recursive
+#
+# Run tests:
+#   podman run --rm -v $(pwd):/workspace -w /workspace pytyche-test:latest \
+#     ./scripts/run-tests.sh standard
+
+# ---- Stage 1: Build bartz wheel ----
+FROM docker.io/python:3.13-slim AS wheel-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends gcc g++ && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN python -m pip install --no-cache-dir setuptools wheel
+
+COPY vendor/bartz/ /tmp/bartz-ref/
+RUN cd /tmp/bartz-ref && \
+    rm -rf build/ *.egg-info && \
+    python -m pip wheel . --no-deps --no-cache-dir -w /tmp/wheels/
+
+# ---- Stage 2: Runtime image ----
+FROM docker.io/python:3.13-slim
+
+LABEL description="Pytyche CPU test runner for CI standard tier"
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    DEBIAN_FRONTEND=noninteractive \
+    JAX_PLATFORMS=cpu
+
+# Native build tools required for any sdist-only deps (rare; included for
+# resilience).
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends \
+      gcc g++ git libatomic1 && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install bartz wheel from stage 1.
+COPY --from=wheel-builder /tmp/wheels/ /tmp/wheels/
+RUN pip install /tmp/wheels/*.whl && rm -rf /tmp/wheels
+
+# Install pytyche dependencies — jax (CPU only), numpyro, pytest, ruff, etc.
+# Editable pytyche install happens at runtime against the mounted source so
+# tests pick up uncommitted changes. The dependency layer is cached.
+RUN pip install \
+      "jax" \
+      "numpyro" \
+      "numpy" "scipy" "pandas" "scikit-learn" "pyyaml" "arviz" \
+      "matplotlib" \
+      "pytest" "ruff" "uv"
+
+WORKDIR /workspace
+
+CMD ["bash"]

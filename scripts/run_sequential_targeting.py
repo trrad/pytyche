@@ -21,7 +21,7 @@ import numpy as np
 from scipy.stats import spearmanr
 from sklearn.tree import export_text
 
-from pytyche.v2.sequential_targeting import (
+from pytyche.target.sequential import (
     RoundResult,
     SimulationResult,
     TargetingSimConfig,

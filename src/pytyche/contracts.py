@@ -1,0 +1,802 @@
+"""v2 typed contracts for the pytyche analysis pipeline.
+
+This module IS the API reference. Each frozen dataclass defines a contract
+between pipeline stages, with docstrings documenting fields, invariants,
+and the containment level it operates at.
+
+Containment chain::
+
+    Visitor → Variant → Experiment → Program
+
+Orthogonal axis — Segment::
+
+    Visitor → Variant → Experiment → Program
+       ↑
+    Segment ─┘  (cross-cutting rule/group lens)
+
+Key boundaries enforced by types:
+
+- **Observed ↔ truth**: ``ObservedExperimentData`` has NO truth field.
+  Analysis code structurally cannot peek at ground truth.
+- **Analysis ↔ diagnostics**: ``AnalysisResult`` carries core results.
+  ``DiagnosticsBundle`` carries PyMC internals, returned separately.
+- **Discovery ↔ internals**: ``DiscoveredSegment`` exposes segment
+  outputs. The fitted estimator object is never exposed downstream.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import enum
+from datetime import datetime
+from typing import TYPE_CHECKING, ClassVar, Literal, NamedTuple
+
+import numpy as np
+import pandas as pd
+
+if TYPE_CHECKING:
+    from arviz import InferenceData
+
+
+# ---------------------------------------------------------------------------
+# Enums
+# ---------------------------------------------------------------------------
+
+
+class MetricFamily(enum.StrEnum):
+    """Abstract metric family taxonomy.
+
+    Determines model structure and decomposition availability.
+    """
+
+    BINARY = "binary"
+    HURDLE_REAL = "hurdle_real"
+    REAL = "real"
+
+
+class Decision(enum.StrEnum):
+    """Monitoring decision outcome.
+
+    ``SHIP``: deploy the treatment.
+    ``CONTINUE``: keep collecting data.
+    ``STOP``: abandon the treatment (harmful or futile).
+    """
+
+    SHIP = "ship"
+    CONTINUE = "continue"
+    STOP = "stop"
+
+
+class ClaimLevel(enum.StrEnum):
+    """What the operator can claim from the analysis.
+
+    Describes the evidentiary strength, not the splitting mechanism.
+    Stable across estimator changes (e.g. BCF makes splitting optional).
+
+    ``EXPLORATORY``: data-driven discovery, not pre-registered.
+    ``HONEST_ESTIMATE``: sample-split or honest-forest estimates.
+    ``CONFIRMED``: replicated in a hold-out experiment.
+    """
+
+    EXPLORATORY = "exploratory"
+    HONEST_ESTIMATE = "honest_estimate"
+    CONFIRMED = "confirmed"
+
+
+# ---------------------------------------------------------------------------
+# Visitor-level contract (Level 1)
+# ---------------------------------------------------------------------------
+
+
+#: Required columns and their numpy dtypes for visitor DataFrames.
+#:
+#: Both generators and production loaders MUST produce DataFrames with at
+#: least these columns.  Additional feature columns (segment assignments,
+#: device, country, etc.) are permitted and used by HTE discovery.
+#:
+#: Invariants:
+#:   - One row per visitor (unique ``visitor_id``).
+#:   - ``revenue >= 0``.
+#:   - Generator expectation: ``converted`` implies ``revenue > 0``.
+#:     Production data may have ``converted=True, revenue=0`` (free trials,
+#:     coupons) — analysis handles both.
+VISITOR_SCHEMA: dict[str, str] = {
+    "visitor_id": "object",          # string identifier
+    "experiment_id": "object",       # string identifier
+    "variant": "object",             # string variant name
+    "converted": "bool",             # did the visitor convert?
+    "revenue": "float64",            # total revenue (0.0 if not converted)
+    "orders_count": "int64",         # number of orders placed
+    "sessions_count": "int64",       # number of sessions observed
+}
+
+
+# ---------------------------------------------------------------------------
+# Segment contracts (cross-cutting axis)
+# ---------------------------------------------------------------------------
+
+# --- Rule algebra ---
+# Discriminated union: each operator gets its own dataclass.
+# Invalid combos (e.g. "eq" with a float threshold) are impossible to
+# construct.
+
+
+@dataclasses.dataclass(frozen=True)
+class EqRule:
+    """Categorical equality: ``feature == value``.
+
+    Example: ``EqRule("lifecycle_stage", "new_visitor")``.
+    """
+
+    feature: str
+    value: str
+
+
+@dataclasses.dataclass(frozen=True)
+class InRule:
+    """Categorical set membership: ``feature in values``.
+
+    Example: ``InRule("device", ("mobile", "tablet"))``.
+    """
+
+    feature: str
+    values: tuple[str, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class ComparisonRule:
+    """Numeric threshold: ``feature <op> threshold``.
+
+    Example: ``ComparisonRule("age", "gt", 35.0)`` means ``age > 35``.
+    """
+
+    feature: str
+    operator: Literal["gt", "gte", "lt", "lte"]
+    threshold: float
+
+
+@dataclasses.dataclass(frozen=True)
+class BetweenRule:
+    """Numeric range: ``low <= feature <= high``.
+
+    Inclusive on both ends.
+
+    Example: ``BetweenRule("spend", 10.0, 100.0)``.
+    """
+
+    feature: str
+    low: float
+    high: float
+
+    def __post_init__(self) -> None:
+        if self.low > self.high:
+            raise ValueError(
+                f"BetweenRule: low ({self.low}) must be <= high ({self.high})"
+            )
+
+
+#: Union of all rule clause types.  Clauses within a ``SegmentRule``
+#: are AND-combined.
+RuleClause = EqRule | InRule | ComparisonRule | BetweenRule
+
+
+@dataclasses.dataclass(frozen=True)
+class SegmentRule:
+    """Rule defining a group of visitors.
+
+    Shared across all segment contexts (manual, discovered, registered).
+    Clauses are AND-combined.  Canonical sort by feature name ensures
+    deterministic equality, hashing, and serialization regardless of
+    input order.
+
+    Level: cross-cutting (applied over visitor sets).
+    """
+
+    description: str
+    clauses: tuple[RuleClause, ...]
+
+    def __post_init__(self) -> None:
+        if not self.clauses:
+            raise ValueError("SegmentRule must have at least one clause")
+        # Enforce canonical sort: primary by feature name, secondary by
+        # clause type name for deterministic ordering of same-feature clauses
+        # (e.g. ComparisonRule("age", "gt", 18) before EqRule("age", "senior")).
+        def sort_key(c):
+            return (c.feature, type(c).__name__, repr(c))
+        sorted_clauses = tuple(sorted(self.clauses, key=sort_key))
+        if self.clauses != sorted_clauses:
+            object.__setattr__(self, "clauses", sorted_clauses)
+
+
+@dataclasses.dataclass(frozen=True)
+class DiscoveredSegment:
+    """HTE discovery output.  Tight — no optional fields.
+
+    Produced by the HTE estimation pipeline (CausalForestDML, BCF, etc.).
+    The fitted estimator is NOT exposed — downstream sees only this output.
+
+    Level: cross-cutting (segment × experiment).
+
+    Fields:
+        rule: The segment-defining rule.
+        gate_estimate: Estimated treatment effect for this segment (metric-
+            native units).
+        gate_ci: 80% credible/confidence interval for the gate estimate.
+        segment_size: Number of visitors in this segment.
+        segment_pct: Fraction of total visitors in this segment.
+        stability_score: Estimator-dependent stability measure in [0, 1].
+            CausalForestDML: bootstrap replicability.
+            BCF: derived from posterior credible interval width of τ(x).
+            Segments below 0.80 threshold are flagged.
+    """
+
+    CONTRACT_VERSION: ClassVar[int] = 1
+
+    rule: SegmentRule
+    gate_estimate: float
+    gate_ci: tuple[float, float]
+    segment_size: int
+    segment_pct: float
+    stability_score: float
+
+
+@dataclasses.dataclass(frozen=True)
+class DiscoveryProvenance:
+    """Compact snapshot of HTE discovery origin.
+
+    Avoids bloating/duplicating ``DiscoveredSegment`` when carried into
+    a ``RegisteredSegment``.
+    """
+
+    gate_estimate: float
+    stability_score: float
+    segment_size: int
+    discovered_at: datetime
+
+
+@dataclasses.dataclass(frozen=True)
+class RegisteredSegment:
+    """Operator-reviewed, registry-registered segment.
+
+    Level: cross-cutting (segment in registry).
+
+    Lifecycle::
+
+        HTE discovery → DiscoveredSegment
+            → operator review → RegisteredSegment(lifecycle="registered")
+            → dbt SQL → Redis → RegisteredSegment(lifecycle="deployed")
+            → experiment targeting
+
+    Fields:
+        key: Snake_case registry identifier (e.g. ``"high_value_mobile"``).
+        rule: The segment-defining rule.
+        provenance: Discovery origin, or ``None`` for manually-defined
+            segments.
+        lifecycle: Current lifecycle stage.
+    """
+
+    CONTRACT_VERSION: ClassVar[int] = 1
+
+    key: str
+    rule: SegmentRule
+    provenance: DiscoveryProvenance | None
+    lifecycle: Literal["registered", "deployed"]
+
+
+# ---------------------------------------------------------------------------
+# Variant-level contract (Level 2)
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class VariantData:
+    """Per-visitor observations for a single experiment variant.
+
+    Level: variant.
+
+    The ``visitors`` DataFrame MUST conform to ``VISITOR_SCHEMA`` (at
+    minimum).  Additional feature columns are permitted.
+
+    Fields:
+        name: Variant name (e.g. ``"control"``, ``"treatment_a"``).
+        visitors: DataFrame with one row per visitor.
+        n_visitors: Row count (redundant with ``len(visitors)`` — fail-
+            closed validation).
+        n_conversions: Count of ``converted == True`` rows.
+        total_revenue: Sum of ``revenue`` column.
+    """
+
+    name: str
+    visitors: pd.DataFrame
+    n_visitors: int
+    n_conversions: int
+    total_revenue: float
+
+    def __post_init__(self) -> None:
+        if len(self.visitors) != self.n_visitors:
+            raise ValueError(
+                f"VariantData '{self.name}': len(visitors)={len(self.visitors)} "
+                f"!= n_visitors={self.n_visitors}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Experiment-level contract (Level 3) — observed data
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class ObservedExperimentData:
+    """Input data for a single experiment analysis run.
+
+    Level: experiment.
+
+    This type has NO truth field.  Ground truth is structurally excluded
+    so that analysis code cannot peek at it.  Generators produce a
+    ``CalibrationBundle`` that pairs observed data with truth; the
+    calibration runner unpacks the bundle and passes only the observed
+    data to ``analyze()``.
+
+    Production path: ``load_experiment()`` returns this directly.
+    Simulation path: ``generate()`` → ``CalibrationBundle`` → runner unpacks.
+
+    Fields:
+        experiment_id: Unique experiment identifier.
+        metric: Canonical metric name (e.g. ``"revenue_per_visitor"``).
+        variants: List of variant data, minimum 2.  The first variant is
+            conventionally the control/baseline.
+    """
+
+    CONTRACT_VERSION: ClassVar[int] = 1
+
+    experiment_id: str
+    metric: str
+    variants: list[VariantData]
+
+    def __post_init__(self) -> None:
+        if len(self.variants) < 2:
+            raise ValueError(
+                "ObservedExperimentData requires at least 2 variants, "
+                f"got {len(self.variants)}"
+            )
+        names = [v.name for v in self.variants]
+        if len(names) != len(set(names)):
+            raise ValueError(
+                f"Duplicate variant names: {names}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Alignment contract (cross-cutting)
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class AlignedVisitorArray:
+    """Array aligned 1:1 with concatenated visitor rows.
+
+    Any per-visitor array (e.g. CATE predictions) MUST be wrapped in this
+    type to enforce explicit alignment with the concatenated visitor rows::
+
+        visitors = pd.concat([v.visitors for v in data.variants],
+                             ignore_index=True)
+        assert len(array.values) == len(visitors)
+        # array.values[i] corresponds to visitors.iloc[i]
+
+    The type name IS the documentation — when an agent sees
+    ``cate_per_visitor: AlignedVisitorArray``, the alignment contract is
+    self-evident.
+
+    Fields:
+        values: The per-visitor array.
+        n_visitors: Expected length (redundant — fail-closed validation).
+    """
+
+    values: np.ndarray
+    n_visitors: int
+
+    def __post_init__(self) -> None:
+        if self.values.ndim != 1:
+            raise ValueError(
+                f"AlignedVisitorArray: values must be 1-D (scalar per visitor), "
+                f"got {self.values.ndim}-D with shape {self.values.shape}"
+            )
+        if len(self.values) != self.n_visitors:
+            raise ValueError(
+                f"AlignedVisitorArray: len(values)={len(self.values)} "
+                f"!= n_visitors={self.n_visitors}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Experiment-level contracts (Level 3) — analysis results
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class DecompositionSamples:
+    """Posterior samples for frequency and severity lift components.
+
+    Only meaningful for hurdle metrics (``MetricFamily.HURDLE_REAL``).
+    Frequency = conversion probability lift.  Severity = AOV lift given
+    conversion.
+
+    Fields:
+        frequency_lift_samples: Per-sample frequency component lift.
+        severity_lift_samples: Per-sample severity component lift.
+    """
+
+    frequency_lift_samples: np.ndarray
+    severity_lift_samples: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
+class ComparisonResult:
+    """Posterior comparison between two variants.
+
+    Level: experiment.
+
+    Uses **role-based naming**: ``baseline`` and ``comparison`` are roles
+    within THIS comparison, not properties of the variants themselves.
+    The same variant can play different roles in different comparisons.
+
+    Lift semantics: ``lift_samples`` always contains **absolute** lift
+    (``comparison - baseline``) in metric-native units.  ``lift_unit``
+    indicates the metric's natural presentation unit (``"pct"`` for
+    binary metrics, ``"dollar"`` for revenue metrics) so display layers
+    can derive percentage lift when rendering.
+
+    Fields:
+        baseline: Variant name serving as the baseline in this comparison.
+        comparison: Variant name being compared to the baseline.
+        method: ``"compare_to_control"`` or ``"best_of_rest"``.
+        probability_positive: P(comparison > baseline).
+        probability_better: P(comparison > baseline + threshold).
+        probability_harmful: P(baseline > comparison + threshold).
+        expected_loss_baseline: E[max(comparison - baseline, 0)] — cost of
+            choosing baseline when comparison is better.
+        expected_loss_comparison: E[max(baseline - comparison, 0)] — cost of
+            choosing comparison when baseline is better.
+        expected_loss_samples_baseline: Per-sample loss array for baseline.
+        expected_loss_samples_comparison: Per-sample loss array for comparison.
+        lift_samples: Absolute lift samples (``comparison - baseline``) in
+            metric-native units.  Always absolute regardless of metric family.
+        lift_unit: Metric's natural presentation unit (``"pct"`` for binary,
+            ``"dollar"`` for revenue).  Display hint only — ``lift_samples``
+            is always absolute.
+        lift_ci: (low, high) credible interval for lift.
+        lift_ci_level: CI level (default 0.80).
+        decomposition: Frequency/severity decomposition (hurdle metrics only).
+    """
+
+    baseline: str
+    comparison: str
+    method: Literal["compare_to_control", "best_of_rest"]
+    probability_positive: float
+    probability_better: float
+    probability_harmful: float
+    expected_loss_baseline: float
+    expected_loss_comparison: float
+    expected_loss_samples_baseline: np.ndarray
+    expected_loss_samples_comparison: np.ndarray
+    lift_samples: np.ndarray
+    lift_unit: str
+    lift_ci: tuple[float, float]
+    lift_ci_level: float = 0.80
+    decomposition: DecompositionSamples | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class MonitoringRecommendation:
+    """Monitoring decision with supporting evidence.
+
+    Level: experiment.
+
+    Fields:
+        decision: Ship, continue, or stop.
+        expected_loss_baseline: Expected loss of choosing baseline.
+        expected_loss_comparison: Expected loss of choosing comparison.
+        probability_positive: P(comparison > baseline).
+        probability_better: P(comparison meaningfully better).
+        probability_harmful: P(comparison meaningfully harmful).
+        thresholds: Decision thresholds used (e.g.
+            ``{"expected_loss_tolerance": 0.001, ...}``).
+    """
+
+    decision: Decision
+    expected_loss_baseline: float
+    expected_loss_comparison: float
+    probability_positive: float
+    probability_better: float
+    probability_harmful: float
+    thresholds: dict[str, float]
+
+
+@dataclasses.dataclass(frozen=True)
+class AnalysisResult:
+    """Complete analysis output (Layers 1+2).
+
+    Level: experiment.
+
+    Layer 1: Core comparison and monitoring decision.
+    Layer 2: HTE discovery (segments + per-visitor CATEs).
+
+    HTE stays on ``AnalysisResult`` because BCF produces both comparison
+    posteriors and CATEs from a single model — separating them would force
+    an artificial split.
+
+    ``InferenceData`` (PyMC internals) is NOT on this type.  It lives in
+    ``DiagnosticsBundle``, returned separately by ``analyze()``.
+
+    Fields:
+        experiment_id: Experiment identifier.
+        metric: Metric analyzed.
+        comparisons: One ``ComparisonResult`` per pairwise comparison.
+        monitoring: Decision recommendation.
+        analyzed_at: Timestamp of analysis completion.
+        segments: Discovered segments (``None`` if HTE did not run).
+        cate_per_visitor: Per-visitor CATE array aligned with concatenated
+            visitor rows (``None`` if HTE did not run).
+    """
+
+    CONTRACT_VERSION: ClassVar[int] = 1
+
+    experiment_id: str
+    metric: str
+    comparisons: list[ComparisonResult]
+    monitoring: MonitoringRecommendation
+    analyzed_at: datetime
+    segments: list[DiscoveredSegment] | None = None
+    cate_per_visitor: AlignedVisitorArray | None = None
+
+
+class DiagnosticsBundle(NamedTuple):
+    """Layer 3: PyMC internals.  Not part of the analysis contract.
+
+    Transparent container — callers that don't need diagnostics simply
+    ignore the second element::
+
+        result, _ = analyze(data)
+
+    Following the ArviZ opinionated Bayes workflow, diagnostics are not
+    optional — every analysis produces traces.  ``analyze()`` always
+    returns ``tuple[AnalysisResult, DiagnosticsBundle]``.
+    """
+
+    inference_data: InferenceData
+
+
+# ---------------------------------------------------------------------------
+# Truth boundary contracts (simulation only)
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class CalibrationTruth:
+    """Ground truth for a single calibration/simulation run.
+
+    This type exists ONLY in the simulation/calibration path.  Production
+    analysis never sees it.  The type boundary enforces this::
+
+        analyze(ObservedExperimentData) -> AnalysisResult  # no truth
+        calibrate(AnalysisResult, CalibrationTruth) -> CalibrationRecord
+
+    Fields:
+        effect: Absolute metric-native treatment effect (e.g. +$0.12 RPV).
+        metric_id: Canonical metric name.
+        metric_family: Abstract family taxonomy value.
+        effect_components: Decomposition by named component
+            (e.g. ``{"conv_effect": 0.02, "aov_effect": 0.10}``).
+        cate_per_visitor: Per-visitor true CATEs, aligned with
+            concatenated visitor rows.
+        conv_cate_per_visitor: Per-visitor conversion CATE (p1 - p0) * m0.
+            Hurdle metrics only; ``None`` for binary.
+        aov_cate_per_visitor: Per-visitor AOV CATE p1 * (m1 - m0).
+            Hurdle metrics only; ``None`` for binary.
+        p0_per_visitor: Per-visitor control conversion probabilities.
+            Hurdle metrics only; ``None`` for binary.
+        p1_per_visitor: Per-visitor treatment conversion probabilities.
+            Hurdle metrics only; ``None`` for binary.
+        m0_per_visitor: Per-visitor control severity means.
+            Hurdle metrics only; ``None`` for binary.
+        m1_per_visitor: Per-visitor treatment severity means.
+            Hurdle metrics only; ``None`` for binary.
+    """
+
+    CONTRACT_VERSION: ClassVar[int] = 1
+
+    effect: float
+    metric_id: str
+    metric_family: MetricFamily
+    effect_components: dict[str, float]
+    cate_per_visitor: AlignedVisitorArray
+    conv_cate_per_visitor: AlignedVisitorArray | None = None
+    aov_cate_per_visitor: AlignedVisitorArray | None = None
+    p0_per_visitor: AlignedVisitorArray | None = None
+    p1_per_visitor: AlignedVisitorArray | None = None
+    m0_per_visitor: AlignedVisitorArray | None = None
+    m1_per_visitor: AlignedVisitorArray | None = None
+
+
+class CalibrationBundle(NamedTuple):
+    """Transparent container pairing observed data with ground truth.
+
+    Unpackable::
+
+        observed, truth = bundle
+
+    Generators produce this.  The calibration runner unpacks it, passes
+    ``observed`` to ``analyze()`` (which cannot see truth), then evaluates
+    the result against ``truth`` separately.
+    """
+
+    observed: ObservedExperimentData
+    truth: CalibrationTruth
+
+
+# ---------------------------------------------------------------------------
+# Program-level contract (Level 4)
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class CalibrationRecord:
+    """Per-seed evaluation record produced by the calibration pipeline.
+
+    Level: program.
+
+    Output of ``calibrate(AnalysisResult, CalibrationTruth, oracle_config)``.
+    All fields are JSON-serializable (no numpy arrays, no callables).
+
+    Uses agent-proof naming:
+    - ``analysis_mode`` is a ``ClaimLevel`` (not bare string).
+    - ``metric_family`` is a ``MetricFamily`` (not bare string).
+    - ``decision`` is a ``Decision`` (not bare string).
+    - ``est_lift_mean`` → ``estimated_lift`` (clearer).
+
+    Fields:
+        scenario_id: Identifier for the simulation scenario.
+        seed: Random seed for this run.
+        analysis_mode: Evidentiary claim level of the analysis.
+        effect: True planted treatment effect (from truth).
+        metric_id: Canonical metric name.
+        metric_family: Abstract family taxonomy.
+        effect_components: True effect decomposition (from truth).
+        estimator_id: Model/estimator used (e.g. ``"hurdle_lognormal"``).
+        estimated_lift: Posterior mean of the absolute lift estimate
+            (metric-native units, matching ``effect``).
+        ci_low: Lower bound of the credible interval.
+        ci_high: Upper bound of the credible interval.
+        ci_level: CI level (e.g. 0.80).
+        probability_positive: P(treatment > baseline).
+        probability_better: P(comparison > baseline + threshold).
+        probability_harmful: P(baseline > comparison + threshold).
+        expected_loss_baseline: Expected loss of choosing baseline.
+        expected_loss_comparison: Expected loss of choosing treatment.
+        decision: Monitoring decision made.
+        oracle_decision: The decision the oracle would have made given the
+            true effect.  Always a concrete ``Decision`` value — never
+            ``None``.  Persisted directly from ``_oracle_decision()`` so
+            downstream consumers (scorecard, notebooks) never need to
+            re-infer it from ``decision`` + ``decision_correct``.
+        decision_correct: Whether the decision was correct given truth
+            (``None`` if correctness is ambiguous, e.g. true effect near
+            zero and decision is ``CONTINUE``).
+        regret: Magnitude of decision error in metric-native units
+            (``None`` if not applicable).
+    """
+
+    CONTRACT_VERSION: ClassVar[int] = 1
+
+    scenario_id: str
+    seed: int
+    analysis_mode: ClaimLevel
+    effect: float
+    metric_id: str
+    metric_family: MetricFamily
+    effect_components: dict[str, float]
+    estimator_id: str
+    estimated_lift: float
+    ci_low: float
+    ci_high: float
+    ci_level: float
+    probability_positive: float
+    probability_better: float
+    probability_harmful: float
+    expected_loss_baseline: float
+    expected_loss_comparison: float
+    decision: Decision
+    oracle_decision: Decision
+    decision_correct: bool | None
+    regret: float | None
+
+
+# ---------------------------------------------------------------------------
+# Revenue model contracts (simulation only)
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class ProductCategory:
+    """A single product category in a cart-based revenue model.
+
+    Fields:
+        name: Category identifier (e.g. ``"budget"``, ``"mid"``, ``"premium"``).
+        base_price: Mean price for this category (in dollars).  Must be > 0.
+        price_std: Standard deviation of within-category price variation.
+            Actual price is drawn from ``Normal(base_price, price_std)``,
+            clipped to ``base_price / 2`` minimum (no near-zero prices).
+            Use ``0.0`` for deterministic prices.  Must be >= 0.
+        base_purchase_prob: Baseline Bernoulli purchase probability for this
+            category (before visitor-level affinity and treatment adjustments).
+            Must be in ``(0, 1]``.
+    """
+
+    name: str
+    base_price: float
+    price_std: float
+    base_purchase_prob: float
+
+    def __post_init__(self) -> None:
+        if self.base_price <= 0:
+            raise ValueError(
+                f"ProductCategory({self.name!r}): base_price must be > 0, "
+                f"got {self.base_price}"
+            )
+        if self.price_std < 0:
+            raise ValueError(
+                f"ProductCategory({self.name!r}): price_std must be >= 0, "
+                f"got {self.price_std}"
+            )
+        if not (0 < self.base_purchase_prob <= 1):
+            raise ValueError(
+                f"ProductCategory({self.name!r}): base_purchase_prob must be "
+                f"in (0, 1], got {self.base_purchase_prob}"
+            )
+
+
+@dataclasses.dataclass(frozen=True)
+class CartRevenueConfig:
+    """Cart-based revenue model configuration.
+
+    Revenue for a converter is computed as the sum of prices for categories
+    where a per-visitor Bernoulli event fires.  The purchase probability for
+    category ``j`` and visitor ``i`` is:
+
+        ``purchase_prob_j(i) = sigmoid(logit(base_purchase_prob_j)
+                                       + visitor_affinity_j(i)
+                                       + effect_scale × treatment_delta_j(i))``
+
+    The cart sampler distributes the severity surface scalar shift across
+    categories proportionally to each category's ``base_purchase_prob``
+    (see design doc D9).
+
+    When all Bernoulli events fail (empty cart), a minimum-purchase fallback
+    forces the cheapest category.
+
+    Fields:
+        categories: Ordered list of product categories.  Must be non-empty.
+        base_quantity_mu: Mean of per-converter quantity distribution.  Must be > 0.
+        base_quantity_sigma: Std of per-converter quantity distribution.  Must be >= 0.
+    """
+
+    categories: list[ProductCategory]
+    base_quantity_mu: float = 1.0
+    base_quantity_sigma: float = 0.0
+
+    def __post_init__(self) -> None:
+        if len(self.categories) < 1:
+            raise ValueError(
+                "CartRevenueConfig: categories must have at least 1 entry, "
+                f"got {len(self.categories)}"
+            )
+        if self.base_quantity_mu <= 0:
+            raise ValueError(
+                f"CartRevenueConfig: base_quantity_mu must be > 0, "
+                f"got {self.base_quantity_mu}"
+            )
+        if self.base_quantity_sigma < 0:
+            raise ValueError(
+                f"CartRevenueConfig: base_quantity_sigma must be >= 0, "
+                f"got {self.base_quantity_sigma}"
+            )

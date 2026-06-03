@@ -18,6 +18,13 @@ Bayesian causal inference library for zero-inflated outcomes — GPU-accelerated
 - **Use battle-tested libraries.** Prefer JAX/NumPy/SciPy idioms. Build on bartz for BART/BCF kernels rather than reimplementing.
 - **Read the docs first.** Before using a library, framework, or API — check the actual documentation. Don't guess at API shapes, CLI flags, or behavior.
 - **Write maintainable software.** Readable code, minimum-needed abstraction, good docstrings on public symbols.
+- **Estimate first, THEN scale.** Software estimation works the way real engineers do it: break the work into parts, give a rough sizing for each part (the *raw* gut estimate — what you actually believe each part will take, no padding for known bias), THEN multiply by a scale factor that absorbs your systematic mis-estimation. The order matters: if you adjust during sizing because you "know" you mis-estimate, the scale factor gets applied to an already-adjusted number and the calibration breaks. Raw estimates must stay raw — that's what the factor calibrates against. The scale factor is the durable signal — if part A came in at 0.5× the raw estimate (i.e. half the time), part B is also likely 0.5× the raw estimate, because the *consistency* of complexity-misjudgment is more reliable than any individual gut number. **Log raw-predicted vs actual** to `docs/scratch/claude-estimate-calibration.md` (log the raw number, not the scaled one — otherwise the factor drifts toward 1 over time as you absorb your own correction).
+  - **Direction matters.** Real human engineers typically under-estimate, so their scale factor sits >1 (they need to inflate). Claude in this project has consistently OVER-estimated dev work — predicted durations have come in substantially longer than reality — so the scale factor sits <1 (deflate). Don't default to a >1 factor "just in case"; use the latest factor from the calibration log. If the log is empty / insufficient, label the estimate as **uncalibrated** and don't apply a default factor at all.
+  - **Scope: dev effort only.** This rule applies to human-Claude collaborative engineering work (time to implement a feature, debug something, refactor scope). It does NOT apply to GPU wallclock, sweep duration, disk usage, or other quantities that are measurable / calculable from known unit costs × n_units. Those go in concrete bench artifacts or are derived inline ("4 min/fit × 50 fits = ~3.3 GPU-hr"), not the calibration log.
+  - Don't volunteer dev-effort estimates as load-bearing framing — opening a response with "this is a quarter of work" or "~3 weeks" before the user asked biases their planning toward whatever number you pulled out of your ass.
+  - When the user asks: give the decomposed raw estimate, then apply the scale factor explicitly, then hand them a range. "Each part is raw ~1 day × 5 parts = 5 days raw × 0.5× scale (per log entries) = ~2.5 days, ±1 day." The two numbers stay separately visible so the calibration loop has something to land on next time.
+- **Refer to work descriptively, not by opaque IDs.** Bare "C.7", "B.6", "Z.13", "D.2", "Q11" require the reader to cross-reference tasks.md / design.md and produce no signal on hover. Say "write the pilot result doc (tasks.md 4.7)" instead — the descriptive phrase carries meaning, the parenthetical lets the reader locate the source if they want. Same for spec scenarios, design decisions, open questions, and section-roman-numeral references inside any artifact.
+- **`uv sync --extra X` removes packages from extras you don't list.** This is uv's documented behavior, not a bug, but it's a footgun in this repo because the project has editable `[tool.uv.sources]` for bartz + stochtree (and several heavy optional groups like `gpu` / `cpu-bcf` / `tracking`). Running `uv sync --extra dev` will silently remove the editable forks and GPU deps. **Always use `uv sync --all-extras`** for environment work in this repo, OR explicitly name every extra you need. For ad-hoc editable installs, prefer `uv pip install -e <path>` over `uv sync` so the rest of the env is left alone.
 
 ## Documentation
 
@@ -83,11 +90,37 @@ src/pytyche/
 ├── target/               # Sequential targeting (Thompson allocation)
 ├── compare/              # Variant comparison + monitoring
 ├── diagnostics/          # General convergence diagnostics (R-hat, ESS)
+│   └── run_monitor.py    # Operational resource monitoring (RunLog, HWMonitor, ResourceSummary)
+├── research/             # Alternative implementations kept for comparison/diagnostic value (not public API)
 ├── contracts.py          # ClaimLevel + observed-vs-truth types
 └── ...
 ```
 
 Tests in `tests/` matching source structure. Contract suite for the BCF public API at `tests/test_bcf/test_contract.py`.
+
+## Experiment tracking — use `dvc repro`, not raw script invocations
+
+Calibration SBC sweeps and downstream stages run through DVC, not via direct
+`python scripts/...` invocations. The pipeline (`dvc.yaml` at repo root +
+`params.yaml`) defines four stages: `train_sweep`, `test_sweep`,
+`fit_corrections`, `evaluate_layered`. Run via:
+
+```bash
+dvc repro train_sweep         # full train sweep (~5 GPU-hr at n_configs=50)
+dvc repro test_sweep          # test sweep (~1 GPU-hr at n_configs=10)
+dvc repro fit_corrections     # fit R(p) + scale-family on train sweep
+dvc repro evaluate_layered    # apply correction to test sweep, score
+```
+
+`dvc repro` wires up the manifest writer + dvclive metrics in
+`scripts/calibration_sweep_v2.py` and runs with `params.yaml`-driven sweep
+IDs so the output paths are stable. Direct `python scripts/calibration_sweep_v2.py`
+invocations still work (the script reads `--output-dir` + `--master-seed`
+etc.) but skip the canonical pipeline shape and may produce un-tracked
+sweep dirs. Use direct invocation only for one-off exploratory runs
+(e.g., `--n-configs 3 --dry-run` for argparse smoke), not for pilot or
+production sweeps. See `docs/concepts/experiment-tracking.md` for the
+manifest schema + dvclive integration rationale.
 
 ## Testing
 
@@ -97,6 +130,24 @@ Tests in `tests/` matching source structure. Contract suite for the BCF public A
 - **Calibration tier:** SBC sweep regression checks. On-demand.
 
 Entry point: `./scripts/run-tests.sh [tier]`. GPU tier wraps `podman run` against the pytyche-gpu container.
+
+### Running tests during development — DON'T run the full suite per small change
+
+The bartz mcmcstep regression alone takes 4–7 minutes. Running it after every small edit destroys iteration speed and burns user time. Default behaviour:
+
+- **After a small targeted change:** run only the directly-affected test file(s) (`pytest path/to/test_specific.py`). This usually completes in <60s.
+- **At a logical checkpoint** (e.g., done with a stage, about to commit): run the focused subset that was actually modified, and rely on CI for the full regression.
+- **Before commit at a section boundary:** run the full bartz regression once. Not per-edit.
+- **Profile per-test cost** before deciding to run a suite: `pytest --collect-only -q` + `pytest --durations=10` give you the time budget. If a test is >10s, treat each run as expensive.
+
+### Never tail piped output for in-flight commands
+
+A long bash command piped to `| tail -N` BUFFERS — `tail` can only emit after the upstream finishes. So during execution there's nothing to read; the command appears hung even when it's making progress. This breaks both interactive monitoring and the harness's mid-execution check via `Read` on the output file.
+
+Instead:
+- For long commands, use `run_in_background=True` so the harness writes stdout/stderr to a file you can `Read` mid-execution.
+- If you must tee for both inline display and later parsing, use `2>&1 | tee /tmp/output.log` (writes to file as it goes) — never `2>&1 | tail -N` as the only sink.
+- For "show me the last N lines after this completes," use the file: `Read` it with the appropriate offset, don't pre-truncate via `tail`.
 
 ## SBC as a Regression Metric
 
@@ -119,7 +170,7 @@ Treat SBC sweeps as something you check after every significant change, not as a
 
 ## Subagent Context
 
-`AGENTS.md` — implementation subagent guide (TDD methodology, JAX/JIT testing patterns, reporting format). Referenced by `/opsx:apply` when dispatching implementers.
+`CLAUDE-AGENT.md` — implementation subagent guide (TDD methodology, JAX/JIT testing patterns, reporting format, dispatch-flow `---QUESTION---` sentinel). Referenced by `/opsx:apply` when dispatching implementers. Companion: `docs/concepts/testing-philosophy.md` (the "why" behind the testing practices).
 
 Worktree isolation supported — subagents can run with `isolation: "worktree"` for parallel dispatch.
 
