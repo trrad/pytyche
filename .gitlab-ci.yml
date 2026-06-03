@@ -20,6 +20,8 @@ stages:
   - build-image
   - test
   - security
+  - docs
+  - deploy
 
 include:
   # GitLab security scanners (added at project init; kept for OSS hygiene)
@@ -155,3 +157,69 @@ pytest-standard:
     - python -m pytest --ignore=tests/test_bench -m "not gpu and not slow and not calibration and not benchmark"
   rules:
     - if: $CI_COMMIT_BRANCH
+
+# ── Docs: build (MR validation) ────────────────────────────────────────
+# Sphinx strict (-W) build on every MR. No publish. Fails the pipeline if
+# the build emits any warning.
+docs-build:
+  stage: docs
+  image: python:3.11-slim
+  before_script:
+    - *python_before
+    - pip install -e ".[docs]"
+  script:
+    - sphinx-build -W -b html docs/ docs/_build/html
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes:
+        - docs/**/*
+        - src/**/*
+        - pyproject.toml
+        - .gitlab-ci.yml
+
+# ── Docs: pytest (test_docs/ tier) ─────────────────────────────────────
+# Runs the four doc-coverage tests plus the frontmatter + drift checks.
+# Initially allow_failure: true per phased rollout (D6, design Phase 10
+# promotes to blocking).
+docs-tests:
+  stage: docs
+  image: python:3.11-slim
+  before_script:
+    - *python_before
+    - pip install -e ".[docs,dev]"
+  script:
+    - pytest tests/test_docs/ -v
+  allow_failure: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes:
+        - docs/**/*
+        - src/**/*
+        - tools/docs/**/*
+        - tests/test_docs/**/*
+        - pyproject.toml
+
+# ── Pages: build + publish on main ─────────────────────────────────────
+# Runs only on push to main. Builds the site into `public/` (GitLab Pages
+# convention), runs the docs-health step which feeds the dashboard data
+# into the same build, and publishes the result.
+pages:
+  stage: deploy
+  image: python:3.11-slim
+  before_script:
+    - *python_before
+    - pip install -e ".[docs]"
+  script:
+    # docs-health step: drift detector + polish reporter write the JSON
+    # the doc-health dashboard consumes during sphinx-build.
+    - mkdir -p docs/meta
+    - python -m tools.docs.doc_drift --docs-root docs/ --json-out docs/meta/_drift.json || echo "drift detector returned non-zero; continuing"
+    - python -m tools.docs.doc_polish --docs-root docs/ --json-out docs/meta/_polish.json
+    - python -c "import json, pathlib; data = {'polish': json.loads(pathlib.Path('docs/meta/_polish.json').read_text()), 'drift': json.loads(pathlib.Path('docs/meta/_drift.json').read_text())}; pathlib.Path('docs/meta/_health_data.json').write_text(json.dumps(data, indent=2))"
+    # Build the site into public/ (the GitLab Pages artifact path).
+    - sphinx-build -W -b html docs/ public/
+  artifacts:
+    paths:
+      - public
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"

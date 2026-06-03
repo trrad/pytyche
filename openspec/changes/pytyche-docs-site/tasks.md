@@ -54,16 +54,16 @@
 
 ## 4. CI and GitLab Pages Publishing
 
-- [ ] 4.1 Add `.gitlab-ci.yml` `pages` job: runs on `main`, installs the
+- [x] 4.1 Add `.gitlab-ci.yml` `pages` job: runs on `main`, installs the
   `[docs]` extra, executes `sphinx-build -W -b html docs/ public/`,
   declares `public/` as the GitLab Pages artifact, fails on build error.
-- [ ] 4.2 Add `.gitlab-ci.yml` `docs-build` job: runs on merge requests,
+- [x] 4.2 Add `.gitlab-ci.yml` `docs-build` job: runs on merge requests,
   same build command, no publish.
 - [ ] 4.3 Verify first successful pipeline on main publishes to
   `https://tradcliffe2.gitlab.io/tyche/`. Confirm the landing page,
   four Diátaxis sections, and the health page (placeholder at this
-  stage) all render.
-- [ ] 4.4 Update `README.md` to include a "Documentation:
+  stage) all render. (USER-ACTION GATE)
+- [x] 4.4 Update `README.md` to include a "Documentation:
   https://tradcliffe2.gitlab.io/tyche/" link near the top.
 
 ## 5. Layered Reference
@@ -133,7 +133,7 @@
   `review-state: drafting`, `last-human-review: <migration commit date>`,
   `depends-on:` filled by the migrating author's best declaration,
   `owner: unowned` unless a current owner is obvious.
-- [ ] 7.5 Populate frontmatter on `intended-use.md` (from 3.1) and
+- [x] 7.5 Populate frontmatter on `intended-use.md` (from 3.1) and
   Tutorial 1 (from 6.1) with `review-state: drafting`,
   `last-human-review: <today>`, `depends-on:` filled, `owner:` to the
   author's handle.
@@ -211,7 +211,7 @@
 
 ## 11. CI Wiring for Doc Tests
 
-- [ ] 11.1 Add `.gitlab-ci.yml` `docs-tests` job: runs
+- [x] 11.1 Add `.gitlab-ci.yml` `docs-tests` job: runs
   `pytest tests/test_docs/` on MRs touching `docs/` or `src/`. Job
   emits the coverage summary (public coverage ratio, executable
   example pass count, unresolved link count, orphan concept doc count,
@@ -219,7 +219,7 @@
   `allow_failure: true` per phased rollout (D6, design migration
   Phase 10 promotes to blocking).
 - [ ] 11.2 Verify the `docs-tests` job runs and reports its summary
-  on a test PR touching a doc.
+  on a test PR touching a doc. (USER-ACTION GATE)
 
 ## 12. opsx Skill Updates
 
@@ -267,17 +267,17 @@
 
 ## 13. CLAUDE.md SDLC Contract Documentation
 
-- [ ] 13.1 Add a "Documentation as SDLC artifact" subsection to the
+- [x] 13.1 Add a "Documentation as SDLC artifact" subsection to the
   Documentation section of `CLAUDE.md`. Cover: frontmatter schema is
   at `docs/_schemas/frontmatter.schema.json`; three review states are
   `drafting`, `reviewed`, `polished`; drift detector compares
   `last-human-review` against the git log of `depends-on` paths;
   polished-tier drift fails CI, lower tiers warn.
-- [ ] 13.2 Add an "opsx integration" subsection covering the
+- [x] 13.2 Add an "opsx integration" subsection covering the
   `## Documentation Impact` requirement in `opsx:new`, the doc-update
   task dispatch in `opsx:apply`, and the frontmatter and drift checks
   in `opsx:verify`.
-- [ ] 13.3 Add a one-line statement near the top of the Documentation
+- [x] 13.3 Add a one-line statement near the top of the Documentation
   section: "Documentation is a first-class SDLC artifact. Code changes
   surface their doc impact at proposal time; doc updates ship in the
   same change as the code they describe."
