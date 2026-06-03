@@ -368,11 +368,15 @@ def _init_hurdle_forest(
     We reuse bartz's init() to get properly shaped tree arrays (var_tree,
     split_tree, leaf_tree) and the X/leaf_indices structure.
     """
+    # bartz `mcmcstep.init` donates its array inputs (via _remove_weak_types
+    # with donate='all') and stores them as state fields with the same buffer.
+    # Copy at the wrapper boundary — mirrors bartz's own _interface.py — so
+    # callers can reuse X_binned / max_split after this returns.
     return init(
-        X=X_binned,
+        X=jnp.array(X_binned),
         y=jnp.asarray(y_placeholder, dtype=jnp.float32),
         offset=jnp.float32(0.0),
-        max_split=max_split,
+        max_split=jnp.array(max_split),
         num_trees=num_trees,
         p_nonterminal=make_p_nonterminal(max_depth, alpha, beta),
         leaf_prior_cov_inv=jnp.float32(leaf_prior_inv),
