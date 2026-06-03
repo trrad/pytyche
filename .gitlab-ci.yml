@@ -217,13 +217,18 @@ docs-tests:
 # into the same build, and publishes the result.
 pages:
   stage: deploy
-  image: python:3.11-slim
+  # Use the cached CPU test image so autodoc has jax/bartz/scipy/etc
+  # available (same rationale as docs-build / docs-tests). Without this,
+  # python:3.11-slim's bare environment produces ~70 spurious autodoc
+  # "py:class not found" warnings (n/S/optional/callable/pd.DataFrame/
+  # arviz...) that don't reflect real doc rot. The image also has git
+  # preinstalled, which the docs-health step needs to shell out for drift
+  # detection.
+  image: $IMAGE_FULL
+  needs:
+    - job: build-test-image
+      artifacts: true
   before_script:
-    # `git` is needed by the docs-health step: tools.docs.doc_drift shells
-    # out to `git log` to compare last-human-review dates against source
-    # commit history. The python:3.11-slim image doesn't include it.
-    - apt-get update && apt-get install -y --no-install-recommends git
-    - *python_before
     - pip install -e ".[docs]"
   script:
     # docs-health step: run the polish reporter + drift detector and write
