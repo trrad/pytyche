@@ -823,6 +823,7 @@ def compute_channel_attribution(diag: BCFDiagnosticData) -> dict[str, float] | N
         m1_hat = diag.sev1_mean
     elif diag.estimator in ("joint",) and diag.p0_samples is not None:
         # Full posterior samples available (CPU joint estimator)
+        assert diag.p1_samples is not None  # populated in lockstep with p0_samples
         p0_hat = diag.p0_samples.mean(axis=1)
         p1_hat = diag.p1_samples.mean(axis=1)
 
@@ -894,13 +895,14 @@ def compute_quintile_calibration(
     if diag.true_rpv_cate is None:
         return None
 
-    if est_mean is None:
-        est_mean = diag.rpv_cate_samples.mean(axis=1)
+    est_mean_arr: np.ndarray = (
+        est_mean if est_mean is not None else diag.rpv_cate_samples.mean(axis=1)
+    )
     truth = diag.true_rpv_cate
-    n = len(est_mean)
+    n = len(est_mean_arr)
 
     # Rank by estimated CATE → assign quintiles
-    ranks = np.argsort(np.argsort(est_mean))
+    ranks = np.argsort(np.argsort(est_mean_arr))
     q_ids = np.minimum(ranks * n_quantiles // n, n_quantiles - 1)
 
     results = []
@@ -910,7 +912,7 @@ def compute_quintile_calibration(
         if size == 0:
             continue
 
-        est_q = est_mean[mask]
+        est_q = est_mean_arr[mask]
         truth_q = truth[mask]
 
         # Coverage at 90% for this quintile
@@ -930,7 +932,7 @@ def compute_quintile_calibration(
 
         # Within-quintile rank correlation
         if size > 3:
-            rho, _ = spearmanr(est_q, truth_q)
+            rho = spearmanr(est_q, truth_q).statistic  # pyright: ignore[reportAttributeAccessIssue] — scipy stub gap
             rank_corr = float(rho) if not np.isnan(rho) else 0.0
         else:
             rank_corr = np.nan
@@ -1142,7 +1144,7 @@ def compute_scorecard(
 
         # Rank correlation — use pre-computed est_mean if available
         _est_mean = est_mean if est_mean is not None else diag.rpv_cate_samples.mean(axis=1)
-        rho, _ = spearmanr(_est_mean, diag.true_rpv_cate)
+        rho = spearmanr(_est_mean, diag.true_rpv_cate).statistic  # pyright: ignore[reportAttributeAccessIssue] — scipy stub gap
         rho_val = float(rho) if not np.isnan(rho) else 0.0
         if rho_val > 0.80:
             grade = "green"
@@ -1228,7 +1230,7 @@ def compute_slim_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
     )
 
     # Rank correlation
-    rho, _ = spearmanr(est_mean, truth)
+    rho = spearmanr(est_mean, truth).statistic  # pyright: ignore[reportAttributeAccessIssue] — scipy stub gap
     rank_rho = float(rho) if not np.isnan(rho) else 0.0
 
     # Sign accuracy
@@ -1253,7 +1255,10 @@ def compute_slim_diagnostics(diag: BCFDiagnosticData) -> dict[str, Any]:
     hte_snr = est_spread / post_width if post_width > 1e-10 else 0.0
     true_spread = float(truth.std())
 
-    result = {
+    # dict[str, Any] since some entries fall back to "" (sentinel for missing
+    # bins) when the corresponding data isn't present — see ptau_bin* +
+    # sign_boundary_coverage_90 paths below.
+    result: dict[str, Any] = {
         **cov,
         "rank_rho": rank_rho,
         "sign_accuracy": sign_acc,
