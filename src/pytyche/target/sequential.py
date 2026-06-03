@@ -29,7 +29,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm as sp_norm
 from scipy.stats import spearmanr
-from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
+from sklearn.tree import DecisionTreeClassifier
 
 # `from stochtree.hurdle_bcf import HurdleBCFModel` moved into _fit_joint_hurdle
 # (around line 311) — only the "joint" C++ estimator path needs it. Module-level
@@ -101,7 +101,7 @@ class TargetingSimConfig:
 class SegmentRule:
     """A fitted policy tree that maps features → treatment probability."""
 
-    tree: DecisionTreeRegressor
+    tree: DecisionTreeClassifier
     leaf_treat_prob: dict[int, float]  # leaf_id → P(τ>0), clipped
     feature_names: list[str]
     # Corrected CI per segment: leaf_id → (ci_lo, ci_hi, ci_excludes_zero)
@@ -308,7 +308,7 @@ def _fit_bcf_joint(
     return_model: bool = False,
 ) -> dict[str, Any]:
     """Fit joint hurdle BCF (C++ HurdleBCFModel)."""
-    from stochtree.hurdle_bcf import HurdleBCFModel  # noqa: PLC0415 — lazy: see module-top comment
+    from stochtree.hurdle_bcf import HurdleBCFModel  # noqa: PLC0415  # pyright: ignore[reportMissingImports] — lazy import; stochtree optional
 
     total_mcmc = config.num_burnin + config.num_mcmc
 
@@ -618,7 +618,7 @@ def _compute_gate(
     gate_rmse = float(np.sqrt(np.average(errors**2, weights=sizes_arr)))
 
     if len(est_arr) > 2 and np.std(true_arr) > 1e-12:
-        corr, _ = spearmanr(est_arr, true_arr)
+        corr = spearmanr(est_arr, true_arr).statistic  # pyright: ignore[reportAttributeAccessIssue] — scipy stub lacks SignificanceResult.statistic; runtime correct
         gate_rank_corr = float(corr) if np.isfinite(corr) else float("nan")
     else:
         gate_rank_corr = float("nan")
@@ -657,7 +657,7 @@ def _compute_bcf_diagnostics(
     n = len(tau_hat)
     # Overall metrics
     if np.std(true_tau) > 1e-12:
-        corr, _ = spearmanr(tau_hat, true_tau)
+        corr = spearmanr(tau_hat, true_tau).statistic  # pyright: ignore[reportAttributeAccessIssue] — scipy stub gap
         rank_corr = float(corr) if np.isfinite(corr) else float("nan")
     else:
         rank_corr = float("nan")
@@ -703,7 +703,7 @@ def _compute_bcf_diagnostics(
             if size < 2:
                 continue
             if np.std(true_tau[mask]) > 1e-12:
-                c_corr, _ = spearmanr(tau_hat[mask], true_tau[mask])
+                c_corr = spearmanr(tau_hat[mask], true_tau[mask]).statistic  # pyright: ignore[reportAttributeAccessIssue] — scipy stub gap
                 c_rank = float(c_corr) if np.isfinite(c_corr) else float("nan")
             else:
                 c_rank = float("nan")
@@ -746,7 +746,7 @@ def _compute_round_metrics(
     # CATE estimation quality
     cate_rmse = float(np.sqrt(np.mean((tau_hat - true_tau) ** 2)))
     if np.std(true_tau) > 1e-12:
-        corr, _ = spearmanr(tau_hat, true_tau)
+        corr = spearmanr(tau_hat, true_tau).statistic  # pyright: ignore[reportAttributeAccessIssue] — scipy stub gap
         cate_rank_corr = float(corr) if np.isfinite(corr) else float("nan")
     else:
         cate_rank_corr = float("nan")
@@ -886,7 +886,11 @@ def run_sequential_targeting(
         X = features_encoded.values.astype(float)
         feature_names = list(features_encoded.columns)
 
-        # True expected RPV per visitor
+        # True expected RPV per visitor. Sequential targeting always uses
+        # hurdle truth where p0/m0/p1/m1 are populated; the Optional type on
+        # core.TruthResult covers binary-only cases.
+        assert truth.p0_values is not None and truth.m0_values is not None
+        assert truth.p1_values is not None and truth.m1_values is not None
         rpv0 = truth.p0_values * truth.m0_values
         rpv1 = truth.p1_values * truth.m1_values
         true_tau = rpv1 - rpv0
