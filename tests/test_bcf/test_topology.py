@@ -199,7 +199,6 @@ def _make_small_history(
 def test_topology_history_is_frozen() -> None:
     """TopologyHistory is a frozen dataclass; mutation raises FrozenInstanceError."""
     history = _make_small_history()
-    assert TopologyHistory.__dataclass_params__.frozen is True
     with pytest.raises(dataclasses.FrozenInstanceError):
         history.burnin_iters = 99  # type: ignore[misc]
 

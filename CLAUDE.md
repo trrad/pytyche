@@ -140,6 +140,12 @@ sweep dirs. Use direct invocation only for one-off exploratory runs
 production sweeps. See `docs/concepts/experiment-tracking.md` for the
 manifest schema + dvclive integration rationale.
 
+## Type checking — `uv run pyright` is canonical
+
+CI invokes pyright via `uv run pyright`, which uses the version pinned in the `dev` extra and runs inside the `.venv` where JAX, scipy stubs, etc. are resolvable. A bare `pyright` on PATH (e.g., one installed at the system level by an IDE / language-server integration) does NOT have JAX in its import graph and reports false-positive errors on `src/pytyche/bcf/hurdle/{model,step,orchestration}.py` (the type checker can't resolve `jnp.split()` cleanly without JAX type stubs). Ignore those reports; the CI gate is `uv run pyright`.
+
+If an IDE shows pyright errors that don't appear under `uv run pyright`, the IDE is using the wrong binary. Fix the IDE's interpreter / pyright config to point at `.venv/bin/pyright` (or equivalent), not the system install.
+
 ## Testing
 
 - **Fast tier:** Layer 0/1 contract tests + unit tests (CPU-only, no MCMC).
