@@ -210,12 +210,13 @@ pages:
     - *python_before
     - pip install -e ".[docs]"
   script:
-    # docs-health step: drift detector + polish reporter write the JSON
-    # the doc-health dashboard consumes during sphinx-build.
+    # docs-health step: run the polish reporter + drift detector and write
+    # the combined JSON (with `generated_at` timestamp) that the
+    # `health-dashboard` Sphinx directive consumes during sphinx-build
+    # later in this same job. The build_health_data helper raises on any
+    # error (no `|| true`) — drift detector failures should be loud.
     - mkdir -p docs/meta
-    - python -m tools.docs.doc_drift --docs-root docs/ --json-out docs/meta/_drift.json || echo "drift detector returned non-zero; continuing"
-    - python -m tools.docs.doc_polish --docs-root docs/ --json-out docs/meta/_polish.json
-    - python -c "import json, pathlib; data = {'polish': json.loads(pathlib.Path('docs/meta/_polish.json').read_text()), 'drift': json.loads(pathlib.Path('docs/meta/_drift.json').read_text())}; pathlib.Path('docs/meta/_health_data.json').write_text(json.dumps(data, indent=2))"
+    - python -m tools.docs.build_health_data --docs-root docs/ --out docs/meta/_health_data.json
     # Build the site into public/ (the GitLab Pages artifact path).
     - sphinx-build -W -b html docs/ public/
   artifacts:

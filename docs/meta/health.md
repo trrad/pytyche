@@ -11,24 +11,23 @@ owner: tradcliffe
 # Doc Health
 
 Live status of the documentation corpus, refreshed on every push to
-`main` by the `pages` CI job (no separate cron, no bot push).
+`main` by the `pages` CI job (no separate cron, no bot push). Two
+signals: the polish-score summary (counts of docs in each
+`review-state`, plus unowned and per-quadrant breakdowns) and the
+current drift list (docs whose `last-human-review` is older than any
+commit on their `depends-on` paths).
 
-:::{note}
-Dashboard data not yet wired. Section 10 of the `pytyche-docs-site`
-openspec change builds the `{health-dashboard}` directive + the
-`docs/_ext/health_dashboard.py` extension + the
-`docs-health` CI step that writes `meta/_health_data.json`. Until
-those land, this page is the static placeholder.
-:::
+```{health-dashboard}
+:data: meta/_health_data.json
+```
 
-## What this page shows
+## How to read this page
 
-- **Polish-score summary** — counts of docs by `review-state`
-  (`drafting`, `reviewed`, `polished`) and the number of unowned docs.
-- **Drift list** — docs whose `last-human-review` is older than any
-  commit on their `depends-on` paths. Drift in `polished` docs is a
-  CI failure; drift in lower tiers is reported here but does not
-  block.
-
-The point of this page is **accountability, not nagging**. The numbers
-exist to be looked at when prioritizing where to spend a review pass.
+- **Polish summary** — the goal is to grow `polished` and shrink
+  `unowned`. Drifting docs (below) are the priority queue for the next
+  review pass.
+- **Drift** — polished-tier drift fails CI on the next build that
+  touches `src/`. Lower-tier drift is reported here but does not block.
+  The point of the page is **accountability, not nagging**; the
+  numbers exist to be looked at when deciding where to spend a review
+  pass.
