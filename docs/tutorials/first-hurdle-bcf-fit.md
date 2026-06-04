@@ -1,7 +1,7 @@
 ---
 title: Your First Hurdle BCF Fit
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: 2026-06-04
 depends-on:
   - src/pytyche/bcf/hurdle/model.py
   - src/pytyche/generators/api.py
@@ -37,12 +37,13 @@ suite, so what you see here is what the library does today.
 ## Install
 
 ```bash
-pip install 'pytyche[gpu]'    # CUDA 12 — recommended
-# pip install pytyche         # CPU-only fallback
+pip install 'pytyche[gpu]'    # CUDA 12 — recommended for production scale
+# pip install pytyche         # CPU-only — fine for this tutorial
 ```
 
-```{testcode}
-import os; os.environ["JAX_PLATFORMS"] = "cpu"   # CI runs this on CPU; drop the line in any real fit
+```{testsetup}
+import os
+os.environ["JAX_PLATFORMS"] = "cpu"
 ```
 
 ## Generate a small adaptive-enrichment dataset
