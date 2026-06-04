@@ -61,7 +61,7 @@ def _single_chain_step(
     tau0_a_prior, tau0_b_prior,
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
-    per_leaf_gamma: bool = True,
+    per_leaf_gamma: bool = False,
     retain_topology_history: bool = False,
 ):
     """One MCMC iteration for a single chain (heteroscedastic Normal-Gamma model).

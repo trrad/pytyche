@@ -53,7 +53,7 @@ def _hurdle_step_forest(
     min_samples_leaf: jax.Array = _DEFAULT_MIN_SAMPLES_LEAF,
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
-    per_leaf_gamma: bool = True,
+    per_leaf_gamma: bool = False,
     retain_topology_history: bool = False,
 ) -> tuple[jax.Array, ...]:
     """One backfitting sweep via 3-stage parallel/sequential pattern.
