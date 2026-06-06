@@ -28,7 +28,7 @@ This change is mechanical. No pytyche public-API behavior changes at binary-arm.
 
 **Fingerprint preservation.**
 
-- **NEW** fingerprint regression test under `tests/test_bcf/test_bartz_interface_migration_fingerprint.py` (or similar): runs the existing pinned binary-arm regression scenarios pre-migration (captured before the migration starts) and post-migration, asserting bit-for-bit identical outputs on the joint hurdle BCF and the standalone continuous + binary BCFs. The test is removed after the change archives; it exists to gate the migration commit.
+- **NEW** fingerprint regression test under `tests/test_bcf/test_bartz_interface_migration_fingerprint.py` (or similar): runs the existing pinned binary-arm regression scenarios pre-migration (captured before the migration starts) and post-migration, asserting per-element identity within `1e-3` tolerance on every output array of the joint hurdle BCF and the standalone continuous + binary BCFs. Tolerance matches Layer 2's existing contract; bit-identical is not achievable because the continuous and binary fits invoke XLA reductions that are not bit-deterministic on GPU run-to-run (the hurdle fit's custom scan-based dual-forest kernel IS bit-deterministic, but using a uniform tolerance gate is simpler and covers all three uniformly). The test is removed after the change archives; it exists to gate the migration commit.
 
 **Public API unchanged.**
 

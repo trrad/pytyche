@@ -1,9 +1,9 @@
 ## 1. Pre-migration baseline capture
 
-- [ ] 1.1 Identify the pinned fingerprint scenarios from `tests/test_bcf/test_contract.py` Layer 2 that cover `fit_continuous_bcf`, `fit_binary_bcf`, and `fit_joint_hurdle_bcf` at the small seeded sizes used in regression
-- [ ] 1.2 Write `tests/test_bcf/test_bartz_interface_migration_fingerprint.py` that runs each of those fits and serializes every output array on each result dataclass to a baseline JSON snapshot at `tests/test_bcf/baselines/bartz_migration_pre.json`
-- [ ] 1.3 Run the test once on `main` (pre-migration) to populate the baseline; commit the baseline JSON alongside the test
-- [ ] 1.4 Verify the test passes (it should — it's running against the pre-migration code and snapshotting itself)
+- [x] 1.1 Identify the pinned fingerprint scenarios from `tests/test_bcf/test_contract.py` Layer 2 that cover `fit_continuous_bcf`, `fit_binary_bcf`, and `fit_joint_hurdle_bcf` at the small seeded sizes used in regression
+- [x] 1.2 Write `tests/test_bcf/test_bartz_interface_migration_fingerprint.py` that runs each of those fits and serializes every output array on each result dataclass to a baseline `.npz` archive at `tests/test_bcf/baselines/bartz_migration_pre.npz`. Tolerance gate: per-element `rtol=atol=1e-3` (matching Layer 2; bit-exact is unachievable due to XLA GPU reduction non-associativity — see spec/design).
+- [x] 1.3 Run the test once on the pre-migration code to populate the baseline; commit the baseline `.npz` alongside the test
+- [x] 1.4 Verify the test passes (it should — it's running against the pre-migration code and snapshotting itself)
 
 ## 2. Migrate BCF kernel imports
 
@@ -36,7 +36,7 @@ Per the audit procedure in design.md §`_bartz_patch.py audit`.
 
 ## 5. Verification gate
 
-- [ ] 5.1 Run the post-migration fingerprint regression test (`tests/test_bcf/test_bartz_interface_migration_fingerprint.py`). Every output array must be bit-for-bit identical to the pre-migration baseline.
+- [ ] 5.1 Run the post-migration fingerprint regression test (`tests/test_bcf/test_bartz_interface_migration_fingerprint.py`). Every output array must match the pre-migration baseline within `1e-3` per element.
 - [ ] 5.2 Run the full bartz regression test suite (the 4–7 minute one per CLAUDE.md). Verify no regression on the joint hurdle BCF path.
 - [ ] 5.3 Run the four-layer contract suite (`tests/test_bcf/test_contract.py`). Verify all 4 layers pass.
 - [ ] 5.4 Run the standard-tier test suite (`./scripts/run-tests.sh standard`). Verify no regression outside the BCF kernels.

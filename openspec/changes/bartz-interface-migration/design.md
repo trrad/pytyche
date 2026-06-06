@@ -8,7 +8,9 @@ Two consequences this change addresses:
 
 2. **Pytyche is consuming bartz internals.** The per-function imports tie pytyche to bartz commits that touch internal modules — a non-public coupling that breaks on bartz upgrades the maintainer would normally consider safe. Migrating moves pytyche onto the documented surface.
 
-The migration is mechanical and the behavior contract is "bit-identical at binary-arm." That contract is enforceable by a fingerprint test that runs both pre- and post-migration on the same seed + config + data. If the migrated code path produces different bytes, the migration has introduced a behavioral change and must be rolled back to investigate.
+The migration is mechanical and the behavior contract is "identical-within-1e-3 at binary-arm" — matching Layer 2's existing tolerance. That contract is enforceable by a fingerprint test that runs both pre- and post-migration on the same seed + config + data. If the migrated code path produces outputs outside the 1e-3 band, the migration has introduced a behavioral change and must be rolled back to investigate.
+
+Why not bit-identical? The continuous and binary fits invoke XLA reductions (`evaluate_forest(..., sum_batch_axis=0)`) that are not bit-deterministic on GPU run-to-run — floating-point addition isn't associative, and XLA may reorder the reduction tree across runs. The hurdle fit IS bit-deterministic (its custom dual-forest kernel uses scan-based reductions), but using a uniform tolerance gate across all three fits is simpler than a per-fit policy. The 1e-3 tolerance matches Layer 2; it's tight enough to catch real behavioral drift, loose enough to absorb XLA's run-to-run jitter.
 
 ## Interface mapping
 
@@ -43,9 +45,9 @@ A migration that changes behavior is unsafe. The verification gate is a fingerpr
 
 The test:
 
-1. Captures pinned outputs of `fit_continuous_bcf`, `fit_binary_bcf`, and `fit_joint_hurdle_bcf` on a small seeded synthetic dataset at change-start, BEFORE the migration is applied. These are bit-for-bit pinned snapshots of every output array on each result dataclass.
-2. After the migration is applied, the same fits run with the same seeds and configs. Every output must be bit-for-bit identical to the snapshot.
-3. If a single value differs by a single ULP, the migration has introduced a behavioral change. The investigator either (a) reverts the change and identifies the source, or (b) decides the change is acceptable and updates the snapshot with a documented rationale (which then makes this no longer a mechanical migration).
+1. Captures pinned outputs of `fit_continuous_bcf`, `fit_binary_bcf`, and `fit_joint_hurdle_bcf` on a small seeded synthetic dataset at change-start, BEFORE the migration is applied. These are pinned snapshots of every output array on each result dataclass.
+2. After the migration is applied, the same fits run with the same seeds and configs. Every output must match the snapshot within `1e-3` per element (`numpy.testing.assert_allclose(rtol=1e-3, atol=1e-3)`).
+3. If any element falls outside the 1e-3 band, the migration has introduced a behavioral change. The investigator either (a) reverts the change and identifies the source, or (b) decides the change is acceptable and updates the snapshot with a documented rationale (which then makes this no longer a mechanical migration).
 
 The test lives at `tests/test_bcf/test_bartz_interface_migration_fingerprint.py` during the change and is REMOVED when the change archives. It exists to gate the migration commit, not as a permanent fixture.
 
