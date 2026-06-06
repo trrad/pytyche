@@ -68,8 +68,11 @@ dev = [
 docs = [
     "sphinx>=7.3",
     "myst-parser>=3.0",
+    "myst-nb>=1.1",
+    "jupytext>=1.16",   # MyST <-> .ipynb conversion for Colab export
     "furo>=2024.5",
     "sphinx-autodoc-typehints",
+    "sphinx-autobuild>=2024.4",
     "sphinx-copybutton",
     "sphinx-design",
     "sphinx-sitemap",
