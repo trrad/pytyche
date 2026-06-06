@@ -42,8 +42,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from bartz.grove import evaluate_forest
-from bartz.mcmcstep import init, make_p_nonterminal
-from bartz.mcmcstep._step import step_error_cov_inv, step_trees
+from bartz.mcmcstep import (
+    OutcomeType,
+    init,
+    make_p_nonterminal,
+    step_error_cov_inv,
+    step_trees,
+)
 from jax import lax, random
 
 from pytyche.bcf.config import ContinuousGPUBCFResult, GPUBCFConfig
@@ -139,6 +144,7 @@ def _init_mu_forest(
     return init(
         X=X_binned,
         y=jnp.asarray(y_scaled, dtype=jnp.float32),
+        outcome_type=OutcomeType.continuous,
         offset=jnp.float32(0.0),
         max_split=max_split,
         num_trees=config.num_trees_mu,
@@ -171,6 +177,7 @@ def _init_tau_forest(
     return init(
         X=X_binned,
         y=jnp.asarray(y_scaled, dtype=jnp.float32),  # placeholder for shape
+        outcome_type=OutcomeType.continuous,
         offset=jnp.float32(0.0),
         max_split=max_split,
         num_trees=config.num_trees_tau,
