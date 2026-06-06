@@ -1,15 +1,18 @@
 ## Why this design
 
-Pytyche's BCF code grew up consuming bartz internals because bartz was small enough that its public surface hadn't stabilized and pytyche needed primitives directly. Bartz has since stabilized its public surface in two relevant ways:
+Pytyche's BCF code grew up consuming bartz internals because bartz was small enough that its public surface hadn't stabilized and pytyche needed primitives directly. Two of those imports — `step_trees` and `step_error_cov_inv` — came from the private `bartz.mcmcstep._step` submodule. Bartz has since stabilized `bartz.OutcomeType` and the `outcome_type` parameter on `bartz.mcmcstep.init`, so the regime can be encoded explicitly instead of relying on the implicit-scalar default.
 
-1. The `bartz.OutcomeType` enum and `outcome_type` parameter on `bartz.mcmcstep.init` now encode the regime (continuous / binary / mixed-tuple) explicitly, replacing the implicit-scalar version of `init` pytyche has been using.
-2. The mixed binary-continuous code path at `bartz.mcmcstep._step.py:2335-2369` (and the multivariate State machinery at `_state.py:471-505`) is reached when the State carries a tuple `outcome_type=(OutcomeType.binary, OutcomeType.continuous)` — providing the multivariate precision-matrix updates the `multi-arm-joint-hurdle-bcf` change needs for K ≥ 3.
+The single consequence this change addresses:
 
-Two consequences this change addresses:
+**The private `_step` import coupling.** Pytyche's two scalar kernels (`continuous.py`, `binary.py`) drive a bartz `State` as the inference engine and imported `step_trees` / `step_error_cov_inv` from the private `_step` submodule. The vendor fork patches `bartz.mcmcstep.__init__.py` to re-export these from the public package; the scalar kernels switch to the public path. Those two kernels also gain an explicit `outcome_type` kwarg on their `init` calls so the regime is encoded, not implicit. Future bartz refactors of `_step` no longer break pytyche.
 
-1. **Pytyche imports from `bartz.mcmcstep._step` (private submodule).** Specifically `step_trees` and `step_error_cov_inv`. The vendor fork patches `bartz.mcmcstep.__init__.py` to re-export these from the public package; pytyche switches its imports to the public path. Future bartz refactors of `_step` no longer break pytyche.
+**What this change is NOT (a correction to an earlier draft).** An earlier draft framed this migration as a multi-arm prerequisite: switch the joint hurdle `init` to a mixed `(OutcomeType.binary, OutcomeType.continuous)` tuple so `step_trees` / `step_error_cov_inv` "dispatch on outcome_type," giving multi-arm a path to the multivariate precision updates. Reading the code disproves that:
 
-2. **Multi-arm joint hurdle BCF needs the mixed-outcome code path.** The multivariate primitives are reached only when the State is constructed via `init(outcome_type=(OutcomeType.binary, OutcomeType.continuous))`. Pytyche's current code does TWO scalar `init()` calls (binary conversion + continuous severity) composed externally. This change switches the joint hurdle init to the mixed-tuple form, producing a multivariate-capable State. At K = 2 the multivariate path degenerates to the scalar (Wishart at K − 1 = 1 dim is inverse-gamma) so binary-arm fingerprints are preserved within `1e-3` tolerance. At K ≥ 3 (the multi-arm change) the multivariate machinery carries the precision matrix.
+- The joint hurdle kernel (`hurdle/proposals.py`, `hurdle/step.py`, `hurdle/model.py`, `lml.py`) calls **no** bartz step primitive — not `step_trees`, not `step_error_cov_inv`, not `step_z`. It home-rolls the entire MCMC: grow/prune proposals, the joint conversion+severity log-marginal acceptance, dual-leaf sampling, the `tau_0` precision draw, the Albert–Chib latent-`z` draw. There is no dispatch boundary for a mixed State to feed.
+- `_init_hurdle_forest` calls bartz `init` **once per forest** (mu, then tau) as a tree-array scaffolding factory; it reads only `forest.{var_tree, split_tree, leaf_tree, leaf_indices, p_nonterminal}` and none of the State's outcome fields. (The earlier draft's "two scalar inits = binary conversion + continuous severity" was a misread: the two calls are the mu and tau forests; the conversion/severity split lives in pytyche's dual-leaf carry.)
+- A mixed init would actively break the scaffolding: in multivariate mode `forest.leaf_tree` gains a `k` axis (`_state.py:166-169`), so `jnp.zeros_like(forest.leaf_tree)` — which mints `alpha_trees`/`beta_trees` — would carry a spurious channel axis. Pure friction, for State fields nobody reads.
+
+So the hurdle kernel needs no substantive migration. For consistency and to encode the corrected understanding in code, `_init_hurdle_forest` gains an explicit `outcome_type=OutcomeType.continuous` (a provable no-op — `continuous` is already the default) documenting that this `init` is a scalar-continuous scaffolding factory. The downstream `multi-arm-joint-hurdle-bcf` change generalizes pytyche's own kernels to K≥3 with `jnp.linalg`; it does not consume a bartz mixed-outcome State, and it does not depend on this migration landing first.
 
 The `bartz.Bart` class is a high-level end-to-end BART fit. Pytyche does NOT use `Bart` — its two-forest backfitting MCMC drives forest State per-iteration with interleaved mu / tau / sigma² updates, which `Bart`'s end-to-end interface does not expose. This change keeps pytyche's per-iteration pattern; it changes the State construction (explicit `outcome_type`) and the import paths (`bartz.mcmcstep` instead of `bartz.mcmcstep._step`), not the MCMC structure.
 
@@ -55,17 +58,17 @@ The `bartz.Bart` class is NOT a migration target. It's the high-level end-to-end
 
 ## Outcome-type encoding
 
-Pytyche's BCF kernels operate at three regimes today, each of which maps to a specific `outcome_type` argument on `bartz.mcmcstep.init`:
+Each pytyche regime maps to a specific `outcome_type` argument on `bartz.mcmcstep.init`:
 
 | Pytyche regime                                | bartz outcome_type                                              |
 | --------------------------------------------- | -------------------------------------------------------------- |
 | Continuous BCF (`fit_continuous_bcf`)         | `OutcomeType.continuous`                                       |
-| Binary BCF (`fit_binary_bcf`)                 | `OutcomeType.binary`                                           |
-| Joint hurdle BCF (`fit_joint_hurdle_bcf`)     | `(OutcomeType.binary, OutcomeType.continuous)` per-component tuple — the conversion channel is probit-link binary; the severity channel is continuous on log-revenue |
+| Binary BCF (`fit_binary_bcf`)                 | `OutcomeType.continuous` — continuous-on-latent-`z` workaround: pytyche feeds float32 latent `z`, does its own probit `z`-sampling, and needs the tau-forest `error_scale` that bartz's `OutcomeType.binary` rejects |
+| Joint hurdle BCF (`fit_joint_hurdle_bcf`)     | `OutcomeType.continuous` — the `init` call is a scalar-continuous tree-array scaffolding factory, not an encoding of the hurdle channels |
 
-For continuous + binary, the explicit `outcome_type=` kwarg is a no-op behaviorally (bartz's implicit-scalar `init` was already producing equivalent State for these regimes). For hurdle, the change is more substantive: pytyche moves from two separate scalar inits to one mixed-tuple init. The resulting State carries the multivariate-capable machinery; at K = 2 the multivariate path degenerates to the scalar, so binary-arm fingerprints are preserved within `1e-3`.
+For all three, the explicit `outcome_type=` kwarg is a behavioral no-op (bartz's implicit-scalar `init` was already producing equivalent State). The value is documentary: it states the regime in code rather than relying on a default. For continuous and binary it also accompanies the substantive change (the public-surface switch of `step_trees` / `step_error_cov_inv`). For hurdle it is purely documentary — the returned State is consumed only for tree-array scaffolding.
 
-The follow-up `multi-arm-joint-hurdle-bcf` change extends the hurdle BCF to K ≥ 3 by consuming the multivariate machinery this change makes accessible. Without the outcome_type-aware State, multi-arm has no path to the multivariate precision updates.
+The follow-up `multi-arm-joint-hurdle-bcf` change extends the hurdle BCF to K ≥ 3 by generalizing pytyche's own kernels (`_compute_basis`, `lml.py` sufficient-stats, `_hurdle_step_forest` Stages 1b+2) with `jnp.linalg`. It does not consume a bartz multivariate State and is not gated on this migration.
 
 ## Fingerprint preservation: the verification gate
 
@@ -96,7 +99,7 @@ The audit's outcome is documented in tasks §3 with a per-patch disposition.
 
 ## What this change does NOT do
 
-- **Multi-arm.** No K-arm extension. The migrated continuous + binary + joint hurdle paths still operate at K = 2 (binary Z). The hurdle init's switch to mixed-tuple outcome_type opens access to the multivariate machinery but does not exercise K ≥ 3 — at K = 2 the multivariate path degenerates to the scalar within tolerance. Multi-arm extension is the follow-up `multi-arm-joint-hurdle-bcf` change.
+- **Multi-arm.** No K-arm extension. The migrated continuous + binary + joint hurdle paths still operate at K = 2 (binary Z). This change opens no bartz multivariate seam — there is none in the hurdle path to open. Multi-arm is the follow-up `multi-arm-joint-hurdle-bcf` change, and it generalizes pytyche's own kernels rather than consuming a bartz multivariate State.
 - **`bartz.Bart` adoption.** Pytyche's two-forest backfitting MCMC drives per-iteration State updates; `Bart` is end-to-end and doesn't fit the pattern. Future work might unify pytyche's MCMC with bartz's high-level interface but that is a substantive re-implementation, not a mechanical migration.
 - **bartz upstream contribution.** The only bartz-side change is the small vendor fork patch (re-exporting `step_trees` + `step_error_cov_inv` from `bartz.mcmcstep.__init__`). The bartz submodule pin stays on `feat/hurdle-bcf-nonlocal-mh-moves` (advancing by one commit for the re-export).
 - **bartz version bump in pyproject.toml.** The PyPI lower bound `bartz>=0.8.0` stays as-is. A version bump comes when the bartz fork tags a release pinning the SHA; until then, the vendor submodule is the source of truth.
@@ -104,9 +107,9 @@ The audit's outcome is documented in tasks §3 with a per-patch disposition.
 
 ## Dependencies and ordering
 
-This change has no upstream dependencies in the pytyche openspec system. It depends only on the bartz submodule being at `feat/hurdle-bcf-nonlocal-mh-moves` with the verified mixed binary-continuous primitives and the local vendor fork patch (Task 0).
+This change has no upstream dependencies in the pytyche openspec system. It depends only on the bartz submodule being at `feat/hurdle-bcf-nonlocal-mh-moves` with the local vendor fork patch that re-exports `step_trees` / `step_error_cov_inv` to the public surface (Task 0). It does not depend on the bartz mixed binary-continuous primitives.
 
-Downstream changes that depend on this:
+Downstream changes:
 
-- `multi-arm-joint-hurdle-bcf` — extends the joint hurdle BCF to K-arm using bartz's multivariate code path, which is only reachable through the outcome_type-aware State this change adopts
-- `sequential-experiment-api` — transitively depends on this change via `multi-arm-joint-hurdle-bcf`
+- `multi-arm-joint-hurdle-bcf` — extends the joint hurdle BCF to K-arm. It does NOT functionally depend on this migration (its corrected dependency note reflects this): it generalizes pytyche's own hurdle kernels with `jnp.linalg` and never routes through a bartz mixed/multivariate State. This migration and multi-arm can proceed independently; the only shared courtesy is that both touch the BCF modules, so landing this import-fix first keeps the tree tidy.
+- `sequential-experiment-api` — depends on `multi-arm-joint-hurdle-bcf` and the L2 analysis surface, not on this migration.
