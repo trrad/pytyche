@@ -1831,6 +1831,79 @@ framework + tests + implementation emerge from there.
 
 ---
 
+## 11. Controls-retention reconciliation (2026-06-05 addendum)
+
+The ε-clip framing in §155 ("THE controls-retention mechanism"),
+§488 ("ε-clip is universal among ACTIVE arms"), and §719 ("Thompson
+sampling, ε-clipped") pre-dates the cells-as-blend story landing in
+§4.5 + §5. After working through the cells design end-to-end during
+tutorial drafting, the controls-retention story actually reconciles
+as three distinct layers, not one:
+
+```
+   Control cell weight   →  baseline measurement retention
+                              ("X% of all traffic always sees control")
+   Explore cell weight   →  every-treatment-observed retention
+                              ("Y% of all traffic uniformly sampled
+                              so all treatments stay observed")
+   ε-clip in Optimized   →  within-Thompson safety net
+                              (mostly redundant if Control + Explore
+                              both > 0; only load-bearing if operator
+                              drops Explore entirely)
+```
+
+The cell-level minimums (Control cell weight, Explore cell weight)
+are the operator-facing controls-retention story. They map directly
+onto stakeholder mental models: one knob, one meaning, no jargon
+about Thompson allocation. The ε-clip becomes an internal Thompson
+detail that doesn't need to be a user-facing parameter.
+
+**Implication for the L1 API surface:**
+
+Drop `epsilon` from `pt.sequential_experiment(...)` as a top-level
+user-facing parameter. Replace with explicit cell-minimum
+guarantees baked into the recommendation engine's NextRoundPlan
+logic:
+
+```python
+pt.sequential_experiment(
+    ...,
+    min_control_weight=0.05,   # Control cell never below 5%
+    min_explore_weight=0.05,   # Explore cell never below 5%
+)
+```
+
+The recommendation engine respects these when proposing next-round
+cell weights. The operator overrides per their risk appetite.
+
+The ε-clip stays inside the Thompson allocation as an internal
+safety net with a hard-coded sensible default (likely ε=0.02 or
+similar). Not exposed at the L1 API. Documented in the glossary as
+an internal Thompson detail, not as a controls-retention mechanism.
+
+**What this updates in the rest of this doc:**
+
+- §155 should reframe ε-clip from "THE controls-retention
+  mechanism" to "the within-Thompson safety net" once edited.
+- §488 (`ε-clip is universal among ACTIVE arms; dropping is a
+  separate operation`) stays correct technically but reframes its
+  user-facing implication: the universal-across-arms guarantee is
+  no longer the operator-facing controls-retention story.
+- §719's Thompson framing stays correct (Thompson sampling is still
+  ε-clipped internally) but ε is no longer a load-bearing
+  user-facing dial.
+- §5's strawman API call needs `epsilon=0.10` dropped from the
+  pt.experiment() example and replaced with the cell-minimum
+  pattern.
+
+These edits aren't being applied to this synthesis doc directly —
+the design doc is a snapshot of the 2026-06-03 session state. The
+reconciliation lands in the Phase E openspec change's design.md
+when that gets drafted, and in the L1 type stubs + tutorial + glossary
+in the meantime.
+
+---
+
 ## Repo-state pointers (for next session)
 
 - **Branch state**: MR 8 (`docs/restructure-overview-and-getting-started`,
