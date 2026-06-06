@@ -24,5 +24,4 @@ adaptive-enrichment RCTs first.
 
 first-hurdle-bcf-fit
 calibrate-then-trust
-adaptive-enrichment-loop
 ```
