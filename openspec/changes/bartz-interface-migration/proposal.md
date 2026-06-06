@@ -61,7 +61,7 @@ This change touches modules on the documented public surface (`src/pytyche/bcf/c
 - docs/reference/pytyche.bcf.continuous.md: unchanged-confirmed — internal refactor; public function signatures and behavior preserved within tolerance; autodoc output unchanged.
 - docs/reference/pytyche.bcf.binary.md: unchanged-confirmed — same as above.
 - docs/reference/pytyche.bcf.hurdle.compose.md: unchanged-confirmed — same as above.
-- docs/concepts/bartz-bcf-gpu-plan.md: update — concept doc currently describes the BCF kernels in terms of `bartz.mcmcstep._step.step_trees` and adjacent helpers; needs updating to reflect the outcome_type-aware init + public per-step primitives.
+- docs/concepts/bartz-bcf-gpu-plan.md: retire — this is a historical point-in-time exploration/plan whose body envisioned the hurdle path calling `step_trees` twice per iteration; the shipped joint hurdle diverged (home-rolled). Rather than rewrite the planning history, it is moved to `docs/scratch/bartz-bcf-gpu-plan.md` (off the doc site) with a historical banner and dropped from the `docs/concepts/index.md` toctree.
 - docs/concepts/bcf-calibration-at-scale.md: unchanged-confirmed — doc reasons about calibration behavior, not bartz import paths.
 
 ## Impact
