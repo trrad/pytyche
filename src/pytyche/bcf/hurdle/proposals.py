@@ -18,7 +18,7 @@ from bartz.grove import (
 from bartz.grove import (
     traverse_forest as _traverse_forest,
 )
-from bartz.mcmcstep import init, make_p_nonterminal
+from bartz.mcmcstep import OutcomeType, init, make_p_nonterminal
 from jax import random
 
 
@@ -356,16 +356,27 @@ def _init_hurdle_forest(
 ):
     """Initialize a bartz forest state for hurdle trees.
 
-    We reuse bartz's init() to get properly shaped tree arrays (var_tree,
-    split_tree, leaf_tree) and the X/leaf_indices structure.
+    We reuse bartz's init() purely as a tree-array scaffolding factory: the
+    returned State is consumed only for its ``forest.{var_tree, split_tree,
+    leaf_tree, leaf_indices, p_nonterminal}`` arrays. The joint hurdle MCMC
+    (``_hurdle_step_forest``) reads none of the State's outcome fields and
+    calls no bartz step primitive — it home-rolls the entire inference. The
+    conversion (alpha) / severity (beta) channels live in pytyche's dual-leaf
+    carry, NOT in this scalar bartz State.
     """
     # bartz `mcmcstep.init` donates its array inputs (via _remove_weak_types
     # with donate='all') and stores them as state fields with the same buffer.
     # Copy at the wrapper boundary — mirrors bartz's own _interface.py — so
     # callers can reuse X_binned / max_split after this returns.
+    #
+    # outcome_type=continuous is explicit (provable no-op — it is already the
+    # bartz default) to document that this is a scalar-continuous scaffolding
+    # factory, not an encoding of the hurdle channels. See the
+    # bartz-interface-migration change for why this is NOT a mixed-outcome init.
     return init(
         X=jnp.array(X_binned),
         y=jnp.asarray(y_placeholder, dtype=jnp.float32),
+        outcome_type=OutcomeType.continuous,
         offset=jnp.float32(0.0),
         max_split=jnp.array(max_split),
         num_trees=num_trees,

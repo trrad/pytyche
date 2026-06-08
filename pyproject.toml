@@ -132,6 +132,12 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Deliberately NO exclude for src/pytyche/research: unlike pyright (which can't
+# resolve the stochtree fork imports there, see [tool.pyright].exclude below),
+# ruff has no missing-dep problem, and its F/B rules catch real bugs in research
+# code at ~zero cost. Research files are linted like everything else. The
+# pre-push hook (.githooks/pre-push) runs `ruff check src tests` so this surfaces
+# locally, not only in CI.
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "C4"]
