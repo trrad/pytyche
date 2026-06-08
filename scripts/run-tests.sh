@@ -5,6 +5,7 @@
 #   ./scripts/run-tests.sh [tier] [-- extra args...]
 #
 # Tiers:
+#   lint         ruff check src tests — the exact CI lint invocation (< 2s)
 #   fast         Unit logic only — no statistical/MCMC/GPU (< 30s)
 #   standard     Default — includes statistical, excludes slow/calibration/gpu
 #   full         Everything including slow + calibration
@@ -26,6 +27,7 @@ usage() {
 Usage: $(basename "$0") [tier] [-- extra args...]
 
 Tiers:
+  lint         ruff check src tests (exactly what CI runs)
   fast         Unit logic only (excludes statistical, slow, gpu)
   standard     Default — statistical included, gpu/slow/calibration excluded
   full         Everything including slow + calibration
@@ -45,7 +47,7 @@ EOF
 TIER="standard"
 if [[ $# -gt 0 ]]; then
   case "$1" in
-    fast|standard|full|calibration|gpu) TIER="$1"; shift ;;
+    lint|fast|standard|full|calibration|gpu) TIER="$1"; shift ;;
     -h|--help) usage ;;
   esac
 fi
@@ -59,6 +61,12 @@ cd "$REPO_ROOT"
 PYTEST="uv run python -m pytest"
 
 case "$TIER" in
+  lint)
+    info "pytyche lint (ruff check src tests — identical to CI)"
+    uv run --no-sync ruff check src tests "$@"
+    ok "Lint passed: ruff (src tests)"
+    exit 0
+    ;;
   fast)
     info "pytyche tests (fast — no statistical, no slow, no gpu)"
     $PYTEST -m "not statistical and not slow and not gpu" "$@"

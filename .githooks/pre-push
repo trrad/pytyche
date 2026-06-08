@@ -1,5 +1,7 @@
 #!/bin/bash
-# Block pushes to protected branches (soft guardrail, bypassable with --no-verify)
+# Pre-push guardrails (both bypassable with `git push --no-verify`):
+#   1. Block direct pushes to protected branches.
+#   2. Run ruff exactly as CI does, so lint failures surface here, not in CI.
 protected_branches='^(main|master)$'
 while read local_ref local_sha remote_ref remote_sha; do
   remote_branch=${remote_ref#refs/heads/}
@@ -8,4 +10,19 @@ while read local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
 done
+
+# ── Lint gate: identical to the CI `ruff` job (ruff check src tests) ──
+# --no-sync uses the already-synced project ruff (uv.lock pin) without
+# mutating the environment. Skipped with a loud warning if uv is absent.
+if command -v uv >/dev/null 2>&1; then
+  echo "pre-push: ruff check src tests"
+  uv run --no-sync ruff check src tests
+  if [[ $? -ne 0 ]]; then
+    echo "ERROR: ruff lint gate failed (this is exactly what CI runs)."
+    echo "       Fix the findings, or bypass with: git push --no-verify"
+    exit 1
+  fi
+else
+  echo "pre-push: WARNING — uv not found; skipping ruff lint gate."
+fi
 exit 0
