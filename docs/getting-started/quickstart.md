@@ -1,7 +1,7 @@
 ---
 title: Quickstart
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: 2026-06-04
 depends-on:
   - src/pytyche/bcf/hurdle/compose.py
   - src/pytyche/generators/api.py
@@ -11,20 +11,31 @@ owner: tradcliffe
 # Quickstart
 
 The shortest path to a fitted joint hurdle BCF on a synthetic
-adaptive-enrichment dataset. Five lines of real code, runs in ~20
-seconds on JAX-CPU.
+adaptive-enrichment dataset. Runs in ~20 seconds on JAX-CPU.
 
 ```python
+import numpy as np
+import pandas as pd
 from pytyche import generate, GPUBCFConfig, fit_joint_hurdle_bcf
 
-bundle = generate(n_visitors=800, segments={
+SEGMENTS = {
     "responders":     {"pct": 0.4, "base_conv": 0.08, "treatment_effect": 0.10,
                        "aov_mu": 3.5, "aov_sigma": 0.5, "treatment_aov_mu_shift": 0.15},
     "non_responders": {"pct": 0.6, "base_conv": 0.06, "treatment_effect": 0.0,
                        "aov_mu": 3.3, "aov_sigma": 0.5, "treatment_aov_mu_shift": 0.0},
-}, metric="revenue_per_visitor", seed=0)
+}
+bundle = generate(n_visitors=800, segments=SEGMENTS,
+                  metric="revenue_per_visitor", seed=0)
 
-# ... unpack X / Z / Y_rev / propensity from bundle.observed ...
+control_df = bundle.observed.variants[0].visitors
+treatment_df = bundle.observed.variants[1].visitors
+visitors = pd.concat([control_df, treatment_df], ignore_index=True)
+
+seg_to_idx = {name: i for i, name in enumerate(SEGMENTS)}
+X = visitors["segment"].map(seg_to_idx).to_numpy().reshape(-1, 1).astype(np.float32)
+Z = (visitors["variant"] == "treatment").to_numpy().astype(np.float32)
+Y_rev = visitors["revenue"].to_numpy().astype(np.float32)
+propensity = np.full(len(visitors), 0.5, dtype=np.float32)
 
 result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, GPUBCFConfig(
     num_burnin=40, num_mcmc=80, num_trees_mu=30, num_trees_tau=15,

@@ -19,7 +19,9 @@ author = "Tim Radcliffe"
 copyright = f"2026, {author}"  # noqa: A001
 
 extensions = [
-    "myst_parser",
+    # myst_nb supersedes myst_parser and adds {code-cell} / notebook
+    # execution support. Do NOT list myst_parser separately.
+    "myst_nb",
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
     "sphinx.ext.napoleon",
@@ -39,9 +41,22 @@ extensions = [
 # pre-cached inventories.
 
 source_suffix = {
-    ".md": "markdown",
     ".rst": "restructuredtext",
+    ".md": "myst-nb",
+    ".ipynb": "myst-nb",
 }
+
+# myst-nb — notebook execution policy.
+#
+# Drafting phase: do NOT execute notebooks during the doc build. The
+# v0.2 L1 API surface doesn't exist yet (most call sites would raise
+# NotImplementedError); cell outputs are illustrative until
+# implementation lands. Once Phase E implementation is in, switch to
+# nb_execution_mode = "auto" so cells are re-executed at build time
+# and outputs stay honest.
+nb_execution_mode = "off"
+nb_execution_timeout = 120
+nb_merge_streams = True
 
 # MyST configuration — keep small and explicit. Enable colon-fence so
 # `:::{note}` style admonitions work, and `deflist` for definition lists.

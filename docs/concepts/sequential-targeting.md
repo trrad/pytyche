@@ -36,12 +36,19 @@ continuous outcomes).
 
 ### What exists
 
-**Contextual bandits (Carranza, Athey, Imbens, Banerjee 2022):**
-"Adaptive Experimental Design for Policy Learning." Reduces the bandit
-problem to HTE estimation — showing that CATE oracles are more
-sample-efficient than full reward modeling. Proves O(log log T) regret
-achievable in batched settings. But: online/single-visitor updates, not
-batched experiments. Continuous outcomes, not zero-inflated.
+**Contextual bandits with HTE oracles (Carranza, Krishnamurthy, Athey):**
+Connects contextual-bandit regret to HTE estimation quality — showing
+CATE oracles are more sample-efficient than full reward modeling. But:
+online/single-visitor updates, not batched experiments. Continuous
+outcomes, not zero-inflated.
+
+**Batched bandit theory (Perchet et al. 2016, arXiv 1505.00369; Esfandiari
+et al. AAAI 2021; Che & Namkoong 2023, arXiv 2303.11582):**
+Establishes that **Ω(log log T) batches suffice** to match the regret of
+a fully sequential bandit, with geometric/doubling batch sizes. Che &
+Namkoong 2023 specifically targets adaptive experimentation at scale
+with flexible batches + delayed feedback. The theoretical anchor for
+pytyche's geometric visitor scheduling.
 
 **R-learner / causal forests (Nie & Wager 2021, Wager & Athey 2018):**
 Foundation for CATE estimation with theoretical guarantees (asymptotic
@@ -49,13 +56,22 @@ normality, honesty). The R-learner's residual-on-residual approach based
 on Frisch-Waugh-Lovell is elegant. But: single-experiment estimators, no
 sequential targeting loop. Continuous outcomes only.
 
-**Single-shot policy evaluation (Hitsch, Misra & Zhang 2024):**
-"Heterogeneous Treatment Effects and Optimal Targeting Policy Evaluation."
-Canonical marketing-science framing. Key finding: **5 discrete segments
-recover 99.5% of full personalization value** — the policy tree is a
-near-lossless compression of the CATE surface. But: single experiment,
-off-the-shelf methods on continuous outcomes, no sequential loop, no
-hurdle decomposition.
+**Coarse personalization via segment compression (Zhang & Misra 2022,
+"Coarse Personalization," arXiv 2204.05793, EC '24):**
+A food-delivery promotions field experiment found that **5 discrete
+segments recover 99.5% of full personalization value** — the policy
+tree is a near-lossless compression of the CATE surface. But: single
+experiment, off-the-shelf methods, continuous outcomes, no sequential
+loop, no hurdle decomposition. Domain-specific result; counter-evidence
+in Shchetkina 2024 (arXiv 2411.16552, withdrawn) reports 18% vs 4%
+personalization gains depending on population conditions, suggesting
+the 99.5% transfers cleanly to promo-like settings but isn't universal.
+
+**Single-shot policy evaluation methodology (Hitsch, Misra & Zhang 2024,
+QME 22:115-168):** Canonical marketing-science framing for off-policy
+evaluation of arbitrary targeting policies from a single RCT. Related to
+the above but addresses *how* to evaluate policy trees, not the
+empirical 99.5% finding.
 
 **Adaptive enrichment (clinical trials):**
 BATTLE, I-SPY 2, and related designs progressively narrow trial
@@ -67,9 +83,10 @@ estimate → select → re-estimate. But: very different statistical setting
 
 | Setting | Prior work | Our contribution |
 |---|---|---|
-| Single-shot HTE + targeting | Hitsch 2024 | — |
-| Online sequential targeting | Carranza 2022 | — |
-| Batched sequential targeting | *Gap* | This work |
+| Single-shot HTE + targeting | Zhang & Misra 2022; Hitsch/Misra/Zhang 2024 | — |
+| Online sequential targeting | Carranza/Krishnamurthy/Athey | — |
+| Batched sequential bandit theory | Perchet 2016 / Esfandiari 2021 / Che & Namkoong 2023 | — |
+| Batched sequential HTE targeting | *Gap* | This work |
 | Zero-inflated revenue outcomes | *Gap* | This work |
 | Segment-based enrichment for e-commerce | *Gap* | This work |
 
@@ -138,9 +155,12 @@ ensemble of 50 trees × 100+ MCMC draws captures a complex CATE surface
 through additive composition.
 
 The policy tree is a deliberate compression layer: "given everything BCF
-learned, what are the 4-8 most important groups?" This is Hitsch's insight
-quantified — 5 segments recover 99.5% of full personalization value. The
-remaining 0.5% buys enormous operational simplicity.
+learned, what are the 4-8 most important groups?" This is the
+coarse-personalization insight from Zhang & Misra 2022 quantified —
+5 segments recover 99.5% of full personalization value in their
+food-delivery promo experiment. The remaining 0.5% buys enormous
+operational simplicity. Domain-specific result; transfer to other
+settings (especially zero-inflated) hasn't been directly studied.
 
 ### Why this matters for practice
 
@@ -429,9 +449,13 @@ underlying cluster structure finely enough.
 
 ### Visitor scheduling
 
-Carranza et al. 2022 prove O(log log T) regret in batched settings with
-geometrically doubling batch sizes. In e-commerce, doubling visitors means
-doubling round duration — feasible for optimization programs spanning months.
+The batched-bandit literature (Perchet et al. 2016, arXiv 1505.00369;
+Esfandiari et al. AAAI 2021; Che & Namkoong 2023, arXiv 2303.11582)
+establishes that **Ω(log log T) batches** with geometric/doubling batch
+sizes suffice to match a fully sequential bandit's regret — i.e., very
+few rounds are theoretically necessary. In e-commerce, doubling visitors
+means doubling round duration — feasible for optimization programs
+spanning months.
 
 The simulator supports `--geometric` scheduling (round k gets
 `n_base × 2^k` visitors). The geometric schedule's theoretical advantage
