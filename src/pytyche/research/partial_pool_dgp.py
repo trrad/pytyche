@@ -149,4 +149,4 @@ def make_controlled_gen_config(n, conv_rate, alignment, *, p=8, sev_amp=0.2,
     )
     return V2GeneratorConfig(
         n_visitors=n, feature_sampler=sampler, metric_mode=metric,
-        assignment=AssignmentConfig(treatment_allocation=0.5))
+        assignment=AssignmentConfig(treatment_allocation=0.5), seed=0)
