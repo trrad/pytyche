@@ -406,7 +406,6 @@ def _sev_gfr_sweep_forest(
 # ---------------------------------------------------------------------------
 
 import numpy as np  # noqa: E402
-
 from bartz.jaxext import truncated_normal_onesided  # noqa: E402
 
 from pytyche.bcf.config import _leaf_index_dtype  # noqa: E402
@@ -476,7 +475,8 @@ def fit_partial_pool_hurdle(
     y_log = jnp.asarray(Y_log)
     conv_mask = jnp.asarray(converter_mask, bool)
     X_binned, max_split, _splits = _preprocess_covariates(X, num_cuts)
-    X_binned = jnp.asarray(X_binned); max_split = jnp.asarray(max_split)
+    X_binned = jnp.asarray(X_binned)
+    max_split = jnp.asarray(max_split)
     z_init = np.where(converter_mask, 0.5, -0.5).astype(np.float32)
     z = jnp.asarray(z_init)
     max_cuts = int(np.asarray(max_split).max()) + 1
@@ -495,17 +495,17 @@ def fit_partial_pool_hurdle(
         X_binned, max_split, z_init, n, n_trees_mu, alpha_mu, beta_mu, max_depth, li_dtype)
     (ts_vt, ts_st, ts_at, ts_bt, ts_li, tau_pnt) = _init_forest_arrays(
         X_binned, max_split, z_init, n, n_trees_tau_shared, alpha_tau, beta_tau, max_depth, li_dtype)
-    mu_gt = jnp.ones_like(mu_bt); ts_gt = jnp.ones_like(ts_bt)
+    mu_gt = jnp.ones_like(mu_bt)
+    ts_gt = jnp.ones_like(ts_bt)
     if ns > 0:
         (so_vt, so_st, _so_a, so_bt, so_li, _so_p) = _init_forest_arrays(
             X_binned, max_split, z_init, n, ns, alpha_tau, beta_tau, max_depth, li_dtype)
     tau_hat = jnp.ones(n, jnp.float32)
     tau_0 = jnp.float32(1.0)
-    half = mu_st.shape[1]
 
     # NG kwargs (unused on the NN path but required positionally).
-    ng = dict(a_gamma=jnp.float32(1.0), b_gamma=jnp.float32(1.0),
-              a_tau=jnp.float32(1.0), b_tau=jnp.float32(1.0), kappa=jnp.float32(1.0))
+    ng = {"a_gamma": jnp.float32(1.0), "b_gamma": jnp.float32(1.0),
+          "a_tau": jnp.float32(1.0), "b_tau": jnp.float32(1.0), "kappa": jnp.float32(1.0)}
     msl = jnp.int32(min_samples_leaf)
 
     key = random.key(seed)
