@@ -130,7 +130,7 @@ def _make_chunk_fn(
     tau0_b_prior: float = 1.0,
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
-    per_leaf_gamma: bool = True,
+    per_leaf_gamma: bool = False,
     retain_topology_history: bool = False,
 ):
     """Build JIT-compiled chunk functions for burnin and sampling.
@@ -379,7 +379,7 @@ def _get_chunk_fns(
     tau0_b_prior: float = 1.0,
     freeze_gamma: bool = False,
     sev_weight: float = 1.0,
-    per_leaf_gamma: bool = True,
+    per_leaf_gamma: bool = False,
     retain_topology_history: bool = False,
 ):
     """Get or create cached chunk functions for given params."""
@@ -400,7 +400,7 @@ def _get_chunk_fns(
 def _run_chunk(carry, shared, chunk_length, n,
                a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
                kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
-               freeze_gamma=False, sev_weight=1.0, per_leaf_gamma=True,
+               freeze_gamma=False, sev_weight=1.0, per_leaf_gamma=False,
                retain_topology_history=False):
     """Run a burnin chunk, return (new_carry, tau0_trace, accept_traces)."""
     burnin_fn, _ = _get_chunk_fns(
@@ -416,7 +416,7 @@ def _run_sampling_chunk(carry, shared, chunk_length, thin, n,
                         a_gamma=1.0, b_gamma=1.0, a_tau_ng=1.0, b_tau_ng=1.0,
                         kappa_ng=1.0, tau0_a_prior=1.0, tau0_b_prior=1.0,
                         freeze_gamma=False, sev_weight=1.0,
-                        per_leaf_gamma=True,
+                        per_leaf_gamma=False,
                         retain_topology_history=False):
     """Run a sampling chunk, return (carry, tau0_trace, samples..., accept_traces)."""
     _, sampling_fn = _get_chunk_fns(
