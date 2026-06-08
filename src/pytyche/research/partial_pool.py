@@ -416,6 +416,18 @@ from pytyche.bcf.hurdle.step import _hurdle_step_forest  # noqa: E402
 from pytyche.bcf.kernels import _hurdle_evaluate_dual_forest  # noqa: E402
 from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates  # noqa: E402
 
+# Module-level JITs: compile once per (static args, input shape) and reuse
+# across fits and chains (avoids recompiling the slow 250k constant-fold on
+# every fit_partial_pool_hurdle call).
+step_jit = jax.jit(
+    _hurdle_step_forest,
+    static_argnames=("n", "freeze_gamma", "sev_weight",
+                     "per_leaf_gamma", "retain_topology_history"),
+)
+sev_step_jit = jax.jit(_sev_only_step_forest, static_argnums=(13,))
+gfr_jit = jax.jit(_gfr_sweep_forest, static_argnums=(17, 18, 19))
+sev_gfr_jit = jax.jit(_sev_gfr_sweep_forest, static_argnums=(14, 15, 16))
+
 
 def _eval_beta(li, beta_trees):
     """Sum over trees of beta_trees[t][li[t]] (severity-only forest eval)."""
@@ -497,17 +509,6 @@ def fit_partial_pool_hurdle(
     msl = jnp.int32(min_samples_leaf)
 
     key = random.key(seed)
-
-    # JIT the sweeps so the lax.scan bodies compile once and reuse across
-    # iterations (eager re-traces every call). Static: n / NN flags / depths.
-    step_jit = jax.jit(
-        _hurdle_step_forest,
-        static_argnames=("n", "freeze_gamma", "sev_weight",
-                         "per_leaf_gamma", "retain_topology_history"),
-    )
-    sev_step_jit = jax.jit(_sev_only_step_forest, static_argnums=(13,))
-    gfr_jit = jax.jit(_gfr_sweep_forest, static_argnums=(17, 18, 19))
-    sev_gfr_jit = jax.jit(_sev_gfr_sweep_forest, static_argnums=(14, 15, 16))
 
     def mu_tau_sev_preds():
         mc, msv = _hurdle_evaluate_dual_forest(mu_li, mu_at, mu_bt)
