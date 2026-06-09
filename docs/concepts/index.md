@@ -19,11 +19,13 @@ understand.
 :maxdepth: 1
 
 overview
+glossary
+result-objects
 bcf-calibration-at-scale
-bartz-bcf-gpu-plan
 experiment-tracking
 sequential-targeting
 severity-calibration-decision-framework
+decision-theoretic-inputs
 statistical-honesty
 synthetic-pre-optimization
 testing-philosophy

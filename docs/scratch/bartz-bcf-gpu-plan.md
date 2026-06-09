@@ -1,16 +1,14 @@
----
-title: "GPU Hurdle BCF via bartz — Exploration & Implementation Plan"
-review-state: drafting
-last-human-review: 2026-06-03
-depends-on:
-  - vendor/bartz
-  - src/pytyche/bcf/continuous.py
-  - src/pytyche/bcf/hurdle
-owner: unowned
-quadrant: concept
----
-
 # GPU Hurdle BCF via bartz — Exploration & Implementation Plan
+
+> **Historical (2026-06-03) — retired to scratch, not on the doc site.**
+> A point-in-time exploration/plan from early GPU-BCF work, kept for
+> history. The shipped architecture diverged: the joint hurdle BCF
+> home-rolls its MCMC (grow/prune proposals, the joint conversion+severity
+> LML acceptance, dual-leaf sampling, the precision and latent-`z` draws)
+> and uses bartz only as tree-array utilities — it does **not** call bartz's
+> `step_trees` / `step_error_cov_inv` twice-per-iteration as this plan
+> envisioned. The scalar continuous/binary BCF paths *do* drive bartz that
+> way. Do not treat the body below as current architecture.
 
 ## Context
 

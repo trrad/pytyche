@@ -23,5 +23,7 @@ adaptive-enrichment RCTs first.
 :maxdepth: 1
 
 first-hurdle-bcf-fit
+first-adaptive-experiment
+working-with-the-posterior
 calibrate-then-trust
 ```

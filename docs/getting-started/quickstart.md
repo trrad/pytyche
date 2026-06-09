@@ -16,7 +16,7 @@ adaptive-enrichment dataset. Runs in ~20 seconds on JAX-CPU.
 ```python
 import numpy as np
 import pandas as pd
-from pytyche import generate, GPUBCFConfig, fit_joint_hurdle_bcf
+from pytyche import generate, GPUBCFConfig, fit_hurdle_bcf
 
 SEGMENTS = {
     "responders":     {"pct": 0.4, "base_conv": 0.08, "treatment_effect": 0.10,
@@ -37,7 +37,7 @@ Z = (visitors["variant"] == "treatment").to_numpy().astype(np.float32)
 Y_rev = visitors["revenue"].to_numpy().astype(np.float32)
 propensity = np.full(len(visitors), 0.5, dtype=np.float32)
 
-result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, GPUBCFConfig(
+result = fit_hurdle_bcf(X, Z, Y_rev, propensity, GPUBCFConfig(
     num_burnin=40, num_mcmc=80, num_trees_mu=30, num_trees_tau=15,
     max_depth=4, num_gfr_sweeps=2, random_seed=0,
 ))

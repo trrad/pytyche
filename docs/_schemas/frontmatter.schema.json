@@ -60,6 +60,14 @@
         "type": "string"
       },
       "description": "Optional citation list for concept docs (papers, blog posts, related changes)."
+    },
+    "jupytext": {
+      "type": "object",
+      "description": "MyST-NB / jupytext notebook metadata, present on executable tutorials authored as jupytext-paired markdown notebooks. Shape is owned by jupytext, not validated here."
+    },
+    "kernelspec": {
+      "type": "object",
+      "description": "MyST-NB kernel specification for executable tutorials (kernel name/language/display name). Shape is owned by Jupyter, not validated here."
     }
   }
 }

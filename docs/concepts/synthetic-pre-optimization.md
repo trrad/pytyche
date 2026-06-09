@@ -237,7 +237,8 @@ The procedure:
 
 This requires hundreds of BCF fits across realistic datasets — exactly what the
 synthetic population generator provides. The fits can run on GPU (bartz/JAX,
-see `bartz-bcf-gpu-plan.md`) to keep calibration sweeps practical.
+see `docs/scratch/bartz-bcf-gpu-plan.md`, a historical planning note) to
+keep calibration sweeps practical.
 
 ### Why synthetic data fidelity matters for calibration
 
@@ -438,7 +439,7 @@ progressive trust curve.
 ## What This Does Not Cover
 
 - **Sequential targeting mechanics** — see `sequential-targeting.md`
-- **GPU compute for BCF** — see `bartz-bcf-gpu-plan.md`
+- **GPU compute for BCF** — see `docs/scratch/bartz-bcf-gpu-plan.md` (historical planning note)
 - **Statistical honesty framework** — see `statistical-honesty.md`
 - **Simulation framework spec** — see `openspec/specs/simulation-framework/`
 - **Implementation details** of the session generator — deferred to spike
