@@ -481,7 +481,7 @@ def test_postrename_joint_result_field_inventory_matches_v2() -> None:
 
     # getattr (-> Any) mirrors the Continuous/Binary loop and avoids a pyright
     # false-positive on the dataclass-injected ``__dataclass_params__`` attribute.
-    cls = getattr(pytyche, "JointGPUBCFResult")
+    cls = getattr(pytyche, "JointGPUBCFResult")  # noqa: B009 (intentional — see comment above)
     assert cls.__dataclass_params__.frozen is True, (
         "JointGPUBCFResult must remain frozen=True."
     )
@@ -1710,7 +1710,10 @@ def test_log_marginal_leaves_mv_reduces_to_scalar_at_k2() -> None:
     import jax.numpy as jnp
     import numpy as np
 
-    from pytyche.bcf.lml import _log_marginal_leaves, _log_marginal_leaves_mv  # does not exist yet → RED
+    from pytyche.bcf.lml import (  # does not exist yet → RED
+        _log_marginal_leaves,
+        _log_marginal_leaves_mv,
+    )
 
     rng = np.random.default_rng(20260609_01)
     L = 6
@@ -2085,7 +2088,7 @@ def test_mv_log_lk_ratio_grow_matches_full_mv_lml_diff() -> None:
     from pytyche.bcf.lml import (
         _hurdle_resid_sums_mv,
         _log_marginal_leaves_mv,  # does not exist yet → RED
-        _mv_log_lk_ratio_grow,    # does not exist yet → RED
+        _mv_log_lk_ratio_grow,  # does not exist yet → RED
     )
 
     rng = np.random.default_rng(20260609_04)
@@ -2177,7 +2180,7 @@ def test_mv_log_lk_ratio_grow_matches_full_mv_lml_diff() -> None:
 
 
 def _build_mv_step_inputs(
-    rng: "np.random.Generator",
+    rng: np.random.Generator,
     n: int = 200,
     p: int = 4,
     num_trees: int = 8,
@@ -2342,8 +2345,12 @@ def test_hurdle_step_forest_scalar_dispatch_preserved_1d_basis() -> None:
         p_nonterminal,
         n,
     )
-    kwargs = dict(min_samples_leaf=jnp.int32(5), freeze_gamma=False,
-                  sev_weight=1.0, per_leaf_gamma=False)
+    kwargs = {
+        "min_samples_leaf": jnp.int32(5),
+        "freeze_gamma": False,
+        "sev_weight": 1.0,
+        "per_leaf_gamma": False,
+    }
 
     result1 = _hurdle_step_forest(*common_args, **kwargs)
     result2 = _hurdle_step_forest(*common_args, **kwargs)
@@ -2364,7 +2371,7 @@ def test_hurdle_step_forest_scalar_dispatch_preserved_1d_basis() -> None:
         f"got {new_beta_trees.shape!r}."
     )
     # Determinism: same key → same outputs.
-    for i, (a, b) in enumerate(zip(result1, result2)):
+    for i, (a, b) in enumerate(zip(result1, result2, strict=False)):
         assert jnp.array_equal(a, b), (
             f"Scalar path must be deterministic: output tuple element {i} differs "
             "between two calls with the same PRNG key."
@@ -2394,7 +2401,6 @@ def test_hurdle_step_forest_mv_output_shapes_and_finite_k3() -> None:
 
     Per multi-arm-joint-hurdle-bcf change, batch 5b spec.
     """
-    import jax
     import jax.numpy as jnp
 
     from pytyche.bcf.hurdle.step import _hurdle_step_forest
@@ -2418,8 +2424,12 @@ def test_hurdle_step_forest_mv_output_shapes_and_finite_k3() -> None:
         inp["p_nonterminal"],
         inp["n"],
     )
-    kwargs = dict(min_samples_leaf=jnp.int32(5), freeze_gamma=False,
-                  sev_weight=1.0, per_leaf_gamma=False)
+    kwargs = {
+        "min_samples_leaf": jnp.int32(5),
+        "freeze_gamma": False,
+        "sev_weight": 1.0,
+        "per_leaf_gamma": False,
+    }
 
     result1 = _hurdle_step_forest(*common_args, **kwargs)
     result2 = _hurdle_step_forest(*common_args, **kwargs)
@@ -2460,7 +2470,7 @@ def test_hurdle_step_forest_mv_output_shapes_and_finite_k3() -> None:
     # leaf_indices, accept mask) must stay bit-exact; the float leaf arrays are
     # asserted deterministic to float32 tolerance. (The scalar path is pure
     # arithmetic and stays bit-exact -- see the scalar-dispatch preservation test.)
-    for i, (a, b) in enumerate(zip(result1, result2)):
+    for i, (a, b) in enumerate(zip(result1, result2, strict=False)):
         a_np, b_np = np.asarray(a), np.asarray(b)
         if np.issubdtype(a_np.dtype, np.floating):
             assert np.allclose(a_np, b_np, rtol=1e-5, atol=1e-6), (
@@ -3148,8 +3158,7 @@ def test_gfr_sweep_forest_mv_smoke_and_dispatch_k3() -> None:
     import jax.numpy as jnp
 
     from pytyche.bcf.gfr import (
-        _gfr_sweep_forest,
-        _gfr_sweep_forest_mv,  # RED: does not exist yet
+        _gfr_sweep_forest,  # RED: does not exist yet
     )
     from pytyche.bcf.hurdle.proposals import _init_hurdle_forest
     from pytyche.bcf.preprocess import _compute_basis
@@ -3296,7 +3305,7 @@ def test_gfr_sweep_forest_mv_smoke_and_dispatch_k3() -> None:
     # leaf draw routes through jnp.linalg (Cholesky/solve); multithreaded CPU BLAS
     # gives ~1-ULP float32 jitter on leaf-value arrays. Structural/integer outputs
     # stay bit-exact; float arrays are asserted deterministic to float32 tolerance.
-    for i, (a, b) in enumerate(zip(mv_result1, mv_result2)):
+    for i, (a, b) in enumerate(zip(mv_result1, mv_result2, strict=False)):
         a_np, b_np = np.asarray(a), np.asarray(b)
         if np.issubdtype(a_np.dtype, np.floating):
             assert np.allclose(a_np, b_np, rtol=1e-5, atol=1e-6), (
