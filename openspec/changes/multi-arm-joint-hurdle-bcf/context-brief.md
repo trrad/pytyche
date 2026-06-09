@@ -487,3 +487,21 @@ step/State primitive is reached, vendor pin unchanged.
     docs tier, frontmatter/drift, coverage-baseline), **Phase 14** (pre-archive: openspec validate → /opsx:verify →
     vendor-pin check → sync → archive). Note 12.1–12.3 invariants substantially overlap what the recovery + k3
     end-to-end GPU tests already assert (RPV identity, p∈[0,1], tau0 scalar>0, sigma2=1/tau0) — verify + dedupe.
+- [x] **PHASE 11 ROUGH BENCH (per user's "rough" ask).** `bench/multi_arm_baseline.json`: K=2 binary 62.4s (n=10000),
+  K=3 MV 78.7s (**1.26× K=2** — better than the ~1.5× estimate), K=10 MV 81.4s (n=5000, ~2.6× per-visitor). 300+300
+  MCMC × 2 chains, incl. XLA compile, Quadro RTX 5000. In-scan factorization does NOT dominate → §11.3 perf-follow-up
+  NOT triggered. Production-scale §11.2 (n=50000) + GPU-mem capture DEFERRED (rough sufficed). tasks 11.1–11.4 noted.
+- **UNIFICATION FOLLOW-UP (discussed with user; a SEPARATE OpenSpec change, now UNBLOCKED since K≥3 is proven).**
+  Goal: collapse the K=2 binary path into the K≥3 multivariate path (K=2 = K−1=1, a `(n,1)` contrast basis / 1×1
+  leaf). DELETES: the count-based precompute fast path (`_precompute_likelihood_terms_hurdle`/`_precompute_leaf_terms_hurdle`),
+  the scalar leaf draw + scalar suff-stats branches, and every `if K==2`/`basis.ndim==1` dispatch (`_compute_basis`,
+  step.py, gfr.py, model.py result-assembly, compose.py). **GATE = the user's equivalence test:** route a K=2 dataset
+  through the MV path (force `basis.ndim==2`, K−1=1) and compare every output array to the binary path within tolerance
+  (STATISTICAL PARITY ~1e-3, NOT bit-exact — MV uses jnp.linalg 1×1 Cholesky vs binary scalar arithmetic + in-scan-vs-
+  count-precompute). Kernel-level evidence already exists (§6.2 compose reduces-to-scalar at K−1=1 within 1e-5); the
+  equivalence test extends it to the FULL fit. Mechanism: one affordance to force K=2→MV (a flag, or `_compute_basis`
+  returning `(n,1)` at K=2) = the follow-up's first step. COST (from the bench): K=2-via-MV ≈ ~70s vs binary 62s
+  (~13% over) — the binary fast path's cost. **USER LEAN + ORCHESTRATOR REC: DELETE the binary path (one-correct-path/
+  KISS), not keep-as-opt-in (opt-in defeats the simplification). Re-introduce count-precompute later only if a measured
+  K=2 throughput bottleneck appears (YAGNI).** Re-baseline: §10.1 bit-exact gate → statistical-parity gate vs the same
+  §1.2/§1.4 binary references (the relaxation the user set). [OPEN: user to confirm delete-vs-opt-in before the follow-up.]
