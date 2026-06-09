@@ -183,29 +183,39 @@ class SurfaceConfig:
 
 @dataclasses.dataclass(frozen=True)
 class AssignmentConfig:
-    """Treatment assignment parameters.
+    """Fixed (forced) treatment-assignment policy.
 
-    **K=2 (paired) form:** set ``treatment_allocation`` (fraction in (0, 1));
-    leave ``arm_allocation`` as ``None``.
+    Configures the FIXED/forced assignment used for simple randomized designs
+    and SBC — every visitor's treatment is drawn from a feature-independent
+    distribution (binary 50/50 or a uniform/fixed per-treatment vector).
+    Policy-routed assignment — where a sequential experiment's cell routes each
+    visitor to a treatment based on their features — is NOT encoded here; it is
+    supplied externally at observation time. This config is just one assignment
+    policy (the forced/randomized one).
 
-    **K-arm form:** set ``arm_allocation`` to a length-K tuple of positive
-    fractions that sum to 1.0 (within 1e-9); ``treatment_allocation`` is
-    ignored for allocation purposes but must still be in (0, 1).
+    **Binary (paired) form:** set ``treatment_allocation`` (fraction in (0, 1));
+    leave ``treatment_probabilities`` as ``None``.
+
+    **Multi-treatment form:** set ``treatment_probabilities`` to a length-K tuple
+    of positive fractions summing to 1.0 (within 1e-9) — the fixed per-treatment
+    assignment probabilities (uniform = balanced forced exploration).
+    ``treatment_allocation`` is unused in this form but must still be in (0, 1).
 
     Fields:
-        treatment_allocation: Fraction of visitors assigned to treatment.
-            Must be in the open interval (0, 1).  Default 0.5 (balanced).
-        arm_allocation: Per-arm allocation fractions for K≥2 experiments.
-            ``None`` means K=2 paired form.  Length must be ≥ 2, every
-            entry strictly in (0, 1), and entries must sum to 1.0 (±1e-9).
+        treatment_allocation: Fraction of visitors assigned to treatment in the
+            binary form.  Must be in the open interval (0, 1).  Default 0.5.
+        treatment_probabilities: Fixed per-treatment assignment probabilities for
+            K≥2 (the forced/randomized policy).  ``None`` selects the binary
+            paired form.  Length must be ≥ 2, every entry strictly in (0, 1),
+            and entries must sum to 1.0 (±1e-9).
     """
 
     treatment_allocation: float = 0.5
-    arm_allocation: tuple[float, ...] | None = dataclasses.field(default=None, kw_only=True)
+    treatment_probabilities: tuple[float, ...] | None = dataclasses.field(default=None, kw_only=True)
 
     @property
-    def n_arms(self) -> int:
-        return 2 if self.arm_allocation is None else len(self.arm_allocation)
+    def n_treatments(self) -> int:
+        return 2 if self.treatment_probabilities is None else len(self.treatment_probabilities)
 
     def __post_init__(self) -> None:
         if not (0.0 < self.treatment_allocation < 1.0):
@@ -213,20 +223,20 @@ class AssignmentConfig:
                 f"AssignmentConfig: treatment_allocation must be in (0, 1), "
                 f"got {self.treatment_allocation}"
             )
-        if self.arm_allocation is not None:
-            if len(self.arm_allocation) < 2:
+        if self.treatment_probabilities is not None:
+            if len(self.treatment_probabilities) < 2:
                 raise ValueError(
-                    f"AssignmentConfig: arm_allocation must have at least 2 entries, "
-                    f"got {len(self.arm_allocation)}"
+                    f"AssignmentConfig: treatment_probabilities must have at least 2 entries, "
+                    f"got {len(self.treatment_probabilities)}"
                 )
-            if not all(0.0 < v < 1.0 for v in self.arm_allocation):
+            if not all(0.0 < v < 1.0 for v in self.treatment_probabilities):
                 raise ValueError(
-                    "AssignmentConfig: every entry in arm_allocation must be in (0, 1)"
+                    "AssignmentConfig: every entry in treatment_probabilities must be in (0, 1)"
                 )
-            if abs(sum(self.arm_allocation) - 1.0) > 1e-9:
+            if abs(sum(self.treatment_probabilities) - 1.0) > 1e-9:
                 raise ValueError(
-                    f"AssignmentConfig: arm_allocation must sum to 1, "
-                    f"got {sum(self.arm_allocation)}"
+                    f"AssignmentConfig: treatment_probabilities must sum to 1, "
+                    f"got {sum(self.treatment_probabilities)}"
                 )
 
 
@@ -247,7 +257,7 @@ class MetricMode:
     (``p0_surface``, ``p1_surface``, and for hurdle metrics ``m0/m1/sigma0/sigma1``);
     leave ``p_surfaces``, ``m_surfaces``, and ``sigma_surfaces`` as ``None``.
 
-    **K-arm form:** leave all six paired surface fields as ``None`` and
+    **Multi-treatment form:** leave all six paired surface fields as ``None`` and
     populate ``p_surfaces`` (length K) and, for hurdle metrics,
     ``m_surfaces`` and ``sigma_surfaces`` (also length K).  K must be ≥ 2.
 
@@ -256,8 +266,9 @@ class MetricMode:
     level: ``p_surfaces[k](X)`` is the conversion potential outcome a user with
     features ``X`` WOULD show under treatment level ``k`` (level 0 = control,
     the prognostic baseline; levels 1…K−1 = treated).  The surfaces are not
-    properties of an experiment arm — an arm is a randomization realization
-    that merely selects which of a user's K potential outcomes is observed.
+    properties of an assignment cohort — assignment (randomization, and in a
+    sequential experiment a cell's policy) merely selects which of a user's K
+    potential outcomes is observed.
 
     For binary metrics (``"conversion_rate"``): only conversion probability
     surfaces are needed; severity/sigma surfaces must be ``None``.
@@ -277,9 +288,9 @@ class MetricMode:
             level (length K, index 0 = control).  Each is a function of user
             attributes ``X``.
         m_surfaces: Severity potential-outcome surfaces, one per treatment
-            level (length K).  Hurdle K-arm form.
+            level (length K).  Hurdle multi-treatment form.
         sigma_surfaces: LogNormal dispersion surfaces, one per treatment level
-            (length K).  Hurdle K-arm form.
+            (length K).  Hurdle multi-treatment form.
     """
 
     metric_id: str
@@ -294,12 +305,12 @@ class MetricMode:
     sigma_surfaces: list[SurfaceConfig] | None = dataclasses.field(default=None, kw_only=True)
 
     @property
-    def n_arms(self) -> int:
+    def n_treatments(self) -> int:
         return 2 if self.p_surfaces is None else len(self.p_surfaces)
 
     def __post_init__(self) -> None:
         if self.p_surfaces is not None:
-            # K-arm list form
+            # multi-treatment (K>=3) list form
             if (
                 self.p0_surface is not None
                 or self.p1_surface is not None
@@ -309,7 +320,7 @@ class MetricMode:
                 or self.sigma1_surface is not None
             ):
                 raise ValueError(
-                    "MetricMode: cannot mix paired and per-arm surface forms"
+                    "MetricMode: cannot mix paired and multi-treatment surface forms"
                 )
             if len(self.p_surfaces) < 2:
                 raise ValueError(

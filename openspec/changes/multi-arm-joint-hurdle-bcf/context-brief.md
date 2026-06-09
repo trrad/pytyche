@@ -360,14 +360,31 @@ step/State primitive is reached, vendor pin unchanged.
     core.py/contracts.py/visual_confidence.py. Test-writer + implementer (sonnet) dispatched; orchestrator
     reviewed the full diff + ran the gate.
   - **DECISIONS (this session, post-9-I, confirmed with user):**
-    - **Terminology (load-bearing — was getting wrong):** an *arm* is a randomization realization over the
-      user-base; it has NO intrinsic conv/severity. Conversion prob & severity are POTENTIAL OUTCOMES of
-      (user, treatment-level), i.e. functions of user attributes `x`. There are **K per-treatment-level
-      potential-outcome surfaces** (`p_surfaces`/`m_surfaces`/`sigma_surfaces`, `p_per_visitor`, `p_samples`
-      — level 0 = control) and **K−1 per-TREATMENT effects** (the contrasts: `contrast_cate_per_visitor`,
-      `rpv_cate_samples`, tau-leaf vectors). Surfaces=K (per treatment level); effects=K−1 (per treatment).
-      Fixed the loose "per-arm" wording in the 9-I docstrings (MetricMode/CalibrationTruth) → potential-
-      outcome / treatment-level language.
+    - **Terminology (load-bearing — got it wrong twice, corrected with user; see docs/concepts/glossary.md
+      "Treatments, arms, policies, cells"):**
+      • **treatment** = the named intervention (canonical public term). Conversion prob & severity are
+        POTENTIAL OUTCOMES of (user, treatment-level) — functions of user attributes `x`, NOT properties of
+        an assignment group. There are **K per-treatment-level potential-outcome surfaces** (`p_surfaces`/
+        `m_surfaces`/`sigma_surfaces`, `p_per_visitor`, `p_samples` — level 0=control) and **K−1 per-TREATMENT
+        effects** (contrasts: `contrast_cate_per_visitor`, `rpv_cate_samples`, tau-leaf vectors).
+      • **cell** = the assignment cohort (spans population by weight, ships ONE **policy**). **policy** routes
+        each visitor to a treatment by FEATURES (`BaselinePolicy`/`UniformPolicy`/`TreePolicy`+Thompson). So
+        in an optimized cell, cohort assignment ≠ delivered treatment.
+      • **arm** = glossary-flagged NON-canonical: kernel-internal index for a treatment; sanctioned ONLY for
+        BCF `Z`/`_compute_basis`/`p_samples (n,S,K)` dims. Overloaded (loosely = cell) → DO NOT use it in
+        assignment contexts. **forcing** = forced exploration (Explore cell `UniformPolicy` + ε-clip floor).
+      • **RENAME applied (generator surface only):** `AssignmentConfig.arm_allocation`→`treatment_probabilities`;
+        `MetricMode.n_arms`/`AssignmentConfig.n_arms`→`n_treatments`. Kernel/result "arm" NOT renamed (locked
+        spec + change name). Fixed 9-I docstrings + the metadata note → potential-outcome/treatment-level prose.
+    - **Generator is the SIM SUBSTRATE for `sequential-experiment-api` (confirmed):** the sim-mode `Generator =
+      Callable[[int, NextRoundPlan], (ObservedExperimentData, CalibrationTruth|None)]` synthesizes observed
+      data from a round's CELL STRUCTURE (policies route treatments by features) + the template's per-treatment
+      potential-outcomes truth. So (a) the per-treatment truth (K surfaces/visitor — `p_per_visitor`/
+      `m_per_visitor`) is LOAD-BEARING (the substrate policies route against), and (b) **`assign_and_observe`
+      (9.7) must DECOUPLE assignment from reveal — accept an OPTIONAL external per-visitor treatment assignment
+      (policy-driven), defaulting to the fixed/forced `AssignmentConfig` draw.** Cell/Policy types stay in
+      sequential-experiment-api; this change provides truth + the hook. `AssignmentConfig` = the fixed/forced
+      policy only.
     - **Bit-identity is NOT crucial (user) — statistical parity is the bar.** For THIS change we still keep
       the K=2 split (free bit-identity, §1.4 + inference fingerprints stay structural guarantees), but if
       extending SHARED signal helpers perturbs K=2 float ops, verify statistical parity instead of
@@ -396,8 +413,19 @@ step/State primitive is reached, vendor pin unchanged.
       consistently; (2) sigma constant across levels (matches K=2 sigma0==sigma1). Test idiom:
       `tests/test_generate/test_clustered_templates.py:_compute_per_visitor_cate` (sample from
       `config.feature_sampler`, eval `config.metric_mode.<surface>.fn(X)`).
-  - NEXT: Batch 9-II — `_template_clustered_realistic(K=…)` explicit param (today swallowed by `**_kwargs`
-    at scenarios.py:1944) + K≥3 surface assembly. K=2 bit-identical to §1.4 snapshot
-    `tests/test_generate/baselines/clustered_realistic_pre.json` (exists, 506KB). Tests assert PROPERTIES
-    (distinct/deterministic/non-collinear-at-K3/four-cluster-preserved/K2-unchanged), not the exact
-    shift+scale formula.
+  - [x] **Batch 9-II (9.3) — K-arm `clustered_realistic` template.** `_template_clustered_realistic` gains
+    explicit `K: int = 2`; `K==2` → untouched `_build_scenario` path; `K>=3` → new `_build_clustered_surfaces_marm`
+    (control = heterogeneous prognostic baseline; K−1 distinct treatment surfaces via cyclic-shift-of-base-deltas
+    `s=(t-1)%4` + per-treatment magnitude linspace 0.7→1.3; HTE signals from the shifted base cluster) + direct
+    multi-treatment `MetricMode` + `AssignmentConfig(treatment_probabilities=uniform, normalized to sum 1)`.
+    `_build_scenario` NOT touched. metadata adds K + baseline_rate/n_nuisance/revenue_model/driver (no scalar
+    treatment_allocation at K≥3). 12 property-based tests in `test_clustered_templates.py::TestClusteredRealisticKArm`
+    (non-collinearity = |corr(per-cluster CATE sig_1, sig_2)| < 0.98). **Terminology rename folded in**
+    (arm_allocation→treatment_probabilities, n_arms→n_treatments) + 9-I docstrings + metadata note corrected.
+    344 generator+contracts tests green, CLI pyright 0. Commit pending (this batch).
+  - NEXT: **Batch 9-III (9.4/9.6) — truth computation.** Extend `TruthResult` (per-treatment `p_values`/
+    `m_values`/`sigma_values` lists at K≥3) + `compute_potential_outcomes` (reads K from `metric_mode.n_treatments`,
+    evals the K surfaces per visitor) + `build_truth` (K≥3 → `contrast_cate_per_visitor` j = p_{j+1}m_{j+1}−p_0m_0,
+    `p_per_visitor`/`m_per_visitor` length K; the 1-D legacy fields None). Confirm `calibrate/sbc.py` consumes
+    only scalar/dict truth (not `cate_per_visitor`). The per-treatment truth is the SIM SUBSTRATE (see decisions).
+    Then 9-IV (`assign_and_observe` K groups + the external-assignment hook) → 9-V (snapshots).

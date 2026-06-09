@@ -412,14 +412,14 @@ class TestSeveritySigmaEffect:
 
 
 class TestAssignmentConfigKCategorical:
-    """Phase 9.2 — AssignmentConfig K-categorical arm_allocation field and n_arms property."""
+    """Phase 9.2 — AssignmentConfig K-categorical treatment_probabilities field and n_treatments property."""
 
     def test_assignment_config_k2_default_preserved(self) -> None:
-        """Default AssignmentConfig: treatment_allocation==0.5, arm_allocation is None, n_arms==2."""
+        """Default AssignmentConfig: treatment_allocation==0.5, treatment_probabilities is None, n_treatments==2."""
         cfg = AssignmentConfig()
         assert cfg.treatment_allocation == 0.5
-        assert cfg.arm_allocation is None
-        assert cfg.n_arms == 2
+        assert cfg.treatment_probabilities is None
+        assert cfg.n_treatments == 2
 
     def test_assignment_config_k2_validation_preserved(self) -> None:
         """Boundary values 0.0 and 1.0 for treatment_allocation still raise ValueError."""
@@ -429,21 +429,21 @@ class TestAssignmentConfigKCategorical:
             AssignmentConfig(treatment_allocation=1.0)
 
     def test_assignment_config_k3_uniform(self) -> None:
-        """K=3 uniform arm_allocation constructs successfully and n_arms==3."""
-        cfg = AssignmentConfig(arm_allocation=(1 / 3, 1 / 3, 1 / 3))
-        assert cfg.n_arms == 3
+        """K=3 uniform treatment_probabilities constructs successfully and n_treatments==3."""
+        cfg = AssignmentConfig(treatment_probabilities=(1 / 3, 1 / 3, 1 / 3))
+        assert cfg.n_treatments == 3
 
     def test_assignment_config_k10_uniform(self) -> None:
-        """K=10 uniform arm_allocation constructs successfully and n_arms==10."""
-        cfg = AssignmentConfig(arm_allocation=tuple([0.1] * 10))
-        assert cfg.n_arms == 10
+        """K=10 uniform treatment_probabilities constructs successfully and n_treatments==10."""
+        cfg = AssignmentConfig(treatment_probabilities=tuple([0.1] * 10))
+        assert cfg.n_treatments == 10
 
-    def test_assignment_config_arm_allocation_must_sum_to_one(self) -> None:
-        """arm_allocation that sums to 0.9 (not 1.0 within 1e-9) raises ValueError."""
+    def test_assignment_config_treatment_probabilities_must_sum_to_one(self) -> None:
+        """treatment_probabilities that sums to 0.9 (not 1.0 within 1e-9) raises ValueError."""
         with pytest.raises(ValueError):
-            AssignmentConfig(arm_allocation=(0.5, 0.4))
+            AssignmentConfig(treatment_probabilities=(0.5, 0.4))
 
-    def test_assignment_config_arm_allocation_entries_in_unit_interval(self) -> None:
-        """arm_allocation with a zero entry raises ValueError (entries must be in (0, 1))."""
+    def test_assignment_config_treatment_probabilities_entries_in_unit_interval(self) -> None:
+        """treatment_probabilities with a zero entry raises ValueError (entries must be in (0, 1))."""
         with pytest.raises(ValueError):
-            AssignmentConfig(arm_allocation=(0.0, 0.5, 0.5))
+            AssignmentConfig(treatment_probabilities=(0.0, 0.5, 0.5))

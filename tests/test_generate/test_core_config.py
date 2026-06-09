@@ -409,10 +409,10 @@ def _make_surface() -> SurfaceConfig:
 
 
 class TestMetricModePerArmSurfaces:
-    """Phase 9.1 — MetricMode K-arm surface list fields and n_arms property."""
+    """Phase 9.1 — MetricMode K-arm surface list fields and n_treatments property."""
 
     def test_metric_mode_k2_paired_form_unchanged(self) -> None:
-        """K=2 revenue_per_visitor with six paired surfaces still constructs; n_arms==2;
+        """K=2 revenue_per_visitor with six paired surfaces still constructs; n_treatments==2;
         per-arm list fields are all None."""
         s = _make_surface()
         mode = MetricMode(
@@ -424,7 +424,7 @@ class TestMetricModePerArmSurfaces:
             sigma0_surface=s,
             sigma1_surface=s,
         )
-        assert mode.n_arms == 2
+        assert mode.n_treatments == 2
         assert mode.p_surfaces is None
         assert mode.m_surfaces is None
         assert mode.sigma_surfaces is None
@@ -451,7 +451,7 @@ class TestMetricModePerArmSurfaces:
             )
 
     def test_metric_mode_k3_per_arm_surface_lists(self) -> None:
-        """revenue_per_visitor with len-3 per-arm surface lists constructs; n_arms==3."""
+        """revenue_per_visitor with len-3 per-arm surface lists constructs; n_treatments==3."""
         s = _make_surface()
         mode = MetricMode(
             metric_id="revenue_per_visitor",
@@ -461,10 +461,10 @@ class TestMetricModePerArmSurfaces:
             m_surfaces=[s, s, s],
             sigma_surfaces=[s, s, s],
         )
-        assert mode.n_arms == 3
+        assert mode.n_treatments == 3
 
     def test_metric_mode_k10_per_arm_surface_lists(self) -> None:
-        """revenue_per_visitor with len-10 per-arm surface lists constructs; n_arms==10."""
+        """revenue_per_visitor with len-10 per-arm surface lists constructs; n_treatments==10."""
         s = _make_surface()
         mode = MetricMode(
             metric_id="revenue_per_visitor",
@@ -474,7 +474,7 @@ class TestMetricModePerArmSurfaces:
             m_surfaces=[s] * 10,
             sigma_surfaces=[s] * 10,
         )
-        assert mode.n_arms == 10
+        assert mode.n_treatments == 10
 
     @pytest.mark.parametrize(
         "kwargs,expected_n_arms",
@@ -521,6 +521,6 @@ class TestMetricModePerArmSurfaces:
     def test_metric_mode_n_arms_property(
         self, kwargs: dict, expected_n_arms: int
     ) -> None:
-        """n_arms returns 2 for paired form; len(p_surfaces) for list form."""
+        """n_treatments returns 2 for paired form; len(p_surfaces) for list form."""
         mode = MetricMode(**kwargs)  # type: ignore[arg-type]
-        assert mode.n_arms == expected_n_arms
+        assert mode.n_treatments == expected_n_arms
