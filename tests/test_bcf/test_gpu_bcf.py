@@ -272,6 +272,10 @@ class TestJointHurdleGPUBCF:
         """Verify JointGPUBCFResult has correct shapes (single chain)."""
         d = joint_hurdle_fit_n500
         assert isinstance(d.result, JointGPUBCFResult)
+        # At K=2 the paired-mean fields are always populated (typed Optional only
+        # because they are None on the K>=3 multi-arm path). Narrow for pyright.
+        assert d.result.p0_mean is not None and d.result.p1_mean is not None
+        assert d.result.sev0_mean is not None and d.result.sev1_mean is not None
         n = len(d.X)
         S = d.config.num_mcmc
         assert d.result.rpv_cate_samples.shape == (n, S)
@@ -420,6 +424,8 @@ class TestGFRWarmStart:
         result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert isinstance(result, JointGPUBCFResult)
+        # K=2: paired means populated (Optional only for the K>=3 path). Narrow.
+        assert result.p0_mean is not None
         n = len(X)
         S = config.num_mcmc
         assert result.rpv_cate_samples.shape == (n, S)
@@ -441,6 +447,8 @@ class TestGFRWarmStart:
         )
         result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
+        # K=2: paired means populated (Optional only for the K>=3 path). Narrow.
+        assert result.p0_mean is not None and result.sev0_mean is not None
         assert np.all(np.isfinite(result.rpv_cate_samples))
         assert np.all(np.isfinite(result.p0_mean))
         assert np.all(np.isfinite(result.sev0_mean))

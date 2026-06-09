@@ -146,13 +146,16 @@ def _compose_rpv_cate_jax(
     mu_c: jax.Array,
     tau_c: jax.Array,
     s2: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, ...]:
     """Compose RPV CATE on GPU from channel-level posteriors.
 
-    Inputs: mu_b, tau_b, mu_c, tau_c have shape (S, C, n) float32.
-            s2 has shape (S, C) float32.
+    Dispatches to the MV path when ``tau_b.ndim == 4`` (K≥3 arms); otherwise
+    uses the scalar K=2 path.
 
-    Returns:
+    K=2 path inputs: mu_b, tau_b, mu_c, tau_c have shape (S, C, n) float32;
+                     s2 has shape (S, C) float32.
+
+    K=2 path returns a 9-tuple:
         rpv_cate: (S, C, n) float32 — per-sample composed RPV CATE
         p0:       (S, C, n) float32 — P(convert|control) per draw
         p1:       (S, C, n) float32 — P(convert|treated) per draw
@@ -162,7 +165,11 @@ def _compose_rpv_cate_jax(
         p1_sum:   (n,) float32 — sum of P(convert|treated) across (S, C)
         sev0_sum: (n,) float32 — sum of E[sev|control] across (S, C)
         sev1_sum: (n,) float32 — sum of E[sev|treated] across (S, C)
+
+    K≥3 path: see ``_compose_rpv_cate_jax_mv`` docstring.
     """
+    if tau_b.ndim == 4:
+        return _compose_rpv_cate_jax_mv(mu_b, tau_b, mu_c, tau_c, s2)
     b0, b1 = -0.5, 0.5
     s2_exp = s2[:, :, None]  # (S, C, 1) — broadcast over n
 
@@ -182,3 +189,54 @@ def _compose_rpv_cate_jax(
     sev1_sum = sev1.sum(axis=(0, 1))
 
     return rpv_cate, p0, p1, sev0, sev1, p0_sum, p1_sum, sev0_sum, sev1_sum
+
+
+def _compose_rpv_cate_jax_mv(
+    mu_b: jax.Array,
+    tau_b: jax.Array,
+    mu_c: jax.Array,
+    tau_c: jax.Array,
+    s2: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compose per-arm RPV CATEs on GPU for K≥3 arms (multivariate contrast).
+
+    Reference-contrast coding: arm 0 is the control arm (all basis entries
+    −0.5); arm k (k=1,...,K−1) is the k-th treatment arm (+0.5 in column k−1).
+
+    Inputs
+    ------
+    mu_b, mu_c : jax.Array, shape (S, C, n) float32
+        Prognostic and severity posterior mean trees; shared across arms.
+    tau_b, tau_c : jax.Array, shape (S, C, n, K-1) float32
+        Per-contrast treatment-effect trees.  Trailing axis has K−1 columns,
+        one per treatment arm.
+    s2 : jax.Array, shape (S, C) float32
+        Posterior log-severity variance.
+
+    Returns (5-tuple)
+    -----------------
+    rpv_cate : (S, C, n, K-1) float32
+        Per-contrast RPV CATE.  Column j = RPV(arm j+1) − RPV(arm 0).
+    p : (S, C, n, K) float32
+        P(convert) for all K arms stacked in trailing axis (arm 0 first).
+    sev : (S, C, n, K) float32
+        E[sev|convert] for all K arms stacked in trailing axis (arm 0 first).
+    p_sum : (n, K) float32
+        Sum of p over (S, C); for running-mean accumulation on CPU.
+    sev_sum : (n, K) float32
+        Sum of sev over (S, C); for running-mean accumulation on CPU.
+    """
+    s2_exp = s2[:, :, None]                               # (S, C, 1)
+    tau_b_sum = jnp.sum(tau_b, axis=-1)                   # (S, C, n)
+    tau_c_sum = jnp.sum(tau_c, axis=-1)                   # (S, C, n)
+    p_ctrl = jax.scipy.special.ndtr(mu_b - 0.5 * tau_b_sum)            # (S, C, n)
+    sev_ctrl = jnp.exp(mu_c - 0.5 * tau_c_sum + s2_exp / 2.0)          # (S, C, n)
+    p_trt = jax.scipy.special.ndtr(mu_b[..., None] + 0.5 * tau_b)      # (S, C, n, K-1)
+    sev_trt = jnp.exp(mu_c[..., None] + 0.5 * tau_c + s2_exp[..., None] / 2.0)  # (S, C, n, K-1)
+    p = jnp.concatenate([p_ctrl[..., None], p_trt], axis=-1)          # (S, C, n, K)
+    sev = jnp.concatenate([sev_ctrl[..., None], sev_trt], axis=-1)    # (S, C, n, K)
+    rpv_arm = p * sev                                                  # (S, C, n, K)
+    rpv_cate = rpv_arm[..., 1:] - rpv_arm[..., :1]                     # (S, C, n, K-1)
+    p_sum = p.sum(axis=(0, 1))                                         # (n, K)
+    sev_sum = sev.sum(axis=(0, 1))                                     # (n, K)
+    return rpv_cate, p, sev, p_sum, sev_sum

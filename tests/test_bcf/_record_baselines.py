@@ -248,6 +248,10 @@ def _record_joint_single(name: str, per_leaf_gamma: bool) -> None:
     )
     result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
+    # This recorder runs the K=2 joint fit, where the paired means are always
+    # populated (typed Optional only because they are None on the K>=3 path).
+    assert result.p0_mean is not None and result.p1_mean is not None
+    assert result.sev0_mean is not None and result.sev1_mean is not None
     entries = {
         "rpv_cate_mean": float(np.asarray(result.rpv_cate_samples).mean()),
         "rpv_cate_std": float(np.asarray(result.rpv_cate_samples).std()),

@@ -161,10 +161,10 @@ RESULT_FIELDS_SNAPSHOTS: dict[str, list[tuple[str, str, str]]] = {
     ],
     "JointGPUBCFResult": [
         ("rpv_cate_samples", "np.ndarray", "<no_default>"),
-        ("p0_mean", "np.ndarray", "<no_default>"),
-        ("p1_mean", "np.ndarray", "<no_default>"),
-        ("sev0_mean", "np.ndarray", "<no_default>"),
-        ("sev1_mean", "np.ndarray", "<no_default>"),
+        ("p0_mean", "np.ndarray | None", "<no_default>"),
+        ("p1_mean", "np.ndarray | None", "<no_default>"),
+        ("sev0_mean", "np.ndarray | None", "<no_default>"),
+        ("sev1_mean", "np.ndarray | None", "<no_default>"),
         ("tau0_samples", "np.ndarray", "<no_default>"),
         ("tau_hat_quantiles", "np.ndarray | None", "<no_default>"),
         ("wall_clock_seconds", "float", "<no_default>"),
@@ -176,6 +176,8 @@ RESULT_FIELDS_SNAPSHOTS: dict[str, list[tuple[str, str, str]]] = {
         ("p1_samples", "Any | None", "None"),
         ("sev0_samples", "Any | None", "None"),
         ("sev1_samples", "Any | None", "None"),
+        ("p_samples", "Any | None", "None"),
+        ("sev_samples", "Any | None", "None"),
         ("topology_history", "'TopologyHistory | None'", "None"),
     ],
 }
@@ -2413,12 +2415,25 @@ def test_hurdle_step_forest_mv_output_shapes_and_finite_k3() -> None:
     assert bool(jnp.all(jnp.isfinite(new_beta_trees))), (
         "new_beta_trees must be fully finite (no NaN/Inf from Cholesky/solve in MV leaf draw)."
     )
-    # Determinism.
+    # Determinism: identical key -> identical outputs. The MV leaf draw routes
+    # through jnp.linalg (Cholesky/solve) in `_mv_leaf_draw`; multithreaded CPU
+    # BLAS has non-associative reduction order, giving ~1-ULP (float32) run-to-run
+    # jitter on the leaf-value arrays. Structural/integer outputs (var/split trees,
+    # leaf_indices, accept mask) must stay bit-exact; the float leaf arrays are
+    # asserted deterministic to float32 tolerance. (The scalar path is pure
+    # arithmetic and stays bit-exact -- see the scalar-dispatch preservation test.)
     for i, (a, b) in enumerate(zip(result1, result2)):
-        assert jnp.array_equal(a, b), (
-            f"MV step must be deterministic: output tuple element {i} differs "
-            "between two calls with the same PRNG key."
-        )
+        a_np, b_np = np.asarray(a), np.asarray(b)
+        if np.issubdtype(a_np.dtype, np.floating):
+            assert np.allclose(a_np, b_np, rtol=1e-5, atol=1e-6), (
+                f"MV step element {i} not deterministic within tol: max|diff|="
+                f"{np.abs(a_np.astype(np.float64) - b_np.astype(np.float64)).max():.2e}"
+            )
+        else:
+            assert np.array_equal(a_np, b_np), (
+                f"MV step structural element {i} (dtype {a_np.dtype}) must be "
+                "bit-exact between two same-key calls."
+            )
 
 
 def test_hurdle_step_forest_mv_empty_leaves_are_zero_k3() -> None:
@@ -3239,12 +3254,22 @@ def test_gfr_sweep_forest_mv_smoke_and_dispatch_k3() -> None:
         "MV (K=3): r_sev_out must be fully finite."
     )
 
-    # Determinism: identical key → identical outputs.
+    # Determinism: identical key -> identical outputs. As in the MCMC MV body, the
+    # leaf draw routes through jnp.linalg (Cholesky/solve); multithreaded CPU BLAS
+    # gives ~1-ULP float32 jitter on leaf-value arrays. Structural/integer outputs
+    # stay bit-exact; float arrays are asserted deterministic to float32 tolerance.
     for i, (a, b) in enumerate(zip(mv_result1, mv_result2)):
-        assert bool(jnp.array_equal(a, b)), (
-            f"MV (K=3): output element {i} differs between two calls with the same PRNG key. "
-            "_gfr_sweep_forest_mv must be deterministic for a fixed key."
-        )
+        a_np, b_np = np.asarray(a), np.asarray(b)
+        if np.issubdtype(a_np.dtype, np.floating):
+            assert np.allclose(a_np, b_np, rtol=1e-5, atol=1e-6), (
+                f"MV (K=3) element {i} not deterministic within tol: max|diff|="
+                f"{np.abs(a_np.astype(np.float64) - b_np.astype(np.float64)).max():.2e}"
+            )
+        else:
+            assert np.array_equal(a_np, b_np), (
+                f"MV (K=3) structural element {i} (dtype {a_np.dtype}) must be "
+                "bit-exact between two same-key calls."
+            )
 
 
 # ============== Layer 1 continued: residual contraction + CPU-GFR guard (batch 5d) ==============
@@ -4262,3 +4287,447 @@ def test_variance_traces_strictly_positive(_joint_hurdle_with_channels) -> None:
         "sigma2_samples = 1/tau0_samples must be strictly positive — implied by "
         "tau0 > 0 but asserted directly to disambiguate failure mode."
     )
+
+
+# --- Phase 6a: per-arm composition kernel ---
+# Sub-batch 6a covers THREE deliverables:
+#
+# (A) JointGPUBCFResult dataclass scaffold — `p_samples`, `sev_samples` fields added
+#     AFTER `sev1_samples`, and the four paired-mean fields typed as
+#     `np.ndarray | None`.  The inventory snapshot update above (RESULT_FIELDS_SNAPSHOTS)
+#     makes `test_postrename_result_dataclass_field_inventories` go RED until the
+#     dataclass is changed.
+#
+# (B) `_hurdle_evaluate_dual_forest` shape-polymorphism confirmation — the gather
+#     `at[li]` on (num_trees, tree_size, K-1) trees already returns (n, K-1); this
+#     test CONFIRMS that (GREEN both before and after 6a impl).
+#
+# (C) `_compose_rpv_cate_jax` MV path — a new `_compose_rpv_cate_jax_mv` function
+#     dispatched when `tau_b.ndim == 4`.  Three tests: K=2 byte-identity guard
+#     (GREEN before and after), reduction-to-scalar at K=2 (RED before impl),
+#     K=3 properties (RED before impl).
+
+
+def test_hurdle_evaluate_dual_forest_returns_kminus1_vector() -> None:
+    """CONFIRMATION (GREEN before and after 6a): `_hurdle_evaluate_dual_forest` is shape-polymorphic.
+
+    The gather `jax.vmap(lambda at, li: at[li])(alpha_trees, leaf_indices)` already
+    handles a trailing K-1 axis without changes because `at[li]` gathers ROWS from
+    `at`, and if `at` has shape `(tree_size, K-1)` then `at[li]` has shape `(n, K-1)`.
+    Summing over axis=0 contracts the tree axis, leaving `(n, K-1)`.
+
+    This test is intentionally a CONFIRMATION (expected to pass even before any 6a
+    implementation): it verifies that the existing gather is already polymorphic, so
+    the implementer does NOT need to change `_hurdle_evaluate_dual_forest` itself.
+    If this test turns RED something else has regressed.
+
+    Two sub-cases:
+    1. MV trees `(num_trees, tree_size, K-1)` → output `(n, K-1)` with correct values.
+    2. Scalar trees `(num_trees, tree_size)` → output `(n,)` with correct values (regression guard).
+
+    Hand-built arrays: num_trees=3, tree_size=4, n=5, K-1=2.
+    All float32 (production dtype).
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.kernels import _hurdle_evaluate_dual_forest
+
+    num_trees = 3
+    tree_size = 4
+    n = 5
+    K_minus_1 = 2
+
+    # Hand-construct alpha_trees (num_trees, tree_size, K-1) with distinct values.
+    # Values chosen so the manual gather sum is easy to verify.
+    alpha_np = np.arange(num_trees * tree_size * K_minus_1, dtype=np.float32).reshape(
+        num_trees, tree_size, K_minus_1
+    )
+    beta_np = (alpha_np + 100.0).astype(np.float32)
+
+    # leaf_indices (num_trees, n): each tree assigns observations to leaves.
+    # Deterministic: tree t assigns obs i to leaf (i + t) % tree_size.
+    leaf_idx_np = np.array(
+        [[(i + t) % tree_size for i in range(n)] for t in range(num_trees)],
+        dtype=np.uint8,
+    )
+
+    alpha_trees = jnp.asarray(alpha_np)
+    beta_trees = jnp.asarray(beta_np)
+    leaf_indices = jnp.asarray(leaf_idx_np)
+
+    conv_pred, sev_pred = _hurdle_evaluate_dual_forest(leaf_indices, alpha_trees, beta_trees)
+
+    # ---- MV output shape: (n, K-1) ----
+    assert conv_pred.shape == (n, K_minus_1), (
+        f"MV alpha_trees (num_trees, tree_size, K-1): conv_pred shape must be "
+        f"({n}, {K_minus_1}), got {conv_pred.shape!r}. The gather `at[li]` returns "
+        f"(n, K-1) per tree; summing over tree axis gives (n, K-1)."
+    )
+    assert sev_pred.shape == (n, K_minus_1), (
+        f"MV beta_trees: sev_pred shape must be ({n}, {K_minus_1}), got {sev_pred.shape!r}."
+    )
+
+    # ---- MV output values: manual gather sum ----
+    # For each obs i, conv_pred[i] = sum_t alpha_np[t, leaf_idx_np[t, i], :]
+    expected_conv = np.zeros((n, K_minus_1), dtype=np.float32)
+    expected_sev = np.zeros((n, K_minus_1), dtype=np.float32)
+    for t in range(num_trees):
+        for i in range(n):
+            leaf = leaf_idx_np[t, i]
+            expected_conv[i] += alpha_np[t, leaf]
+            expected_sev[i] += beta_np[t, leaf]
+
+    np.testing.assert_allclose(
+        np.asarray(conv_pred),
+        expected_conv,
+        atol=1e-5,
+        err_msg=(
+            "MV conv_pred must equal the manually-summed gathered leaves "
+            "(sum over trees of alpha_trees[t, leaf_indices[t, i], :] for each obs i)."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(sev_pred),
+        expected_sev,
+        atol=1e-5,
+        err_msg=(
+            "MV sev_pred must equal the manually-summed gathered leaves "
+            "(sum over trees of beta_trees[t, leaf_indices[t, i], :] for each obs i)."
+        ),
+    )
+
+    # ---- Scalar sub-case: trees (num_trees, tree_size) → output (n,) ----
+    alpha_scalar = jnp.asarray(
+        np.arange(num_trees * tree_size, dtype=np.float32).reshape(num_trees, tree_size)
+    )
+    beta_scalar = alpha_scalar + 100.0
+
+    conv_s, sev_s = _hurdle_evaluate_dual_forest(leaf_indices, alpha_scalar, beta_scalar)
+
+    assert conv_s.shape == (n,), (
+        f"Scalar alpha_trees (num_trees, tree_size): conv_pred shape must be ({n},), "
+        f"got {conv_s.shape!r}."
+    )
+    assert sev_s.shape == (n,), (
+        f"Scalar beta_trees: sev_pred shape must be ({n},), got {sev_s.shape!r}."
+    )
+
+    expected_conv_s = np.zeros(n, dtype=np.float32)
+    expected_sev_s = np.zeros(n, dtype=np.float32)
+    alpha_scalar_np = np.asarray(alpha_scalar)
+    beta_scalar_np = np.asarray(beta_scalar)
+    for t in range(num_trees):
+        for i in range(n):
+            leaf = leaf_idx_np[t, i]
+            expected_conv_s[i] += alpha_scalar_np[t, leaf]
+            expected_sev_s[i] += beta_scalar_np[t, leaf]
+
+    np.testing.assert_allclose(
+        np.asarray(conv_s),
+        expected_conv_s,
+        atol=1e-5,
+        err_msg=(
+            "Scalar conv_pred must equal the manually-summed gathered scalar leaves."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(sev_s),
+        expected_sev_s,
+        atol=1e-5,
+        err_msg=(
+            "Scalar sev_pred must equal the manually-summed gathered scalar leaves."
+        ),
+    )
+
+
+def test_compose_rpv_cate_k2_guard() -> None:
+    """GUARD (GREEN before and after 6a): `_compose_rpv_cate_jax` K=2 path returns the existing 9-tuple.
+
+    Pins that the existing scalar (K=2) path is byte-identical after the MV dispatch
+    is added.  tau_b.ndim == 3 (S, C, n) → the existing code path is followed; the
+    new MV dispatch `if tau_b.ndim == 4` does NOT fire.
+
+    Asserts:
+    - Return is a 9-tuple.
+    - rpv_cate.shape == (S, C, n).
+    - p0.shape == p1.shape == (S, C, n).
+    - sev0.shape == sev1.shape == (S, C, n).
+    - p0_sum.shape == p1_sum.shape == sev0_sum.shape == sev1_sum.shape == (n,).
+    - 0 <= p0, p1 <= 1 element-wise (probability bounds).
+    - sev0, sev1 > 0 element-wise (positive severity).
+
+    Hand-built float32 inputs: S=2, C=2, n=4.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.hurdle.compose import _compose_rpv_cate_jax
+
+    rng = np.random.default_rng(202606096001)
+    S, C, n = 2, 2, 4
+
+    mu_b = jnp.asarray(rng.standard_normal((S, C, n)), dtype=jnp.float32)
+    tau_b = jnp.asarray(rng.standard_normal((S, C, n)), dtype=jnp.float32)
+    mu_c = jnp.asarray(rng.standard_normal((S, C, n)), dtype=jnp.float32)
+    tau_c = jnp.asarray(rng.standard_normal((S, C, n)), dtype=jnp.float32)
+    s2 = jnp.asarray(np.abs(rng.standard_normal((S, C))), dtype=jnp.float32)
+
+    result = _compose_rpv_cate_jax(mu_b, tau_b, mu_c, tau_c, s2)
+
+    assert isinstance(result, tuple) and len(result) == 9, (
+        f"K=2 path must return a 9-tuple; got type={type(result)!r} len={len(result)}"
+    )
+    rpv_cate, p0, p1, sev0, sev1, p0_sum, p1_sum, sev0_sum, sev1_sum = result
+
+    assert rpv_cate.shape == (S, C, n), (
+        f"K=2 rpv_cate must have shape ({S}, {C}, {n}); got {rpv_cate.shape!r}"
+    )
+    assert p0.shape == (S, C, n), f"K=2 p0 shape must be ({S},{C},{n}); got {p0.shape!r}"
+    assert p1.shape == (S, C, n), f"K=2 p1 shape must be ({S},{C},{n}); got {p1.shape!r}"
+    assert sev0.shape == (S, C, n), f"K=2 sev0 shape must be ({S},{C},{n}); got {sev0.shape!r}"
+    assert sev1.shape == (S, C, n), f"K=2 sev1 shape must be ({S},{C},{n}); got {sev1.shape!r}"
+    assert p0_sum.shape == (n,), f"K=2 p0_sum must be ({n},); got {p0_sum.shape!r}"
+    assert p1_sum.shape == (n,), f"K=2 p1_sum must be ({n},); got {p1_sum.shape!r}"
+    assert sev0_sum.shape == (n,), f"K=2 sev0_sum must be ({n},); got {sev0_sum.shape!r}"
+    assert sev1_sum.shape == (n,), f"K=2 sev1_sum must be ({n},); got {sev1_sum.shape!r}"
+
+    # Probability bounds.
+    p0_np = np.asarray(p0)
+    p1_np = np.asarray(p1)
+    assert np.all(p0_np >= 0.0) and np.all(p0_np <= 1.0), (
+        "K=2: p0 must satisfy 0 <= p0 <= 1 element-wise."
+    )
+    assert np.all(p1_np >= 0.0) and np.all(p1_np <= 1.0), (
+        "K=2: p1 must satisfy 0 <= p1 <= 1 element-wise."
+    )
+
+    # Positive severity.
+    assert np.all(np.asarray(sev0) > 0.0), "K=2: sev0 must be > 0 element-wise."
+    assert np.all(np.asarray(sev1) > 0.0), "K=2: sev1 must be > 0 element-wise."
+
+
+def test_compose_rpv_cate_mv_reduces_to_scalar_at_k2() -> None:
+    """KILLER RED: MV path at K-1=1 (K=2 in MV form) reproduces the scalar K=2 contrast.
+
+    Must FAIL before `_compose_rpv_cate_jax_mv` is implemented: calling
+    `_compose_rpv_cate_jax` with a 4-D tau (tau_b.ndim==4) currently errors or
+    broadcasts incorrectly.
+
+    This is the DEGENERATE REDUCTION TEST: wrapping the scalar K=2 tau as a (S,C,n,1)
+    tensor and routing through the MV dispatch must yield a result mathematically
+    identical to the scalar path.  If the MV math is wrong (wrong sign on b0/b1,
+    wrong sum axis, wrong s2 broadcast), this test will catch it because the oracle
+    (scalar path) is already validated.
+
+    Construction:
+    - Use the same (S, C, n) inputs as `test_compose_rpv_cate_k2_guard`.
+    - tau_b_mv = tau_b[..., None]  shape (S, C, n, 1)  — single contrast column
+    - tau_c_mv = tau_c[..., None]  shape (S, C, n, 1)
+
+    Call `_compose_rpv_cate_jax(mu_b, tau_b_mv, mu_c, tau_c_mv, s2)` — the
+    `tau_b.ndim == 4` guard routes to the MV path.
+
+    MV path at K-1=1:
+      arm 0 (control): tau-contrib = -0.5 * sum(tau, axis=-1) = -0.5 * tau_b[...,0]
+        → p_mv[...,0] = ndtr(mu_b - 0.5*tau_b[...,0]) = p0_scalar
+      arm 1 (single treatment): tau-contrib = +0.5 * tau_b[..., 0]
+        → p_mv[...,1] = ndtr(mu_b + 0.5*tau_b[...,0]) = p1_scalar
+      rpv_cate_mv[..., 0] = p_mv[...,1]*sev_mv[...,1] - p_mv[...,0]*sev_mv[...,0]
+                           = p1_scalar*sev1_scalar - p0_scalar*sev0_scalar
+                           = rpv_cate_scalar
+
+    All assertions within atol=1e-5 (float32 arithmetic).
+
+    Per multi-arm-joint-hurdle-bcf sub-batch 6a spec.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.hurdle.compose import _compose_rpv_cate_jax
+
+    rng = np.random.default_rng(202606096002)
+    S, C, n = 2, 2, 4
+
+    mu_b = jnp.asarray(rng.standard_normal((S, C, n)), dtype=jnp.float32)
+    tau_b = jnp.asarray(rng.standard_normal((S, C, n)), dtype=jnp.float32)
+    mu_c = jnp.asarray(rng.standard_normal((S, C, n)), dtype=jnp.float32)
+    tau_c = jnp.asarray(rng.standard_normal((S, C, n)), dtype=jnp.float32)
+    s2 = jnp.asarray(np.abs(rng.standard_normal((S, C))), dtype=jnp.float32)
+
+    # Scalar reference (K=2 path): ndim==3 tau → existing 9-tuple.
+    scalar_result = _compose_rpv_cate_jax(mu_b, tau_b, mu_c, tau_c, s2)
+    rpv_cate_scalar, p0_scalar, p1_scalar, sev0_scalar, sev1_scalar, _, _, _, _ = scalar_result
+
+    # MV form at K-1=1: wrap tau with a trailing size-1 axis.
+    tau_b_mv = tau_b[..., None]  # (S, C, n, 1)
+    tau_c_mv = tau_c[..., None]  # (S, C, n, 1)
+
+    # This call must route through the `if tau_b.ndim == 4` dispatch.
+    mv_result = _compose_rpv_cate_jax(mu_b, tau_b_mv, mu_c, tau_c_mv, s2)
+
+    # MV path returns a 5-tuple: (rpv_cate, p, sev, p_sum, sev_sum).
+    assert isinstance(mv_result, tuple) and len(mv_result) == 5, (
+        f"MV path (tau_b.ndim==4) must return a 5-tuple; got len={len(mv_result)}"
+    )
+    rpv_cate_mv, p_mv, sev_mv, p_sum_mv, sev_sum_mv = mv_result
+
+    # Shapes.
+    assert rpv_cate_mv.shape == (S, C, n, 1), (
+        f"rpv_cate_mv at K-1=1 must have shape ({S},{C},{n},1); got {rpv_cate_mv.shape!r}"
+    )
+    assert p_mv.shape == (S, C, n, 2), (
+        f"p_mv at K-1=1 must have shape ({S},{C},{n},2); got {p_mv.shape!r}. "
+        "The MV path stacks K arms, so p has trailing axis K=K-1+1=2."
+    )
+    assert sev_mv.shape == (S, C, n, 2), (
+        f"sev_mv at K-1=1 must have shape ({S},{C},{n},2); got {sev_mv.shape!r}."
+    )
+    assert p_sum_mv.shape == (n, 2), (
+        f"p_sum_mv at K-1=1 must have shape ({n},2); got {p_sum_mv.shape!r}."
+    )
+    assert sev_sum_mv.shape == (n, 2), (
+        f"sev_sum_mv at K-1=1 must have shape ({n},2); got {sev_sum_mv.shape!r}."
+    )
+
+    # Degenerate reduction: arm 0 = control, arm 1 = single treatment.
+    np.testing.assert_allclose(
+        np.asarray(p_mv[..., 0]),
+        np.asarray(p0_scalar),
+        atol=1e-5,
+        err_msg=(
+            "MV p[...,0] (control arm) at K-1=1 must equal p0 from the scalar path "
+            "within 1e-5. Control arm contrib = -0.5 * tau_b[...,0] = -0.5 * tau_b_scalar."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(p_mv[..., 1]),
+        np.asarray(p1_scalar),
+        atol=1e-5,
+        err_msg=(
+            "MV p[...,1] (treatment arm) at K-1=1 must equal p1 from the scalar path "
+            "within 1e-5. Treatment arm contrib = +0.5 * tau_b[..., 0] = +0.5 * tau_b_scalar."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(sev_mv[..., 0]),
+        np.asarray(sev0_scalar),
+        atol=1e-5,
+        err_msg=(
+            "MV sev[...,0] (control arm) at K-1=1 must equal sev0 from the scalar path within 1e-5."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(sev_mv[..., 1]),
+        np.asarray(sev1_scalar),
+        atol=1e-5,
+        err_msg=(
+            "MV sev[...,1] (treatment arm) at K-1=1 must equal sev1 from the scalar path within 1e-5."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(rpv_cate_mv[..., 0]),
+        np.asarray(rpv_cate_scalar),
+        atol=1e-5,
+        err_msg=(
+            "MV rpv_cate[...,0] at K-1=1 must equal the scalar rpv_cate within 1e-5. "
+            "rpv_cate_mv[...,0] = p[...,1]*sev[...,1] - p[...,0]*sev[...,0] "
+            "= p1*sev1 - p0*sev0 = rpv_cate_scalar."
+        ),
+    )
+
+
+def test_compose_rpv_cate_mv_k3_properties() -> None:
+    """RED: MV path at K=3 (K-1=2) has correct shapes and satisfies the RPV-contrast identity.
+
+    Must FAIL before `_compose_rpv_cate_jax_mv` is implemented.
+
+    For K=3 (K-1=2), with tau_b shape (S, C, n, 2):
+      - p.shape   == (S, C, n, 3)      — K arms stacked
+      - sev.shape == (S, C, n, 3)
+      - rpv_cate.shape == (S, C, n, 2)  — K-1 contrasts
+      - p_sum.shape  == (n, 3)          — sum over (S, C)
+      - sev_sum.shape == (n, 3)
+
+    Probability bounds: 0 <= p <= 1 element-wise.
+    Positive severity: sev > 0 element-wise.
+
+    RPV contrast identity (per j=0,1):
+      rpv_cate[..., j] ≈ p[..., j+1]*sev[..., j+1] - p[..., 0]*sev[..., 0]
+
+    All within atol=1e-5.
+
+    Hand-built float32 inputs: S=2, C=2, n=4.
+
+    Per multi-arm-joint-hurdle-bcf sub-batch 6a spec.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.hurdle.compose import _compose_rpv_cate_jax
+
+    rng = np.random.default_rng(202606096003)
+    S, C, n = 2, 2, 4
+    K_minus_1 = 2
+    K = K_minus_1 + 1  # 3 arms
+
+    mu_b = jnp.asarray(rng.standard_normal((S, C, n)), dtype=jnp.float32)
+    tau_b = jnp.asarray(rng.standard_normal((S, C, n, K_minus_1)), dtype=jnp.float32)
+    mu_c = jnp.asarray(rng.standard_normal((S, C, n)), dtype=jnp.float32)
+    tau_c = jnp.asarray(rng.standard_normal((S, C, n, K_minus_1)), dtype=jnp.float32)
+    s2 = jnp.asarray(np.abs(rng.standard_normal((S, C))), dtype=jnp.float32)
+
+    # tau_b.ndim == 4 → MV dispatch fires.
+    mv_result = _compose_rpv_cate_jax(mu_b, tau_b, mu_c, tau_c, s2)
+
+    assert isinstance(mv_result, tuple) and len(mv_result) == 5, (
+        f"K=3 MV path must return a 5-tuple; got len={len(mv_result)}"
+    )
+    rpv_cate, p, sev, p_sum, sev_sum = mv_result
+
+    # ---- Shape assertions ----
+    assert p.shape == (S, C, n, K), (
+        f"p must have shape ({S},{C},{n},{K}); got {p.shape!r}. "
+        "K arms are stacked in the trailing axis."
+    )
+    assert sev.shape == (S, C, n, K), (
+        f"sev must have shape ({S},{C},{n},{K}); got {sev.shape!r}."
+    )
+    assert rpv_cate.shape == (S, C, n, K_minus_1), (
+        f"rpv_cate must have shape ({S},{C},{n},{K_minus_1}); got {rpv_cate.shape!r}."
+    )
+    assert p_sum.shape == (n, K), (
+        f"p_sum must have shape ({n},{K}); got {p_sum.shape!r}."
+    )
+    assert sev_sum.shape == (n, K), (
+        f"sev_sum must have shape ({n},{K}); got {sev_sum.shape!r}."
+    )
+
+    p_np = np.asarray(p)
+    sev_np = np.asarray(sev)
+    rpv_cate_np = np.asarray(rpv_cate)
+
+    # ---- Probability bounds ----
+    assert np.all(p_np >= 0.0) and np.all(p_np <= 1.0), (
+        "K=3: p must satisfy 0 <= p <= 1 element-wise for all arms."
+    )
+
+    # ---- Positive severity ----
+    assert np.all(sev_np > 0.0), (
+        "K=3: sev must be > 0 element-wise for all arms (lognormal E[Y] = exp(...))."
+    )
+
+    # ---- RPV contrast identity ----
+    # rpv_cate[..., j] = p[..., j+1]*sev[..., j+1] - p[..., 0]*sev[..., 0]  for j=0,1
+    for j in range(K_minus_1):
+        expected_j = p_np[..., j + 1] * sev_np[..., j + 1] - p_np[..., 0] * sev_np[..., 0]
+        np.testing.assert_allclose(
+            rpv_cate_np[..., j],
+            expected_j,
+            atol=1e-5,
+            err_msg=(
+                f"K=3 RPV contrast identity failed for j={j}: "
+                f"rpv_cate[...,{j}] must equal p[...,{j+1}]*sev[...,{j+1}] - p[...,0]*sev[...,0] "
+                f"within 1e-5."
+            ),
+        )

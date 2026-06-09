@@ -276,4 +276,30 @@ step/State primitive is reached, vendor pin unchanged.
   **PHASE 5 COMPLETE (5.1–5.10).** Multi-arm MCMC + GFR numerical core lands. NOTE: a full
   K≥3 `fit_joint_hurdle_bcf` still CANNOT run end-to-end until Phase 6 (orchestration transpose
   6.3 + result reshape 6.4 + kernels eval 6.1 confirm + compose 6.2); all Phase-5 validation is
-  unit/single-step level. Phase-5 commits: 00bd00d (5a), 0c1f62f (5b), 4482d38 (5c), +5d.
+  unit/single-step level. Phase-5 commits: 00bd00d (5a), 0c1f62f (5b), 4482d38 (5c), dc0ab9d (5d).
+- **CORRECTION (found in Phase 6 entry):** the prior session's "27/27 Phase-5 tests green" was
+  WRONG — two MV determinism tests (`test_hurdle_step_forest_mv_output_shapes_and_finite_k3`,
+  `test_gfr_sweep_forest_mv_smoke_and_dispatch_k3`) were committed RED. Root cause: they used
+  bit-exact `jnp.array_equal` on the float leaf-value outputs, but the MV leaf draw routes through
+  `jnp.linalg` (Cholesky/solve) and multithreaded CPU BLAS has non-associative reduction order →
+  ~7e-8 (sub-ULP float32) run-to-run jitter. NOT a code bug (the scalar path is pure arithmetic
+  and stays bit-exact; integer/structural outputs are bit-identical). Fix (Phase 6a commit):
+  structural/integer outputs keep bit-exact `array_equal`; float leaf arrays asserted to tolerance
+  (`rtol=1e-5, atol=1e-6`). IMPLICATION: the §10.1 K=2 bit-identity gate is UNAFFECTED (K=2 = scalar
+  path, no linalg); the new K3/K10 fingerprints (10.2/10.3) must be tolerance-based by spec, which
+  they already are.
+- [~] Phase 6 — per-arm composition kernel (IN PROGRESS). Sub-batch plan (2 TDD units):
+  - [x] 6a DONE (commit pending) — compose kernel + dataclass scaffold. (1) Pulled-in 7.1:
+    `JointGPUBCFResult` gains `p_samples`/`sev_samples: Any | None = None` (after `sev1_samples`);
+    paired means `p0/p1/sev0/sev1_mean` retyped `np.ndarray | None` (no default, order unchanged);
+    RESULT_FIELDS_SNAPSHOTS synced in place (Layer-0 inventory green); consumer narrowing in
+    `test_gpu_bcf.py` + `_record_baselines.py` (Optional blast radius — src consumers + scripts
+    already `is not None`-guarded). (2) 6.1 confirmed: `_hurdle_evaluate_dual_forest` already
+    polymorphic (no change). (3) 6.2: `_compose_rpv_cate_jax` early `tau_b.ndim==4` dispatch +
+    new `_compose_rpv_cate_jax_mv` (5-tuple: rpv_cate (S,C,n,K-1), p/sev (S,C,n,K), p/sev_sum (n,K);
+    arm 0 control = -0.5·Στ, arm k = +0.5·τ[k-1]). 24/24 green incl. reduction-to-scalar anchor at
+    K-1=1; pyright 0 on all touched files. Tasks 6.1/6.2 done; 7.1 fields done (docstring+V2 in P7).
+  - [ ] 6b NEXT — orchestration + model wiring (THE end-to-end seam): 6.3 swapaxes (rank-polymorphic,
+    byte-identical at K=2, fixes the 4-D transpose break), 6.4 model.py `if K>=3:` per-arm
+    accumulators + visitor-major `(n,S_total,K)`/`(n,S_total,K-1)` reshape, 6.5 `_compute_ppc_summary`
+    bypass at K≥3. Milestone: first end-to-end K≥3 `fit_joint_hurdle_bcf` (tiny n/trees/mcmc on CPU JAX).
