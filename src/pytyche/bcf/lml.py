@@ -582,6 +582,84 @@ def _log_marginal_leaves(
     return jnp.where(count > 0, lml, 0.0)
 
 
+def _log_marginal_leaves_mv(
+    sum_hr: jax.Array,
+    sum_h2: jax.Array,
+    sum_r2: jax.Array,
+    count: jax.Array,
+    sigma2: jax.Array,
+    tau_prior: jax.Array,
+) -> jax.Array:
+    """Per-leaf log-marginal likelihood for multivariate Normal-Normal conjugacy.
+
+    Multivariate analogue of ``_log_marginal_leaves`` for a ``(K-1)``-dimensional
+    treatment-effect vector.  The model at each leaf is:
+
+        r_i | theta_ell ~ N(h_i^T theta_ell, sigma2)   (scalar outcome)
+        theta_ell ~ N(0, tau_prior * I_{K-1})           (isotropic prior)
+
+    where ``h_i`` is the ``(K-1,)`` reference-contrast basis row for
+    observation ``i`` and ``theta_ell`` is the leaf-level CATE vector.
+
+    Closed-form integrated marginal (theta analytically marginalized):
+
+        P    = sum_h2 / sigma2 + (1/tau_prior) * I_{K-1}   (..., K-1, K-1)
+        b    = sum_hr / sigma2                               (..., K-1)
+        lml  = -0.5 * logdet(P)
+               - 0.5 * (K-1) * log(tau_prior)
+               - 0.5 * sum_r2 / sigma2
+               + 0.5 * b^T P^{-1} b
+               - 0.5 * count * log(2*pi*sigma2)
+
+    At K-1=1 this reduces exactly to the scalar ``_log_marginal_leaves``
+    formula: ``-0.5*log(P) - 0.5*log(tau_prior) = -0.5*log(P*tau_prior)``.
+
+    Broadcasts over arbitrary leading batch dimensions so both single-leaf
+    ``(K-1,)``/``(K-1, K-1)`` and batched ``(L, K-1)``/``(L, K-1, K-1)``
+    inputs work without vmap.
+
+    For leaves with count=0, returns 0 (no data, no contribution).
+
+    Parameters
+    ----------
+    sum_hr : (..., K-1)
+        Per-leaf basis-weighted residual sum vectors.
+    sum_h2 : (..., K-1, K-1)
+        Per-leaf sum of outer products of basis rows.
+    sum_r2 : (...,)
+        Per-leaf sum of squared residuals.
+    count : (...,)
+        Per-leaf observation count (float; zero-count guard).
+    sigma2 : scalar
+        Error variance (1.0 for the probit/conversion channel).
+    tau_prior : scalar
+        Isotropic leaf-mean prior variance.
+
+    Returns
+    -------
+    (...,)
+        Per-leaf log-marginal; 0.0 where ``count == 0``.
+
+    Reference
+    ---------
+    multi-arm-joint-hurdle-bcf change, batch 5a spec.
+    """
+    K1 = sum_hr.shape[-1]
+    P = sum_h2 / sigma2 + (1.0 / tau_prior) * jnp.eye(K1)        # (..., K-1, K-1)
+    b = sum_hr / sigma2                                             # (..., K-1)
+    _, logdet_P = jnp.linalg.slogdet(P)                            # (...,)
+    x = jnp.linalg.solve(P, b[..., None])[..., 0]                  # P^{-1} b, batched
+    quad = jnp.sum(b * x, axis=-1)                                  # b^T P^{-1} b
+    lml = (
+        -0.5 * logdet_P
+        - 0.5 * K1 * jnp.log(tau_prior)
+        - 0.5 * sum_r2 / sigma2
+        + 0.5 * quad
+        - 0.5 * count * jnp.log(2 * jnp.pi * sigma2)
+    )
+    return jnp.where(count > 0, lml, 0.0)
+
+
 def _log_marginal_hurdle_tree(
     leaf_indices: jax.Array,
     resid_conv: jax.Array,
@@ -898,6 +976,163 @@ def _hurdle_move_log_lk_ratio_grow(
         - sum_hr_total * sum_hr_total / jnp.maximum(T_total, 1e-30)
     )
     return log_det_diff + data_fit_diff
+
+
+def _mv_leaf_draw(
+    sum_hr: jax.Array,
+    sum_h2: jax.Array,
+    sigma2: jax.Array,
+    tau_prior: jax.Array,
+    noise: jax.Array,
+) -> jax.Array:
+    """Conjugate posterior mean + correlated MV-normal draw for one leaf.
+
+    Per-leaf Bayesian update for the multivariate Normal-Normal model:
+
+        r_i | theta ~ N(h_i^T theta, sigma2)
+        theta ~ N(0, tau_prior * I_{K-1})
+
+    The posterior is N(mean, P^{-1}) where:
+
+        P    = sum_h2 / sigma2 + (1/tau_prior) * I_{K-1}
+        mean = P^{-1} @ (sum_hr / sigma2)
+
+    A sample is generated as:
+
+        draw = mean + M @ noise
+
+    where ``M = chol(P^{-1})`` (lower-triangular Cholesky factor of the
+    posterior covariance), so ``cov(draw) = M M^T = P^{-1}``.
+
+    At K-1=1 the draw reduces to the scalar ``mean + noise / sqrt(P)``.
+
+    Broadcasts over arbitrary leading batch dimensions (batched
+    ``jnp.linalg.cholesky`` and ``jnp.linalg.solve`` handle leading dims).
+    The caller is responsible for zeroing draws for empty leaves.
+
+    Parameters
+    ----------
+    sum_hr : (..., K-1)
+        Per-leaf basis-weighted residual sum vectors.
+    sum_h2 : (..., K-1, K-1)
+        Per-leaf sum of outer products of basis rows.
+    sigma2 : scalar
+        Error variance (1.0 for the probit/conversion channel).
+    tau_prior : scalar
+        Isotropic leaf-mean prior variance.
+    noise : (..., K-1)
+        Standard normal noise for each leaf (same shape as ``sum_hr``).
+
+    Returns
+    -------
+    (..., K-1)
+        Posterior draw for each leaf.
+
+    Reference
+    ---------
+    multi-arm-joint-hurdle-bcf change, batch 5a spec.
+    """
+    K1 = sum_hr.shape[-1]
+    P = sum_h2 / sigma2 + (1.0 / tau_prior) * jnp.eye(K1)
+    b = sum_hr / sigma2
+    mean = jnp.linalg.solve(P, b[..., None])[..., 0]           # P^{-1} (sum_hr/sigma2)
+    M = jnp.linalg.cholesky(jnp.linalg.inv(P))                  # lower; M M^T = P^{-1}
+    draw = mean + (M @ noise[..., None])[..., 0]                 # cov(draw) = M M^T = P^{-1}
+    return draw
+
+
+def _mv_log_lk_ratio_grow(
+    sum_hr_left: jax.Array,
+    sum_h2_left: jax.Array,
+    sum_hr_right: jax.Array,
+    sum_h2_right: jax.Array,
+    sigma2: jax.Array,
+    tau_prior: jax.Array,
+) -> jax.Array:
+    """O(1) multivariate Normal-Normal log-lml ratio for one channel's GROW move.
+
+    Multivariate analogue of ``_hurdle_move_log_lk_ratio_grow`` for a
+    ``(K-1)``-dimensional treatment-effect vector.  Returns:
+
+        log p(r | split) - log p(r | unsplit)
+
+    computed in O(1) from the left- and right-child sufficient statistics
+    without re-evaluating all leaves.  For PRUNE moves negate externally
+    (same pattern as the scalar analogue).
+
+    The derivation uses:
+
+        M(h2) = tau_prior * h2 + sigma2 * I_{K-1}
+
+    with the sum_r2 and count*log(2π σ²) terms cancelling in the split
+    difference (left SSE + right SSE = total SSE identically):
+
+        logdet_diff  = 0.5 * (logdet(M_T) - logdet(M_L) - logdet(M_R))
+                       + 0.5 * (K-1) * log(sigma2)
+        datafit_diff = 0.5 * (tau_prior/sigma2) * (
+                           hr_L^T M_L^{-1} hr_L
+                         + hr_R^T M_R^{-1} hr_R
+                         - hr_T^T M_T^{-1} hr_T
+                       )
+
+    where ``hr_T = hr_L + hr_R``, ``h2_T = h2_L + h2_R``.
+
+    At K-1=1 this is algebraically identical to the scalar
+    ``_hurdle_move_log_lk_ratio_grow`` with ``basis_sq = sum_h2 / count``.
+
+    Broadcasts over leading batch dimensions; works for both single-leaf
+    ``(K-1,)``/``(K-1, K-1)`` and batched ``(L, K-1)``/``(L, K-1, K-1)``
+    inputs without vmap.
+
+    Parameters
+    ----------
+    sum_hr_left : (..., K-1)
+        Basis-weighted residual sum for the left child leaf.
+    sum_h2_left : (..., K-1, K-1)
+        Sum of outer products for the left child leaf.
+    sum_hr_right : (..., K-1)
+        Basis-weighted residual sum for the right child leaf.
+    sum_h2_right : (..., K-1, K-1)
+        Sum of outer products for the right child leaf.
+    sigma2 : scalar
+        Error variance (1.0 for the probit/conversion channel).
+    tau_prior : scalar
+        Isotropic leaf-mean prior variance.
+
+    Returns
+    -------
+    (...,)
+        Log-likelihood ratio for the grow move.
+
+    Reference
+    ---------
+    multi-arm-joint-hurdle-bcf change, batch 5a spec.
+    """
+    K1 = sum_hr_left.shape[-1]
+    sum_hr_total = sum_hr_left + sum_hr_right
+    sum_h2_total = sum_h2_left + sum_h2_right
+
+    def _M(h2: jax.Array) -> jax.Array:
+        return tau_prior * h2 + sigma2 * jnp.eye(K1)
+
+    def _logdet(h2: jax.Array) -> jax.Array:
+        _, ld = jnp.linalg.slogdet(_M(h2))
+        return ld
+
+    def _quad(hr: jax.Array, h2: jax.Array) -> jax.Array:
+        x = jnp.linalg.solve(_M(h2), hr[..., None])[..., 0]
+        return jnp.sum(hr * x, axis=-1)
+
+    logdet_diff = (
+        0.5 * (_logdet(sum_h2_total) - _logdet(sum_h2_left) - _logdet(sum_h2_right))
+        + 0.5 * K1 * jnp.log(sigma2)
+    )
+    datafit_diff = 0.5 * (tau_prior / sigma2) * (
+        _quad(sum_hr_left, sum_h2_left)
+        + _quad(sum_hr_right, sum_h2_right)
+        - _quad(sum_hr_total, sum_h2_total)
+    )
+    return logdet_diff + datafit_diff
 
 
 def _log_marginal_hurdle_ratio_ng(

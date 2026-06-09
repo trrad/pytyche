@@ -209,4 +209,39 @@ step/State primitive is reached, vendor pin unchanged.
   Review: 76/0 additive, 3 pass. NOTE: a Phase-4 test-writer subagent misreported
   "3 pre-existing test_postrename_* failures" — FALSE; verified all 8 postrename
   pass, suite still green.
-- [ ] Phase 5–14: 19/80 tasks complete.
+- [~] Phase 5 — tau-forest multivariate leaf update (IN PROGRESS). 19/80 done entering.
+  **Spike (5.8) done (orchestrator, pre-impl):** the `(K-1)`-vector tau leaves thread
+  through with minimal structural disruption:
+  - The `lax.scan` carry is **shape-polymorphic** — only `tau_alpha_trees`/`tau_beta_trees`
+    gain a trailing `K-1` axis (`(num_trees_tau, tree_size, K-1)`); the 16-tuple carry
+    *structure* is unchanged. `replicate()` + chain-vmap thread it without restructuring.
+    mu forest stays scalar `(num_trees_mu, tree_size)`.
+  - **Stage 3** (`where(accepted[:,None], prop_var, var)`) touches only var/split trees
+    (no K-1 axis) → untouched. **`_hurdle_evaluate_dual_forest`** (kernels.py:87-88)
+    gather `vmap(at[li]).sum(axis=0)` returns `(n,K-1)` for free when `at` is
+    `(num_trees,tree_size,K-1)` → task 6.1 is mostly confirmation.
+  - **Phase boundary is real:** a full K≥3 fit CANNOT run until Phase 6 —
+    `orchestration.py:346` `jnp.transpose(tau_b,(1,0,2))` is a 3-perm that breaks on the
+    4-D `(num_chains,chunk,n,K-1)` array (task 6.3), and the result reshape is 6.4. So
+    **Phase 5 tests are unit-level** (lml.py MV primitives, step body in isolation, residual
+    contraction), NOT an end-to-end fit. The K=3 fingerprint is Phase 10.
+  - **D10 contraction** lands at the 8 brief sites + the in-scan backfit inside the MV body.
+  **Sub-batch plan (4 sequential TDD units):**
+  - 5a — `lml.py` MV pure-math primitives: `_log_marginal_leaves_mv`, `_mv_leaf_draw`,
+    `_mv_log_lk_ratio_grow`. All reduce to existing scalar fns at K-1=1 (test anchors).
+    Ratio uses `M = tau·sum_h2 + sigma2·I`: `logdet_diff = 0.5[logdet M_T − logdet M_L −
+    logdet M_R] + 0.5(K-1)log(sigma2)`; `datafit_diff = 0.5(tau/sigma2)[sum_hr_Lᵀ M_L⁻¹
+    sum_hr_L + R − T]` (reduces EXACTLY to `_hurdle_move_log_lk_ratio_grow` at K-1=1).
+    Draw: `P=sum_h2/sigma2 + I/tau`, `L=chol(P)`, `mean=cho_solve((L,True),sum_hr/sigma2)`,
+    `draw=mean + solve_triangular(Lᵀ,noise)` (cov `L⁻ᵀL⁻¹=P⁻¹`).
+  - 5b — `step.py` `_hurdle_step_forest` dispatch on `basis.ndim`; new MV sequential body
+    (separate fn per fingerprint-leak caution). 1-D basis → existing scalar body BYTE-
+    UNCHANGED (covers K=2 + mu forest at every K). 2-D → MV body: add-back (contract),
+    `_hurdle_resid_sums_mv` scatter, merge-at-node, `_mv_log_lk_ratio_grow` accept, per-leaf
+    `_mv_leaf_draw` (vmap over tree_size, empty-leaf zero via trace>0), subtract (contract).
+  - 5c — `gfr.py` MV: `_gfr_sample_leaves` MV draw + `_gfr_level_split_logps` MV (the hard
+    one — matrix-valued compound-index scatter + `_log_marginal_leaves_mv` per (node,cut));
+    dispatch on `basis.ndim`. Scalar `(n,K-1)*(n,)` broadcast CRASHES today → must generalize.
+  - 5d — `model.py`/`gfr.py` D10 residual contraction (`tau_*·basis → jnp.sum(...,axis=-1)`
+    at model.py:96-97,139-140,193,205 + gfr.py:571-572,586-587,602,610); Stage-2 byte-unchanged
+    confirm (5.3); CPU-GFR `NotImplementedError` at K≥3 (5.5); `# perf-follow-up` marker (5.9).

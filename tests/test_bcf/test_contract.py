@@ -1640,6 +1640,487 @@ def test_hurdle_suff_stats_multivariate_linearity() -> None:
     )
 
 
+def test_log_marginal_leaves_mv_reduces_to_scalar_at_k2() -> None:
+    """`_log_marginal_leaves_mv` matches the scalar `_log_marginal_leaves` at K-1=1.
+
+    Must FAIL before `_log_marginal_leaves_mv` is implemented (ImportError /
+    AttributeError since the function does not yet exist in lml.py).
+
+    The multivariate Normal-Normal log-marginal must reduce exactly to the
+    scalar form when K-1=1.  The scalar `_log_marginal_leaves` is the oracle
+    (already in lml.py; never been modified since its original commit).
+
+    At K-1=1:
+      P = sum_h2[...,0,0] / sigma2 + 1/tau_prior  (scalar precision)
+      b = sum_hr[...,0] / sigma2
+      lml_mv = -0.5*log(det(P)) - 0.5*(K-1)*log(tau_prior)
+               - 0.5*sum_r2/sigma2 + 0.5*b^T P^{-1} b
+               - 0.5*count*log(2*pi*sigma2)
+             = -0.5*log(P) - 0.5*log(tau_prior)
+               - sum_r2/(2*sigma2) + sum_hr[0]^2/(2*sigma2^2*P)
+               - count/2*log(2*pi*sigma2)
+
+    The scalar formula uses  -0.5*log(P*tau)  which equals
+    -0.5*log(P) - 0.5*log(tau) — bit-identical to the MV formula at K-1=1.
+
+    Batch of L=6 leaves; one leaf has count=0 to exercise the zero-guard.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5a spec.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _log_marginal_leaves, _log_marginal_leaves_mv  # does not exist yet → RED
+
+    rng = np.random.default_rng(20260609_01)
+    L = 6
+
+    # Positive sum_h2 scalars (one per leaf) reshaped as (L, 1, 1).
+    sum_h2_raw = rng.uniform(0.5, 3.0, size=L).astype(np.float32)
+    sum_h2_mv = jnp.asarray(sum_h2_raw[:, None, None])       # (L, 1, 1)
+
+    sum_hr_raw = rng.standard_normal(L).astype(np.float32)
+    sum_hr_mv = jnp.asarray(sum_hr_raw[:, None])              # (L, 1)
+
+    # Ensure sum_r2 > sum_hr^2/sum_h2 so the residual SSE is non-negative.
+    sum_r2 = jnp.asarray(
+        (sum_hr_raw ** 2 / sum_h2_raw + rng.uniform(0.1, 1.0, size=L)).astype(np.float32)
+    )
+
+    # One zero-count leaf (index 3) to exercise the zero-guard path.
+    count_raw = rng.integers(1, 15, size=L).astype(np.float32)
+    count_raw[3] = 0.0
+    count = jnp.asarray(count_raw)
+
+    sigma2 = jnp.float32(1.0)
+    tau_prior = jnp.float32(0.05)
+
+    mv_result = _log_marginal_leaves_mv(sum_hr_mv, sum_h2_mv, sum_r2, count, sigma2, tau_prior)
+    scalar_result = _log_marginal_leaves(
+        jnp.asarray(sum_hr_raw),
+        jnp.asarray(sum_h2_raw),
+        sum_r2,
+        count,
+        sigma2,
+        tau_prior,
+    )
+
+    assert mv_result.shape == (L,), (
+        f"_log_marginal_leaves_mv must return shape ({L},) for L leaves at K-1=1, "
+        f"got {mv_result.shape}"
+    )
+
+    np.testing.assert_allclose(
+        np.asarray(mv_result),
+        np.asarray(scalar_result),
+        atol=1e-5,
+        err_msg=(
+            "_log_marginal_leaves_mv at K-1=1 must match scalar _log_marginal_leaves "
+            "element-wise within 1e-5; the two formulas are algebraically identical."
+        ),
+    )
+
+    # Zero-count leaf must return exactly 0.0 (not NaN, not a non-zero value).
+    assert float(mv_result[3]) == 0.0, (
+        f"_log_marginal_leaves_mv must return exactly 0.0 for a zero-count leaf, "
+        f"got {float(mv_result[3])!r}"
+    )
+
+
+def test_log_marginal_leaves_mv_matches_handcrafted_k3() -> None:
+    """`_log_marginal_leaves_mv` matches the hand-computed closed form for one K=3 leaf.
+
+    Must FAIL before `_log_marginal_leaves_mv` is implemented.
+
+    The closed form for one leaf (K-1=2):
+        P    = sum_h2 / sigma2 + (1/tau_prior) * I_2         (2x2 precision matrix)
+        b    = sum_hr / sigma2                                (2-vector)
+        lml  = -0.5*logdet(P) - 0.5*(K-1)*log(tau_prior)
+               - 0.5*sum_r2/sigma2 + 0.5 * b^T P^{-1} b
+               - 0.5*count*log(2*pi*sigma2)
+
+    sum_h2 is constructed as the sum of outer products of three contrast rows
+    (control (-0.5,-0.5), arm1 (0.5,0), arm2 (0,0.5)) so it resembles a
+    realistic leaf matrix:
+        H = outer((-0.5,-0.5),(-0.5,-0.5)) + outer((0.5,0),(0.5,0))
+            + outer((0,0.5),(0,0.5))
+          = [[0.5, 0.25],[0.25, 0.5]]
+
+    The reference is computed with plain NumPy so it is fully independent of
+    the JAX implementation.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5a spec.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _log_marginal_leaves_mv  # does not exist yet → RED
+
+    # sum_h2: the K=3 leaf Gram matrix from one control + one arm1 + one arm2 obs.
+    control = np.array([-0.5, -0.5], dtype=np.float32)
+    arm1    = np.array([ 0.5,  0.0], dtype=np.float32)
+    arm2    = np.array([ 0.0,  0.5], dtype=np.float32)
+    sum_h2_np = (
+        np.outer(control, control)
+        + np.outer(arm1, arm1)
+        + np.outer(arm2, arm2)
+    ).astype(np.float32)   # [[0.5, 0.25],[0.25, 0.5]]
+
+    sum_hr_np = np.array([0.75, -0.25], dtype=np.float32)
+    sum_r2_np = np.float32(4.5)
+    count_np  = np.float32(3.0)
+    sigma2_v  = np.float32(1.0)
+    tau_v     = np.float32(0.05)
+
+    # JAX inputs: add batch dim (1,) for the single-leaf case.
+    sum_h2_j = jnp.asarray(sum_h2_np)[None]   # (1, 2, 2)
+    sum_hr_j = jnp.asarray(sum_hr_np)[None]   # (1, 2)
+    sum_r2_j = jnp.asarray([sum_r2_np])       # (1,)
+    count_j  = jnp.asarray([count_np])        # (1,)
+
+    mv_result = _log_marginal_leaves_mv(
+        sum_hr_j, sum_h2_j, sum_r2_j, count_j,
+        jnp.float32(sigma2_v), jnp.float32(tau_v),
+    )
+
+    assert mv_result.shape == (1,), (
+        f"_log_marginal_leaves_mv must return shape (1,) for a single leaf, "
+        f"got {mv_result.shape}"
+    )
+
+    # Independent numpy reference using the documented closed form.
+    K_minus_1 = 2
+    P = sum_h2_np / float(sigma2_v) + (1.0 / float(tau_v)) * np.eye(K_minus_1, dtype=np.float32)
+    b = sum_hr_np / float(sigma2_v)
+    sign, logdet_P = np.linalg.slogdet(P)
+    assert sign > 0, "precision matrix P must be positive definite"
+    log_det_term  = -0.5 * logdet_P - 0.5 * K_minus_1 * np.log(float(tau_v))
+    data_fit_term = (-0.5 * float(sum_r2_np) / float(sigma2_v)
+                     + 0.5 * float(b @ np.linalg.solve(P, b)))
+    normalizer    = -0.5 * float(count_np) * np.log(2.0 * np.pi * float(sigma2_v))
+    expected = float(log_det_term + data_fit_term + normalizer)
+
+    assert abs(float(mv_result[0]) - expected) < 1e-5, (
+        f"_log_marginal_leaves_mv at K=3 ({float(mv_result[0])!r}) disagrees with "
+        f"independent numpy closed form ({expected!r}); "
+        f"diff={float(mv_result[0]) - expected!r}"
+    )
+
+
+def test_mv_leaf_draw_recovers_conjugate_mean_and_covariance() -> None:
+    """`_mv_leaf_draw` returns the conjugate posterior mean at zero noise, and P^{-1} covariance.
+
+    Must FAIL before `_mv_leaf_draw` is implemented.
+
+    The conjugate posterior for a multivariate Normal-Normal leaf is:
+        P    = sum_h2 / sigma2 + (1/tau_prior) * I_{K-1}
+        mean = P^{-1} @ (sum_hr / sigma2)
+        draw = mean + L^{-T} @ noise   where  L = chol(P) (lower triangular)
+
+    so  cov(draw) = L^{-T} L^{-1} = P^{-1}.
+
+    Test structure (K=3, K-1=2):
+    1. noise = zeros(2): draw must equal the numpy conjugate mean within 1e-5.
+    2. Unit-vector noises e_0, e_1: form the matrix S with columns
+       (draw_e_i - mean); S @ S.T must equal np.linalg.inv(P) within 1e-4,
+       must be symmetric (allclose(M, M.T)), and positive-definite (all
+       np.linalg.eigvalsh > 0).
+    3. K-1=1 sub-case: scalar inputs (1,1) sum_h2, (1,) sum_hr, (1,) noise;
+       draw must match mean + noise/sqrt(sum_h2/sigma2 + 1/tau_prior) within 1e-5.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5a spec.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _mv_leaf_draw  # does not exist yet → RED
+
+    rng = np.random.default_rng(20260609_02)
+
+    # K=3 (K-1=2) setup.
+    control = np.array([-0.5, -0.5], dtype=np.float32)
+    arm1    = np.array([ 0.5,  0.0], dtype=np.float32)
+    arm2    = np.array([ 0.0,  0.5], dtype=np.float32)
+    sum_h2_np = (
+        np.outer(control, control) * 5
+        + np.outer(arm1, arm1) * 7
+        + np.outer(arm2, arm2) * 6
+    ).astype(np.float32)   # weighted sum to make a non-trivial SPD matrix
+
+    sum_hr_np = np.array([1.3, -0.4], dtype=np.float32)
+    sigma2_v  = np.float32(1.0)
+    tau_v     = np.float32(0.05)
+
+    sum_h2_j = jnp.asarray(sum_h2_np)
+    sum_hr_j = jnp.asarray(sum_hr_np)
+
+    # 1. Zero-noise draw == conjugate mean.
+    zero_noise = jnp.zeros(2, dtype=jnp.float32)
+    draw_zero = _mv_leaf_draw(sum_hr_j, sum_h2_j, jnp.float32(sigma2_v), jnp.float32(tau_v), zero_noise)
+
+    K_minus_1 = 2
+    P = sum_h2_np / float(sigma2_v) + (1.0 / float(tau_v)) * np.eye(K_minus_1, dtype=np.float32)
+    mean_np = np.linalg.solve(P, sum_hr_np / float(sigma2_v))
+
+    assert draw_zero.shape == (K_minus_1,), (
+        f"_mv_leaf_draw must return shape ({K_minus_1},), got {draw_zero.shape}"
+    )
+    np.testing.assert_allclose(
+        np.asarray(draw_zero),
+        mean_np,
+        atol=1e-5,
+        err_msg=(
+            "_mv_leaf_draw with noise=zeros must equal the conjugate posterior mean "
+            "P^{-1} @ (sum_hr / sigma2) within 1e-5."
+        ),
+    )
+
+    # 2. Unit-vector noises → check implied covariance equals P^{-1}.
+    e0 = jnp.array([1.0, 0.0], dtype=jnp.float32)
+    e1 = jnp.array([0.0, 1.0], dtype=jnp.float32)
+    col0 = np.asarray(_mv_leaf_draw(sum_hr_j, sum_h2_j, jnp.float32(sigma2_v), jnp.float32(tau_v), e0)) - mean_np
+    col1 = np.asarray(_mv_leaf_draw(sum_hr_j, sum_h2_j, jnp.float32(sigma2_v), jnp.float32(tau_v), e1)) - mean_np
+
+    S = np.column_stack([col0, col1])   # (2, 2)
+    cov_implied = S @ S.T               # (2, 2)
+
+    P_inv = np.linalg.inv(P)
+
+    np.testing.assert_allclose(
+        cov_implied,
+        P_inv,
+        atol=1e-4,
+        err_msg=(
+            "Column-wise draw deviations S must satisfy S@S.T = P^{-1} within 1e-4. "
+            "L^{-T} e_i are the columns of L^{-T}, and L^{-T}L^{-1} = P^{-1}."
+        ),
+    )
+
+    # Must be symmetric.
+    np.testing.assert_allclose(
+        cov_implied,
+        cov_implied.T,
+        atol=1e-7,
+        err_msg="Implied covariance S@S.T must be symmetric.",
+    )
+
+    # Must be positive-definite.
+    eigvals = np.linalg.eigvalsh(cov_implied)
+    assert np.all(eigvals > 0), (
+        f"Implied covariance S@S.T must be positive-definite; eigenvalues={eigvals!r}"
+    )
+
+    # 3. K-1=1 scalar sub-case.
+    sum_h2_1d = jnp.asarray([[float(rng.uniform(0.5, 3.0))]], dtype=jnp.float32)  # (1,1)
+    sum_hr_1d = jnp.asarray([float(rng.standard_normal())], dtype=jnp.float32)    # (1,)
+    noise_1d  = jnp.asarray([float(rng.standard_normal())], dtype=jnp.float32)    # (1,)
+
+    draw_1d = _mv_leaf_draw(sum_hr_1d, sum_h2_1d, jnp.float32(sigma2_v), jnp.float32(tau_v), noise_1d)
+
+    scalar_prec = float(sum_h2_1d[0, 0]) / float(sigma2_v) + 1.0 / float(tau_v)
+    expected_1d = float(sum_hr_1d[0]) / float(sigma2_v) / scalar_prec + float(noise_1d[0]) / np.sqrt(scalar_prec)
+
+    assert draw_1d.shape == (1,), (
+        f"_mv_leaf_draw at K-1=1 must return shape (1,), got {draw_1d.shape}"
+    )
+    assert abs(float(draw_1d[0]) - expected_1d) < 1e-5, (
+        f"_mv_leaf_draw at K-1=1 ({float(draw_1d[0])!r}) must match "
+        f"mean + noise/sqrt(P) ({expected_1d!r}) within 1e-5; "
+        f"diff={float(draw_1d[0]) - expected_1d!r}"
+    )
+
+
+def test_mv_log_lk_ratio_grow_reduces_to_scalar_at_k2() -> None:
+    """`_mv_log_lk_ratio_grow` matches the scalar `_hurdle_move_log_lk_ratio_grow` at K-1=1.
+
+    Must FAIL before `_mv_log_lk_ratio_grow` is implemented.
+
+    At K-1=1, with sum_h2 = count * 0.25 as (1,1) matrices, the multivariate
+    formula must reproduce the scalar `_hurdle_move_log_lk_ratio_grow` exactly.
+
+    Using M = tau_prior * sum_h2 + sigma2 * I_{K-1}:
+      logdet_diff = 0.5*(logdet(M_total) - logdet(M_left) - logdet(M_right))
+                   + 0.5*(K-1)*log(sigma2)
+      datafit_diff = 0.5*(tau_prior/sigma2)*(hr_L^T M_L^{-1} hr_L
+                                             + hr_R^T M_R^{-1} hr_R
+                                             - hr_T^T M_T^{-1} hr_T)
+
+    At K-1=1 this is algebraically equivalent to the scalar formula in
+    `_hurdle_move_log_lk_ratio_grow` with basis_sq=0.25.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5a spec.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import (
+        _hurdle_move_log_lk_ratio_grow,
+        _mv_log_lk_ratio_grow,  # does not exist yet → RED
+    )
+
+    rng = np.random.default_rng(20260609_03)
+
+    count_left  = int(rng.integers(5, 20))
+    count_right = int(rng.integers(5, 20))
+
+    # Scalar sum_hr values drawn at random.
+    sum_hr_left_scalar  = float(rng.standard_normal())
+    sum_hr_right_scalar = float(rng.standard_normal())
+
+    # sum_h2 = count * 0.25 (uniform ±0.5 basis squared), shaped as (1,1).
+    sum_h2_left  = jnp.asarray([[count_left  * 0.25]], dtype=jnp.float32)
+    sum_h2_right = jnp.asarray([[count_right * 0.25]], dtype=jnp.float32)
+
+    sum_hr_left  = jnp.asarray([sum_hr_left_scalar],  dtype=jnp.float32)  # (1,)
+    sum_hr_right = jnp.asarray([sum_hr_right_scalar], dtype=jnp.float32)  # (1,)
+
+    sigma2     = jnp.float32(1.0)
+    tau_prior  = jnp.float32(0.05)
+
+    mv_ratio = float(_mv_log_lk_ratio_grow(
+        sum_hr_left, sum_h2_left,
+        sum_hr_right, sum_h2_right,
+        sigma2, tau_prior,
+    ))
+
+    # Reference: the existing scalar oracle.
+    sum_hr_total_scalar = sum_hr_left_scalar + sum_hr_right_scalar
+    count_total = count_left + count_right
+    scalar_ratio = float(_hurdle_move_log_lk_ratio_grow(
+        jnp.float32(sum_hr_left_scalar),
+        jnp.float32(sum_hr_right_scalar),
+        jnp.float32(sum_hr_total_scalar),
+        jnp.float32(count_left),
+        jnp.float32(count_right),
+        jnp.float32(count_total),
+        sigma2,
+        tau_prior,
+        jnp.float32(0.25),  # basis_sq = 0.25 for ±0.5 basis
+    ))
+
+    assert abs(mv_ratio - scalar_ratio) < 1e-4, (
+        f"_mv_log_lk_ratio_grow at K-1=1 ({mv_ratio!r}) must match the scalar "
+        f"_hurdle_move_log_lk_ratio_grow ({scalar_ratio!r}) within 1e-4; "
+        f"diff={mv_ratio - scalar_ratio!r}"
+    )
+
+
+def test_mv_log_lk_ratio_grow_matches_full_mv_lml_diff() -> None:
+    """`_mv_log_lk_ratio_grow` equals the full `_log_marginal_leaves_mv` diff for a known split.
+
+    Must FAIL before either `_mv_log_lk_ratio_grow` or `_log_marginal_leaves_mv` is
+    implemented.
+
+    This is the K=3 multivariate analogue of
+    `test_hurdle_move_log_lk_ratio_grow_matches_full_lml_diff`.
+
+    Setup: n=80 observations, tree_size=8, move_node=1, move_left=2, move_right=3.
+    OLD tree: all observations land at move_node (leaf 1).
+    PROP tree: observations split 45/55 between move_left and move_right.
+
+    Basis is a (n, 2) reference-contrast matrix (K=3 coding):
+      arm 0 (control): (-0.5, -0.5)
+      arm 1:           ( 0.5,  0.0)
+      arm 2:           ( 0.0,  0.5)
+
+    The O(1) ratio is:
+        _mv_log_lk_ratio_grow(sum_hr_conv[L], sum_h2_conv[L],
+                              sum_hr_conv[R], sum_h2_conv[R],
+                              sigma2=1.0, tau_prior=0.05)
+    where L=move_left, R=move_right are read from the PROP scatter.
+
+    The full diff is:
+        sum(_log_marginal_leaves_mv(prop_leaves)) - sum(_log_marginal_leaves_mv(old_leaves))
+    summed over all tree leaves (only three have non-zero count; the rest cancel).
+
+    Both must agree within 1e-4 (float32 precision on sums of ~80 scatter values).
+
+    The sum_r2 and count per leaf are scattered independently with plain jnp.zeros.at.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5a spec.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import (
+        _hurdle_resid_sums_mv,
+        _log_marginal_leaves_mv,  # does not exist yet → RED
+        _mv_log_lk_ratio_grow,    # does not exist yet → RED
+    )
+
+    rng = np.random.default_rng(20260609_04)
+    n = 80
+    tree_size = 8
+    move_node  = 1
+    move_left  = 2
+    move_right = 3
+
+    # OLD tree: all observations at move_node.
+    old_li = jnp.full(n, move_node, dtype=jnp.int32)
+
+    # PROP tree: ~45% go left, rest go right.
+    prop_arr = np.where(rng.random(n) < 0.45, move_left, move_right).astype(np.int32)
+    prop_li  = jnp.asarray(prop_arr)
+
+    # K=3 (K-1=2) reference-contrast basis: arm values in {0,1,2} cycling.
+    arm_values = (np.arange(n) % 3).astype(np.int32)
+    basis_np = np.zeros((n, 2), dtype=np.float32)
+    basis_np[arm_values == 0] = [-0.5, -0.5]
+    basis_np[arm_values == 1] = [ 0.5,  0.0]
+    basis_np[arm_values == 2] = [ 0.0,  0.5]
+    basis_j = jnp.asarray(basis_np)
+
+    resid_np = rng.standard_normal(n).astype(np.float32)
+    resid_j  = jnp.asarray(resid_np)
+
+    all_true = jnp.ones(n, dtype=bool)
+    zeros_n  = jnp.zeros(n, dtype=jnp.float32)
+    sigma2     = jnp.float32(1.0)
+    tau_prior  = jnp.float32(0.05)
+
+    # Scatter sum_hr and sum_h2 for OLD tree using _hurdle_resid_sums_mv.
+    # Use resid_j as resid_conv; zeros as resid_sev (we only need conv channel here).
+    sum_hr_old, _, sum_h2_old, _ = _hurdle_resid_sums_mv(
+        old_li, resid_j, zeros_n, all_true, basis_j, tree_size,
+    )
+
+    # Scatter sum_hr and sum_h2 for PROP tree.
+    sum_hr_prop, _, sum_h2_prop, _ = _hurdle_resid_sums_mv(
+        prop_li, resid_j, zeros_n, all_true, basis_j, tree_size,
+    )
+
+    # Scatter sum_r2 = sum of residuals^2 per leaf, count = obs per leaf.
+    resid_sq_j = resid_j ** 2
+
+    sum_r2_old = jnp.zeros(tree_size).at[old_li].add(resid_sq_j)
+    count_old  = jnp.zeros(tree_size).at[old_li].add(1.0)
+
+    sum_r2_prop = jnp.zeros(tree_size).at[prop_li].add(resid_sq_j)
+    count_prop  = jnp.zeros(tree_size).at[prop_li].add(1.0)
+
+    # Full per-leaf lml diff.
+    lml_old  = float(jnp.sum(_log_marginal_leaves_mv(sum_hr_old,  sum_h2_old,  sum_r2_old,  count_old,  sigma2, tau_prior)))
+    lml_prop = float(jnp.sum(_log_marginal_leaves_mv(sum_hr_prop, sum_h2_prop, sum_r2_prop, count_prop, sigma2, tau_prior)))
+    expected_diff = lml_prop - lml_old
+
+    # O(1) move-aware ratio (reads left/right leaf stats from PROP scatter).
+    L = move_left
+    R = move_right
+    mv_ratio = float(_mv_log_lk_ratio_grow(
+        sum_hr_prop[L], sum_h2_prop[L],
+        sum_hr_prop[R], sum_h2_prop[R],
+        sigma2, tau_prior,
+    ))
+
+    assert abs(mv_ratio - expected_diff) < 1e-4, (
+        f"O(1) _mv_log_lk_ratio_grow ({mv_ratio!r}) must agree with the full "
+        f"_log_marginal_leaves_mv difference ({expected_diff!r}) within 1e-4; "
+        f"diff={mv_ratio - expected_diff!r}. "
+        "This validates the ratio derivation: sum_r2/count*log(2pi*sigma2) terms "
+        "cancel in the split diff, leaving only the logdet and datafit terms."
+    )
+
+
 # ============== Layer 2: End-to-End Numerical Fingerprints ==============
 # `@pytest.mark.gpu` — skipped at collection time when no CUDA-capable JAX backend
 # is present. Locks aggregate statistics from tiny seeded fits to BASELINE_* within
