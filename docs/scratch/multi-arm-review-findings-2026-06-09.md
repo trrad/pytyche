@@ -13,6 +13,19 @@
 >   orchestration/PPC). **S5-S9, M10-M13** all folded.
 > All artifacts re-validate (`openspec validate --strict`). The detail below is
 > the original review record; treat the artifacts as the source of truth.
+>
+> **Verification round (second subagent review):** no blocking issues; verdict
+> "ready for opsx:apply." Folded two should-fix patches: (S1) `tests/test_contracts.py:555`
+> `CalibrationTruth.CONTRACT_VERSION` assertion 1→2 (else guaranteed std-tier
+> failure) — task 9.5; (S2) the residual-construction contraction
+> `jnp.sum(tau_* * basis, axis=-1)` at `model.py:96-97,139-140,193,205` +
+> `gfr.py:571-572,586-587,602,610` (silent `(n,K-1)` broadcast trap) — task 5.10.
+> Also: `visual_confidence.py` is K=2-only (task 9.6 note); `cpu_gfr` raise at the
+> `model.py:365` dispatch (task 5.5). Verified safe (no change needed):
+> diagnostics / `_tau_hat_quantiles_from_carry` / R-hat (scalar `tau_0` keeps them
+> untouched), the `lax.scan` carry threads the trailing `(K-1)` leaf axis cleanly,
+> and the K=2 PRNG stream doesn't leak (separate multivariate body, not in-place
+> ndim branch).
 
 State (original): artifacts corrected + committed on branch
 `multi-arm-joint-hurdle-bcf` (commit `712071f`). An adversarial review

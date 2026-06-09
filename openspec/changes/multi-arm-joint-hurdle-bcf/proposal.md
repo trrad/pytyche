@@ -86,6 +86,8 @@ This change touches modules on the documented public surface (`src/pytyche/bcf/h
 - New: pure-math tests for the multivariate Normal-Normal conjugate leaf update (Layer 1).
 - New: invariant tests at K ≥ 3 — RPV decomposition identity per draw per contrast, probability bounds per arm, K − 1 contrast structure. (`tau0_samples` stays scalar and strictly positive at every K — no positive-definite-matrix invariant.)
 - Removed: the `compute_channel_correction` contract-surface entries and any binary-arm correction fingerprint, with the symbol.
+- Updated: `tests/test_contracts.py` `CalibrationTruth.CONTRACT_VERSION` assertion (1 → 2) — otherwise a guaranteed standard-tier failure on the contract bump.
+- New: a K ≥ 3 residual-shape test (per-visitor residuals are `(n,)`, not `(n, K − 1)`) guarding the `tau_* · basis` contraction in `_single_chain_step` / the GFR sweep.
 
 **Dependencies.**
 
