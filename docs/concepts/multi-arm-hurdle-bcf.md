@@ -355,21 +355,32 @@ multi-arm.
 
 ## Performance characteristics
 
-> **Placeholder.** Empirical numbers are filled in by the task-11
-> benchmarking pass (K = 2 / K = 3 / K = 10 characterization on the
-> Quadro RTX 5000).
+Measured on a Quadro RTX 5000 (16 GB) — a rough characterization pass
+(300 burn-in + 300 MCMC × 2 chains, 50 + 50 trees, 5 GFR sweeps,
+wall-clock including one-time XLA compile):
 
-Expected characteristics:
+| K | n | wall-clock | vs. K = 2 |
+| --- | --- | --- | --- |
+| 2 (binary fast-path) | 10 000 | 62.4 s | — |
+| 3 (multivariate) | 10 000 | 78.7 s | **1.26×** |
+| 10 (multivariate) | 5 000 | 81.4 s | 1.30× at half the `n` (≈ 2.6× per visitor) |
 
 - **K = 2:** zero performance change (dispatch routes to the unchanged
   binary-arm code).
-- **K = 3:** approximately 1.5× the K = 2 per-chain wall-clock, due to
-  the `(K−1, K−1) = (2, 2)` matrix Cholesky inside the `lax.scan`.
-- **K = 10:** the gate for a performance follow-up. If in-scan per-leaf
-  Cholesky dominates at K = 10, the "hoist structure-only `sum_h2`
-  matrices to the parallel stage" optimization is filed as a follow-up
-  (gated on this characterization). The code marks the relevant site
-  `# perf-follow-up`.
+- **K = 3:** **1.26×** the K = 2 wall-clock — *better* than the original
+  ≈1.5× estimate. The `(K−1, K−1) = (2, 2)` matrix Cholesky inside the
+  `lax.scan` is cheap at this contrast count.
+- **K = 10:** ≈ 2.6× per-visitor cost (the `(9, 9)` per-leaf Cholesky),
+  but an 81 s 10-arm fit is comfortably tractable. **The in-scan per-leaf
+  factorization does not dominate at this scale**, so the performance
+  follow-up (hoist the structure-only `sum_h2` matrices to the parallel
+  stage; the code marks the site `# perf-follow-up`) is *not* triggered
+  by this evidence — file it only if a larger-scale K = 10 run shows it
+  dominating.
+
+The numbers above are a rough pass; a production-scale benchmark
+(`n = 50 000`, `num_chains = 4`, `num_mcmc = 2000`) with GPU-memory
+capture is deferred. The raw artifact lives at `bench/multi_arm_baseline.json`.
 
 ## Related concepts
 

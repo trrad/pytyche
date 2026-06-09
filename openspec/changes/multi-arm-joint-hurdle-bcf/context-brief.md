@@ -501,7 +501,8 @@ step/State primitive is reached, vendor pin unchanged.
   count-precompute). Kernel-level evidence already exists (§6.2 compose reduces-to-scalar at K−1=1 within 1e-5); the
   equivalence test extends it to the FULL fit. Mechanism: one affordance to force K=2→MV (a flag, or `_compute_basis`
   returning `(n,1)` at K=2) = the follow-up's first step. COST (from the bench): K=2-via-MV ≈ ~70s vs binary 62s
-  (~13% over) — the binary fast path's cost. **USER LEAN + ORCHESTRATOR REC: DELETE the binary path (one-correct-path/
-  KISS), not keep-as-opt-in (opt-in defeats the simplification). Re-introduce count-precompute later only if a measured
-  K=2 throughput bottleneck appears (YAGNI).** Re-baseline: §10.1 bit-exact gate → statistical-parity gate vs the same
-  §1.2/§1.4 binary references (the relaxation the user set). [OPEN: user to confirm delete-vs-opt-in before the follow-up.]
+  (~13% over) — the binary fast path's cost. **DECISION (user): ELIMINATE THE PARALLEL MECHANISM for K=2 (the
+  count-precompute fast path + the separate scalar leaf-draw/suff-stats codebase). A single-line INLINE fast-path inside
+  the unified MV code is acceptable; an entirely parallel binary mechanism is not. Deleting outright is also fine.**
+  Re-baseline: §10.1 bit-exact gate → statistical-parity gate vs the same §1.2/§1.4 binary references. SEQUENCING (user):
+  this unification is taken up AFTER the API follow-ups (l2-power-user-api / sequential-experiment-api), in a later session.
