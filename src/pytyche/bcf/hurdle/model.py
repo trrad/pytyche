@@ -253,13 +253,90 @@ def fit_joint_hurdle_bcf(
     Supports multi-chain via jax.vmap and chunked execution with live
     diagnostics between chunks. Set config.num_chains > 1 for multi-chain.
 
+    Multi-arm generalization
+    ------------------------
+    The number of arms K is inferred from the treatment vector:
+    ``K = int(Z.max()) + 1``. Arm 0 is always control.
+
+    K = 2 (binary treatment, ``Z in {0, 1}``) routes to the legacy
+    binary-arm path, which is bit-identical to the pre-change implementation.
+    K >= 3 routes to the multivariate path, which fits one shared prognostic
+    forest (mu) and one treatment forest whose leaves carry a (K-1) contrast
+    vector — one entry per treatment-vs-control comparison.  Every posterior
+    draw produces a *joint* sample over all K-1 contrasts, so the contrasts
+    are correlated within each draw rather than estimated independently.
+
+    For K >= 3, ``_compute_basis(Z)`` returns an ``(n, K-1)`` matrix with
+    treatment-vs-control reference coding: column j is ``+0.5`` if
+    ``Z = j+1`` (treatment arm j+1), ``-0.5`` if ``Z = 0`` (control), and
+    ``0`` otherwise.  The mu (prognostic) forest uses a scalar basis
+    ``ones(n)`` at every K.
+
+    The StochTree CPU GFR backend (``gfr_backend="cpu"``) is not extended
+    to multi-arm; passing K >= 3 with ``gfr_backend="cpu"`` raises
+    ``NotImplementedError``. The GPU GFR path (``gfr_backend="gpu"``,
+    the default and production path) carries multi-arm.
+
     Parameters
     ----------
     X : (n, p) covariate matrix
-    Z : (n,) treatment indicator (0/1)
+    Z : (n,) integer treatment-arm indicator in ``{0, 1, ..., K-1}``.
+        K is inferred as ``int(Z.max()) + 1``. K = 2 (binary) routes to
+        the legacy path; K >= 3 routes to the multivariate path.
     Y_rev : (n,) revenue outcome (0 for non-converters)
     propensity : (n,) propensity scores (reserved)
     config : GPUBCFConfig
+
+    Returns
+    -------
+    JointGPUBCFResult
+        Sample arrays follow the visitor-major, chains-concatenated
+        convention.  ``S_total = (num_mcmc / thin_factor) * num_chains``.
+
+        The populated fields differ by K:
+
+        **K >= 3 (multi-arm path)**
+
+        ``rpv_cate_samples`` : ``(n, S_total, K-1)`` float32, CPU.
+            Always populated.  The jointly-sampled contrast posterior for
+            every visitor: contrast j is the revenue-per-visitor CATE for
+            arm j+1 vs. control.  The K-1 values per draw per visitor are
+            correlated — they come from a single multivariate leaf draw.
+
+        ``p_samples`` : ``(n, S_total, K)`` jax.Array or ``None``.
+            Per-arm conversion probability per draw.  ``None`` unless
+            ``config.retain_channel_samples=True``.
+
+        ``sev_samples`` : ``(n, S_total, K)`` jax.Array or ``None``.
+            Per-arm conditional severity per draw.  ``None`` unless
+            ``config.retain_channel_samples=True``.
+
+        The legacy paired fields ``p0_samples``, ``p1_samples``,
+        ``sev0_samples``, ``sev1_samples`` are ``None`` at K >= 3.
+
+        **K = 2 (binary-arm path)**
+
+        ``rpv_cate_samples`` : ``(n, S_total)`` float32, CPU.
+            Always populated.  Scalar contrast (arm 1 vs. control).
+
+        ``p0_samples``, ``p1_samples`` : ``(n, S_total)`` jax.Array or
+            ``None``.  Populated when ``config.retain_channel_samples=True``.
+
+        ``sev0_samples``, ``sev1_samples`` : ``(n, S_total)`` jax.Array or
+            ``None``.  Populated when ``config.retain_channel_samples=True``.
+
+        The new per-arm fields ``p_samples`` and ``sev_samples`` are
+        ``None`` at K = 2.
+
+        **Shape-invariant at every K**
+
+        ``tau0_samples`` : ``(S_total,)`` float32.
+            Global severity precision — scalar at every K.  Each visitor
+            is in one arm and observes one log-revenue value, so the
+            severity residual is a per-visitor scalar regardless of K.
+
+        ``sigma2_samples`` : property returning ``1 / tau0_samples``.
+            Backward-compatible variance view of the same scalar quantity.
     """
     start = time.time()
     t_phase = time.time()  # phase boundary timer

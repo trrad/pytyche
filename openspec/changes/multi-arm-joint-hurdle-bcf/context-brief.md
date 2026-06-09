@@ -163,4 +163,24 @@ step/State primitive is reached, vendor pin unchanged.
   (29 passed, 6:53). Joint fits confirmed deterministic across re-runs (identical
   GFR sigma2 + R-hat/ESS). multi_arm_pre_binary_arm.json excludes non-deterministic
   `wall_clock_seconds`/`phase_timing` so it is a clean bit-identity reference for §10.1.
-- [ ] Phase 2–14: 5/80 tasks complete.
+- [x] Phase 2 — doc-first artifacts (2.1–2.5). New concept doc
+  `multi-arm-hurdle-bcf.md` (toctree-wired); `fit_joint_hurdle_bcf` docstring
+  extended; `sequential-targeting.md` + scratch `bartz-bcf-gpu-plan.md` updated;
+  `result-objects.md` verified. The K=3 worked example is promoted to an
+  **executable acceptance target** (`{testcode}`) registered `xfail(strict)` in
+  `tests/test_docs/test_executable_examples.py` — fails on today's binary collapse
+  (shape assert at block line 33), flips loudly when the K-arm path lands
+  (advances 13.5). Dispositions: 2.6 (dataclass fields) → folded into Phase 7
+  (atomic with RESULT_FIELDS_SNAPSHOTS_V2 + the Layer-0 inventory test, else it
+  reddens `test_postrename_result_dataclass_field_inventories`); 2.7
+  (internal-helper docstrings) → folded into impl tasks 3.1/4.1/5.x/6.2; 2.8
+  (coverage-baseline) → deferred to a coverage checkpoint after docstrings + the
+  Phase-8 `compute_channel_correction` removal land.
+- **Doc principle (owner directive):** user-facing concept docs focus on what's
+  built + why; NO rejected-options trade-off ledgers, "Option N" labels, or
+  "an earlier draft did X" dev-history — those live in design.md. Mechanism depth
+  is fine for this audience. Apply to all remaining user-facing doc work.
+- [ ] Deferred follow-up (post-change-suite): add a realistic-scale, GPU-enabled
+  companion to the lightweight CPU `{testcode}` doc examples — run via CI runner /
+  local dev loop for real production-behavior validation. Not in scope for this change.
+- [ ] Phase 3–14: 10/80 tasks complete.

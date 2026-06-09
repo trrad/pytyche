@@ -149,6 +149,14 @@ _XFAIL_DOCS: dict[str, str] = {
         ".rpv_cate_samples) from openspec change pytyche-l2-power-user-api, not yet "
         "implemented. Remove this entry when that change lands."
     ),
+    "docs/concepts/multi-arm-hurdle-bcf.md": (
+        "The K = 3 worked example is the executable acceptance target for the "
+        "multi-arm joint hurdle BCF path (openspec change multi-arm-joint-hurdle-bcf). "
+        "It asserts rpv_cate_samples (n, S, K-1) and p_samples/sev_samples (n, S, K) "
+        "shapes that fail against today's binary-collapse behavior (a K=3 Z currently "
+        "routes to the binary path). Remove this entry when the K >= 3 path lands and "
+        "the block passes — the strict xpass will force it."
+    ),
 }
 
 
