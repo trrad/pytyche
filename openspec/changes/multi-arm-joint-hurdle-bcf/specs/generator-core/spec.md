@@ -53,7 +53,7 @@ The `clustered_realistic` template SHALL accept a `K` keyword argument (default 
 
 `compute_potential_outcomes(features_df, metric_mode, revenue_model)` SHALL return a `TruthResult` carrying per-visitor potential outcomes for the arm count requested. For K = 2 (binary), the legacy paired fields (`p0_values`, `p1_values`, `m0_values`, `m1_values`, `sigma0_values`, `sigma1_values`) are populated and the per-arm list fields are None. For K ≥ 3, the per-arm list fields (`p_values`, `m_values`, `sigma_values`, each `list[np.ndarray]` of length K) are populated and the paired fields are None.
 
-`build_truth(truth_result, metric_mode)` SHALL produce a `CalibrationTruth` whose `true_tau` reflects the arm count. For K = 2 the array is `(n,)` shape (legacy form). For K ≥ 3 the field is a list of K − 1 per-contrast arrays, one per treatment-vs-control contrast.
+`build_truth(truth_result, metric_mode)` SHALL produce a `CalibrationTruth` (a locked, versioned contract — `CONTRACT_VERSION` bumps 1 → 2 to carry the K-arm fields). `CalibrationTruth` has **no `true_tau` field** (the per-visitor CATE lives in `cate_per_visitor: AlignedVisitorArray`). For K = 2, `cate_per_visitor` carries the `(n,)` RPV CATE (legacy form) and the new per-contrast / per-arm list fields are `None`. For K ≥ 3, `contrast_cate_per_visitor: list[AlignedVisitorArray]` (length K − 1) carries one treatment-vs-control contrast per entry, and `p_per_visitor`/`m_per_visitor: list[AlignedVisitorArray]` (length K) carry the per-arm channel truth; the 1-D `cate_per_visitor`/`p0_per_visitor`/etc. are `None`.
 
 #### Scenario: TruthResult populates legacy fields for K = 2 hurdle mode
 - **GIVEN** a `metric_mode` of `MetricMode.HURDLE_REVENUE` and a K = 2 features_df
@@ -69,14 +69,16 @@ The `clustered_realistic` template SHALL accept a `K` keyword argument (default 
 - **AND** every per-arm array has the same length as `features_df`
 - **AND** `p0_values`, `p1_values`, `m0_values`, `m1_values`, `sigma0_values`, `sigma1_values` are None
 
-#### Scenario: CalibrationTruth derives true_tau for K = 2
-- **WHEN** `build_truth(truth_result, MetricMode.HURDLE_REVENUE)` is invoked on a K = 2 `TruthResult`
-- **THEN** the resulting `CalibrationTruth.true_tau` array equals `truth_result.p1_values * truth_result.m1_values - truth_result.p0_values * truth_result.m0_values` element-wise within `1e-9`
+#### Scenario: CalibrationTruth derives cate_per_visitor for K = 2
+- **WHEN** `build_truth(truth_result, metric_mode)` is invoked on a K = 2 hurdle-revenue `TruthResult`
+- **THEN** the resulting `CalibrationTruth.cate_per_visitor.values` array equals `truth_result.p1_values * truth_result.m1_values - truth_result.p0_values * truth_result.m0_values` element-wise within `1e-9`
+- **AND** `CalibrationTruth.contrast_cate_per_visitor` is `None`
 
-#### Scenario: CalibrationTruth derives K − 1 contrast true_taus for K = 3
-- **WHEN** `build_truth(truth_result, MetricMode.HURDLE_REVENUE)` is invoked on a K = 3 `TruthResult`
-- **THEN** the resulting `CalibrationTruth.true_tau` is a list of 2 arrays (K − 1 = 2 contrasts)
-- **AND** the j-th array equals `p_values[j + 1] * m_values[j + 1] - p_values[0] * m_values[0]` element-wise within `1e-9` (treatment j + 1 vs control contrast)
+#### Scenario: CalibrationTruth derives K − 1 per-contrast CATEs for K = 3
+- **WHEN** `build_truth(truth_result, metric_mode)` is invoked on a K = 3 hurdle-revenue `TruthResult`
+- **THEN** `CalibrationTruth.contrast_cate_per_visitor` is a list of 2 `AlignedVisitorArray` (K − 1 = 2 contrasts)
+- **AND** the j-th entry's `.values` equals `p_values[j + 1] * m_values[j + 1] - p_values[0] * m_values[0]` element-wise within `1e-9` (treatment j + 1 vs control contrast)
+- **AND** the 1-D `CalibrationTruth.cate_per_visitor` is `None` (the per-contrast list carries the heterogeneity at K ≥ 3)
 
 ### Requirement: 50/50 random assignment is the default observation policy
 

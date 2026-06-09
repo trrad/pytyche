@@ -105,7 +105,8 @@ All sample arrays follow the existing **visitor-major, chains-concatenated** con
 #### Scenario: K = 3 multivariate update is computed in pytyche, not dispatched to bartz
 - **GIVEN** hurdle `Y_rev` and a `Z` of cardinality K = 3 passed to `fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)`
 - **WHEN** the multi-arm code path is traced
-- **THEN** the multivariate **Stage 1b tau-forest leaf posterior** (the per-leaf `(K−1)×(K−1)` Cholesky solve + correlated multivariate-normal draw) is computed in pytyche's own kernels (`lml.py`, `hurdle/step.py`) using `jnp.linalg`
+- **THEN** the multivariate **Stage 1b tau-forest leaf posterior** (the per-leaf `(K−1)×(K−1)` Cholesky solve + correlated multivariate-normal draw, two channels) is computed in pytyche's own kernels (`lml.py`, `hurdle/step.py`) using `jnp.linalg`
+- **AND** the default GPU GFR warm-start (`gfr_backend="gpu"`, `num_gfr_sweeps=5`) runs the tau-forest sweep through the same `(K−1)`-vector-leaf path (`bcf/gfr.py`); the CPU GFR backend (`gfr_backend="cpu"`) raises `NotImplementedError` at K ≥ 3 (legacy/bench)
 - **AND** **Stage 2** (the global severity precision `tau_0`) is the unchanged scalar Gamma draw in `hurdle/model.py` — there is no `(K−1)×(K−1)` precision matrix and no Wishart draw on this path
 - **AND** the K ≥ 3 fit calls no bartz step primitive (`step_trees`, `step_error_cov_inv`, `step_z`) and constructs no bartz mixed/multivariate State — consistent with `bartz-interface-migration`'s operational requirement that the joint hurdle kernel uses bartz only as tree-array utilities
 - **AND** no bartz precision-sampler (Wishart-Bartlett or otherwise) is reached

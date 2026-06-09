@@ -1,11 +1,23 @@
 # multi-arm-joint-hurdle-bcf — review findings + open decisions (2026-06-09)
 
-State: artifacts corrected + committed on branch `multi-arm-joint-hurdle-bcf`
-(commit `712071f`). An adversarial review (artifacts + code) then surfaced
-**four blocking gaps the corrected artifacts still don't cover** plus
-should-fix/minor items. This file is the seed for the second correction pass
-and the eventual `opsx:apply` working plan. Verified claims are marked ✓
-(checked against code this session).
+> **RESOLUTION (second correction pass — all items folded into the artifacts).**
+> Maintainer decisions:
+> - **B1 GFR:** GFR-GPU is the production warm-start → **generalize it** to
+>   `(K-1)`-vector leaves (NOT scope it out). `cpu_gfr.py` stays legacy/K=2 and
+>   raises at K≥3. (Design §`GFR warm-start`; tasks §5.4/5.5; spec scenario.)
+> - **B2 CalibrationTruth:** the truth bundle moves with the generator →
+>   **extend the contract** (`CONTRACT_VERSION` 1→2) with `contrast_cate_per_visitor`
+>   + per-arm `p_per_visitor`/`m_per_visitor`; there is **no `true_tau`** field
+>   (phantom). Generator-core spec scenarios rewritten to the real fields.
+> - **B3/B4** folded as expanded tasks (§9.7 K-variant assembly; §6.3-6.5
+>   orchestration/PPC). **S5-S9, M10-M13** all folded.
+> All artifacts re-validate (`openspec validate --strict`). The detail below is
+> the original review record; treat the artifacts as the source of truth.
+
+State (original): artifacts corrected + committed on branch
+`multi-arm-joint-hurdle-bcf` (commit `712071f`). An adversarial review
+(artifacts + code) then surfaced **four blocking gaps** plus should-fix/minor
+items. Verified claims are marked ✓ (checked against code this session).
 
 ## 🔴 Blocking — need a decision before the second correction pass
 
