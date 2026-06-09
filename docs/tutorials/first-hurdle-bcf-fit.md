@@ -30,7 +30,7 @@ suite, so what you see here is what the library does today.
 1. Install pytyche.
 2. Generate a 800-visitor synthetic dataset with two segments — one
    where treatment lifts revenue, one where it does nothing.
-3. Fit `fit_joint_hurdle_bcf` at small sizing.
+3. Fit `fit_hurdle_bcf` at small sizing.
 4. Read the posterior: overall lift, then per-segment GATE with a 95%
    credible interval, and compare each to the planted ground truth.
 
@@ -117,7 +117,7 @@ shape — most rows zero, a handful of rows carrying the lift signal.
 
 ## Fit the joint hurdle BCF
 
-`fit_joint_hurdle_bcf` is the canonical entry point. It runs a joint
+`fit_hurdle_bcf` is the canonical entry point. It runs a joint
 shared-tree hurdle model: two forests (a prognostic `mu` forest and a
 treatment-effect `tau` forest), each with shared tree structure but
 separate leaf values for the conversion channel and the severity
@@ -131,7 +131,7 @@ PR. The "GPU recommended for larger problems" callout above applies to
 production-sized problems, not this example.
 
 ```{testcode}
-from pytyche import GPUBCFConfig, fit_joint_hurdle_bcf
+from pytyche import GPUBCFConfig, fit_hurdle_bcf
 
 config = GPUBCFConfig(
     num_burnin=40,
@@ -144,10 +144,10 @@ config = GPUBCFConfig(
     random_seed=0,
 )
 
-result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+result = fit_hurdle_bcf(X, Z, Y_rev, propensity, config)
 ```
 
-`result` is a `JointGPUBCFResult`. The field that matters for posterior
+`result` is a `HurdleBCFResult`. The field that matters for posterior
 interpretation is `rpv_cate_samples`: an `(n, S)` array of
 posterior draws of the per-visitor revenue-per-visitor CATE, where `S
 = num_mcmc / thin_factor * num_chains` (here `S = 80`).
