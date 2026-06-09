@@ -5070,3 +5070,112 @@ def test_fit_joint_hurdle_bcf_k2_integration_regression() -> None:
         np.asarray(result.sigma2_samples), 1.0 / tau0, rtol=1e-6, atol=1e-9,
         err_msg="sigma2_samples must equal 1/tau0_samples element-wise at K=2.",
     )
+
+
+@pytest.mark.gpu
+def test_fit_joint_hurdle_bcf_k3_recovers_planted_effects() -> None:
+    """CORRECTNESS ANCHOR — the K>=3 estimator recovers the per-treatment effects we plant.
+
+    The shape / RPV-identity / fingerprint tests verify the K>=3 fit is well-formed and
+    *stable*; this test verifies it is *correct* — that the multivariate leaf draw actually
+    separates and recovers distinct per-treatment effects. It is the K>=3 analogue of the
+    binary-arm SBC recovery validation, and the most basic guarantee the method owes.
+
+    Design — a deliberately SEPARABLE plant on a single driver ``x1`` (the BCF sees features
+    only, never the segments, so it must learn the split):
+      - treatment 1 acts only where ``x1 > 0`` (conversion 0.15 -> 0.40, severity 50 -> 70);
+      - treatment 2 acts only where ``x1 < 0`` (same lift, disjoint half-space);
+      - control is flat.
+    The planted RPV CATEs are ``plant_j = p_j*m_j - p_0*m_0``.
+
+    Recovery contract on the jointly-sampled posterior contrasts
+    ``rpv_cate_samples[:, :, j]`` (treatment j+1 vs control), averaged over draws:
+      1. RECOVERY — each treatment's posterior tracks ITS OWN plant: corr >= 0.7.
+      2. DISCRIMINATION — it tracks its own plant far more than the other's
+         (corr(own) - corr(other) >= 0.5): the contrasts are not confused.
+      3. SEGMENT — the effect concentrates in its planted half-space (mean >= 10 inside,
+         <= 6 outside), recovering the location, not just the magnitude.
+
+    Observed at authoring (seed 20260609 / random_seed=42): corr 0.89/0.89, cross -0.89,
+    segment +18 vs +0.1 — well clear of every threshold (margin absorbs the ~1e-7 MV-path
+    BLAS jitter). Thresholds are deliberately loose vs. the observed signal so the test
+    fails only on a genuine recovery regression, not sampling noise.
+    """
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    rng = np.random.default_rng(20260609)
+    n = 6000
+    x1 = rng.standard_normal(n)
+    X = np.column_stack([x1, rng.standard_normal((n, 3))]).astype(np.float32)
+
+    # Planted, separable structure (disjoint half-spaces on x1).
+    p0 = np.full(n, 0.15)
+    m0 = np.full(n, 50.0)
+    sigma = np.full(n, 0.5)
+    seg1 = x1 > 0.0
+    seg2 = x1 < 0.0
+    p1 = np.where(seg1, 0.40, 0.15)
+    m1 = np.where(seg1, 70.0, 50.0)
+    p2 = np.where(seg2, 0.40, 0.15)
+    m2 = np.where(seg2, 70.0, 50.0)
+    plant1 = p1 * m1 - p0 * m0
+    plant2 = p2 * m2 - p0 * m0
+
+    # Uniform assignment over {control, t1, t2}; observe hurdle outcomes.
+    Z = rng.integers(0, 3, n).astype(np.int32)
+    pk = np.choose(Z, [p0, p1, p2])
+    mk = np.choose(Z, [m0, m1, m2])
+    convert = rng.random(n) < pk
+    Y_rev = np.where(
+        convert, np.exp(rng.normal(np.log(mk) - sigma**2 / 2, sigma)), 0.0
+    ).astype(np.float32)
+    propensity = np.full(n, 1.0 / 3.0, dtype=np.float32)
+
+    config = GPUBCFConfig(
+        num_burnin=200,
+        num_mcmc=200,
+        num_trees_mu=50,
+        num_trees_tau=50,
+        num_gfr_sweeps=5,
+        random_seed=42,
+        num_chains=2,
+        retain_channel_samples=True,
+    )
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+
+    rpv = np.asarray(result.rpv_cate_samples)  # (n, S_total, K-1=2)
+    assert rpv.shape[2] == 2, f"expected 2 contrasts at K=3, got {rpv.shape[2]}"
+    post1 = rpv[:, :, 0].mean(axis=1)  # treatment 1 vs control
+    post2 = rpv[:, :, 1].mean(axis=1)  # treatment 2 vs control
+
+    def _corr(a: np.ndarray, b: np.ndarray) -> float:
+        return float(np.corrcoef(a, b)[0, 1])
+
+    # 1. RECOVERY — each posterior contrast tracks its own planted CATE.
+    r11, r22 = _corr(post1, plant1), _corr(post2, plant2)
+    assert r11 >= 0.7, f"treatment 1 posterior failed to recover its plant: corr={r11:.3f} < 0.7"
+    assert r22 >= 0.7, f"treatment 2 posterior failed to recover its plant: corr={r22:.3f} < 0.7"
+
+    # 2. DISCRIMINATION — tracks its own plant far more than the other's.
+    r12, r21 = _corr(post1, plant2), _corr(post2, plant1)
+    assert r11 - r12 >= 0.5, (
+        f"treatment 1 posterior does not discriminate: corr(own)={r11:.3f}, "
+        f"corr(other)={r12:.3f}, margin={r11 - r12:.3f} < 0.5 — the contrasts are confused"
+    )
+    assert r22 - r21 >= 0.5, (
+        f"treatment 2 posterior does not discriminate: corr(own)={r22:.3f}, "
+        f"corr(other)={r21:.3f}, margin={r22 - r21:.3f} < 0.5 — the contrasts are confused"
+    )
+
+    # 3. SEGMENT — the effect concentrates in its planted half-space.
+    assert post1[seg1].mean() >= 10.0 and post1[~seg1].mean() <= 6.0, (
+        f"treatment 1 effect not localized: mean@x1>0={post1[seg1].mean():.2f} (>=10?), "
+        f"mean@x1<0={post1[~seg1].mean():.2f} (<=6?)"
+    )
+    assert post2[seg2].mean() >= 10.0 and post2[~seg2].mean() <= 6.0, (
+        f"treatment 2 effect not localized: mean@x1<0={post2[seg2].mean():.2f} (>=10?), "
+        f"mean@x1>0={post2[~seg2].mean():.2f} (<=6?)"
+    )
