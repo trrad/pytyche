@@ -249,9 +249,20 @@ step/State primitive is reached, vendor pin unchanged.
     to num_trees=1 (isolates the leaf-draw recovery; multi-tree covered by Phase-10 fingerprint).
     Owner directive: KEEP working features (e.g. MV topology-history) — do not drop a feature
     to reduce pyright ignores; targeted JAX-stub suppressions mirroring the scalar twin are fine.
-  - 5c — `gfr.py` MV: `_gfr_sample_leaves` MV draw + `_gfr_level_split_logps` MV (the hard
-    one — matrix-valued compound-index scatter + `_log_marginal_leaves_mv` per (node,cut));
-    dispatch on `basis.ndim`. Scalar `(n,K-1)*(n,)` broadcast CRASHES today → must generalize.
+  - [x] 5c DONE (commit pending) — `gfr.py` separate MV chain: `_gfr_level_split_logps_mv`
+    (matrix-valued `.at[cidx].add` scatter of `(K1)`/`(K1,K1)` per (node,cut) + cumsum-over-cuts
+    + `_log_marginal_leaves_mv` per channel), `_gfr_sample_leaves_mv` (`_hurdle_resid_sums_mv`
+    + `_mv_leaf_draw`, empty-leaf zero by CONV occupancy `count_c>0` — mirrors scalar
+    `_gfr_sample_leaves` which zeros BOTH channels by count_c), `_gfr_grow_tree_mv` (copy + swap
+    split-logp call), `_gfr_sweep_forest_mv` (copy + swap + contracted backfit), + early
+    `if basis.ndim==2` dispatch in `_gfr_sweep_forest`. Additions-only (457 ins, 0 del → scalar
+    GFR byte-identical, K=2 fingerprint preserved). 4 Layer-1 tests: KILLER reduction-to-scalar
+    anchor (`_gfr_level_split_logps_mv` at K-1=1 == scalar within 1e-4, finite + -inf mask);
+    K=3 shapes/finiteness; `_gfr_sample_leaves_mv` MC posterior recovery + empty-leaf zero;
+    sweep dispatch guard + K=3 MV smoke (MV trees + (n,) residuals). pyright 0. Task 5.4 done.
+    NOTE divergence-by-design: 5b MCMC body zeros beta by SEV occupancy (mirrors
+    `sequential_body_nn`); 5c GFR zeros beta by CONV occupancy (mirrors `_gfr_sample_leaves`'s
+    `count_c>0`) — each mirrors its own scalar twin to preserve K=2 byte-identity.
   - 5d — `model.py`/`gfr.py` D10 residual contraction (`tau_*·basis → jnp.sum(...,axis=-1)`
     at model.py:96-97,139-140,193,205 + gfr.py:571-572,586-587,602,610); Stage-2 byte-unchanged
     confirm (5.3); CPU-GFR `NotImplementedError` at K≥3 (5.5); `# perf-follow-up` marker (5.9).

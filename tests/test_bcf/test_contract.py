@@ -2644,6 +2644,609 @@ def test_hurdle_step_forest_mv_recovers_posterior_mean_on_stump_k3() -> None:
         )
 
 
+# ============== Layer 1 continued: GPU GFR MV dispatch (batch 5c) ==============
+# These tests cover the `basis.ndim == 2` (K>=3 multi-arm) dispatch path of the GPU
+# GFR warm-start added in multi-arm-joint-hurdle-bcf batch 5c.
+#
+# The implementer will add FOUR new MV functions to `pytyche.bcf.gfr`:
+#   `_gfr_level_split_logps_mv` — vectorized split scorer for (K-1)-vector tau leaves
+#   `_gfr_sample_leaves_mv`     — conjugate MV leaf draw via `_mv_leaf_draw`
+#   `_gfr_grow_tree_mv`         — top-down BFS growth using the MV scorer
+#   `_gfr_sweep_forest_mv`      — backfitting sweep over the MV forest
+# and an early `if basis.ndim == 2:` dispatch in `_gfr_sweep_forest`.
+#
+# The scalar (binary-arm K=2) functions MUST remain byte-identical; tests here pin that.
+#
+# Test 1 (`test_gfr_level_split_logps_mv_reduces_to_scalar_at_k2`) is the KILLER ANCHOR:
+#   at K-1=1 the MV split scorer must reproduce the scalar one exactly.  RED on import.
+#
+# Tests 2-4 are also RED on import (the _mv symbols do not exist yet).
+#
+# ALL tests run CPU-only (JAX_PLATFORMS=cpu).  No `@pytest.mark.gpu`.
+
+
+def test_gfr_level_split_logps_mv_reduces_to_scalar_at_k2() -> None:
+    """KILLER ANCHOR (RED on import): MV split scorer reproduces the scalar at K-1=1.
+
+    At K-1=1 the multivariate Normal-Normal model collapses to the scalar model.
+    Therefore `_gfr_level_split_logps_mv(..., basis_2d, ...)` with a `(n, 1)` basis
+    must produce results numerically identical (within 1e-4) to
+    `_gfr_level_split_logps(..., basis_1d, ...)` with the same data as a `(n,)` basis.
+
+    This test verifies the MV split scorer is correctly derived from the scalar formula
+    rather than having an off-by-one sign or factor-of-K error in its quadratic form.
+
+    Setup (all at root, depth=0, num_nodes=1):
+    - n=200, p=4, num_cuts=32, depth=0, level_start=1, num_nodes=1
+    - `node_assignments = jnp.ones(n, int32)` — all observations at root node
+    - `X_binned` shape `(p, n)` uint8, values in [0, num_cuts)
+    - `max_split` shape `(p,)` uint8 = num_cuts (all cuts valid)
+    - `max_cuts = int(num_cuts)` (Python int, as passed to the scalar GFR)
+    - `resid_conv`, `resid_sev`: `(n,)` float32 standard normal
+    - `conv_mask`: `(n,)` bool (random ~50%)
+    - `sigma2_sev = float32(1.0)`, `tau_conv = tau_sev = float32(1/8)`
+    - `alpha = 0.95`, `beta = 2.0`
+    - `basis_1d = rng.choice([-0.5, 0.5], n)` float32  — the scalar basis
+    - `basis_2d = basis_1d[:, None]` shape `(n, 1)` — the MV view
+
+    Assertions:
+    - `split_logps` (num_nodes=1, p*max_cuts): MV within 1e-4 of scalar for finite
+      entries; `-inf` mask (invalid cuts) must be identical.
+    - `no_split_logps` (num_nodes=1,): MV within 1e-4 of scalar.
+    - `node_counts` (num_nodes=1,): MV within 1e-4 of scalar.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5c spec.
+    """
+    import jax.numpy as jnp
+
+    from pytyche.bcf.gfr import (
+        _gfr_level_split_logps,
+        _gfr_level_split_logps_mv,  # RED: does not exist yet
+    )
+
+    rng = np.random.default_rng(20260609_5301)
+    n = 200
+    p = 4
+    num_cuts = 32
+    max_cuts = int(num_cuts)
+
+    X_binned = jnp.asarray(rng.integers(0, num_cuts, size=(p, n)), dtype=jnp.uint8)
+    max_split = jnp.asarray(np.full(p, num_cuts, dtype=np.uint8))
+    resid_conv = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    resid_sev = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    conv_mask = jnp.asarray(rng.random(n) > 0.5)
+    sigma2_sev = jnp.float32(1.0)
+    tau_conv = jnp.float32(1.0 / 8.0)
+    tau_sev = jnp.float32(1.0 / 8.0)
+    alpha = 0.95
+    beta = 2.0
+
+    # Scalar basis (n,) and its MV view (n, 1).
+    basis_1d = jnp.asarray(rng.choice([-0.5, 0.5], n), dtype=jnp.float32)
+    basis_2d = basis_1d[:, None]  # (n, 1)
+
+    # All observations at root (node 1); depth=0 → level_start=1, num_nodes=1.
+    node_assignments = jnp.ones(n, dtype=jnp.int32)
+    depth = 0
+    level_start = 1
+    num_nodes = 1
+
+    scalar_split, scalar_nosplit, scalar_counts = _gfr_level_split_logps(
+        node_assignments, level_start, num_nodes,
+        X_binned, resid_conv, resid_sev, conv_mask,
+        basis_1d,
+        sigma2_sev, tau_conv, tau_sev,
+        max_split, depth, alpha, beta, max_cuts,
+    )
+
+    mv_split, mv_nosplit, mv_counts = _gfr_level_split_logps_mv(
+        node_assignments, level_start, num_nodes,
+        X_binned, resid_conv, resid_sev, conv_mask,
+        basis_2d,
+        sigma2_sev, tau_conv, tau_sev,
+        max_split, depth, alpha, beta, max_cuts,
+    )
+
+    # Output shapes must match the scalar outputs.
+    assert mv_split.shape == scalar_split.shape, (
+        f"MV split_logps shape {mv_split.shape!r} must equal scalar shape {scalar_split.shape!r}. "
+        "The K-1 axis is internal; the output contracts to (num_nodes, p*max_cuts)."
+    )
+    assert mv_nosplit.shape == scalar_nosplit.shape, (
+        f"MV no_split_logps shape {mv_nosplit.shape!r} must equal scalar shape "
+        f"{scalar_nosplit.shape!r}."
+    )
+    assert mv_counts.shape == scalar_counts.shape, (
+        f"MV node_counts shape {mv_counts.shape!r} must equal scalar shape "
+        f"{scalar_counts.shape!r}."
+    )
+
+    # -inf mask identity: invalid cut positions must be -inf in both.
+    scalar_split_np = np.array(scalar_split)
+    mv_split_np = np.array(mv_split)
+    scalar_neg_inf_mask = np.isneginf(scalar_split_np)
+    mv_neg_inf_mask = np.isneginf(mv_split_np)
+    assert np.array_equal(scalar_neg_inf_mask, mv_neg_inf_mask), (
+        "The -inf mask (invalid cut positions) must be identical between the scalar and MV "
+        "split_logps. An entry is invalid if fewer than 5 obs fall in either child or the "
+        "cut index exceeds max_split[f]. Mismatch means the MV scorer uses a different "
+        "validity criterion than the scalar one."
+    )
+
+    # Finite entries must agree within 1e-4.
+    finite_mask = ~scalar_neg_inf_mask
+    np.testing.assert_allclose(
+        mv_split_np[finite_mask],
+        scalar_split_np[finite_mask],
+        rtol=0,
+        atol=1e-4,
+        err_msg=(
+            "MV split_logps (K-1=1) must match scalar split_logps within 1e-4 for finite "
+            "entries. At K-1=1 the multivariate Normal-Normal reduces to the scalar model "
+            "exactly. A larger diff indicates a formula error in the MV log-marginal."
+        ),
+    )
+
+    # no_split_logps: scalar vs MV.
+    np.testing.assert_allclose(
+        np.array(mv_nosplit),
+        np.array(scalar_nosplit),
+        rtol=0,
+        atol=1e-4,
+        err_msg=(
+            "MV no_split_logps (K-1=1) must match scalar within 1e-4. "
+            "The no-split scorer uses the same log-marginal formula as the split scorer."
+        ),
+    )
+
+    # node_counts: must be exactly equal (counts are integer-valued, dtype-cast floats).
+    np.testing.assert_allclose(
+        np.array(mv_counts),
+        np.array(scalar_counts),
+        rtol=0,
+        atol=1e-4,
+        err_msg=(
+            "MV node_counts must equal scalar node_counts within 1e-4. "
+            "Counts are pure scatter-adds over integer 0/1 mask values and must be identical."
+        ),
+    )
+
+
+def test_gfr_level_split_logps_mv_shapes_and_finite_k3() -> None:
+    """RED on import: MV split scorer output shapes and finiteness at K=3.
+
+    Verifies that `_gfr_level_split_logps_mv` with a `(n, 2)` basis (K=3 arms)
+    produces outputs of the correct shapes and without NaN values (though -inf
+    is allowed for invalid cut positions).
+
+    The MV split scorer accumulates per-(node, cut) `(K-1)` first-order stats
+    (sum_hr) and `(K-1, K-1)` second-order stats (sum_h2), then scores splits
+    with `_log_marginal_leaves_mv`. The K-1 axis is internal: the output shape
+    is identical to the scalar function (`(num_nodes, p*max_cuts)` for
+    split_logps, `(num_nodes,)` for no_split_logps and node_counts).
+
+    Setup: n=200, p=4, num_cuts=32, depth=0, num_nodes=1, K=3 basis from
+    `_compute_basis` with Z in {0,1,2} (all three arms present).
+
+    Assertions:
+    - `split_logps.shape == (1, p * max_cuts)`.
+    - `no_split_logps.shape == (1,)`.
+    - `node_counts.shape == (1,)`.
+    - No NaN anywhere: `not jnp.any(jnp.isnan(split_logps))` (−inf OK for invalid cuts).
+    - `no_split_logps` and `node_counts` are fully finite (no -inf, no NaN).
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5c spec.
+    """
+    import jax.numpy as jnp
+
+    from pytyche.bcf.gfr import _gfr_level_split_logps_mv  # RED: does not exist yet
+    from pytyche.bcf.preprocess import _compute_basis
+
+    rng = np.random.default_rng(20260609_5302)
+    n = 200
+    p = 4
+    num_cuts = 32
+    max_cuts = int(num_cuts)
+
+    X_binned = jnp.asarray(rng.integers(0, num_cuts, size=(p, n)), dtype=jnp.uint8)
+    max_split = jnp.asarray(np.full(p, num_cuts, dtype=np.uint8))
+    resid_conv = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    resid_sev = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+
+    # K=3: ensure all three arms present.
+    Z_arms = np.concatenate([np.arange(3), rng.integers(0, 3, n - 3)]).astype(int)
+    rng.shuffle(Z_arms)
+    basis = jnp.asarray(_compute_basis(Z_arms))  # (n, 2)
+
+    conv_mask = jnp.asarray(rng.random(n) > 0.5)
+    sigma2_sev = jnp.float32(1.0)
+    tau_conv = jnp.float32(1.0 / 8.0)
+    tau_sev = jnp.float32(1.0 / 8.0)
+    alpha = 0.95
+    beta = 2.0
+
+    node_assignments = jnp.ones(n, dtype=jnp.int32)
+    depth = 0
+    level_start = 1
+    num_nodes = 1
+
+    split_logps, no_split_logps, node_counts = _gfr_level_split_logps_mv(
+        node_assignments, level_start, num_nodes,
+        X_binned, resid_conv, resid_sev, conv_mask,
+        basis,
+        sigma2_sev, tau_conv, tau_sev,
+        max_split, depth, alpha, beta, max_cuts,
+    )
+
+    assert split_logps.shape == (num_nodes, p * max_cuts), (
+        f"split_logps shape must be (num_nodes={num_nodes}, p*max_cuts={p * max_cuts}); "
+        f"got {split_logps.shape!r}. The K-1 axis must be contracted internally."
+    )
+    assert no_split_logps.shape == (num_nodes,), (
+        f"no_split_logps shape must be ({num_nodes},); got {no_split_logps.shape!r}."
+    )
+    assert node_counts.shape == (num_nodes,), (
+        f"node_counts shape must be ({num_nodes},); got {node_counts.shape!r}."
+    )
+
+    # NaN check: -inf is valid for invalid cuts, NaN is not.
+    assert not bool(jnp.any(jnp.isnan(split_logps))), (
+        "split_logps must contain no NaN values. Invalid cut positions must be -inf, "
+        "not NaN. A NaN indicates a numerical issue in the MV log-marginal (e.g., "
+        "singular precision matrix or log(0) from an empty leaf)."
+    )
+    assert bool(jnp.all(jnp.isfinite(no_split_logps))), (
+        f"no_split_logps must be fully finite (no NaN, no ±inf); got {no_split_logps!r}. "
+        "The no-split scorer sums the total-node log-marginal and a cutpoint-count "
+        "adjustment — both must be finite for a non-empty root node."
+    )
+    assert bool(jnp.all(jnp.isfinite(node_counts))), (
+        f"node_counts must be fully finite; got {node_counts!r}."
+    )
+
+
+def test_gfr_sample_leaves_mv_k3() -> None:
+    """RED on import: MV leaf draw output shapes, empty-leaf zeroing, and posterior recovery.
+
+    Verifies three properties of `_gfr_sample_leaves_mv` with a K=3 `(n, 2)` basis:
+
+    (a) **Output shapes**: `alpha_leaves.shape == (tree_size, 2)` and
+        `beta_leaves.shape == (tree_size, 2)`.
+
+    (b) **Posterior mean recovery** (Monte-Carlo over ~150 keys): with all visitors
+        at leaf index 1 (root-only forced stump via `leaf_indices = ones(n, uint8)`),
+        the MC average of `alpha_leaves[1]` must be within 0.05 of the NumPy conjugate
+        posterior mean for the conversion channel:
+
+            sum_hr_conv = sum_v basis_v * resid_conv_v    (K-1=2 vector)
+            sum_h2_conv = sum_v outer(basis_v, basis_v)   (2x2 matrix)
+            P_conv = sum_h2_conv / 1.0 + (1/tau_conv) * I_2
+            mean_conv = solve(P_conv, sum_hr_conv / 1.0)
+
+        Similarly for `beta_leaves[1]` and the severity channel
+        (sum only over converters; P_sev uses sigma2_sev):
+
+            sum_hr_sev = sum_{v: conv_mask_v} basis_v * resid_sev_v
+            sum_h2_sev = sum_{v: conv_mask_v} outer(basis_v, basis_v)
+            P_sev = sum_h2_sev / sigma2_sev + (1/tau_sev) * I_2
+            mean_sev = solve(P_sev, sum_hr_sev / sigma2_sev)
+
+        Uses `tau_conv = tau_sev = float32(1.0)` (well-conditioned posterior) and
+        `sigma2_sev = float32(1.0)`.
+
+    (c) **Empty-leaf zeroing**: every leaf with heap index != 1 (i.e., idx 0 and
+        idx >= 2, never occupied by this all-at-root assignment) must have an
+        exactly-zero `(2,)` alpha AND beta vector.
+
+    Setup: n=200, p=4 (unused), num_trees=8 (for tree_size), tree_size=16,
+    `leaf_indices = jnp.ones(n, dtype=jnp.uint8)` (all at root heap index 1),
+    `sigma2_sev = tau_conv = tau_sev = float32(1.0)`.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5c spec.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    from pytyche.bcf.gfr import _gfr_sample_leaves_mv  # RED: does not exist yet
+    from pytyche.bcf.preprocess import _compute_basis
+
+    rng = np.random.default_rng(20260609_5303)
+    n = 200
+    tree_size = 16  # = 2^max_depth with max_depth=4
+
+    # K=3: ensure all three arms present.
+    Z_arms = np.concatenate([np.arange(3), rng.integers(0, 3, n - 3)]).astype(int)
+    rng.shuffle(Z_arms)
+    basis = jnp.asarray(_compute_basis(Z_arms))  # (n, 2)
+
+    resid_conv = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    resid_sev = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    conv_mask = jnp.asarray(rng.random(n) > 0.5)
+
+    sigma2_sev = jnp.float32(1.0)
+    tau_conv = jnp.float32(1.0)   # well-conditioned: tau=1 → prior variance 1
+    tau_sev = jnp.float32(1.0)
+
+    # All visitors at root (heap index 1).
+    leaf_indices = jnp.ones(n, dtype=jnp.uint8)
+
+    # ---- (a) Shape check: single draw ----
+    key = jax.random.key(20260609_5303)
+    alpha_leaves, beta_leaves = _gfr_sample_leaves_mv(
+        key, leaf_indices, resid_conv, resid_sev, conv_mask, basis,
+        sigma2_sev, tau_conv, tau_sev, tree_size, n,
+    )
+
+    assert alpha_leaves.shape == (tree_size, 2), (
+        f"alpha_leaves must have shape ({tree_size}, 2); got {alpha_leaves.shape!r}. "
+        "With a (n, 2) basis the leaf draw is a (K-1=2)-vector per leaf."
+    )
+    assert beta_leaves.shape == (tree_size, 2), (
+        f"beta_leaves must have shape ({tree_size}, 2); got {beta_leaves.shape!r}."
+    )
+
+    # ---- (c) Empty-leaf zeroing (from the single draw) ----
+    alpha_np = np.array(alpha_leaves)
+    beta_np = np.array(beta_leaves)
+    for leaf_idx in range(tree_size):
+        if leaf_idx != 1:  # every leaf except the occupied root
+            assert np.all(alpha_np[leaf_idx] == 0.0), (
+                f"Unoccupied leaf {leaf_idx}: alpha vector must be exactly zero; "
+                f"got {alpha_np[leaf_idx]!r}. All observations sit at leaf 1 (root), "
+                "so every other leaf is empty and its draw must be zeroed by the MV body."
+            )
+            assert np.all(beta_np[leaf_idx] == 0.0), (
+                f"Unoccupied leaf {leaf_idx}: beta vector must be exactly zero; "
+                f"got {beta_np[leaf_idx]!r}."
+            )
+
+    # ---- (b) Posterior mean recovery via MC over 150 keys ----
+    basis_np = np.array(basis)     # (n, 2)
+    resid_conv_np = np.array(resid_conv)
+    resid_sev_np = np.array(resid_sev)
+    conv_mask_np = np.array(conv_mask)
+
+    # Conversion channel reference (all visitors, sigma2_conv = 1.0).
+    sum_hr_conv_ref = np.einsum("vi,v->i", basis_np, resid_conv_np)    # (2,)
+    sum_h2_conv_ref = np.einsum("vi,vj->ij", basis_np, basis_np)       # (2,2)
+    tau_conv_f = float(tau_conv)
+    sigma2_conv = 1.0
+    P_conv = sum_h2_conv_ref / sigma2_conv + (1.0 / tau_conv_f) * np.eye(2)
+    mean_conv_ref = np.linalg.solve(P_conv, sum_hr_conv_ref / sigma2_conv)  # (2,)
+
+    # Severity channel reference (converters only).
+    mask_f = conv_mask_np.astype(np.float32)
+    sum_hr_sev_ref = np.einsum("vi,v->i", basis_np * mask_f[:, None], resid_sev_np)   # (2,)
+    sum_h2_sev_ref = np.einsum("vi,vj->ij", basis_np * mask_f[:, None], basis_np)    # (2,2)
+    tau_sev_f = float(tau_sev)
+    sigma2_sev_f = float(sigma2_sev)
+    P_sev = sum_h2_sev_ref / sigma2_sev_f + (1.0 / tau_sev_f) * np.eye(2)
+    mean_sev_ref = np.linalg.solve(P_sev, sum_hr_sev_ref / sigma2_sev_f)  # (2,)
+
+    n_mc = 150
+    mc_keys = jax.random.split(jax.random.key(20260609_53031), n_mc)
+
+    def _one_draw(k: jax.Array) -> tuple[jax.Array, jax.Array]:
+        a, b = _gfr_sample_leaves_mv(
+            k, leaf_indices, resid_conv, resid_sev, conv_mask, basis,
+            sigma2_sev, tau_conv, tau_sev, tree_size, n,
+        )
+        return a[1], b[1]  # root leaf (2,) each
+
+    batched = jax.jit(jax.vmap(_one_draw))
+    alpha_mc, beta_mc = batched(mc_keys)
+    # alpha_mc: (n_mc, 2); beta_mc: (n_mc, 2)
+
+    alpha_mean = np.array(jnp.mean(alpha_mc, axis=0))  # (2,)
+    beta_mean = np.array(jnp.mean(beta_mc, axis=0))    # (2,)
+
+    tol = 0.05
+    for k_idx in range(2):
+        assert abs(float(alpha_mean[k_idx]) - float(mean_conv_ref[k_idx])) < tol, (
+            f"MC-averaged root alpha[{k_idx}] ({float(alpha_mean[k_idx]):.4f}) must be within "
+            f"{tol} of the conjugate posterior mean ({float(mean_conv_ref[k_idx]):.4f}). "
+            f"Diff = {abs(float(alpha_mean[k_idx]) - float(mean_conv_ref[k_idx])):.4f}. "
+            "This verifies the MV leaf draw in _gfr_sample_leaves_mv is correctly wired "
+            f"to the posterior. (MC average over {n_mc} draws.)"
+        )
+    for k_idx in range(2):
+        assert abs(float(beta_mean[k_idx]) - float(mean_sev_ref[k_idx])) < tol, (
+            f"MC-averaged root beta[{k_idx}] ({float(beta_mean[k_idx]):.4f}) must be within "
+            f"{tol} of the conjugate posterior mean ({float(mean_sev_ref[k_idx]):.4f}). "
+            f"Diff = {abs(float(beta_mean[k_idx]) - float(mean_sev_ref[k_idx])):.4f}. "
+            "This verifies the MV severity leaf draw is correctly wired to the posterior. "
+            f"(MC average over {n_mc} draws.)"
+        )
+
+
+def test_gfr_sweep_forest_mv_smoke_and_dispatch_k3() -> None:
+    """RED (MV branch) on import: `_gfr_sweep_forest` dispatches correctly for K=3.
+
+    Verifies two properties of the `basis.ndim == 2` dispatch added in batch 5c:
+
+    (a) SCALAR GUARD — `_gfr_sweep_forest` with a 1-D `(n,)` basis and `(num_trees,
+        tree_size)` alpha/beta trees produces outputs with the correct scalar shapes and
+        all-finite values. This sub-check is expected to PASS both before and after the
+        MV dispatch is implemented; it guards that adding `if basis.ndim == 2:` does not
+        break the scalar path.
+
+    (b) MV RED — `_gfr_sweep_forest` with a 2-D `(n, 2)` basis and `(num_trees,
+        tree_size, 2)` alpha/beta trees (K=3) produces:
+        - `new_ats.shape == (num_trees, tree_size, 2)` — MV leaves with K-1 trailing axis.
+        - `new_bts.shape == (num_trees, tree_size, 2)`.
+        - `r_conv_out.shape == (n,)` — residuals contracted back to per-visitor scalars.
+        - `r_sev_out.shape == (n,)`.
+        - All outputs finite (no NaN/Inf from the MV linear-algebra ops).
+        - Deterministic: two calls with the same PRNG key give `jnp.array_equal` outputs.
+        This sub-check FAILS RED until `_gfr_sweep_forest_mv` is implemented and wired.
+
+    Setup: n=200, p=4, num_trees=8, max_depth=4, num_cuts=32. Forest initialized via
+    `_init_hurdle_forest` (same recipe as `_build_mv_step_inputs`). The scalar guard
+    uses a `(n,)` float32 basis drawn from {-0.5, +0.5}. The MV check builds a K=3
+    `(n, 2)` basis via `_compute_basis`.
+
+    Note: the whole test function imports `_gfr_sweep_forest_mv` at collection time
+    (via the import block inside the function body), so both sub-checks fail with
+    `ImportError` until `_gfr_sweep_forest_mv` is added to `pytyche.bcf.gfr`.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5c spec.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    from pytyche.bcf.gfr import (
+        _gfr_sweep_forest,
+        _gfr_sweep_forest_mv,  # RED: does not exist yet
+    )
+    from pytyche.bcf.hurdle.proposals import _init_hurdle_forest
+    from pytyche.bcf.preprocess import _compute_basis
+
+    rng = np.random.default_rng(20260609_5304)
+    n = 200
+    p = 4
+    num_trees = 8
+    max_depth = 4
+    num_cuts = 32
+
+    X_binned = jnp.asarray(rng.integers(0, num_cuts, size=(p, n)), dtype=jnp.uint8)
+    max_split = jnp.asarray(np.full(p, num_cuts, dtype=np.uint8))
+    max_cuts_int = int(max_split.max()) + 1
+
+    z_init = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    resid_conv = z_init
+    resid_sev = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    conv_mask = jnp.asarray(rng.random(n) > 0.5)
+
+    state = _init_hurdle_forest(
+        X_binned, max_split, np.asarray(z_init), n, num_trees,
+        alpha=0.95, beta=2.0, leaf_prior_inv=float(num_trees),
+        max_depth=max_depth,
+    )
+    var_trees = state.forest.var_tree
+    split_trees = state.forest.split_tree
+    tree_size = 2 ** max_depth
+    leaf_indices = state.forest.leaf_indices.astype(jnp.uint8)
+
+    sigma2_sev = jnp.float32(1.0)
+    tau_conv_scalar = jnp.float32(1.0 / num_trees)
+    tau_sev_scalar = jnp.float32(1.0 / num_trees)
+    alpha = 0.95
+    beta = 2.0
+
+    # ---- (a) SCALAR GUARD ----
+    basis_1d = jnp.asarray(rng.choice([-0.5, 0.5], n), dtype=jnp.float32)
+    alpha_trees_scalar = jnp.zeros((num_trees, tree_size), jnp.float32)
+    beta_trees_scalar = jnp.zeros((num_trees, tree_size), jnp.float32)
+    key_scalar = jax.random.key(20260609_53041)
+
+    scalar_result = _gfr_sweep_forest(
+        key_scalar,
+        var_trees, split_trees,
+        alpha_trees_scalar, beta_trees_scalar, leaf_indices,
+        X_binned, max_split,
+        resid_conv, resid_sev, conv_mask,
+        basis_1d,
+        sigma2_sev, tau_conv_scalar, tau_sev_scalar,
+        alpha, beta, max_depth, n, max_cuts_int,
+    )
+    new_vts_s, new_sts_s, new_ats_s, new_bts_s, new_lis_s, r_conv_s, r_sev_s = scalar_result
+
+    assert new_ats_s.shape == (num_trees, tree_size), (
+        f"SCALAR GUARD: new_ats shape must be ({num_trees}, {tree_size}); "
+        f"got {new_ats_s.shape!r}. Adding the basis.ndim==2 dispatch must leave "
+        "the scalar (basis.ndim==1) path shape-identical."
+    )
+    assert new_bts_s.shape == (num_trees, tree_size), (
+        f"SCALAR GUARD: new_bts shape must be ({num_trees}, {tree_size}); "
+        f"got {new_bts_s.shape!r}."
+    )
+    assert r_conv_s.shape == (n,), (
+        f"SCALAR GUARD: r_conv_out shape must be ({n},); got {r_conv_s.shape!r}."
+    )
+    assert r_sev_s.shape == (n,), (
+        f"SCALAR GUARD: r_sev_out shape must be ({n},); got {r_sev_s.shape!r}."
+    )
+    assert bool(jnp.all(jnp.isfinite(new_ats_s))), (
+        "SCALAR GUARD: new_ats must be fully finite (no NaN/Inf)."
+    )
+    assert bool(jnp.all(jnp.isfinite(new_bts_s))), (
+        "SCALAR GUARD: new_bts must be fully finite."
+    )
+    assert bool(jnp.all(jnp.isfinite(r_conv_s))), (
+        "SCALAR GUARD: r_conv_out must be fully finite."
+    )
+    assert bool(jnp.all(jnp.isfinite(r_sev_s))), (
+        "SCALAR GUARD: r_sev_out must be fully finite."
+    )
+
+    # ---- (b) MV K=3 ----
+    Z_arms = np.concatenate([np.arange(3), rng.integers(0, 3, n - 3)]).astype(int)
+    rng.shuffle(Z_arms)
+    basis_2d = jnp.asarray(_compute_basis(Z_arms))  # (n, 2)
+    alpha_trees_mv = jnp.zeros((num_trees, tree_size, 2), jnp.float32)
+    beta_trees_mv = jnp.zeros((num_trees, tree_size, 2), jnp.float32)
+    key_mv = jax.random.key(20260609_53042)
+
+    mv_result1 = _gfr_sweep_forest(
+        key_mv,
+        var_trees, split_trees,
+        alpha_trees_mv, beta_trees_mv, leaf_indices,
+        X_binned, max_split,
+        resid_conv, resid_sev, conv_mask,
+        basis_2d,
+        sigma2_sev, tau_conv_scalar, tau_sev_scalar,
+        alpha, beta, max_depth, n, max_cuts_int,
+    )
+    mv_result2 = _gfr_sweep_forest(
+        key_mv,
+        var_trees, split_trees,
+        alpha_trees_mv, beta_trees_mv, leaf_indices,
+        X_binned, max_split,
+        resid_conv, resid_sev, conv_mask,
+        basis_2d,
+        sigma2_sev, tau_conv_scalar, tau_sev_scalar,
+        alpha, beta, max_depth, n, max_cuts_int,
+    )
+    new_vts_m, new_sts_m, new_ats_m, new_bts_m, new_lis_m, r_conv_m, r_sev_m = mv_result1
+
+    assert new_ats_m.shape == (num_trees, tree_size, 2), (
+        f"MV (K=3): new_ats shape must be ({num_trees}, {tree_size}, 2); "
+        f"got {new_ats_m.shape!r}. The MV dispatch must produce a trailing K-1=2 axis."
+    )
+    assert new_bts_m.shape == (num_trees, tree_size, 2), (
+        f"MV (K=3): new_bts shape must be ({num_trees}, {tree_size}, 2); "
+        f"got {new_bts_m.shape!r}."
+    )
+    assert r_conv_m.shape == (n,), (
+        f"MV (K=3): r_conv_out shape must be ({n},) — residuals are per-visitor scalars; "
+        f"got {r_conv_m.shape!r}. The dot product `alpha[leaf] · basis_row` must produce "
+        "a scalar per observation."
+    )
+    assert r_sev_m.shape == (n,), (
+        f"MV (K=3): r_sev_out shape must be ({n},); got {r_sev_m.shape!r}."
+    )
+    assert bool(jnp.all(jnp.isfinite(new_ats_m))), (
+        "MV (K=3): new_ats must be fully finite (no NaN/Inf from Cholesky/solve in "
+        "MV leaf draw or log-marginal computation)."
+    )
+    assert bool(jnp.all(jnp.isfinite(new_bts_m))), (
+        "MV (K=3): new_bts must be fully finite."
+    )
+    assert bool(jnp.all(jnp.isfinite(r_conv_m))), (
+        "MV (K=3): r_conv_out must be fully finite."
+    )
+    assert bool(jnp.all(jnp.isfinite(r_sev_m))), (
+        "MV (K=3): r_sev_out must be fully finite."
+    )
+
+    # Determinism: identical key → identical outputs.
+    for i, (a, b) in enumerate(zip(mv_result1, mv_result2)):
+        assert bool(jnp.array_equal(a, b)), (
+            f"MV (K=3): output element {i} differs between two calls with the same PRNG key. "
+            "_gfr_sweep_forest_mv must be deterministic for a fixed key."
+        )
+
+
 # ============== Layer 2: End-to-End Numerical Fingerprints ==============
 # `@pytest.mark.gpu` — skipped at collection time when no CUDA-capable JAX backend
 # is present. Locks aggregate statistics from tiny seeded fits to BASELINE_* within
