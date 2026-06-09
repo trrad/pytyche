@@ -23,10 +23,12 @@ from pytyche.generators.core import (
     MetricMode,
     SurfaceConfig,
     TruthResult,
+    V2GeneratorConfig,
     assign_and_observe,  # type: ignore[attr-defined]
     compute_potential_outcomes,
     sample_features,
 )
+from pytyche.contracts import VariantData
 from tests.conftest import RECOVERY
 
 # ---------------------------------------------------------------------------
@@ -149,7 +151,7 @@ class TestConversionInvariants:
     @pytest.fixture(scope="class")
     def control_and_treatment_binary(
         self, features: pd.DataFrame
-    ) -> tuple[object, object]:
+    ) -> list[VariantData]:
         metric_mode = _make_binary_metric_mode(p0=0.2, p1=0.4)
         truth = compute_potential_outcomes(features, metric_mode)
         assignment = AssignmentConfig(treatment_allocation=0.5)
@@ -208,7 +210,7 @@ class TestRevenueNonNegativity:
     @pytest.fixture(scope="class")
     def control_and_treatment_hurdle(
         self, features: pd.DataFrame
-    ) -> tuple[object, object]:
+    ) -> list[VariantData]:
         metric_mode = _make_hurdle_metric_mode(p0=0.3, p1=0.4, m0=40.0, m1=55.0)
         truth = compute_potential_outcomes(features, metric_mode)
         assignment = AssignmentConfig(treatment_allocation=0.5)
@@ -249,7 +251,7 @@ class TestHurdleInvariant:
     @pytest.fixture(scope="class")
     def control_and_treatment_hurdle(
         self, features: pd.DataFrame
-    ) -> tuple[object, object]:
+    ) -> list[VariantData]:
         metric_mode = _make_hurdle_metric_mode(p0=0.25, p1=0.35, m0=30.0, m1=45.0)
         truth = compute_potential_outcomes(features, metric_mode)
         assignment = AssignmentConfig(treatment_allocation=0.5)
@@ -311,7 +313,7 @@ class TestStochasticSeverity:
         return _make_features(n=2000)
 
     @pytest.fixture(scope="class")
-    def hurdle_arms(self, features: pd.DataFrame) -> tuple[object, object]:
+    def hurdle_arms(self, features: pd.DataFrame) -> list[VariantData]:
         metric_mode = _make_hurdle_metric_mode(p0=0.5, p1=0.5, m0=50.0, m1=50.0, sigma=0.5)
         truth = compute_potential_outcomes(features, metric_mode)
         assignment = AssignmentConfig(treatment_allocation=0.5)
@@ -447,3 +449,244 @@ class TestAssignmentConfigKCategorical:
         """treatment_probabilities with a zero entry raises ValueError (entries must be in (0, 1))."""
         with pytest.raises(ValueError):
             AssignmentConfig(treatment_probabilities=(0.0, 0.5, 0.5))
+
+
+# --- Phase 9.7: K-treatment assignment + observation ---
+
+
+def _make_k3_config_and_truth(
+    n: int = 1000,
+    seed: int = 42,
+) -> tuple[V2GeneratorConfig, TruthResult, pd.DataFrame]:
+    """Build a K=3 config+truth via the clustered_realistic template.
+
+    Returns (config, truth_result, features) — does NOT call assign_and_observe.
+    ``features`` has cluster_id stripped (latent structure, not observable).
+    """
+    from pytyche.generators.scenarios import TEMPLATES
+
+    config, _meta = TEMPLATES["clustered_realistic"](
+        metric_id="revenue_per_visitor",
+        effect_scale=1.0,
+        n_visitors=n,
+        seed=seed,
+        K=3,
+    )
+    rng = np.random.default_rng(seed)
+    features_raw = sample_features(config.feature_sampler, rng, n)
+    # Compute truth BEFORE stripping cluster_id (surfaces use it internally).
+    truth_result = compute_potential_outcomes(features_raw, config.metric_mode)
+    # Strip cluster_id — not visible to the observation step.
+    features = features_raw.drop(columns=["cluster_id"], errors="ignore")
+    return config, truth_result, features
+
+
+class TestKTreatmentAssignAndObserve:
+    """Phase 9.7 — assign_and_observe generalised to K treatment levels."""
+
+    def test_assign_and_observe_k3_returns_3_variants(self) -> None:
+        """K=3 multi-treatment truth → result is a list of length 3."""
+        N = 600
+        config, truth_result, features = _make_k3_config_and_truth(n=N)
+        rng = np.random.default_rng(7)
+        result = assign_and_observe(
+            features, truth_result, config.assignment, "revenue_per_visitor", rng
+        )
+        assert isinstance(result, list), (
+            f"assign_and_observe should return a list for K=3, got {type(result)}"
+        )
+        assert len(result) == 3, (
+            f"Expected 3 variants for K=3, got {len(result)}"
+        )
+
+    def test_assign_and_observe_k3_variant_names(self) -> None:
+        """K=3 result has names ['control', 'treatment_1', 'treatment_2']."""
+        N = 300
+        config, truth_result, features = _make_k3_config_and_truth(n=N)
+        rng = np.random.default_rng(11)
+        result = assign_and_observe(
+            features, truth_result, config.assignment, "revenue_per_visitor", rng
+        )
+        names = [v.name for v in result]
+        assert names == ["control", "treatment_1", "treatment_2"], (
+            f"Expected names ['control','treatment_1','treatment_2'], got {names}"
+        )
+
+    def test_assign_and_observe_k3_visitor_counts_sum_to_n(self) -> None:
+        """K=3: sum of variant.n_visitors across all 3 levels == N."""
+        N = 900
+        config, truth_result, features = _make_k3_config_and_truth(n=N)
+        rng = np.random.default_rng(99)
+        result = assign_and_observe(
+            features, truth_result, config.assignment, "revenue_per_visitor", rng
+        )
+        total = sum(v.n_visitors for v in result)
+        assert total == N, (
+            f"Visitor counts across K=3 variants must sum to N={N}, got {total}"
+        )
+
+    def test_assign_and_observe_k2_returns_2_variant_list(self) -> None:
+        """K=2 paired truth → result is a list of length 2; unpacks as control, treatment."""
+        features = _make_features(n=400)
+        metric_mode = _make_hurdle_metric_mode(p0=0.2, p1=0.3, m0=40.0, m1=55.0)
+        truth = compute_potential_outcomes(features, metric_mode)
+        assignment = AssignmentConfig(treatment_allocation=0.5)
+        rng = np.random.default_rng(0)
+        result = assign_and_observe(
+            features, truth, assignment, "revenue_per_visitor", rng
+        )
+        # Must unpack transparently — list with 2 elements behaves like a tuple.
+        assert len(result) == 2, (
+            f"K=2 result must have 2 elements, got {len(result)}"
+        )
+        control, treatment = result  # must not raise
+        assert control.name == "control"
+        assert treatment.name == "treatment"
+
+    def test_assign_and_observe_k3_balanced_uniform(self) -> None:
+        """Spec scenario: K=3, N>=10000, default uniform treatment_probabilities
+        → each treatment level's fraction v.n_visitors/N in [0.32, 0.35]."""
+        N = 12000
+        config, truth_result, features = _make_k3_config_and_truth(n=N)
+        rng = np.random.default_rng(42)
+        result = assign_and_observe(
+            features, truth_result, config.assignment, "revenue_per_visitor", rng
+        )
+        for v in result:
+            frac = v.n_visitors / N
+            assert 0.32 <= frac <= 0.35, (
+                f"Variant '{v.name}' fraction {frac:.4f} outside [0.32, 0.35] "
+                f"(expected ~1/3 uniform allocation for K=3)"
+            )
+
+    def test_assign_and_observe_k10_returns_10_variants(self) -> None:
+        """K=10 multi-treatment truth → list of length 10."""
+        from pytyche.generators.scenarios import TEMPLATES
+
+        N = 500
+        config, _meta = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=N,
+            seed=7,
+            K=10,
+        )
+        rng = np.random.default_rng(7)
+        features_raw = sample_features(config.feature_sampler, rng, N)
+        truth_result = compute_potential_outcomes(features_raw, config.metric_mode)
+        features = features_raw.drop(columns=["cluster_id"], errors="ignore")
+        rng2 = np.random.default_rng(13)
+        result = assign_and_observe(
+            features, truth_result, config.assignment, "revenue_per_visitor", rng2
+        )
+        assert len(result) == 10, (
+            f"Expected 10 variants for K=10, got {len(result)}"
+        )
+
+    def test_assign_and_observe_k3_observation_respects_truth(self) -> None:
+        """Spec scenario: for each treatment level k, the empirical conversion
+        rate among that variant's visitors ≈ mean(p_values[k]) within ~5σ
+        binomial tolerance; empirical mean revenue among converters ≈ the
+        conversion-WEIGHTED severity mean E[m | convert] = Σ(p·m)/Σp.
+
+        NOTE: converters are NOT a uniform sample of assignees — a visitor enters
+        the converter set with probability p_values[k][i], so the expected mean
+        severity among converters is the p-weighted mean Σ(p·m)/Σp, not the plain
+        mean(m).  In clustered_realistic, p and m correlate (corr≈0.38 on some
+        treatments), so the plain mean is the wrong ground truth here."""
+        N = 30000
+        config, truth_result, features = _make_k3_config_and_truth(n=N, seed=0)
+        assert truth_result.p_values is not None
+        assert truth_result.m_values is not None
+
+        rng = np.random.default_rng(1)
+        result = assign_and_observe(
+            features, truth_result, config.assignment, "revenue_per_visitor", rng
+        )
+
+        p_vals = truth_result.p_values  # list of K arrays, each length N
+        m_vals = truth_result.m_values  # list of K arrays, each length N
+
+        # We need to map visitors back to their original feature rows.
+        # result[k] contains visitors with Z==k; we check empirical rate
+        # against the mean of p_values[k] over ALL visitors (the marginal mean),
+        # which equals the expected conversion rate for that level.
+        for k, v in enumerate(result):
+            df = v.visitors
+            n_k = v.n_visitors
+            if n_k < 30:
+                continue  # skip tiny strata to avoid unreliable estimates
+
+            # Conversion rate check: binomial ≈ p_bar_k with 5σ tolerance.
+            p_bar = float(np.mean(p_vals[k]))
+            empirical_rate = df["converted"].mean()
+            binom_std = np.sqrt(p_bar * (1 - p_bar) / n_k)
+            assert abs(empirical_rate - p_bar) < 5 * binom_std + 0.01, (
+                f"Level k={k} empirical conversion rate {empirical_rate:.4f} "
+                f"too far from truth mean {p_bar:.4f} "
+                f"(5σ={5*binom_std:.4f})"
+            )
+
+            # Revenue check among converters.  The correct ground truth is the
+            # conversion-weighted severity mean E[m | convert] = Σ(p·m)/Σp — NOT
+            # the plain mean(m) — because converters are p-weighted, and p and m
+            # correlate in clustered_realistic.
+            converters = df[df["converted"]]
+            if len(converters) < 20:
+                continue
+            p_k = p_vals[k]
+            m_k = m_vals[k]
+            cond_mean_m = float(np.sum(p_k * m_k) / np.sum(p_k))
+            empirical_mean_rev = converters["revenue"].mean()
+            assert abs(empirical_mean_rev - cond_mean_m) / cond_mean_m < 0.10, (
+                f"Level k={k} empirical mean converter revenue {empirical_mean_rev:.2f} "
+                f"too far from conversion-weighted truth E[m|convert]={cond_mean_m:.2f}"
+            )
+
+    def test_assign_and_observe_external_assignment_drives_groups(self) -> None:
+        """Supplying treatment_assignment=Z drives group membership exactly
+        (bypasses the random draw — each variant k gets exactly sum(Z==k) visitors)."""
+        N = 900  # divisible by 3
+        config, truth_result, features = _make_k3_config_and_truth(n=N)
+        # Deterministic cycling assignment: [0,1,2,0,1,2,...]
+        Z = np.tile(np.array([0, 1, 2]), N // 3)
+        assert len(Z) == N
+
+        rng = np.random.default_rng(5)
+        result = assign_and_observe(
+            features,
+            truth_result,
+            config.assignment,
+            "revenue_per_visitor",
+            rng,
+            treatment_assignment=Z,
+        )
+        for k, v in enumerate(result):
+            expected_count = int((Z == k).sum())
+            assert v.n_visitors == expected_count, (
+                f"Variant k={k}: expected {expected_count} visitors "
+                f"from external assignment, got {v.n_visitors}"
+            )
+
+    def test_assign_and_observe_external_hook_rejects_paired_truth(self) -> None:
+        """Supplying treatment_assignment with K=2 paired truth raises ValueError
+        or NotImplementedError — the external hook requires multi-treatment truth."""
+        N = 200
+        features = _make_features(n=N)
+        metric_mode = _make_hurdle_metric_mode(p0=0.2, p1=0.3, m0=40.0, m1=55.0)
+        paired_truth = compute_potential_outcomes(features, metric_mode)
+        # Confirm this IS paired truth (p_values is None).
+        assert paired_truth.p_values is None, (
+            "Expected K=2 paired truth (p_values is None)"
+        )
+        assignment = AssignmentConfig(treatment_allocation=0.5)
+        rng = np.random.default_rng(0)
+        with pytest.raises((ValueError, NotImplementedError)):
+            assign_and_observe(
+                features,
+                paired_truth,
+                assignment,
+                "revenue_per_visitor",
+                rng,
+                treatment_assignment=np.zeros(N, dtype=int),
+            )

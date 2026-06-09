@@ -433,9 +433,19 @@ step/State primitive is reached, vendor pin unchanged.
     (never reads `cate_per_visitor`) → K≥3 truth with `cate=None` doesn't break the existing SBC path. K=2
     byte-identical. 10 truth tests green, 354 generator+contracts tests pass, CLI pyright 0, ruff clean.
     Cleanups folded: removed unused `AlignedVisitorArray` test import, fixed `CartRevenueConfig(categories=[...])`.
-  - NEXT: **Batch 9-IV (9.7) — observation.** `assign_and_observe` → K `VariantData` treatment groups (currently
-    hardcoded `(control, treatment)` 2-tuple) + `build_bundle`/`_make_variant_from_observed` K named groups.
-    Default = fixed/forced draw from `AssignmentConfig.treatment_probabilities` (uniform at K>2, 50/50 at K=2).
-    **MUST add the external-assignment hook** (optional per-visitor treatment-index array; when supplied, bypass
-    the internal draw — lets a sequential cell's policy drive the reveal). `ObservedExperimentData` already
-    supports ≥2 variants. Then 9-V (snapshots: K=2 §1.4 bit-identity, K=3 pinned, K=10 shapes, balance + truth).
+  - [x] **Batch 9-IV (9.7) — observation + external-assignment hook.** `assign_and_observe` → `list[VariantData]`
+    (K=2 → 2-list, unpack-transparent so existing `control, treatment = …` survives) + `treatment_assignment`
+    external hook (validates len/range, bypasses the internal `rng.choice(K, p=treatment_probabilities)` draw —
+    the sequential-loop seam). K=2 paired path byte-identical (only return container changed → §1.4 unaffected).
+    Names `control`/`treatment_{k}`. K≥3 cart → NotImplementedError; hook+K=2-paired → ValueError. `build_bundle(
+    variants: list, …)` K-dispatched alignment (cate@K=2, `p_per_visitor[0]`@K≥3). `generate_v2_core` K-agnostic.
+    **Test-truth correction (verified numerically):** observation-respects-truth compares converter revenue to
+    `E[m|convert]=Σ(p·m)/Σp` (NOT plain mean(m)) — converters are p-weighted, p&m correlate ≈0.38. 367 tests green;
+    src pyright+ruff clean; my test regions pyright-clean (residual = pre-existing 02690ebc pandas/np.var noise).
+    Fixed 4 pre-existing helper annotations (`tuple[object,object]`→`list[VariantData]`) the return-type change broke.
+  - NEXT: **Batch 9-V (9.8) — snapshots.** K=2 bit-identity vs §1.4 `clustered_realistic_pre.json` (full generate
+    pipeline, K=2 default — should match since K=2 paths byte-identical); K=3 new pinned snapshot
+    (`tests/test_generate/baselines/`); K=10 shape scaling. The assignment-balance + per-treatment observation-truth
+    spec scenarios are ALREADY covered in 9-IV. NOTE `tests/test_bcf/_record_multi_arm_baselines.py` exists (a
+    recorder scaffold). After 9-V → Phase 9 COMPLETE → Phase 10 (🎯 GPU verification gate: §10.1 K=2 fingerprints
+    bit-identical + K3/K10 fingerprints) which needs the local GPU.

@@ -112,12 +112,12 @@ def _build_test_bundle(
     truth_result = compute_potential_outcomes(features, metric_mode)
     assignment = AssignmentConfig(treatment_allocation=allocation)
     rng = np.random.default_rng(seed)
-    control, treatment = assign_and_observe(
+    variants = assign_and_observe(
         features, truth_result, assignment, metric_mode.metric_id, rng
     )
+    control, treatment = variants[0], variants[1]
     return build_bundle(
-        control=control,
-        treatment=treatment,
+        [control, treatment],
         truth_result=truth_result,
         metric_mode=metric_mode,
         experiment_id=experiment_id,
@@ -326,8 +326,7 @@ class TestAlignmentFailClosed:
 
         with pytest.raises((ValueError, AlignmentViolation)):
             build_bundle(
-                control=control,
-                treatment=treatment,
+                [control, treatment],
                 truth_result=wrong_truth,
                 metric_mode=metric_mode,
                 experiment_id="align-test",
@@ -356,8 +355,7 @@ class TestAlignmentFailClosed:
 
         with pytest.raises((ValueError, AlignmentViolation)):
             build_bundle(
-                control=control,
-                treatment=treatment,
+                [control, treatment],
                 truth_result=wrong_truth,
                 metric_mode=metric_mode,
                 experiment_id="align-test",
@@ -388,10 +386,84 @@ class TestAlignmentFailClosed:
 
         # Must NOT raise.
         bundle = build_bundle(
-            control=control,
-            treatment=treatment,
+            [control, treatment],
             truth_result=correct_truth,
             metric_mode=metric_mode,
             experiment_id="align-test",
         )
+        assert isinstance(bundle, CalibrationBundle)
+
+
+# --- Phase 9.7: K-treatment bundle ---
+
+
+def _make_k3_bundle(n: int = 600, seed: int = 42) -> CalibrationBundle:
+    """Build a K=3 CalibrationBundle via the clustered_realistic template."""
+    from pytyche.generators.scenarios import TEMPLATES
+
+    config, _meta = TEMPLATES["clustered_realistic"](
+        metric_id="revenue_per_visitor",
+        effect_scale=1.0,
+        n_visitors=n,
+        seed=seed,
+        K=3,
+    )
+    rng = np.random.default_rng(seed)
+    # Sample features through the template's mixture sampler so they match
+    # the metric_mode's surfaces (which expect a 4-cluster mixture).
+    features_k3_raw = sample_features(config.feature_sampler, rng, n)
+    # Compute truth BEFORE stripping cluster_id (surfaces use it internally).
+    truth_result = compute_potential_outcomes(features_k3_raw, config.metric_mode)
+    features_k3 = features_k3_raw.drop(columns=["cluster_id"], errors="ignore")
+    rng2 = np.random.default_rng(seed + 1)
+    variants = assign_and_observe(
+        features_k3,
+        truth_result,
+        config.assignment,
+        "revenue_per_visitor",
+        rng2,
+    )
+    return build_bundle(
+        variants,
+        truth_result=truth_result,
+        metric_mode=config.metric_mode,
+        experiment_id="exp-k3",
+    )
+
+
+class TestBuildBundleKTreatment:
+    """Phase 9.7 — build_bundle generalised to K-variant list signature."""
+
+    def test_build_bundle_k3_assembles_3_variants(self) -> None:
+        """K=3 config → build_bundle → CalibrationBundle with 3 observed variants."""
+        bundle = _make_k3_bundle()
+        assert isinstance(bundle, CalibrationBundle)
+        assert len(bundle.observed.variants) == 3, (
+            f"Expected 3 observed variants for K=3, got "
+            f"{len(bundle.observed.variants)}"
+        )
+
+    def test_build_bundle_k3_truth_cate_per_visitor_is_none(self) -> None:
+        """K=3 truth: cate_per_visitor is None (multi-treatment path)."""
+        bundle = _make_k3_bundle()
+        assert bundle.truth.cate_per_visitor is None, (
+            "K=3 CalibrationTruth.cate_per_visitor must be None "
+            "(contrast_cate_per_visitor carries the per-treatment CATEs)"
+        )
+
+    def test_build_bundle_k3_contrast_cate_has_length_2(self) -> None:
+        """K=3 truth: contrast_cate_per_visitor has length K−1 = 2."""
+        bundle = _make_k3_bundle()
+        assert bundle.truth.contrast_cate_per_visitor is not None, (
+            "K=3 CalibrationTruth.contrast_cate_per_visitor must not be None"
+        )
+        assert len(bundle.truth.contrast_cate_per_visitor) == 2, (
+            f"K=3 truth: expected contrast_cate_per_visitor length 2, "
+            f"got {len(bundle.truth.contrast_cate_per_visitor)}"
+        )
+
+    def test_build_bundle_k3_alignment_validates(self) -> None:
+        """K=3 bundle builds without raising — the alignment check handles cate=None."""
+        # _make_k3_bundle() must not raise; asserting its return type is sufficient.
+        bundle = _make_k3_bundle(n=400, seed=7)
         assert isinstance(bundle, CalibrationBundle)

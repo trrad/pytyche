@@ -1487,28 +1487,43 @@ def assign_and_observe(
     metric_id: str,
     rng: np.random.Generator,
     revenue_model: CartRevenueConfig | None = None,
-) -> tuple[VariantData, VariantData]:
-    """Assign visitors to arms and sample observed outcomes.
+    treatment_assignment: np.ndarray | None = None,
+) -> list[VariantData]:
+    """Assign visitors to treatment levels and sample observed outcomes.
 
-    Uses the potential outcome probabilities stored in ``truth_result`` (p0/p1
-    for conversion, m0/m1 for severity means, sigma0/sigma1 for LogNormal
-    dispersion) to draw Bernoulli conversion outcomes and revenue for converters.
-    Revenue for non-converters is always zero (hurdle invariant).
+    Dispatches to one of two paths based on the truth structure:
+
+    **Paired/binary path** (``treatment_assignment is None`` AND
+    ``truth_result.p_values is None``): the existing K=2 binary/hurdle
+    sampling unchanged — RNG draws are byte-identical to the original
+    implementation.  Returns a 2-element list ``[control, treatment]``.
+
+    **Multi-treatment path** (``truth_result.p_values is not None``, i.e. K≥3
+    truth): generalised to K treatment levels.  Assignment is either:
+
+    - **Internal randomisation** (``treatment_assignment is None``): uses
+      ``assignment.treatment_probabilities`` to draw per-visitor treatment
+      indices from a categorical distribution.
+    - **External hook** (``treatment_assignment`` supplied): the caller
+      provides a per-visitor array of treatment indices in ``[0, K−1]``
+      (e.g. a sequential-experiment cell's policy routing).
 
     When ``revenue_model`` is a ``CartRevenueConfig``, cart-based revenue
-    sampling is used instead of LogNormal.  The cart sampler fires a Bernoulli
-    per product category (with purchase probability derived from the severity
-    surface shift) and sums the resulting prices.
+    sampling is used (K=2 only).  Supplying a ``revenue_model`` for K≥3
+    raises ``NotImplementedError``.
 
     Parameters
     ----------
     features:
         Feature matrix produced by ``sample_features``, one row per visitor.
     truth_result:
-        Output of ``compute_potential_outcomes`` — must carry ``p0_values``
-        and ``p1_values`` (and ``m0_values``/``m1_values`` for hurdle metrics).
+        Output of ``compute_potential_outcomes``.  K=2: carries ``p0_values``
+        and ``p1_values`` (and hurdle arrays).  K≥3: carries ``p_values``
+        (and ``m_values``/``sigma_values`` for hurdle metrics).
     assignment:
-        Treatment assignment parameters (allocation fraction).
+        Treatment assignment parameters.  Paired path uses
+        ``treatment_allocation``; multi-treatment internal path uses
+        ``treatment_probabilities``.
     metric_id:
         Canonical metric identifier — determines revenue sampling path.
     rng:
@@ -1516,130 +1531,219 @@ def assign_and_observe(
     revenue_model:
         Revenue sampling strategy for hurdle metrics.  ``None`` (default)
         uses LogNormal sampling.  A ``CartRevenueConfig`` activates cart-based
-        sampling.  Ignored for binary metrics.
+        sampling (K=2 only).  Ignored for binary metrics.
+    treatment_assignment:
+        External per-visitor treatment-index array (ints in ``[0, K−1]``).
+        When supplied, bypasses internal randomisation and drives group
+        membership exactly — suitable for the sequential-experiment loop
+        where a cell's policy routes visitors by features.  Requires
+        multi-treatment truth (``truth_result.p_values`` non-None); supplying
+        this with K=2 paired truth raises ``ValueError``.
 
     Returns
     -------
-    tuple[VariantData, VariantData]
-        ``(control, treatment)`` — each a validated VariantData with observed
-        columns and feature columns only (no truth fields).
+    list[VariantData]
+        Length K.  Index 0 = control (``name="control"``); indices 1…K−1 are
+        ``name="treatment_k"`` for K≥3, or ``name="treatment"`` for K=2.
+        All VariantData contain observed columns and feature columns only
+        (no truth fields).
 
     Raises
     ------
     ValueError
-        If ``truth_result`` is missing required potential outcome arrays.
+        If ``truth_result`` is missing required potential outcome arrays, if
+        ``treatment_assignment`` is supplied with K=2 paired truth, or if
+        ``treatment_assignment`` has invalid length or out-of-range indices.
+    NotImplementedError
+        If ``revenue_model`` is non-None and K≥3 truth is present.
     """
-    if truth_result.p0_values is None or truth_result.p1_values is None:
-        raise ValueError(
-            "assign_and_observe: truth_result must carry p0_values and p1_values. "
-            "Ensure compute_potential_outcomes populated these fields."
-        )
-
-    n = len(features)
-    p0 = truth_result.p0_values
-    p1 = truth_result.p1_values
-
-    # Step 1: assign each visitor to control (False) or treatment (True).
-    treatment_mask = rng.random(n) < assignment.treatment_allocation
-    control_mask = ~treatment_mask
-
-    control_indices = np.where(control_mask)[0]
-    treatment_indices = np.where(treatment_mask)[0]
-
-    # Step 2: sample observed conversions from per-visitor Bernoulli.
-    ctrl_converted = rng.random(len(control_indices)) < p0[control_indices]
-    treat_converted = rng.random(len(treatment_indices)) < p1[treatment_indices]
-
-    # Step 3: sample revenue — zero for binary, hurdle draw (lognormal or cart).
-    if metric_id == "revenue_per_visitor":
-        if truth_result.m0_values is None or truth_result.m1_values is None:
+    # -------------------------------------------------------------------
+    # Paired/binary path (K=2, no external assignment).
+    # -------------------------------------------------------------------
+    if treatment_assignment is None and truth_result.p_values is None:
+        if truth_result.p0_values is None or truth_result.p1_values is None:
             raise ValueError(
-                "assign_and_observe: hurdle metric requires m0_values and m1_values "
-                "in truth_result."
+                "assign_and_observe: truth_result must carry p0_values and p1_values. "
+                "Ensure compute_potential_outcomes populated these fields."
             )
-        m0 = truth_result.m0_values
-        m1 = truth_result.m1_values
 
-        if isinstance(revenue_model, CartRevenueConfig):
-            # Cart-based revenue: distribute severity delta across categories.
-            # Control arm has zero severity delta (baseline purchase probabilities).
-            # Treatment arm delta is (m1 - m0) distributed across categories.
-            ctrl_severity_delta = np.zeros(len(control_indices), dtype=float)
-            treat_severity_delta = m1[treatment_indices] - m0[treatment_indices]
-            ctrl_revenue = _sample_cart_revenue(
-                cart_config=revenue_model,
-                severity_delta=ctrl_severity_delta,
-                converter_mask=ctrl_converted,
-                rng=rng,
-            )
-            treat_revenue = _sample_cart_revenue(
-                cart_config=revenue_model,
-                severity_delta=treat_severity_delta,
-                converter_mask=treat_converted,
-                rng=rng,
-            )
+        n = len(features)
+        p0 = truth_result.p0_values
+        p1 = truth_result.p1_values
+
+        # Step 1: assign each visitor to control (False) or treatment (True).
+        treatment_mask = rng.random(n) < assignment.treatment_allocation
+        control_mask = ~treatment_mask
+
+        control_indices = np.where(control_mask)[0]
+        treatment_indices = np.where(treatment_mask)[0]
+
+        # Step 2: sample observed conversions from per-visitor Bernoulli.
+        ctrl_converted = rng.random(len(control_indices)) < p0[control_indices]
+        treat_converted = rng.random(len(treatment_indices)) < p1[treatment_indices]
+
+        # Step 3: sample revenue — zero for binary, hurdle draw (lognormal or cart).
+        if metric_id == "revenue_per_visitor":
+            if truth_result.m0_values is None or truth_result.m1_values is None:
+                raise ValueError(
+                    "assign_and_observe: hurdle metric requires m0_values and m1_values "
+                    "in truth_result."
+                )
+            m0 = truth_result.m0_values
+            m1 = truth_result.m1_values
+
+            if isinstance(revenue_model, CartRevenueConfig):
+                # Cart-based revenue: distribute severity delta across categories.
+                # Control arm has zero severity delta (baseline purchase probabilities).
+                # Treatment arm delta is (m1 - m0) distributed across categories.
+                ctrl_severity_delta = np.zeros(len(control_indices), dtype=float)
+                treat_severity_delta = m1[treatment_indices] - m0[treatment_indices]
+                ctrl_revenue = _sample_cart_revenue(
+                    cart_config=revenue_model,
+                    severity_delta=ctrl_severity_delta,
+                    converter_mask=ctrl_converted,
+                    rng=rng,
+                )
+                treat_revenue = _sample_cart_revenue(
+                    cart_config=revenue_model,
+                    severity_delta=treat_severity_delta,
+                    converter_mask=treat_converted,
+                    rng=rng,
+                )
+            else:
+                # Default: LogNormal sampling for converters.
+                if truth_result.sigma0_values is None or truth_result.sigma1_values is None:
+                    raise ValueError(
+                        "assign_and_observe: hurdle metric with lognormal requires "
+                        "sigma0_values and sigma1_values in truth_result."
+                    )
+                sigma0 = truth_result.sigma0_values
+                sigma1 = truth_result.sigma1_values
+
+                # Control arm: LogNormal sampling for converters.
+                ctrl_sigma = sigma0[control_indices]
+                ctrl_mu = np.log(m0[control_indices]) - ctrl_sigma**2 / 2
+                ctrl_sampled = np.exp(rng.normal(ctrl_mu, ctrl_sigma))
+                ctrl_revenue = np.where(ctrl_converted, ctrl_sampled, 0.0)
+                if not np.all(np.isfinite(ctrl_revenue)):
+                    raise ValueError(
+                        "Sampled control revenue contains non-finite values (extreme sigma?)"
+                    )
+
+                # Treatment arm: LogNormal sampling for converters.
+                treat_sigma = sigma1[treatment_indices]
+                treat_mu = np.log(m1[treatment_indices]) - treat_sigma**2 / 2
+                treat_sampled = np.exp(rng.normal(treat_mu, treat_sigma))
+                treat_revenue = np.where(treat_converted, treat_sampled, 0.0)
+                if not np.all(np.isfinite(treat_revenue)):
+                    raise ValueError(
+                        "Sampled treatment revenue contains non-finite values (extreme sigma?)"
+                    )
+        elif metric_id == "conversion_rate":
+            ctrl_revenue = np.zeros(len(control_indices), dtype=float)
+            treat_revenue = np.zeros(len(treatment_indices), dtype=float)
         else:
-            # Default: LogNormal sampling for converters.
-            if truth_result.sigma0_values is None or truth_result.sigma1_values is None:
-                raise ValueError(
-                    "assign_and_observe: hurdle metric with lognormal requires "
-                    "sigma0_values and sigma1_values in truth_result."
-                )
-            sigma0 = truth_result.sigma0_values
-            sigma1 = truth_result.sigma1_values
+            raise ValueError(
+                f"assign_and_observe: unsupported metric_id {metric_id!r}"
+            )
 
-            # Control arm: LogNormal sampling for converters.
-            ctrl_sigma = sigma0[control_indices]
-            ctrl_mu = np.log(m0[control_indices]) - ctrl_sigma**2 / 2
-            ctrl_sampled = np.exp(rng.normal(ctrl_mu, ctrl_sigma))
-            ctrl_revenue = np.where(ctrl_converted, ctrl_sampled, 0.0)
-            if not np.all(np.isfinite(ctrl_revenue)):
-                raise ValueError(
-                    "Sampled control revenue contains non-finite values (extreme sigma?)"
-                )
+        # Step 4: build VariantData for each arm.
+        # Use the experiment_id placeholder "sim-v2" — caller provides via config;
+        # the bundle assembly step sets the real experiment_id via build_bundle.
+        ctrl_features = features.iloc[control_indices].reset_index(drop=True)
+        treat_features = features.iloc[treatment_indices].reset_index(drop=True)
 
-            # Treatment arm: LogNormal sampling for converters.
-            treat_sigma = sigma1[treatment_indices]
-            treat_mu = np.log(m1[treatment_indices]) - treat_sigma**2 / 2
-            treat_sampled = np.exp(rng.normal(treat_mu, treat_sigma))
-            treat_revenue = np.where(treat_converted, treat_sampled, 0.0)
-            if not np.all(np.isfinite(treat_revenue)):
-                raise ValueError(
-                    "Sampled treatment revenue contains non-finite values (extreme sigma?)"
-                )
-    elif metric_id == "conversion_rate":
-        ctrl_revenue = np.zeros(len(control_indices), dtype=float)
-        treat_revenue = np.zeros(len(treatment_indices), dtype=float)
-    else:
-        raise ValueError(
-            f"assign_and_observe: unsupported metric_id {metric_id!r}"
+        control = _make_variant_from_observed(
+            name="control",
+            experiment_id="sim-v2",
+            features=ctrl_features,
+            converted=ctrl_converted,
+            revenue=ctrl_revenue,
+        )
+        treatment = _make_variant_from_observed(
+            name="treatment",
+            experiment_id="sim-v2",
+            features=treat_features,
+            converted=treat_converted,
+            revenue=treat_revenue,
         )
 
-    # Step 4: build VariantData for each arm.
-    # Use the experiment_id placeholder "sim-v2" — caller provides via config;
-    # the bundle assembly step sets the real experiment_id via build_bundle.
-    # We need a placeholder here; the bundle assembly step will produce the
-    # ObservedExperimentData with the real experiment_id.
-    # Per-visitor feature slices (no truth columns).
-    ctrl_features = features.iloc[control_indices].reset_index(drop=True)
-    treat_features = features.iloc[treatment_indices].reset_index(drop=True)
+        return [control, treatment]
 
-    control = _make_variant_from_observed(
-        name="control",
-        experiment_id="sim-v2",
-        features=ctrl_features,
-        converted=ctrl_converted,
-        revenue=ctrl_revenue,
-    )
-    treatment = _make_variant_from_observed(
-        name="treatment",
-        experiment_id="sim-v2",
-        features=treat_features,
-        converted=treat_converted,
-        revenue=treat_revenue,
-    )
+    # -------------------------------------------------------------------
+    # Multi-treatment path (K≥3 or external assignment).
+    # -------------------------------------------------------------------
+    if treatment_assignment is not None and truth_result.p_values is None:
+        raise ValueError(
+            "assign_and_observe: external treatment_assignment requires "
+            "multi-treatment truth (p_values); the K=2 paired path uses AssignmentConfig"
+        )
 
-    return control, treatment
+    assert truth_result.p_values is not None
+    K = len(truth_result.p_values)
+    n = len(features)
+
+    if revenue_model is not None:
+        raise NotImplementedError(
+            "assign_and_observe: K>=3 cart revenue is out of scope; lognormal only"
+        )
+
+    # Determine per-visitor treatment index Z (length n, int in [0, K−1]).
+    if treatment_assignment is not None:
+        if len(treatment_assignment) != n:
+            raise ValueError(
+                f"assign_and_observe: treatment_assignment length {len(treatment_assignment)} "
+                f"must equal n_visitors={n}"
+            )
+        if not np.all((np.asarray(treatment_assignment) >= 0) & (np.asarray(treatment_assignment) < K)):
+            raise ValueError(
+                f"assign_and_observe: treatment_assignment entries must be in [0, {K - 1}]"
+            )
+        Z = np.asarray(treatment_assignment)
+    else:
+        if assignment.treatment_probabilities is None:
+            raise ValueError(
+                "assign_and_observe: multi-treatment path requires "
+                "assignment.treatment_probabilities (not None)"
+            )
+        Z = rng.choice(K, size=n, p=np.array(assignment.treatment_probabilities))
+
+    # Build one VariantData per treatment level.
+    variants: list[VariantData] = []
+    for k in range(K):
+        idx = np.where(Z == k)[0]
+        n_k = len(idx)
+        p_k = truth_result.p_values[k]
+        conversions = rng.random(n_k) < p_k[idx]
+
+        if metric_id == "revenue_per_visitor":
+            assert truth_result.m_values is not None and truth_result.sigma_values is not None
+            m_k = truth_result.m_values[k]
+            sigma_k = truth_result.sigma_values[k]
+            m_idx = m_k[idx]
+            sigma_idx = sigma_k[idx]
+            mu_idx = np.log(m_idx) - sigma_idx**2 / 2
+            sampled = np.exp(rng.normal(mu_idx, sigma_idx))
+            revenue = np.where(conversions, sampled, 0.0)
+            if not np.all(np.isfinite(revenue)):
+                raise ValueError(
+                    f"assign_and_observe: sampled revenue for level k={k} "
+                    "contains non-finite values (extreme sigma?)"
+                )
+        else:
+            revenue = np.zeros(n_k, dtype=float)
+
+        name = "control" if k == 0 else f"treatment_{k}"
+        variant = _make_variant_from_observed(
+            name=name,
+            experiment_id="sim-v2",
+            features=features.iloc[idx].reset_index(drop=True),
+            converted=conversions,
+            revenue=revenue,
+        )
+        variants.append(variant)
+
+    return variants
 
 
 # ---------------------------------------------------------------------------
@@ -1648,23 +1752,29 @@ def assign_and_observe(
 
 
 def build_bundle(
-    control: VariantData,
-    treatment: VariantData,
+    variants: list[VariantData],
     truth_result: TruthResult,
     metric_mode: MetricMode,
     experiment_id: str,
 ) -> CalibrationBundle:
-    """Assemble a CalibrationBundle from arm data and truth.
+    """Assemble a CalibrationBundle from variant list and truth.
 
-    Runs ``validate_observed_data`` and ``validate_alignment`` before returning.
-    Fail-closed: raises on any validation violation.
+    Accepts a list of K VariantData (K=2 for paired designs, K≥3 for
+    multi-treatment).  Stamps the canonical ``experiment_id`` onto each
+    variant, validates the observed data schema, and performs an alignment
+    check appropriate for the truth form:
+
+    - K=2 (``truth.cate_per_visitor`` non-None): standard CATE alignment.
+    - K≥3 (``truth.cate_per_visitor is None``): aligns ``truth.p_per_visitor[0]``
+      against the total observed visitor count.
+
+    Fail-closed: raises on any validation or alignment violation.
 
     Parameters
     ----------
-    control:
-        VariantData for the control arm.
-    treatment:
-        VariantData for the treatment arm.
+    variants:
+        List of VariantData, one per treatment level.  Index 0 = control,
+        indices 1…K−1 = treated levels.
     truth_result:
         Internal truth intermediate from ``compute_potential_outcomes``.
     metric_mode:
@@ -1682,9 +1792,9 @@ def build_bundle(
     SchemaViolation
         If observed data violates the visitor schema contract.
     AlignmentViolation
-        If CATE array length doesn't match total observed visitors.
+        If the truth array length doesn't match total observed visitors.
     ValueError
-        If CATE alignment check fails at the n_visitors level.
+        If alignment check fails at the n_visitors level.
     """
     # Rebuild VariantData with the real experiment_id stamped on each row.
     def _restamped(variant: VariantData, exp_id: str) -> VariantData:
@@ -1698,23 +1808,30 @@ def build_bundle(
             total_revenue=variant.total_revenue,
         )
 
-    stamped_control = _restamped(control, experiment_id)
-    stamped_treatment = _restamped(treatment, experiment_id)
+    stamped_variants = [_restamped(v, experiment_id) for v in variants]
 
     observed = ObservedExperimentData(
         experiment_id=experiment_id,
         metric=metric_mode.metric_id,
-        variants=[stamped_control, stamped_treatment],
+        variants=stamped_variants,
     )
 
     truth = build_truth(truth_result, metric_mode)
 
     # Fail-closed validation.
     validate_observed_data(observed, strict=True)
-    assert truth.cate_per_visitor is not None, (
-        "build_bundle: cate_per_visitor is None — K=2 path must populate it"
-    )
-    validate_alignment(truth.cate_per_visitor, observed)
+
+    # Alignment check — dispatch on truth form.
+    if truth.cate_per_visitor is not None:
+        # K=2 paired path: standard CATE alignment.
+        validate_alignment(truth.cate_per_visitor, observed)
+    else:
+        # K≥3 multi-treatment path: p_per_visitor[0] carries the alignment
+        # signal (each array has length = total n_visitors).
+        assert truth.p_per_visitor is not None, (
+            "build_bundle: K>=3 truth must have p_per_visitor non-None"
+        )
+        validate_alignment(truth.p_per_visitor[0], observed)
 
     return CalibrationBundle(observed=observed, truth=truth)
 
@@ -1752,7 +1869,7 @@ def generate_v2_core(config: V2GeneratorConfig) -> CalibrationBundle:
     # Strip cluster_id before output — surfaces used it for per-cluster dispatch,
     # but it must not be visible to estimators (latent structure, not observed).
     features = features.drop(columns=["cluster_id"], errors="ignore")
-    control, treatment = assign_and_observe(
+    variants = assign_and_observe(
         features,
         truth_result,
         config.assignment,
@@ -1761,8 +1878,7 @@ def generate_v2_core(config: V2GeneratorConfig) -> CalibrationBundle:
         revenue_model=config.revenue_model,
     )
     return build_bundle(
-        control=control,
-        treatment=treatment,
+        variants=variants,
         truth_result=truth_result,
         metric_mode=config.metric_mode,
         experiment_id=config.experiment_id,
