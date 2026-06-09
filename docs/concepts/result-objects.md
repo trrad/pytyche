@@ -112,7 +112,7 @@ same methods called directly.
 
 The raw posterior carries the full Bayesian workflow primitives
 (traces, per-draw arrays). PyMC's
-{external+pymc:doc}`InferenceData <api/inference_data>` integration
+`InferenceData` integration
 lives separately in `DiagnosticsBundle` (per `contracts.py:553`); the
 `HurdleBCFResult` is the BCF-specific frozen-dataclass form of the
 same information.
