@@ -159,6 +159,15 @@ RESULT_FIELDS_SNAPSHOTS: dict[str, list[tuple[str, str, str]]] = {
         ("tau_samples", "np.ndarray", "<no_default>"),
         ("wall_clock_seconds", "float", "<no_default>"),
     ],
+}
+
+
+# JointGPUBCFResult's field inventory grew for the multi-arm change (per-arm
+# ``p_samples``/``sev_samples`` added; the paired means retyped Optional). It is
+# pinned in a SEPARATE V2 snapshot so the Continuous/Binary loop above asserts only
+# the unchanged original inventories, while the Joint inventory is checked against
+# this updated entry (per the bcf-public-api spec: two distinct scenarios).
+RESULT_FIELDS_SNAPSHOTS_V2: dict[str, list[tuple[str, str, str]]] = {
     "JointGPUBCFResult": [
         ("rpv_cate_samples", "np.ndarray", "<no_default>"),
         ("p0_mean", "np.ndarray | None", "<no_default>"),
@@ -426,13 +435,21 @@ def test_per_leaf_gamma_default_and_construction() -> None:
 
 
 def test_postrename_result_dataclass_field_inventories() -> None:
-    """Three result dataclasses keep field inventories + sigma2 property.
+    """Continuous + Binary result dataclasses keep their original field inventories.
 
-    Anchored on `pytyche` (top-level). Same content as the orchestrator-anchored
-    version; just resolves the classes from the new entry point.
+    Anchored on `pytyche` (top-level). The Joint dataclass inventory grew for the
+    multi-arm change and is pinned separately against ``RESULT_FIELDS_SNAPSHOTS_V2``
+    in ``test_postrename_joint_result_field_inventory_matches_v2`` (so this loop
+    asserts only the unchanged Continuous/Binary inventories). The
+    ``sigma2_samples`` property check below stays here (Layer-0: it must remain a
+    ``property`` computing the scalar inverse; the Layer-3 ``1/tau0`` identity is
+    asserted on the actual K=2/K=3 fits in the Phase-6b end-to-end tests).
     """
     import pytyche
 
+    assert set(RESULT_FIELDS_SNAPSHOTS) == {
+        "ContinuousGPUBCFResult", "BinaryGPUBCFResult",
+    }, "The shared snapshot must cover only the unchanged Continuous/Binary classes."
     for cls_name, expected_fields in RESULT_FIELDS_SNAPSHOTS.items():
         cls = getattr(pytyche, cls_name)
         dc_params = cls.__dataclass_params__
@@ -457,6 +474,36 @@ def test_postrename_result_dataclass_field_inventories() -> None:
     assert sigma2_descriptor.fget is not None
     src = inspect.getsource(sigma2_descriptor.fget)
     assert "1" in src and "tau0_samples" in src
+
+
+def test_postrename_joint_result_field_inventory_matches_v2() -> None:
+    """JointGPUBCFResult field inventory matches the updated V2 snapshot.
+
+    Per bcf-public-api spec scenario "JointGPUBCFResult field inventory matches
+    updated snapshot": the Joint dataclass carries the legacy fields AND the new
+    per-arm fields (``p_samples``/``sev_samples``), with the paired means retyped
+    ``np.ndarray | None``. Pinned against ``RESULT_FIELDS_SNAPSHOTS_V2`` so the
+    Continuous/Binary loop above does not re-assert the (changed) Joint inventory.
+    """
+    import pytyche
+
+    # getattr (-> Any) mirrors the Continuous/Binary loop and avoids a pyright
+    # false-positive on the dataclass-injected ``__dataclass_params__`` attribute.
+    cls = getattr(pytyche, "JointGPUBCFResult")
+    assert cls.__dataclass_params__.frozen is True, (
+        "JointGPUBCFResult must remain frozen=True."
+    )
+    actual = [
+        (
+            f.name,
+            str(f.type),
+            "<no_default>" if f.default is dataclasses.MISSING else repr(f.default),
+        )
+        for f in dataclasses.fields(cls)
+    ]
+    assert actual == RESULT_FIELDS_SNAPSHOTS_V2["JointGPUBCFResult"], (
+        "JointGPUBCFResult field inventory drifted from the updated V2 snapshot."
+    )
 
 
 def test_postrename_canonical_submodule_helpers_resolve() -> None:
@@ -4867,6 +4914,18 @@ def test_fit_joint_hurdle_bcf_k3_end_to_end() -> None:
         "tau0_samples must be > 0 element-wise (global precision is strictly positive)."
     )
 
+    # ---- sigma2_samples = 1/tau0_samples at K=3 (scalar property, unchanged in K) ----
+    # bcf-public-api spec scenario "sigma2_samples is a property computing the scalar
+    # inverse at every K" (Layer-3 K=3 leg): tau0 stays scalar (S_total,) at K>=3.
+    sigma2_k3 = np.asarray(result.sigma2_samples)
+    assert sigma2_k3.shape == (S_total,), (
+        f"sigma2_samples.shape must be ({S_total},) at K=3; got {sigma2_k3.shape!r}."
+    )
+    np.testing.assert_allclose(
+        sigma2_k3, 1.0 / tau0, rtol=1e-6, atol=1e-9,
+        err_msg="sigma2_samples must equal 1/tau0_samples element-wise at K=3.",
+    )
+
     # ---- Probability bounds: 0 <= p <= 1 ----
     assert np.all(p_arr >= 0.0) and np.all(p_arr <= 1.0), (
         "p_samples must satisfy 0 <= p <= 1 element-wise for all arms."
@@ -5011,4 +5070,12 @@ def test_fit_joint_hurdle_bcf_k2_integration_regression() -> None:
     tau0 = np.asarray(result.tau0_samples)
     assert tau0.shape == (S_total,), (
         f"K=2 tau0_samples.shape must be ({S_total},); got {tau0.shape!r}."
+    )
+
+    # ---- sigma2_samples = 1/tau0_samples at K=2 (scalar property identity) ----
+    # bcf-public-api spec scenario "sigma2_samples is a property computing the scalar
+    # inverse at every K" (Layer-3 K=2 leg).
+    np.testing.assert_allclose(
+        np.asarray(result.sigma2_samples), 1.0 / tau0, rtol=1e-6, atol=1e-9,
+        err_msg="sigma2_samples must equal 1/tau0_samples element-wise at K=2.",
     )

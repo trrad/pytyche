@@ -219,6 +219,20 @@ class JointGPUBCFResult:
     When num_chains > 1, samples are concatenated across chains:
     S_total = (num_mcmc / thin_factor) * num_chains.
 
+    **Arm-count dispatch** (``K = int(Z.max()) + 1``). At K = 2 (binary arm) the
+    legacy paired fields are populated — ``p0_mean``/``p1_mean``/``sev0_mean``/
+    ``sev1_mean`` ``(n,)`` and, when ``retain_channel_samples=True``,
+    ``p0_samples``/``p1_samples``/``sev0_samples``/``sev1_samples`` ``(n, S_total)``
+    — ``rpv_cate_samples`` is ``(n, S_total)``, and the per-arm fields
+    ``p_samples``/``sev_samples`` are ``None``. At K >= 3 (multi-arm) the per-arm
+    fields are populated instead — ``p_samples``/``sev_samples`` ``(n, S_total, K)``
+    (when retained) and ``rpv_cate_samples`` ``(n, S_total, K - 1)`` (the jointly
+    sampled contrast posterior) — and the legacy paired fields are ``None``. The
+    two field families are never populated together. ``tau0_samples`` ``(S_total,)``
+    and the ``sigma2_samples = 1 / tau0_samples`` property are scalar at every K
+    (each visitor sees one outcome, so the severity residual is scalar per visitor
+    — there is no per-arm severity precision).
+
     The ``topology_history`` field is populated only when the producing fit
     set ``GPUBCFConfig.retain_topology_history=True``. When the flag is off
     (default), the field is ``None`` and the fit's wall-clock + PRNG state is

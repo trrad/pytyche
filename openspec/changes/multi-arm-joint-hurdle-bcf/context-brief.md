@@ -314,6 +314,18 @@ step/State primitive is reached, vendor pin unchanged.
     narrowing — both confirmed phantom vs CLI). Tasks 6.3/6.4/6.5/6.6 done.
   **PHASE 6 COMPLETE (6.1–6.6).** A full K≥3 `fit_joint_hurdle_bcf` now runs end-to-end and returns
   populated per-arm `p_samples`/`sev_samples (n,S_total,K)` + `rpv_cate_samples (n,S_total,K-1)`.
-  Phase-6 commits: c6d315f (6a). NOTE: K=2 bit-identity is validated at the integration level (shapes
-  + populated fields) but the formal §10.1 fingerprint gate (bit-for-bit BASELINE_JOINT_SINGLE/MULTI)
-  + the K3/K10 GPU fingerprints are Phase 10.
+  Phase-6 commits: c6d315f (6a), 155e612 (6b). NOTE: K=2 bit-identity is validated at the integration
+  level (shapes + populated fields) but the formal §10.1 fingerprint gate (bit-for-bit
+  BASELINE_JOINT_SINGLE/MULTI) + the K3/K10 GPU fingerprints are Phase 10.
+- [x] Phase 7 — `JointGPUBCFResult` field inventory + dispatch (7.1–7.5). Mostly codifies already-built
+  behavior (fields landed 6a; K=2/K=3 dispatch landed 6b) as spec-named tests + a snapshot reorg + the
+  class-docstring dispatch prose. (7.1) class docstring "Arm-count dispatch" paragraph. (7.2) Joint
+  inventory moved to a separate `RESULT_FIELDS_SNAPSHOTS_V2` dict; `RESULT_FIELDS_SNAPSHOTS` now holds
+  only Continuous+Binary. (7.4) inventory test split into two scenario-mapped tests (Continuous/Binary
+  vs shared snapshot + sigma2-property Layer-0; Joint vs V2 + frozen). (7.3) Layer-3 `sigma2 == 1/tau0`
+  (shape `(S_total,)` at both K) folded into the 6b K=2 + K=3 fit tests (reuse their fits — no new
+  ~2-min fit). (7.5) K=2/K=3 field-dispatch covered by the two 6b end-to-end tests (not duplicated).
+  Done by orchestrator directly (test-only reorg + docstring; no production logic beyond the dataclass
+  already in 6a) + fully verified: inventory tests green; CLI pyright on test_contract.py shows only the
+  2 pre-existing benign errors (402 `__dataclass_params__`, 537 `pytyche.v2`), 0 new. NOTE: the per-arm
+  PPC at K≥3 is BYPASSED (6.5, `ppc={}`) — per-arm PPC binning is a deferred follow-up.
