@@ -1,0 +1,166 @@
+# Context Brief: multi-arm-joint-hurdle-bcf
+
+## Purpose
+
+Generalize the joint hurdle BCF estimator (`fit_joint_hurdle_bcf`) from binary-arm
+(`Z ∈ {0,1}`, scalar treatment leaves) to arbitrary K = 3..10 arms, so the
+follow-up `sequential-experiment-api` can consume it as its per-round estimator.
+Decision: **Option 3** — one shared prognostic forest + a tau forest whose leaves
+carry a `(K − 1)` contrast vector, yielding a *joint* posterior over the contrast
+field per visitor. This beats K−1 independent contrasts on three counts: cross-arm
+prognostic sharing, no winner's-curse selection bias on argmax-of-K, and correct
+joint uncertainty (independent contrasts reuse control data and mis-state CI
+widths / Thompson probabilities). All work is pytyche-side `jnp.linalg`; no bartz
+step/State primitive is reached, vendor pin unchanged.
+
+## Key Decisions
+
+- **D1 (load-bearing): K = 2 stays binary-arm via entry-point dispatch.**
+  `K = int(Z.max()) + 1`; `K == 2` routes to the *byte-identical* legacy path,
+  K ≥ 3 to the new multivariate path. Binary-arm fingerprint preservation is then
+  structural — K = 2 tests touch zero new code. (Unifying the paths is rejected for
+  v0.2; deferred to v0.3+.)
+- **D2: `_compute_basis(Z)` → treatment-vs-control reference coding.** K = 2 returns
+  the existing `(n,)` shape unchanged. K ≥ 3 returns `(n, K − 1)`: column `j` is
+  `+0.5` if `Z = j+1`, `−0.5` if `Z = 0` (control), `0` otherwise. (Helmert / one-hot /
+  sum-coding rejected.)
+- **D3: Stage 1b tau-forest → multivariate Normal-Normal conjugate** over the
+  `(K − 1)` contrast vector, dispatched on `basis.ndim` (`1` = mu/scalar, `2` =
+  tau/multivariate). **mu forest stays scalar at every K.** Two per-channel draws:
+  alpha/conversion (`sigma2 = 1`, prior `1/tau_conv_tau`) and beta/severity
+  (`sigma2_sev = 1/tau_0`, prior `1/tau_sev_tau`); `tau_conv_tau = tau_sev_tau =
+  1/num_trees_tau` computed inline (`model.py:85-86`, NOT a config field). Leaf
+  posterior `Normal(P⁻¹ @ (sum_hr/sigma2), P⁻¹)`, `P = sum_h2/sigma2 + (1/tau_chan)·I`.
+  Cholesky-solve + correlated MV draw via `jnp.linalg`. Prior precision is fixed
+  diagonal — **not** sampled (no Inverse-Wishart on the leaf covariance).
+  ⚠️ Carry the `sigma2_sev` scaling on the severity `sum_h2` — dropping it is a silent bug.
+- **D4: Stage 2 (`tau_0` global severity precision) stays SCALAR Gamma at every K.**
+  Each visitor is in one arm and observes one log-revenue, so the severity residual
+  is scalar regardless of K (`tau_sev · basis` is a per-visitor dot product). No
+  Wishart, no matrix `tau0_samples`, no positive-definite-matrix invariant. (An
+  earlier draft mis-specified a matrix precision — explicitly dropped.)
+- **D5: correctness-first, in-scan (Option B).** The binary fast path's count-based
+  structure-only precompute does NOT survive contrast coding (a control visitor
+  loads `0.25` onto every `(K−1, K−1)` entry; `sum_h2` is a genuine arm-mix matrix,
+  not `count × basis²`). v0.2 does the per-leaf Cholesky + draw *inside the `lax.scan`*.
+  Hoisting structure-only factorization to the parallel stage is a profile-driven
+  follow-up gated on the §11 K = 10 characterization (leave a `# perf-follow-up` marker).
+- **D6: GPU GFR warm-start gets the same `(K−1)`-vector generalization** (it is the
+  *production* warm-start: `gfr_backend="gpu"`, `num_gfr_sweeps=5`). Reuses the
+  Stage-1b suff-stats / `_log_marginal_leaves`. `cpu_gfr.py` stays K = 2; raise
+  `NotImplementedError` for K ≥ 3 with `gfr_backend="cpu"` at the dispatch site
+  (`model.py:365`, before `_run_cpu_gfr`).
+- **D7: `JointGPUBCFResult` expands additively** (visitor-major, chains-concatenated;
+  `S_total = (num_mcmc/thin_factor)·num_chains`): add `p_samples`/`sev_samples`
+  `(n, S_total, K)` and `rpv_cate_samples` `(n, S_total, K−1)` at K ≥ 3; legacy
+  `p0/p1/sev0/sev1_samples (n, S_total)` + scalar `rpv_cate_samples (n, S_total)` at
+  K = 2. `tau0_samples` scalar `(S_total,)` and `sigma2_samples = 1/tau0_samples`
+  property — unchanged at every K. K = 2: legacy populated, new `None`. K ≥ 3: new
+  populated, legacy `None`. `rpv_cate_samples` populated in both.
+- **D8: `compute_channel_correction` is REMOVED, not extended** (failed prototype —
+  per-channel correction never calibrated the composed RPV GATE; negative result in
+  `bcf-calibration-at-scale.md` §Semiparametric correction). Delete `correction.py`,
+  prune `__init__` (3 sites) + `test_contract.py` (4 sites), drop from the locked
+  reachable-symbols set.
+- **D9: Generator stack → K-arm.** `MetricMode` per-arm surface lists, `AssignmentConfig`
+  categorical `p_assign` (uniform default K > 2; `0.5` preserved K = 2),
+  `clustered_realistic` gains an *explicit* `K` param (today swallowed by `**_kwargs`
+  at `scenarios.py:1944`), `compute_potential_outcomes`/`TruthResult` per-arm lists,
+  `build_truth` K-dispatch, `assign_and_observe` → K `VariantData` arms,
+  `build_bundle`/`ObservedExperimentData` K named arms. `CalibrationTruth`
+  `CONTRACT_VERSION 1 → 2`: add `contrast_cate_per_visitor` (K−1) + `p_per_visitor`/
+  `m_per_visitor` (K), keyword-only `None` defaults. **No `true_tau` field** (phantom in
+  the original draft). Must update `tests/test_contracts.py:555` assertion `1 → 2`.
+- **D10: residual-contraction trap.** At K ≥ 3 the per-visitor residual must contract
+  the tau term over the contrast axis: `tau_* * basis` → `jnp.sum(tau_* * basis,
+  axis=-1)` at `model.py:96-97,139-140,193,205` and `gfr.py:571-572,586-587,602,610`.
+  Test: K = 3 per-visitor residuals are `(n,)`, not `(n, K−1)`.
+- **Fingerprint-leak caution:** prefer a *separate* multivariate code path over an
+  in-place `basis.ndim` branch inside the hot scalar helpers (`_hurdle_sufficient_stats*`,
+  `_log_marginal_leaves`) so the pinned Layer-1 snapshots stay bit-identical.
+
+## Verification Gate
+
+- BASELINE_JOINT_SINGLE / BASELINE_JOINT_MULTI must stay bit-identical (spec
+  tolerance `1e-3`; actually byte-identical via D1). Any drift = K = 2 dispatch leaked → reject.
+- Add BASELINE_JOINT_K3 (K=3, seed=42, 1 chain, 200/200) and BASELINE_JOINT_K10
+  (K=10, smaller n, 100/100) to the Layer 2 GPU suite, permanently.
+- Invariants (Layer 3): RPV decomposition identity per contrast per draw
+  (`rpv[:,d,j] == p[:,d,j+1]·sev[:,d,j+1] − p[:,d,0]·sev[:,d,0]`, 1e-5);
+  `p_samples ∈ [0,1]`; `tau0_samples` scalar > 0, `sigma2 == 1/tau0` (1e-7).
+
+## Tasks (14 phases, 80 tasks)
+
+1. Pre-change baseline capture (GPU; run on clean tree FIRST)
+2. Docs + type-stub drafts (doc-first workflow)
+3. `_compute_basis` multi-arm contrast coding
+4. Multivariate sufficient statistics (`lml.py`)
+5. Tau-forest multivariate leaf update (MCMC `step.py` + GPU GFR `gfr.py`)
+6. Per-arm composition kernel (`compose.py` + `kernels.py` + orchestration + result reshape)
+7. `JointGPUBCFResult` field inventory + dispatch
+8. Remove `compute_channel_correction`
+9. Generator stack K-arm (`generators/` + `contracts.py`)
+10. Layer 2 fingerprint capture + verification gate
+11. Performance characterization (K=2 / K=3 / K=10 benches)
+12. Multi-arm invariant + correctness tests (incl. 50-seed SBC smoke)
+13. Documentation publishing + cross-references
+14. Pre-archive cleanup (validate, verify, vendor-pin check, standing-spec sync)
+
+## Files Affected
+
+- `src/pytyche/bcf/preprocess.py` — `_compute_basis` K-dispatch
+- `src/pytyche/bcf/lml.py` — tau-forest `(K−1)` / `(K−1,K−1)` suff-stats (separate path)
+- `src/pytyche/bcf/hurdle/step.py` — `_hurdle_step_forest` multivariate tau body
+- `src/pytyche/bcf/hurdle/model.py` — entry dispatch, residual contraction, per-arm accumulators/reshape, CPU-GFR raise
+- `src/pytyche/bcf/gfr.py` — GPU GFR tau sweep `(K−1)`-vector + residual contraction
+- `src/pytyche/bcf/cpu_gfr.py` — left K=2; raise on K≥3 (at the model.py dispatch site)
+- `src/pytyche/bcf/kernels.py` — `_hurdle_evaluate_dual_forest` `(…, K−1)` eval
+- `src/pytyche/bcf/hurdle/compose.py` — `_compose_rpv_cate_jax` per-arm + jointly-sampled contrast
+- `src/pytyche/bcf/hurdle/orchestration.py` — `_run_sampling_chunk` arm-axis; `_compute_ppc_summary` per-arm or bypass
+- `src/pytyche/bcf/hurdle/correction.py` — **deleted**
+- `src/pytyche/bcf/config.py` — `JointGPUBCFResult` field inventory
+- `src/pytyche/__init__.py` — prune `compute_channel_correction` (3 sites)
+- `src/pytyche/generators/{core,scenarios}.py` — MetricMode / AssignmentConfig / clustered_realistic / potential-outcomes / truth / assign_and_observe / build_bundle
+- `src/pytyche/contracts.py` — `CalibrationTruth` v2
+- `tests/test_bcf/test_contract.py` — Layer 0/1/2/3, prune correction (4 sites), RESULT_FIELDS_SNAPSHOTS_V2
+- `tests/test_contracts.py:555` — CONTRACT_VERSION 1→2
+- Docs: create `multi-arm-hurdle-bcf.md`; update `result-objects.md` (verify-only), `sequential-targeting.md`, `bcf-calibration-at-scale.md`, `glossary.md`, `bartz-bcf-gpu-plan.md` (scratch); `coverage-baseline.json`
+- `bench/multi_arm_baseline.json` — new bench artifact
+
+## Spec Pointers
+
+- `bcf-public-api` (MODIFIED): `_compute_basis (n,K−1)` at K≥3; tau Stage-1b
+  multivariate NN; `JointGPUBCFResult` per-arm fields; binary fingerprints preserved;
+  `compute_channel_correction` removed from reachable-symbols set.
+  → `openspec/changes/multi-arm-joint-hurdle-bcf/specs/bcf-public-api/spec.md`
+- `generator-core` (MODIFIED): K-arm `clustered_realistic`, per-arm
+  `compute_potential_outcomes`/`TruthResult`, K-categorical `assign_and_observe`.
+  → `openspec/changes/multi-arm-joint-hurdle-bcf/specs/generator-core/spec.md`
+
+## Performance Targets
+
+- K = 2 path: zero perf change (re-run existing bench, match within sampling tol).
+- K = 3 at production size: ~1.5× K = 2 wall-clock per chain (characterized in §11.2).
+- K = 10 (§11.3): the perf-follow-up gate — if in-scan per-leaf factorization
+  dominates, record cost + file the "hoist to parallel stage" follow-up.
+
+## Apply-Base / Status (confirmed 2026-06-09)
+
+- GPU present (Quadro RTX 5000, 16 GiB; JAX backend `gpu`). GPU-tier runs locally.
+- Clean tree; `git diff main...HEAD` for src/tests is empty → pre-change baselines uncontaminated.
+- bartz pin `a3b70c5` @ `feat/hurdle-bcf-nonlocal-mh-moves` — matches expectation; do NOT bump.
+- L2 rename NOT landed over the entry point (`fit_joint_hurdle_bcf` still in `model.py:239`);
+  target current names. Apply order: multi-arm → L2 → L1.
+- NOT gated on `bartz-interface-migration`.
+- Task 1.1 (confirm apply-base) ✔ satisfied by the above.
+
+## Progress
+
+- [x] Phase 1 — pre-change baseline capture (1.1–1.5). Artifacts:
+  `tests/test_bcf/baselines/{multi_arm_pre_binary_arm,compute_basis_pre_k2}.json`,
+  `tests/test_generate/baselines/clustered_realistic_pre.json`; recorder
+  `tests/test_bcf/_record_multi_arm_baselines.py`. Four-layer contract suite green
+  (29 passed, 6:53). Joint fits confirmed deterministic across re-runs (identical
+  GFR sigma2 + R-hat/ESS). multi_arm_pre_binary_arm.json excludes non-deterministic
+  `wall_clock_seconds`/`phase_timing` so it is a clean bit-identity reference for §10.1.
+- [ ] Phase 2–14: 5/80 tasks complete.

@@ -1,10 +1,10 @@
 ## 1. Pre-migration baseline capture
 
-- [ ] 1.1 Confirm the apply-base. `bartz-interface-migration` is NOT a functional gate (multi-arm generalizes pytyche's own kernels with `jnp.linalg`; it consumes no bartz mixed/multivariate State). This change lands BEFORE `pytyche-l2-power-user-api`, so it targets the current `fit_joint_hurdle_bcf` / `JointGPUBCFResult` names (L2 renames over it later). Note the base before starting.
-- [ ] 1.2 Capture pre-change binary-arm fingerprints for `fit_joint_hurdle_bcf` (single + multi-chain) at the locked baselines: `BASELINE_JOINT_SINGLE`, `BASELINE_JOINT_MULTI`. Snapshot every output array on the result dataclass to `tests/test_bcf/baselines/multi_arm_pre_binary_arm.json`. (GPU tier — runs on the local dev GPU.)
-- [ ] 1.3 Capture pre-change `_compute_basis(Z)` outputs on a small seeded K = 2 Z array; snapshot to the same baseline directory.
-- [ ] 1.4 Capture pre-change `clustered_realistic` template output at `seed=42` (no K kwarg); snapshot to `tests/test_generate/baselines/clustered_realistic_pre.json`.
-- [ ] 1.5 Run the existing four-layer contract suite on `main` (pre-change) and confirm all layers pass; this is the "we know the starting point is green" guard.
+- [x] 1.1 Confirm the apply-base. `bartz-interface-migration` is NOT a functional gate (multi-arm generalizes pytyche's own kernels with `jnp.linalg`; it consumes no bartz mixed/multivariate State). This change lands BEFORE `pytyche-l2-power-user-api`, so it targets the current `fit_joint_hurdle_bcf` / `JointGPUBCFResult` names (L2 renames over it later). Note the base before starting.
+- [x] 1.2 Capture pre-change binary-arm fingerprints for `fit_joint_hurdle_bcf` (single + multi-chain) at the locked baselines: `BASELINE_JOINT_SINGLE`, `BASELINE_JOINT_MULTI`. Snapshot every output array on the result dataclass to `tests/test_bcf/baselines/multi_arm_pre_binary_arm.json`. (GPU tier — runs on the local dev GPU.)
+- [x] 1.3 Capture pre-change `_compute_basis(Z)` outputs on a small seeded K = 2 Z array; snapshot to the same baseline directory.
+- [x] 1.4 Capture pre-change `clustered_realistic` template output at `seed=42` (no K kwarg); snapshot to `tests/test_generate/baselines/clustered_realistic_pre.json`.
+- [x] 1.5 Run the existing four-layer contract suite on `main` (pre-change) and confirm all layers pass; this is the "we know the starting point is green" guard.
 
 ## 2. Documentation + type stubs (doc-first workflow per api-design-notes §10)
 
