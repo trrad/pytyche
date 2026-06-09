@@ -329,3 +329,15 @@ step/State primitive is reached, vendor pin unchanged.
   already in 6a) + fully verified: inventory tests green; CLI pyright on test_contract.py shows only the
   2 pre-existing benign errors (402 `__dataclass_params__`, 537 `pytyche.v2`), 0 new. NOTE: the per-arm
   PPC at K≥3 is BYPASSED (6.5, `ppc={}`) — per-arm PPC binning is a deferred follow-up.
+  Phase-7 commit: c6e1f87.
+- [x] Phase 8 — remove `compute_channel_correction` (8.1–8.6, failed prototype, no live consumers).
+  `git rm src/pytyche/bcf/hurdle/correction.py`; pruned the 3 `__init__.py` export sites + the 4
+  `test_contract.py` sites (no `BASELINE_CORRECTION` fixture existed). Docs: bcf-calibration-at-scale.md
+  already carried the removal note (dir-level `depends-on`, no dangle); glossary.md's dangling
+  `correction.py` path redirected to `preprocess.py` (`_compute_basis`) + `last-human-review` bumped;
+  removed the stale gitignored `_autosummary/pytyche.bcf.hurdle.correction.rst` stub. Verified:
+  `import pytyche` smoke (symbol absent, `fit_joint_hurdle_bcf` resolves), 8 `postrename` contract tests
+  green, CLI pyright 0 on `__init__.py`, and `sphinx-build -W` succeeded with zero warnings (correction
+  module gone from the build). Done by orchestrator directly (mechanical deletion + doc prune).
+  Orchestrator-confirmed phantom: harness LSP flagged `pytyche.generators.{api,scenarios}` unresolved —
+  both CLI pyright AND the sphinx build resolve them fine.

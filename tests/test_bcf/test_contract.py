@@ -268,7 +268,6 @@ _POSTRENAME_PUBLIC_SYMBOLS: tuple[str, ...] = (
     "JointGPUBCFResult",
     # Public callables (suffix-stripped per D5)
     "compute_num_trees_tau",
-    "compute_channel_correction",
     "fit_continuous_bcf",
     "fit_binary_bcf",
     "fit_hurdle_bcf",
@@ -294,12 +293,6 @@ _POSTRENAME_SIGNATURE_SNAPSHOTS: dict[str, str] = {
     "fit_joint_hurdle_bcf": (
         "(X: 'np.ndarray', Z: 'np.ndarray', Y_rev: 'np.ndarray', "
         "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'JointGPUBCFResult'"
-    ),
-    "compute_channel_correction": (
-        "(p0: 'jax.Array', p1: 'jax.Array', sev0: 'jax.Array', sev1: 'jax.Array', "
-        "Y: 'jax.Array', Z: 'jax.Array', pi: 'jax.Array', leaf_ids: 'jax.Array', "
-        "key: 'jax.Array', num_segments: 'int', sigma2: 'jax.Array | None' = None)"
-        " -> 'dict[str, jax.Array]'"
     ),
     "compute_num_trees_tau": (
         "(n: 'int', d_tau: 'float' = 3.0, sigma_tau: 'float' = 0.5, "
@@ -355,7 +348,6 @@ def test_postrename_top_level_public_imports_resolve() -> None:
         build_catalog,
         calibrate,
         compare_variants,
-        compute_channel_correction,
         compute_num_trees_tau,
         compute_scorecard,
         fit_binary_bcf,
@@ -550,7 +542,6 @@ def test_postrename_top_level_dunder_all_matches_d6() -> None:
         "fit_continuous_bcf", "fit_binary_bcf", "fit_hurdle_bcf",
         "fit_joint_hurdle_bcf", "GPUBCFConfig", "ContinuousGPUBCFResult",
         "BinaryGPUBCFResult", "JointGPUBCFResult", "compute_num_trees_tau",
-        "compute_channel_correction",
         # COMPARE
         "compare_variants", "monitoring_recommendation", "MonitoringThresholds",
         # GENERATE

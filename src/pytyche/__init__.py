@@ -26,7 +26,6 @@ _LAZY: dict[str, str] = {
     "fit_continuous_bcf": "pytyche.bcf.continuous",
     "fit_hurdle_bcf": "pytyche.bcf.hurdle.compose",
     "fit_joint_hurdle_bcf": "pytyche.bcf.hurdle.model",
-    "compute_channel_correction": "pytyche.bcf.hurdle.correction",
     "GPUBCFConfig": "pytyche.bcf.config",
     "ContinuousGPUBCFResult": "pytyche.bcf.config",
     "BinaryGPUBCFResult": "pytyche.bcf.config",
@@ -75,7 +74,6 @@ if TYPE_CHECKING:
     )
     from pytyche.bcf.continuous import fit_continuous_bcf  # noqa: F401
     from pytyche.bcf.hurdle.compose import fit_hurdle_bcf  # noqa: F401
-    from pytyche.bcf.hurdle.correction import compute_channel_correction  # noqa: F401
     from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf  # noqa: F401
     from pytyche.calibrate.sbc import OracleConfig, calibrate  # noqa: F401
     from pytyche.calibrate.scorecard import ScenarioScorecard, compute_scorecard  # noqa: F401
@@ -129,7 +127,7 @@ __all__ = [
     # FIT
     "fit_continuous_bcf", "fit_binary_bcf", "fit_hurdle_bcf", "fit_joint_hurdle_bcf",
     "GPUBCFConfig", "ContinuousGPUBCFResult", "BinaryGPUBCFResult", "JointGPUBCFResult",
-    "compute_num_trees_tau", "compute_channel_correction",
+    "compute_num_trees_tau",
     # COMPARE
     "compare_variants", "monitoring_recommendation", "MonitoringThresholds",
     # GENERATE

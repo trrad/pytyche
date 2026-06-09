@@ -1,7 +1,7 @@
 ---
 title: Glossary
 review-state: drafting
-last-human-review: "2026-06-05"
+last-human-review: "2026-06-09"
 depends-on:
   - src/pytyche/contracts.py
   - src/pytyche/compare/variants.py
@@ -136,8 +136,8 @@ arm
    BCF kernel code and per-arm array dimensions.
 
    Defined as integer indices in `Z` arrays. See
-   `src/pytyche/bcf/hurdle/correction.py` for the per-arm
-   conventions.
+   `src/pytyche/bcf/preprocess.py` (`_compute_basis`) for the
+   per-arm contrast coding.
 
 policy
    The routing rule a cell uses to decide which treatment to deliver
