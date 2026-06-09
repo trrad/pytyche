@@ -460,3 +460,22 @@ step/State primitive is reached, vendor pin unchanged.
     capture BASELINE_JOINT_K3/K10 to `tests/test_bcf/baselines/`. §10.4 add the K3/K10 Layer-2 `@pytest.mark.gpu`
     fingerprint tests. §10.5 run the four-layer suite. Run via `uv run pytest -m gpu` (JAX-GPU direct) — NOT `main()`
     of the recorder (would clobber pre-change baselines).
+  - [x] **§10.1 K=2 fingerprint gate — PASS (commit 5c7a4a2).** Inline GPU fingerprint tests green (121s); full-array
+    diff vs §1.2: SINGLE 28/28 + MULTI 30/30 numeric-array keys BIT-EXACT, max|Δ|=0.00e+00 (K=2 path has no jnp.linalg
+    → not even sub-ULP jitter). The binary-arm dispatch boundary did NOT leak.
+  - [x] **🎯 K≥3 RECOVERY CORRECTNESS TEST (commit 4c6c623) — the user-flagged gap; should have been built FIRST.**
+    `test_fit_joint_hurdle_bcf_k3_recovers_planted_effects` (@pytest.mark.gpu, 83s): plant a SEPARABLE per-treatment
+    structure (t1 acts only where x1>0, t2 only where x1<0; BCF sees features only) → fit (n=6000, 200/200, 2 chains)
+    → verify each posterior contrast recovers ITS OWN plant. Verified: corr(post_tj, plant_tj)=0.89/0.89; each
+    anti-correlated with the OTHER's plant (no confusion); effect concentrates +18 in the planted half-space vs ~0
+    outside (planted ~20.5, shrinkage = Bayesian reg). **The MV leaf draw genuinely separates + recovers distinct
+    per-treatment effects — the method WORKS at K≥3.** This is the correctness anchor the shape/identity/fingerprint
+    tests never provided. (12.4's 50-seed SBC is the later statistical backstop.)
+  - **LINT DEBT (pre-push / Phase 14):** `tests/test_bcf/test_contract.py` has 11 PRE-EXISTING ruff errors (lines
+    484–3299, from Phase 5/6 test additions — accumulated because ruff runs on PUSH not commit): F401 unused
+    `jax`(2397)/`_gfr_sweep_forest_mv`(3152), B905 zip-no-strict (2367/2463/3299), C408 dict() (2345/2421), I001
+    (1710/2082), UP037 (2180), B009 (484). **B009@484 is DELIBERATE** (`getattr(pytyche,"JointGPUBCFResult")` dodges a
+    `__dataclass_params__` pyright FP — needs `# noqa: B009`, NOT auto-fix). Fix carefully before push (no bulk `--fix`).
+  - REMAINING: §10.2/10.3/10.4 (K3/K10 STABILITY fingerprints — regression anchors, lower priority than the recovery
+    anchor just landed), §10.5 (four-layer suite). Then Phase 11 (perf), 12 (invariants + 50-seed SBC backstop),
+    13 (docs), 14 (pre-archive: ruff debt, validate, verify, vendor-pin, sync, archive).
