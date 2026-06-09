@@ -423,9 +423,19 @@ step/State primitive is reached, vendor pin unchanged.
     (non-collinearity = |corr(per-cluster CATE sig_1, sig_2)| < 0.98). **Terminology rename folded in**
     (arm_allocation→treatment_probabilities, n_arms→n_treatments) + 9-I docstrings + metadata note corrected.
     344 generator+contracts tests green, CLI pyright 0. Commit pending (this batch).
-  - NEXT: **Batch 9-III (9.4/9.6) — truth computation.** Extend `TruthResult` (per-treatment `p_values`/
-    `m_values`/`sigma_values` lists at K≥3) + `compute_potential_outcomes` (reads K from `metric_mode.n_treatments`,
-    evals the K surfaces per visitor) + `build_truth` (K≥3 → `contrast_cate_per_visitor` j = p_{j+1}m_{j+1}−p_0m_0,
-    `p_per_visitor`/`m_per_visitor` length K; the 1-D legacy fields None). Confirm `calibrate/sbc.py` consumes
-    only scalar/dict truth (not `cate_per_visitor`). The per-treatment truth is the SIM SUBSTRATE (see decisions).
-    Then 9-IV (`assign_and_observe` K groups + the external-assignment hook) → 9-V (snapshots).
+  - [x] **Batch 9-III (9.4/9.6) — truth computation.** `TruthResult` + `p_values`/`m_values`/`sigma_values`
+    lists; `cate_per_visitor` nullable. `compute_potential_outcomes` dispatches on `n_treatments` (≥3 → new
+    `_compute_truth_multi`); K≥3 cart → `NotImplementedError`. `build_truth` dispatches on `p_values is not None`
+    (K≥3 → `contrast_cate_per_visitor` (K−1), `p_per_visitor`/`m_per_visitor` (K), `cate=None`, legacy 1-D None).
+    **effect/effect_components at K≥3 (decided with user): `effect_components` = per-treatment contrasts
+    `{treatment_{j+1}_effect}`; `effect` = PROVISIONAL best-treatment `max_j mean(contrast_j)`. The K≥3 SBC is
+    PER-CONTRAST (Phase 12) — not a collapsed single effect.** `calibrate/sbc.py` confirmed scalar/dict-only
+    (never reads `cate_per_visitor`) → K≥3 truth with `cate=None` doesn't break the existing SBC path. K=2
+    byte-identical. 10 truth tests green, 354 generator+contracts tests pass, CLI pyright 0, ruff clean.
+    Cleanups folded: removed unused `AlignedVisitorArray` test import, fixed `CartRevenueConfig(categories=[...])`.
+  - NEXT: **Batch 9-IV (9.7) — observation.** `assign_and_observe` → K `VariantData` treatment groups (currently
+    hardcoded `(control, treatment)` 2-tuple) + `build_bundle`/`_make_variant_from_observed` K named groups.
+    Default = fixed/forced draw from `AssignmentConfig.treatment_probabilities` (uniform at K>2, 50/50 at K=2).
+    **MUST add the external-assignment hook** (optional per-visitor treatment-index array; when supplied, bypass
+    the internal draw — lets a sequential cell's policy drive the reveal). `ObservedExperimentData` already
+    supports ≥2 variants. Then 9-V (snapshots: K=2 §1.4 bit-identity, K=3 pinned, K=10 shapes, balance + truth).

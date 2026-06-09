@@ -617,37 +617,58 @@ class TruthResult:
     assembly into a CalibrationBundle.  This is not part of the public
     contract — build_bundle (task 7.2) constructs CalibrationTruth from this.
 
+    **K-dispatch:**
+
+    K=2 (paired form): populates the legacy paired ``*_values`` fields
+    (``p0_values``, ``p1_values``, and for hurdle ``m0/m1/sigma0/sigma1_values``)
+    plus ``cate_per_visitor``; leaves ``p_values``, ``m_values``,
+    ``sigma_values`` as ``None``.
+
+    K≥3 (multi-treatment form): populates ``p_values`` (length K), and for
+    hurdle ``m_values`` / ``sigma_values`` (also length K); sets
+    ``cate_per_visitor=None`` and leaves all six legacy paired ``*_values``
+    fields as ``None``.
+
     Fields:
         cate_per_visitor: Per-visitor CATE, aligned 1:1 with input rows.
-        effect: Population mean CATE (mean of cate_per_visitor.values).
+            Populated at K=2; ``None`` at K≥3.
+        effect: Population mean CATE (mean of cate_per_visitor.values at K=2;
+            mean of the best-treatment contrast at K≥3 — provisional scalar).
         effect_components: Named decomposition of the population effect.
-            Binary:  ``{"conv_effect": float}``
-            Hurdle:  ``{"conv_effect": float, "aov_effect": float}``
+            Binary K=2:  ``{"conv_effect": float}``
+            Hurdle K=2:  ``{"conv_effect": float, "aov_effect": float}``
+            K≥3:         ``{"treatment_1_effect": float, ..., "treatment_{K-1}_effect": float}``
         conv_per_visitor: Per-visitor conversion component.  Only populated
-            for hurdle metrics; ``None`` for binary.
+            for hurdle K=2 metrics; ``None`` for binary or K≥3.
         aov_per_visitor: Per-visitor AOV component.  Only populated for
-            hurdle metrics; ``None`` for binary.
+            hurdle K=2 metrics; ``None`` for binary or K≥3.
         p0_values: Per-visitor control conversion probabilities.  Populated
-            by both binary and hurdle computations for use in outcome sampling.
-        p1_values: Per-visitor treatment conversion probabilities.
+            by both binary and hurdle K=2 computations for use in outcome sampling.
+        p1_values: Per-visitor treatment conversion probabilities.  K=2 only.
         m0_values: Per-visitor control severity means (raw surface output).
-            Hurdle only; ``None`` for binary.  Used by the sampler to compute
-            severity delta.
+            Hurdle K=2 only; ``None`` for binary or K≥3.
         m1_values: Per-visitor treatment severity means (raw surface output).
-            Hurdle only; ``None`` for binary.
+            Hurdle K=2 only; ``None`` for binary or K≥3.
         m0_effective: Per-visitor control expected revenue conditional on
             conversion.  For lognormal, equals ``m0_values``.  For cart, this
-            is the analytical expected cart revenue.  ``None`` for binary.
+            is the analytical expected cart revenue.  ``None`` for binary or K≥3.
         m1_effective: Per-visitor treatment expected revenue conditional on
             conversion.  For lognormal, equals ``m1_values``.  For cart, this
-            is the analytical expected cart revenue.  ``None`` for binary.
-        sigma0_values: Per-visitor control LogNormal dispersion.  Hurdle only;
-            ``None`` for binary.
-        sigma1_values: Per-visitor treatment LogNormal dispersion.  Hurdle only;
-            ``None`` for binary.
+            is the analytical expected cart revenue.  ``None`` for binary or K≥3.
+        sigma0_values: Per-visitor control LogNormal dispersion.  Hurdle K=2
+            only; ``None`` for binary or K≥3.
+        sigma1_values: Per-visitor treatment LogNormal dispersion.  Hurdle K=2
+            only; ``None`` for binary or K≥3.
+        p_values: Per-visitor conversion potential outcomes, one array per
+            treatment level (length K, index 0 = control).  K≥3 only;
+            ``None`` at K=2.
+        m_values: Per-visitor severity potential outcomes (length K).  K≥3
+            hurdle only; ``None`` for K=2 or conversion_rate.
+        sigma_values: Per-visitor LogNormal dispersion (length K).  K≥3 hurdle
+            only; ``None`` for K=2 or conversion_rate.
     """
 
-    cate_per_visitor: AlignedVisitorArray
+    cate_per_visitor: AlignedVisitorArray | None
     effect: float
     effect_components: dict[str, float]
     conv_per_visitor: AlignedVisitorArray | None = None
@@ -660,6 +681,9 @@ class TruthResult:
     m1_effective: np.ndarray | None = None
     sigma0_values: np.ndarray | None = None
     sigma1_values: np.ndarray | None = None
+    p_values: list[np.ndarray] | None = None
+    m_values: list[np.ndarray] | None = None
+    sigma_values: list[np.ndarray] | None = None
 
 
 def _validate_surface_output(
@@ -896,6 +920,110 @@ def _compute_hurdle_truth(
     )
 
 
+def _compute_truth_multi(
+    features: pd.DataFrame,
+    metric_mode: MetricMode,
+    revenue_model: CartRevenueConfig | None = None,
+) -> TruthResult:
+    """Compute truth for the multi-treatment (K≥3) form.
+
+    Evaluates all K per-treatment-level potential-outcome surfaces and derives
+    K−1 treatment-vs-control contrasts.  Only the lognormal severity model is
+    supported; passing a non-None ``revenue_model`` raises ``NotImplementedError``.
+
+    Parameters
+    ----------
+    features:
+        Feature matrix, one row per visitor.
+    metric_mode:
+        Multi-treatment MetricMode (``p_surfaces`` non-None, length K≥3).
+    revenue_model:
+        Must be ``None``; K≥3 cart revenue is out of scope.
+
+    Returns
+    -------
+    TruthResult
+        K≥3 form: ``p_values`` / ``m_values`` / ``sigma_values`` (length K);
+        ``cate_per_visitor=None``; legacy paired fields all ``None``.
+    """
+    if revenue_model is not None:
+        raise NotImplementedError(
+            "K>=3 cart revenue is out of scope; lognormal only"
+        )
+
+    assert metric_mode.p_surfaces is not None, (
+        "_compute_truth_multi called without p_surfaces"
+    )
+
+    n = len(features)
+    K = metric_mode.n_treatments
+
+    p_values: list[np.ndarray] = [
+        _validate_surface_output(
+            metric_mode.p_surfaces[k].fn(features),
+            n,
+            f"p{k}",
+            lower_bound=0.0,
+            upper_bound=1.0,
+        )
+        for k in range(K)
+    ]
+
+    if metric_mode.metric_id == "revenue_per_visitor":
+        assert metric_mode.m_surfaces is not None and metric_mode.sigma_surfaces is not None
+        m_values: list[np.ndarray] | None = [
+            _validate_surface_output(
+                metric_mode.m_surfaces[k].fn(features),
+                n,
+                f"m{k}",
+                lower_bound=0.0,
+                strict_lower=True,
+            )
+            for k in range(K)
+        ]
+        sigma_values: list[np.ndarray] | None = [
+            _validate_surface_output(
+                metric_mode.sigma_surfaces[k].fn(features),
+                n,
+                f"sigma{k}",
+                lower_bound=0.0,
+                strict_lower=True,
+            )
+            for k in range(K)
+        ]
+        # K−1 per-treatment contrasts: treatment_j vs. control (index 0).
+        effect_components: dict[str, float] = {
+            f"treatment_{j + 1}_effect": float(
+                np.mean(p_values[j + 1] * m_values[j + 1] - p_values[0] * m_values[0])
+            )
+            for j in range(K - 1)
+        }
+    else:
+        # conversion_rate — no severity surfaces.
+        m_values = None
+        sigma_values = None
+        effect_components = {
+            f"treatment_{j + 1}_effect": float(
+                np.mean(p_values[j + 1] - p_values[0])
+            )
+            for j in range(K - 1)
+        }
+
+    # Provisional best-treatment scalar: max over the K−1 contrasts.
+    # This is a provisional decision-relevant summary; the K≥3 SBC operates
+    # per-contrast (Phase 12) rather than collapsing to one scalar.
+    effect = float(max(effect_components.values()))
+
+    return TruthResult(
+        cate_per_visitor=None,
+        effect=effect,
+        effect_components=effect_components,
+        p_values=p_values,
+        m_values=m_values,
+        sigma_values=sigma_values,
+    )
+
+
 def compute_potential_outcomes(
     features: pd.DataFrame,
     metric_mode: MetricMode,
@@ -903,7 +1031,11 @@ def compute_potential_outcomes(
 ) -> TruthResult:
     """Compute per-visitor potential outcomes and derive truth arrays.
 
-    Dispatches to the metric-specific computation based on ``metric_mode.metric_id``.
+    Dispatches based on ``metric_mode.n_treatments``:
+    - ``n_treatments == 2`` (paired form): routes to ``_compute_binary_truth``
+      or ``_compute_hurdle_truth`` exactly as before.
+    - ``n_treatments >= 3`` (multi-treatment form): routes to
+      ``_compute_truth_multi``.
 
     Parameters
     ----------
@@ -911,11 +1043,11 @@ def compute_potential_outcomes(
         Feature matrix, one row per visitor.  Produced by ``sample_features``.
     metric_mode:
         Metric and surface definitions.  Determines which computation path
-        to use (binary or hurdle).
+        to use (binary, hurdle, or multi-treatment).
     revenue_model:
         Cart revenue configuration.  When provided, the hurdle decomposition
         uses analytical expected cart revenue instead of the raw severity
-        surface values.  Ignored for binary metrics.
+        surface values.  Ignored for binary metrics.  Not supported for K≥3.
 
     Returns
     -------
@@ -926,7 +1058,11 @@ def compute_potential_outcomes(
     ------
     ValueError
         If ``metric_mode.metric_id`` is not a supported metric.
+    NotImplementedError
+        If ``revenue_model`` is non-None and ``n_treatments >= 3``.
     """
+    if metric_mode.n_treatments >= 3:
+        return _compute_truth_multi(features, metric_mode, revenue_model)
     if metric_mode.metric_id == "conversion_rate":
         return _compute_binary_truth(features, metric_mode)
     elif metric_mode.metric_id == "revenue_per_visitor":
@@ -976,6 +1112,17 @@ def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> Calibrati
     Bridges the internal ``TruthResult`` (pipeline intermediate) to the
     public ``CalibrationTruth`` contract.
 
+    **K-dispatch:**
+
+    K=2 (paired form): populates the legacy 1-D fields (``cate_per_visitor``,
+    ``conv/aov_cate_per_visitor``, ``p0/p1/m0/m1_per_visitor``); leaves the
+    three new list fields (``contrast_cate_per_visitor``, ``p_per_visitor``,
+    ``m_per_visitor``) as ``None``.
+
+    K≥3 (multi-treatment form): populates ``contrast_cate_per_visitor`` (length
+    K−1), ``p_per_visitor`` (length K), and ``m_per_visitor`` (length K, or
+    ``None`` for ``conversion_rate``); leaves all legacy 1-D fields as ``None``.
+
     Parameters
     ----------
     truth_result:
@@ -988,13 +1135,60 @@ def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> Calibrati
     Returns
     -------
     CalibrationTruth
-        Typed, frozen ground truth with aligned ``cate_per_visitor``.
-        For hurdle metrics, also carries per-visitor component arrays
-        (``conv_cate_per_visitor``, ``aov_cate_per_visitor``, and raw
-        surfaces ``p0/p1/m0/m1_per_visitor``).  Binary metrics leave
-        all component fields as ``None``.
+        Typed, frozen ground truth.
     """
     family = _metric_to_family(metric_mode.metric_id)
+
+    # Multi-treatment (K≥3) branch — truth_result.p_values is the signal.
+    if truth_result.p_values is not None:
+        p_vals = truth_result.p_values
+        m_vals = truth_result.m_values
+        K = len(p_vals)
+        n = len(p_vals[0])
+
+        # K−1 per-treatment contrasts vs. control.
+        if m_vals is not None:
+            contrast_cate_per_visitor = [
+                AlignedVisitorArray(
+                    values=p_vals[j + 1] * m_vals[j + 1] - p_vals[0] * m_vals[0],
+                    n_visitors=n,
+                )
+                for j in range(K - 1)
+            ]
+        else:
+            # conversion_rate: contrast is p[j+1] - p[0].
+            contrast_cate_per_visitor = [
+                AlignedVisitorArray(
+                    values=p_vals[j + 1] - p_vals[0],
+                    n_visitors=n,
+                )
+                for j in range(K - 1)
+            ]
+
+        p_per_visitor = [
+            AlignedVisitorArray(values=p_vals[k], n_visitors=n) for k in range(K)
+        ]
+        m_per_visitor: list[AlignedVisitorArray] | None = (
+            [AlignedVisitorArray(values=m_vals[k], n_visitors=n) for k in range(K)]
+            if m_vals is not None
+            else None
+        )
+
+        return CalibrationTruth(
+            effect=truth_result.effect,
+            metric_id=metric_mode.metric_id,
+            metric_family=family,
+            effect_components=truth_result.effect_components,
+            cate_per_visitor=None,
+            contrast_cate_per_visitor=contrast_cate_per_visitor,
+            p_per_visitor=p_per_visitor,
+            m_per_visitor=m_per_visitor,
+        )
+
+    # K=2 (paired) branch — existing behavior unchanged.
+    assert truth_result.cate_per_visitor is not None, (
+        "build_truth: K=2 TruthResult must have cate_per_visitor non-None"
+    )
     n = truth_result.cate_per_visitor.n_visitors
 
     # Wire through raw surface values as AlignedVisitorArrays for hurdle metrics.
@@ -1011,16 +1205,16 @@ def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> Calibrati
     # Use effective m values (= analytical cart expected revenue when cart,
     # = raw surface values when lognormal) for CalibrationTruth so downstream
     # calibration compares against the correct ground truth.
-    m0_vals = truth_result.m0_effective if truth_result.m0_effective is not None else truth_result.m0_values
-    m1_vals = truth_result.m1_effective if truth_result.m1_effective is not None else truth_result.m1_values
-    m0_per_visitor = (
-        AlignedVisitorArray(values=m0_vals, n_visitors=n)
-        if m0_vals is not None
+    m0_vals_k2 = truth_result.m0_effective if truth_result.m0_effective is not None else truth_result.m0_values
+    m1_vals_k2 = truth_result.m1_effective if truth_result.m1_effective is not None else truth_result.m1_values
+    m0_per_visitor_k2 = (
+        AlignedVisitorArray(values=m0_vals_k2, n_visitors=n)
+        if m0_vals_k2 is not None
         else None
     )
-    m1_per_visitor = (
-        AlignedVisitorArray(values=m1_vals, n_visitors=n)
-        if m1_vals is not None
+    m1_per_visitor_k2 = (
+        AlignedVisitorArray(values=m1_vals_k2, n_visitors=n)
+        if m1_vals_k2 is not None
         else None
     )
 
@@ -1034,8 +1228,8 @@ def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> Calibrati
         aov_cate_per_visitor=truth_result.aov_per_visitor,
         p0_per_visitor=p0_per_visitor,
         p1_per_visitor=p1_per_visitor,
-        m0_per_visitor=m0_per_visitor,
-        m1_per_visitor=m1_per_visitor,
+        m0_per_visitor=m0_per_visitor_k2,
+        m1_per_visitor=m1_per_visitor_k2,
     )
 
 
