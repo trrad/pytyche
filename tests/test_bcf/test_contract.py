@@ -5188,3 +5188,124 @@ def test_fit_joint_hurdle_bcf_k3_recovers_planted_effects() -> None:
         f"treatment 2 effect not localized: mean@x1<0={post2[seg2].mean():.2f} (>=10?), "
         f"mean@x1>0={post2[~seg2].mean():.2f} (<=6?)"
     )
+
+
+# ---------------------------------------------------------------------------
+# K>=3 stability fingerprints (tasks 10.2 / 10.3 / 10.4)
+#
+# Permanent Layer-2 regression anchors for the multi-arm fit. The DGP is a
+# small synthetic balanced K-treatment hurdle dataset (NOT the generator) so a
+# generator change cannot move the kernel fingerprint. Compared within 1e-3 —
+# the MV (K>=3) leaf draw goes through jnp.linalg, whose multithreaded-BLAS
+# reduction order gives ~1e-7 sub-ULP jitter run-to-run; 1e-3 absorbs it and
+# still catches any real drift. Baselines captured post-change (the K>=3 path
+# is new) by ``_capture_joint_kn_fingerprints`` below.
+# ---------------------------------------------------------------------------
+
+
+def _make_joint_kn_inputs(K: int, n: int, seed: int):
+    """Synthetic balanced K-treatment hurdle dataset (all K levels present)."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    Z = np.tile(np.arange(K), n // K).astype(np.int32)
+    m = len(Z)
+    X = rng.standard_normal((m, 3)).astype(np.float32)
+    convert = rng.random(m) < 0.4
+    Y_rev = np.where(
+        convert, np.exp(rng.standard_normal(m)).astype(np.float32), 0.0
+    ).astype(np.float32)
+    propensity = np.full(m, 1.0 / K, dtype=np.float32)
+    return X, Z, Y_rev, propensity
+
+
+# (K, n, seed, baseline file, fit-config kwargs) for the two stress shapes.
+_K3_FP = {
+    "K": 3, "n": 300, "seed": 31337, "baseline": "baseline_joint_k3.json",
+    "config": {"num_burnin": 200, "num_mcmc": 200, "num_trees_mu": 20, "num_trees_tau": 10,
+               "num_gfr_sweeps": 5, "random_seed": 42, "num_chains": 1,
+               "retain_channel_samples": True},
+}
+_K10_FP = {
+    "K": 10, "n": 500, "seed": 101010, "baseline": "baseline_joint_k10.json",
+    "config": {"num_burnin": 100, "num_mcmc": 100, "num_trees_mu": 20, "num_trees_tau": 10,
+               "num_gfr_sweeps": 5, "random_seed": 42, "num_chains": 1,
+               "retain_channel_samples": True},
+}
+
+
+def _joint_fingerprint(spec: dict) -> dict:
+    """Fit the synthetic K-arm DGP for ``spec`` and return its fingerprint dict."""
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    X, Z, Y_rev, propensity = _make_joint_kn_inputs(spec["K"], spec["n"], spec["seed"])
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, GPUBCFConfig(**spec["config"]))
+    rpv = np.asarray(result.rpv_cate_samples)
+    p = np.asarray(result.p_samples)
+    sev = np.asarray(result.sev_samples)
+    tau0 = np.asarray(result.tau0_samples)
+    return {
+        "rpv_shape": list(rpv.shape), "p_shape": list(p.shape),
+        "sev_shape": list(sev.shape), "tau0_shape": list(tau0.shape),
+        "rpv_mean_first5": rpv.mean(axis=1)[:5].tolist(),   # (5, K-1)
+        "p_mean_first5": p.mean(axis=1)[:5].tolist(),       # (5, K)
+        "sev_mean_first5": sev.mean(axis=1)[:5].tolist(),   # (5, K)
+        "tau0_first5": tau0[:5].tolist(),
+    }
+
+
+def _check_joint_fingerprint(spec: dict) -> None:
+    import json
+    from pathlib import Path
+
+    import numpy as np
+
+    path = Path(__file__).resolve().parent / "baselines" / spec["baseline"]
+    if not path.exists():
+        pytest.fail(
+            f"{spec['baseline']} missing — capture it first via "
+            "`_capture_joint_kn_fingerprints()` (tasks 10.2/10.3)."
+        )
+    ref = json.loads(path.read_text())
+    now = _joint_fingerprint(spec)
+    for shp in ("rpv_shape", "p_shape", "sev_shape", "tau0_shape"):
+        assert now[shp] == ref[shp], (
+            f"K={spec['K']} {shp} drifted: {now[shp]} vs baseline {ref[shp]}"
+        )
+    for key in ("rpv_mean_first5", "p_mean_first5", "sev_mean_first5", "tau0_first5"):
+        np.testing.assert_allclose(
+            np.asarray(now[key]), np.asarray(ref[key]), atol=1e-3, rtol=0,
+            err_msg=f"K={spec['K']} fingerprint {key} drifted beyond 1e-3 from baseline",
+        )
+
+
+def _capture_joint_kn_fingerprints() -> None:
+    """One-off capture of the K=3 / K=10 fingerprint baselines (tasks 10.2/10.3).
+
+    Not a test. Run on the local GPU::
+
+        python -c "from tests.test_bcf.test_contract import _capture_joint_kn_fingerprints as c; c()"
+    """
+    import json
+    from pathlib import Path
+
+    for spec in (_K3_FP, _K10_FP):
+        fp = _joint_fingerprint(spec)
+        path = Path(__file__).resolve().parent / "baselines" / spec["baseline"]
+        path.write_text(json.dumps(fp, indent=1))
+        print(f"wrote {path} rpv_shape={fp['rpv_shape']} tau0_shape={fp['tau0_shape']}")
+
+
+@pytest.mark.gpu
+def test_joint_hurdle_bcf_k3_fingerprint() -> None:
+    """K=3 multi-arm fit is stable vs the pinned baseline (task 10.4)."""
+    _check_joint_fingerprint(_K3_FP)
+
+
+@pytest.mark.gpu
+def test_joint_hurdle_bcf_k10_fingerprint() -> None:
+    """K=10 stress-shape fit is stable vs the pinned baseline (task 10.4)."""
+    _check_joint_fingerprint(_K10_FP)
