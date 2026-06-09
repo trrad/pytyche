@@ -251,6 +251,14 @@ class MetricMode:
     populate ``p_surfaces`` (length K) and, for hurdle metrics,
     ``m_surfaces`` and ``sigma_surfaces`` (also length K).  K must be ≥ 2.
 
+    Every surface is a function of the individual user's attributes ``X``.  A
+    ``SurfaceConfig`` carries the potential-outcome surface for ONE treatment
+    level: ``p_surfaces[k](X)`` is the conversion potential outcome a user with
+    features ``X`` WOULD show under treatment level ``k`` (level 0 = control,
+    the prognostic baseline; levels 1…K−1 = treated).  The surfaces are not
+    properties of an experiment arm — an arm is a randomization realization
+    that merely selects which of a user's K potential outcomes is observed.
+
     For binary metrics (``"conversion_rate"``): only conversion probability
     surfaces are needed; severity/sigma surfaces must be ``None``.
 
@@ -259,15 +267,19 @@ class MetricMode:
 
     Fields:
         metric_id: Canonical metric name.  Must be a known metric.
-        p0_surface: Control conversion probability surface (paired form).
-        p1_surface: Treatment conversion probability surface (paired form).
+        p0_surface: Control (level-0) conversion potential-outcome surface (paired form).
+        p1_surface: Treated (level-1) conversion potential-outcome surface (paired form).
         m0_surface: Control severity (AOV) surface.  Hurdle paired form only.
-        m1_surface: Treatment severity (AOV) surface.  Hurdle paired form only.
+        m1_surface: Treated severity (AOV) surface.  Hurdle paired form only.
         sigma0_surface: Control LogNormal dispersion surface.  Hurdle paired only.
-        sigma1_surface: Treatment LogNormal dispersion surface.  Hurdle paired only.
-        p_surfaces: Per-arm conversion probability surfaces (K-arm form).
-        m_surfaces: Per-arm severity surfaces (K-arm hurdle form).
-        sigma_surfaces: Per-arm LogNormal dispersion surfaces (K-arm hurdle form).
+        sigma1_surface: Treated LogNormal dispersion surface.  Hurdle paired only.
+        p_surfaces: Conversion potential-outcome surfaces, one per treatment
+            level (length K, index 0 = control).  Each is a function of user
+            attributes ``X``.
+        m_surfaces: Severity potential-outcome surfaces, one per treatment
+            level (length K).  Hurdle K-arm form.
+        sigma_surfaces: LogNormal dispersion surfaces, one per treatment level
+            (length K).  Hurdle K-arm form.
     """
 
     metric_id: str

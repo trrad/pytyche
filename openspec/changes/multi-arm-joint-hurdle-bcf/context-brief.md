@@ -359,6 +359,45 @@ step/State primitive is reached, vendor pin unchanged.
     folded forward. Verified: 176 tests green (incl. test_visual_confidence), CLI pyright 0 across
     core.py/contracts.py/visual_confidence.py. Test-writer + implementer (sonnet) dispatched; orchestrator
     reviewed the full diff + ran the gate.
-  - NEXT: Batch 9-II — `_build_clustered_surfaces` K-arm + `_template_clustered_realistic(K=…)` explicit
-    param (today swallowed by `**_kwargs` at scenarios.py:1944). K=2 must stay bit-identical to the §1.4
-    snapshot `tests/test_generate/baselines/clustered_realistic_pre.json` (verified to exist, 506KB).
+  - **DECISIONS (this session, post-9-I, confirmed with user):**
+    - **Terminology (load-bearing — was getting wrong):** an *arm* is a randomization realization over the
+      user-base; it has NO intrinsic conv/severity. Conversion prob & severity are POTENTIAL OUTCOMES of
+      (user, treatment-level), i.e. functions of user attributes `x`. There are **K per-treatment-level
+      potential-outcome surfaces** (`p_surfaces`/`m_surfaces`/`sigma_surfaces`, `p_per_visitor`, `p_samples`
+      — level 0 = control) and **K−1 per-TREATMENT effects** (the contrasts: `contrast_cate_per_visitor`,
+      `rpv_cate_samples`, tau-leaf vectors). Surfaces=K (per treatment level); effects=K−1 (per treatment).
+      Fixed the loose "per-arm" wording in the 9-I docstrings (MetricMode/CalibrationTruth) → potential-
+      outcome / treatment-level language.
+    - **Bit-identity is NOT crucial (user) — statistical parity is the bar.** For THIS change we still keep
+      the K=2 split (free bit-identity, §1.4 + inference fingerprints stay structural guarantees), but if
+      extending SHARED signal helpers perturbs K=2 float ops, verify statistical parity instead of
+      contorting for bytes.
+    - **Unification is the agreed END-STATE (user): collapse K=2 into the single multivariate/arm path
+      across BOTH generator + inference, once K≥3 is proven equivalent.** K=2 is a strict subset of the
+      K≥3 path w/ a couple of point optimizations (inference count-precompute `basis²=0.25` shortcut; none
+      on the generator). FILE this as a follow-up OpenSpec change (generator+inference together; K=2
+      verified by statistical parity). The separate path is temporary verification scaffolding, NOT the
+      destination. The only genuinely-new code in this whole change is the multivariate leaf draw (Cholesky
+      over the (K−1) vector) — because the count-based shortcut dies under contrast coding; everything else
+      (esp. the generator) is "lists instead of pairs."
+    - **DGP for K≥3 clustered_realistic:** a small deterministic generator (~30-line helper) of K−1 DISTINCT
+      treatment responses from the base 4-cluster deltas — suggested scheme: cyclic-shift the per-cluster
+      treatment-response assignment by `t` + per-treatment magnitude (linspace) + scale HTE amplitude, so
+      each treatment has a distinct cross-cluster effect PATTERN (not a collinear scaling). Control
+      (prognostic) surfaces stay the base per-cluster prognostic. Caveat ON RECORD: genuine non-collinearity
+      caps at n_clusters(=4) directions — K=3 (2 treatments) is trivially clean & is the ONLY SBC-swept K
+      (12.4); K=10 (9 treatments) is a fingerprint/timing STRESS shape (10.3/11.3), mild collinearity OK.
+      DEFER the caller-facing explicit `treatment_profiles=` override (YAGNI — spec scenarios pass only K).
+    - **Seam:** do NOT touch `_build_scenario` (shared by ~9 templates, all K=2 — ripple/regression risk).
+      `_template_clustered_realistic` dispatches on K: K==2 → untouched `_build_scenario`; K≥3 → separate
+      K-arm assembly (new helper) building the K-arm MetricMode (p/m/sigma_surfaces lists) + AssignmentConfig
+      (arm_allocation=uniform). Two K=2 DGP quirks to NOT replicate at K≥3 (clean instead): (1) K=2 discards
+      the heterogeneous control m0 and uses constant m0=50 — K≥3 uses the heterogeneous control baseline
+      consistently; (2) sigma constant across levels (matches K=2 sigma0==sigma1). Test idiom:
+      `tests/test_generate/test_clustered_templates.py:_compute_per_visitor_cate` (sample from
+      `config.feature_sampler`, eval `config.metric_mode.<surface>.fn(X)`).
+  - NEXT: Batch 9-II — `_template_clustered_realistic(K=…)` explicit param (today swallowed by `**_kwargs`
+    at scenarios.py:1944) + K≥3 surface assembly. K=2 bit-identical to §1.4 snapshot
+    `tests/test_generate/baselines/clustered_realistic_pre.json` (exists, 506KB). Tests assert PROPERTIES
+    (distinct/deterministic/non-collinear-at-K3/four-cluster-preserved/K2-unchanged), not the exact
+    shift+scale formula.

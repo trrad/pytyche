@@ -588,11 +588,13 @@ class CalibrationTruth:
     (``contrast_cate_per_visitor``, ``p_per_visitor``, ``m_per_visitor``)
     are ``None``.
 
-    **K≥3 dispatch:** ``cate_per_visitor`` is ``None``; the legacy paired arm
+    **K≥3 dispatch:** ``cate_per_visitor`` is ``None``; the legacy paired
     fields (``p0/p1/m0/m1_per_visitor``) are ``None``.
-    ``contrast_cate_per_visitor`` (length K−1) carries the per-contrast CATEs
-    (each arm vs. control); ``p_per_visitor`` and ``m_per_visitor`` (each
-    length K) carry the per-arm channel truth.
+    ``contrast_cate_per_visitor`` (length K−1) carries the per-treatment
+    effects (each treatment level vs. control, the heterogeneous CATEs);
+    ``p_per_visitor`` and ``m_per_visitor`` (each length K) carry the
+    per-visitor potential-outcome truth under each treatment level (index
+    0 = control).
 
     Fields:
         effect: Absolute metric-native treatment effect (e.g. +$0.12 RPV).
@@ -614,13 +616,14 @@ class CalibrationTruth:
             Hurdle K=2 only; ``None`` for binary or K≥3.
         m1_per_visitor: Per-visitor treatment severity means.
             Hurdle K=2 only; ``None`` for binary or K≥3.
-        contrast_cate_per_visitor: Per-contrast per-visitor CATEs (K≥3).
-            Length K−1 list (one entry per non-control arm vs. control).
+        contrast_cate_per_visitor: Per-treatment-effect per-visitor CATEs (K≥3).
+            Length K−1 list (one entry per treatment level vs. control); each
+            is the heterogeneous treatment effect realized on the visitor rows.
             ``None`` at K=2.
-        p_per_visitor: Per-arm per-visitor conversion probabilities (K≥3).
-            Length K.  ``None`` at K=2.
-        m_per_visitor: Per-arm per-visitor severity means (K≥3).
-            Length K.  ``None`` at K=2.
+        p_per_visitor: Per-visitor conversion potential outcomes under each
+            treatment level (K≥3).  Length K, index 0 = control.  ``None`` at K=2.
+        m_per_visitor: Per-visitor severity potential outcomes under each
+            treatment level (K≥3).  Length K, index 0 = control.  ``None`` at K=2.
     """
 
     CONTRACT_VERSION: ClassVar[int] = 2
