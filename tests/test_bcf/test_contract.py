@@ -1301,6 +1301,345 @@ def test_compute_basis_stress_shape_k10() -> None:
             )
 
 
+def test_hurdle_suff_stats_scalar_path_preserved_k2() -> None:
+    """`_hurdle_resid_sums` (scalar path) is unperturbed by the multivariate extension.
+
+    Preservation guard — passes before AND after the multi-arm extension lands.
+    Calls the existing scalar `_hurdle_resid_sums` on a fully explicit K=2
+    example (6 observations, 3 leaves, scalar basis in {-0.5, +0.5}) and asserts
+    `sum_hr_conv` / `sum_hr_sev` match a numpy reference computed by an independent
+    per-leaf loop.
+
+    Hand-constructed inputs
+    -----------------------
+    n=6, tree_size=3.  leaf_indices=[0,1,2,0,1,2].
+    basis (scalar): obs 0,2,4 → -0.5 (control); obs 1,3,5 → +0.5 (treated).
+    resid_conv=[1,2,3,4,5,6] (all float32).
+    resid_sev=[0.5,1.5,2.5,3.5,4.5,5.5] (all float32).
+    conv_mask=[T,T,F,F,T,T].
+
+    Per-leaf reference (computed inline, independent of the function under test):
+      leaf 0 (obs 0,3): sum_hr_conv= (-0.5)*1 + 0.5*4 = 1.5
+                         sum_hr_sev = T*(-0.5)*0.5 + F*0.5*3.5 = -0.25
+      leaf 1 (obs 1,4): sum_hr_conv= 0.5*2 + (-0.5)*5 = -1.5
+                         sum_hr_sev = T*0.5*1.5 + T*(-0.5)*4.5 = -1.5
+      leaf 2 (obs 2,5): sum_hr_conv= (-0.5)*3 + 0.5*6 = 1.5
+                         sum_hr_sev = F*(-0.5)*2.5 + T*0.5*5.5 = 2.75
+
+    Per multi-arm-joint-hurdle-bcf spec scenario "Scalar path preservation guard (K=2)".
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _hurdle_resid_sums
+
+    leaf_indices = jnp.array([0, 1, 2, 0, 1, 2], dtype=jnp.int32)
+    basis = jnp.array([-0.5, 0.5, -0.5, 0.5, -0.5, 0.5], dtype=jnp.float32)
+    resid_conv = jnp.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], dtype=jnp.float32)
+    resid_sev = jnp.array([0.5, 1.5, 2.5, 3.5, 4.5, 5.5], dtype=jnp.float32)
+    conv_mask = jnp.array([True, True, False, False, True, True], dtype=bool)
+    tree_size = 3
+
+    sum_hr_conv, sum_hr_sev = _hurdle_resid_sums(
+        leaf_indices, resid_conv, resid_sev, conv_mask, basis, tree_size,
+    )
+
+    # Reference: independent per-leaf numpy scatter (not via the function under test).
+    leaf_idx_np = np.array([0, 1, 2, 0, 1, 2])
+    basis_np = np.array([-0.5, 0.5, -0.5, 0.5, -0.5, 0.5], dtype=np.float32)
+    rc_np = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], dtype=np.float32)
+    rs_np = np.array([0.5, 1.5, 2.5, 3.5, 4.5, 5.5], dtype=np.float32)
+    mask_np = np.array([True, True, False, False, True, True])
+
+    ref_conv = np.zeros(tree_size, dtype=np.float32)
+    ref_sev = np.zeros(tree_size, dtype=np.float32)
+    np.add.at(ref_conv, leaf_idx_np, basis_np * rc_np)
+    np.add.at(ref_sev, leaf_idx_np, mask_np.astype(np.float32) * basis_np * rs_np)
+
+    # Expected values derived from the hand calculation above.
+    np.testing.assert_allclose(
+        np.asarray(sum_hr_conv),
+        ref_conv,
+        atol=1e-5,
+        err_msg=(
+            "sum_hr_conv (scalar path) must equal the per-leaf basis·resid_conv sum; "
+            "expected [1.5, -1.5, 1.5]."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(sum_hr_sev),
+        ref_sev,
+        atol=1e-5,
+        err_msg=(
+            "sum_hr_sev (scalar path) must equal the per-leaf mask·basis·resid_sev "
+            "sum (converters only); expected [-0.25, -1.5, 2.75]."
+        ),
+    )
+
+
+def test_hurdle_suff_stats_multivariate_k3() -> None:
+    """`_hurdle_resid_sums_mv` returns correct per-leaf first- and second-order stats for K=3.
+
+    Must FAIL before the multivariate function is implemented (AttributeError
+    on import since `_hurdle_resid_sums_mv` does not yet exist in lml.py).
+
+    Hand-constructed K=3 example
+    ----------------------------
+    n=9, tree_size=3, K-1=2.  Three observations per leaf, one per arm value.
+    Basis rows:
+      control (Z=0): (-0.5, -0.5)
+      arm 1   (Z=1): ( 0.5,  0.0)
+      arm 2   (Z=2): ( 0.0,  0.5)
+    Leaf assignments and data:
+      obs 0: leaf=0, basis=(-0.5,-0.5), resid_conv=1.0, resid_sev=0.5,  mask=True
+      obs 1: leaf=0, basis=(+0.5, 0.0), resid_conv=2.0, resid_sev=1.0,  mask=True
+      obs 2: leaf=0, basis=( 0.0,+0.5), resid_conv=3.0, resid_sev=2.0,  mask=False
+      obs 3: leaf=1, basis=(-0.5,-0.5), resid_conv=2.0, resid_sev=1.5,  mask=False
+      obs 4: leaf=1, basis=(+0.5, 0.0), resid_conv=1.0, resid_sev=0.5,  mask=True
+      obs 5: leaf=1, basis=( 0.0,+0.5), resid_conv=4.0, resid_sev=3.0,  mask=True
+      obs 6: leaf=2, basis=(-0.5,-0.5), resid_conv=3.0, resid_sev=2.5,  mask=True
+      obs 7: leaf=2, basis=(+0.5, 0.0), resid_conv=5.0, resid_sev=4.0,  mask=False
+      obs 8: leaf=2, basis=( 0.0,+0.5), resid_conv=2.0, resid_sev=1.0,  mask=True
+
+    Shape contract:
+      sum_hr_conv : (tree_size, 2)     first-order conv (all visitors)
+      sum_hr_sev  : (tree_size, 2)     first-order sev  (converters only)
+      sum_h2_conv : (tree_size, 2, 2)  second-order conv (all visitors)
+      sum_h2_sev  : (tree_size, 2, 2)  second-order sev  (converters only)
+
+    Key second-order invariant verified inline:
+      Each leaf sees exactly one of each arm type, so sum_h2_conv[L] is the
+      same for all three leaves:
+        [[0.25+0.25, 0.25], [0.25, 0.25+0.25]] = [[0.5, 0.25],[0.25, 0.5]]
+      The control row contributes 0.25 to ALL four entries (both diagonal and
+      off-diagonal entries receive basis_i*basis_j = (-0.5)*(-0.5) = 0.25).
+      An arm-1 row contributes 0.25 to [0,0] only; arm-2 row to [1,1] only.
+
+    Per multi-arm-joint-hurdle-bcf spec scenario
+    "Multivariate sufficient statistics — K=3 shape and value contract".
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _hurdle_resid_sums_mv  # does not exist yet → RED
+
+    # ---- inputs ----
+    leaf_indices = jnp.array([0, 0, 0, 1, 1, 1, 2, 2, 2], dtype=jnp.int32)
+    basis = jnp.array(
+        [
+            [-0.5, -0.5],  # obs 0: control
+            [ 0.5,  0.0],  # obs 1: arm 1
+            [ 0.0,  0.5],  # obs 2: arm 2
+            [-0.5, -0.5],  # obs 3: control
+            [ 0.5,  0.0],  # obs 4: arm 1
+            [ 0.0,  0.5],  # obs 5: arm 2
+            [-0.5, -0.5],  # obs 6: control
+            [ 0.5,  0.0],  # obs 7: arm 1
+            [ 0.0,  0.5],  # obs 8: arm 2
+        ],
+        dtype=jnp.float32,
+    )
+    resid_conv = jnp.array([1.0, 2.0, 3.0, 2.0, 1.0, 4.0, 3.0, 5.0, 2.0], dtype=jnp.float32)
+    resid_sev  = jnp.array([0.5, 1.0, 2.0, 1.5, 0.5, 3.0, 2.5, 4.0, 1.0], dtype=jnp.float32)
+    conv_mask  = jnp.array([True, True, False, False, True, True, True, False, True], dtype=bool)
+    tree_size = 3
+
+    sum_hr_conv, sum_hr_sev, sum_h2_conv, sum_h2_sev = _hurdle_resid_sums_mv(
+        leaf_indices, resid_conv, resid_sev, conv_mask, basis, tree_size,
+    )
+
+    # ---- shape contract ----
+    assert sum_hr_conv.shape == (tree_size, 2), (
+        f"sum_hr_conv must have shape (tree_size, 2) = (3, 2), got {sum_hr_conv.shape}"
+    )
+    assert sum_hr_sev.shape == (tree_size, 2), (
+        f"sum_hr_sev must have shape (tree_size, 2) = (3, 2), got {sum_hr_sev.shape}"
+    )
+    assert sum_h2_conv.shape == (tree_size, 2, 2), (
+        f"sum_h2_conv must have shape (tree_size, 2, 2) = (3, 2, 2), got {sum_h2_conv.shape}"
+    )
+    assert sum_h2_sev.shape == (tree_size, 2, 2), (
+        f"sum_h2_sev must have shape (tree_size, 2, 2) = (3, 2, 2), got {sum_h2_sev.shape}"
+    )
+
+    # ---- independent numpy reference (per-leaf loop, not re-deriving the fn) ----
+    leaf_idx_np = np.array([0, 0, 0, 1, 1, 1, 2, 2, 2])
+    basis_np = np.array(basis, dtype=np.float32)  # (9, 2)
+    rc_np = np.array(resid_conv, dtype=np.float32)
+    rs_np = np.array(resid_sev, dtype=np.float32)
+    mask_np = np.array([True, True, False, False, True, True, True, False, True])
+
+    ref_hr_conv = np.zeros((tree_size, 2), dtype=np.float32)
+    ref_hr_sev  = np.zeros((tree_size, 2), dtype=np.float32)
+    ref_h2_conv = np.zeros((tree_size, 2, 2), dtype=np.float32)
+    ref_h2_sev  = np.zeros((tree_size, 2, 2), dtype=np.float32)
+
+    for v in range(len(leaf_idx_np)):
+        L = leaf_idx_np[v]
+        b = basis_np[v]        # (2,)
+        ref_hr_conv[L] += b * rc_np[v]
+        ref_h2_conv[L] += np.outer(b, b)
+        if mask_np[v]:
+            ref_hr_sev[L] += b * rs_np[v]
+            ref_h2_sev[L] += np.outer(b, b)
+
+    np.testing.assert_allclose(
+        np.asarray(sum_hr_conv),
+        ref_hr_conv,
+        atol=1e-5,
+        err_msg=(
+            "sum_hr_conv must equal per-leaf Σ basis_v * resid_conv_v (all visitors). "
+            "Expected leaf 0: [0.5, 1.0], leaf 1: [-0.5, 1.0], leaf 2: [1.0, -0.5]."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(sum_hr_sev),
+        ref_hr_sev,
+        atol=1e-5,
+        err_msg=(
+            "sum_hr_sev must equal per-leaf Σ conv_mask_v * basis_v * resid_sev_v "
+            "(converters only). "
+            "Expected leaf 0: [0.25, -0.25], leaf 1: [0.25, 1.5], leaf 2: [-1.25, -0.75]."
+        ),
+    )
+
+    # Second-order: all three leaves see one control + one arm1 + one arm2 obs,
+    # so sum_h2_conv must equal [[0.5, 0.25],[0.25, 0.5]] for every leaf.
+    np.testing.assert_allclose(
+        np.asarray(sum_h2_conv),
+        ref_h2_conv,
+        atol=1e-5,
+        err_msg=(
+            "sum_h2_conv must equal per-leaf Σ outer(basis_v, basis_v) (all visitors). "
+            "All three leaves see one control + one arm-1 + one arm-2 observation:\n"
+            "  control row (-0.5,-0.5) contributes 0.25 to ALL four 2×2 entries "
+            "(off-diagonals included, since (-0.5)×(-0.5)=0.25);\n"
+            "  arm-1 row (0.5,0.0) contributes 0.25 to entry [0,0] only;\n"
+            "  arm-2 row (0.0,0.5) contributes 0.25 to entry [1,1] only.\n"
+            "Expected sum_h2_conv[L] = [[0.5,0.25],[0.25,0.5]] for every leaf L."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(sum_h2_sev),
+        ref_h2_sev,
+        atol=1e-5,
+        err_msg=(
+            "sum_h2_sev must equal per-leaf Σ conv_mask_v * outer(basis_v, basis_v) "
+            "(converters only). Masks differ per leaf so sev matrices vary."
+        ),
+    )
+
+    # Inline spot-check of the documented off-diagonal invariant for sum_h2_conv:
+    # In every leaf the control row contributes outer((-0.5,-0.5),(-0.5,-0.5)),
+    # which populates ALL four entries with 0.25 (diagonals AND off-diagonals).
+    for L in range(tree_size):
+        h2 = np.asarray(sum_h2_conv[L])
+        assert h2[0, 1] == pytest.approx(0.25, abs=1e-5), (
+            f"sum_h2_conv[{L}][0,1] must be 0.25 (off-diagonal from control row), "
+            f"got {h2[0,1]!r}."
+        )
+        assert h2[1, 0] == pytest.approx(0.25, abs=1e-5), (
+            f"sum_h2_conv[{L}][1,0] must be 0.25 (off-diagonal from control row), "
+            f"got {h2[1,0]!r}."
+        )
+
+
+def test_hurdle_suff_stats_multivariate_linearity() -> None:
+    """`_hurdle_resid_sums_mv` first-order stats scale linearly in basis; second-order quadratically.
+
+    Must FAIL before the multivariate function is implemented (AttributeError
+    on import since `_hurdle_resid_sums_mv` does not yet exist in lml.py).
+
+    Uses the same K=3 hand-constructed example as `test_hurdle_suff_stats_multivariate_k3`:
+    9 observations across 3 leaves with a (9,2) basis, residuals, and converter mask.
+    The basis is scaled by alpha=3.0; residuals and mask are held fixed.
+
+    Asserts:
+      sum_hr_*(alpha·basis)   ≈ alpha   * sum_hr_*(basis)    (linear in basis)
+      sum_h2_*(alpha·basis)   ≈ alpha²  * sum_h2_*(basis)    (quadratic in basis)
+
+    This mirrors the scalar-path linearity test (`test_hurdle_sufficient_stats_basis_linearity`)
+    but extended to the multivariate case and verifies both channels independently.
+
+    Per multi-arm-joint-hurdle-bcf spec scenario
+    "Multivariate sufficient statistics — basis-linearity invariant (K=3)".
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.lml import _hurdle_resid_sums_mv  # does not exist yet → RED
+
+    leaf_indices = jnp.array([0, 0, 0, 1, 1, 1, 2, 2, 2], dtype=jnp.int32)
+    basis = jnp.array(
+        [
+            [-0.5, -0.5],
+            [ 0.5,  0.0],
+            [ 0.0,  0.5],
+            [-0.5, -0.5],
+            [ 0.5,  0.0],
+            [ 0.0,  0.5],
+            [-0.5, -0.5],
+            [ 0.5,  0.0],
+            [ 0.0,  0.5],
+        ],
+        dtype=jnp.float32,
+    )
+    resid_conv = jnp.array([1.0, 2.0, 3.0, 2.0, 1.0, 4.0, 3.0, 5.0, 2.0], dtype=jnp.float32)
+    resid_sev  = jnp.array([0.5, 1.0, 2.0, 1.5, 0.5, 3.0, 2.5, 4.0, 1.0], dtype=jnp.float32)
+    conv_mask  = jnp.array([True, True, False, False, True, True, True, False, True], dtype=bool)
+    tree_size = 3
+    alpha = jnp.float32(3.0)
+
+    hr_conv_1, hr_sev_1, h2_conv_1, h2_sev_1 = _hurdle_resid_sums_mv(
+        leaf_indices, resid_conv, resid_sev, conv_mask, basis, tree_size,
+    )
+    hr_conv_a, hr_sev_a, h2_conv_a, h2_sev_a = _hurdle_resid_sums_mv(
+        leaf_indices, resid_conv, resid_sev, conv_mask, alpha * basis, tree_size,
+    )
+
+    # First-order stats scale linearly with basis (alpha × basis → alpha × sum_hr).
+    np.testing.assert_allclose(
+        np.asarray(hr_conv_a),
+        float(alpha) * np.asarray(hr_conv_1),
+        atol=1e-5,
+        err_msg=(
+            "sum_hr_conv must scale linearly in basis: alpha·basis must produce "
+            "alpha·sum_hr_conv element-wise (all-visitor conv channel)."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(hr_sev_a),
+        float(alpha) * np.asarray(hr_sev_1),
+        atol=1e-5,
+        err_msg=(
+            "sum_hr_sev must scale linearly in basis: alpha·basis must produce "
+            "alpha·sum_hr_sev element-wise (converter-only sev channel)."
+        ),
+    )
+
+    # Second-order stats scale quadratically with basis (alpha · basis → alpha² · sum_h2).
+    np.testing.assert_allclose(
+        np.asarray(h2_conv_a),
+        float(alpha) ** 2 * np.asarray(h2_conv_1),
+        atol=1e-5,
+        err_msg=(
+            "sum_h2_conv must scale quadratically in basis: alpha·basis must produce "
+            "alpha²·sum_h2_conv element-wise (all-visitor outer-product matrix, "
+            "conv channel). outer(alpha·b, alpha·b) = alpha² · outer(b, b)."
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(h2_sev_a),
+        float(alpha) ** 2 * np.asarray(h2_sev_1),
+        atol=1e-5,
+        err_msg=(
+            "sum_h2_sev must scale quadratically in basis: alpha·basis must produce "
+            "alpha²·sum_h2_sev element-wise (converter-only outer-product matrix, "
+            "sev channel)."
+        ),
+    )
+
+
 # ============== Layer 2: End-to-End Numerical Fingerprints ==============
 # `@pytest.mark.gpu` — skipped at collection time when no CUDA-capable JAX backend
 # is present. Locks aggregate statistics from tiny seeded fits to BASELINE_* within

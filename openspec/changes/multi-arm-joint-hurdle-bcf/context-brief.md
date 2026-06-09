@@ -183,6 +183,14 @@ step/State primitive is reached, vendor pin unchanged.
 - [ ] Deferred follow-up (post-change-suite): add a realistic-scale, GPU-enabled
   companion to the lightweight CPU `{testcode}` doc examples — run via CI runner /
   local dev loop for real production-behavior validation. Not in scope for this change.
+- [ ] Deferred follow-up (v0.3+ — unify the two paths): **deprecate the K=2 scalar
+  path** once the multi-arm path is demonstrated to reproduce the scalar path's
+  values when invoked at K=2 (degenerate K−1=1). Concrete proof: run the MV path at
+  K=2 and compare to BASELINE_JOINT_SINGLE/MULTI (+ the scalar suff-stats references)
+  within tolerance → then the MV path becomes the single reference and the scalar
+  branch is removed. **Forward-compat constraint observed during this change:** the
+  MV path (`_compute_basis`, `_hurdle_resid_sums_mv`, the leaf draw) is kept general
+  in K−1 ≥ 1 (no hardcoded ≥2), so this equivalence demo needs no rework.
 - [x] Phase 3 — `_compute_basis(Z)` multi-arm contrast coding (3.1–3.5).
   `preprocess.py:_compute_basis` now dispatches on `K=int(Z.max())+1`: K=2 byte-identical
   `(n,)`; K≥3 returns `(n,K-1)` reference contrast (`basis[treated, Z-1]=+0.5`,
@@ -192,4 +200,13 @@ step/State primitive is reached, vendor pin unchanged.
   Folded in 2.7's `_compute_basis` docstring. Subagent TDD: test-writer → verified
   red (K3/K10 fail on shape) → implementer → orchestrator review (180/0 additive,
   contract tests unmodified, 3 pass).
-- [ ] Phase 4–14: 15/80 tasks complete.
+- [x] Phase 4 — multivariate sufficient statistics (4.1–4.4). Added
+  `lml.py:_hurdle_resid_sums_mv` (separate fn; scalar `_hurdle_resid_sums`
+  byte-untouched): per-leaf `sum_hr_{conv,sev}` `(tree_size,K-1)` and
+  `sum_h2_{conv,sev}` `(tree_size,K-1,K-1)` via scatter-add of `basis·resid` and
+  `basis⊗basis` (sev masked to converters). General in K-1≥1 (forward-compat).
+  Layer-1 contract tests (scalar preservation guard + K=3 value + α/α² linearity).
+  Review: 76/0 additive, 3 pass. NOTE: a Phase-4 test-writer subagent misreported
+  "3 pre-existing test_postrename_* failures" — FALSE; verified all 8 postrename
+  pass, suite still green.
+- [ ] Phase 5–14: 19/80 tasks complete.

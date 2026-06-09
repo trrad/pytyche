@@ -262,6 +262,82 @@ def _hurdle_resid_sums(
     return out[0], out[1]
 
 
+def _hurdle_resid_sums_mv(
+    leaf_indices: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    tree_size: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Per-leaf first- and second-order statistics for the multivariate hurdle (one tree).
+
+    Multivariate analogue of ``_hurdle_resid_sums`` for a ``(n, K-1)`` basis
+    matrix.  Per leaf L, accumulates four statistics over observations v in L:
+
+    First-order ``(K-1,)`` per leaf:
+        sum_hr_conv[L] = Σ_{v in L}           basis_v  * resid_conv_v
+        sum_hr_sev[L]  = Σ_{v in L} mask_v  * basis_v  * resid_sev_v
+
+    Second-order ``(K-1, K-1)`` per leaf (outer products):
+        sum_h2_conv[L] = Σ_{v in L}           outer(basis_v, basis_v)
+        sum_h2_sev[L]  = Σ_{v in L} mask_v  * outer(basis_v, basis_v)
+
+    ``conv`` stats accumulate ALL visitors; ``sev`` stats accumulate converters
+    only (``conv_mask == True``).  ``K-1`` is derived from ``basis.shape[1]``
+    so the function is valid for any K ≥ 2 (including K=2, i.e. K-1=1).
+
+    Parameters
+    ----------
+    leaf_indices : (n,) int
+        Leaf index for each observation.
+    resid_conv : (n,) float32
+        Residuals for the conversion channel (all visitors).
+    resid_sev : (n,) float32
+        Residuals for the severity channel (used only for converters).
+    conv_mask : (n,) bool
+        True for converting observations.
+    basis : (n, K-1) float32
+        Reference-contrast basis matrix.
+    tree_size : int
+        Total nodes in the tree heap.
+
+    Returns
+    -------
+    sum_hr_conv : (tree_size, K-1)
+    sum_hr_sev  : (tree_size, K-1)
+    sum_h2_conv : (tree_size, K-1, K-1)
+    sum_h2_sev  : (tree_size, K-1, K-1)
+    """
+    mask_f = conv_mask.astype(jnp.float32)  # (n,)
+
+    # First-order stats: shape (tree_size, K-1)
+    sum_hr_conv = (
+        jnp.zeros((tree_size, basis.shape[1]), dtype=jnp.float32)
+        .at[leaf_indices]
+        .add(basis * resid_conv[:, None])
+    )
+    sum_hr_sev = (
+        jnp.zeros((tree_size, basis.shape[1]), dtype=jnp.float32)
+        .at[leaf_indices]
+        .add(basis * (mask_f * resid_sev)[:, None])
+    )
+
+    # Second-order stats (outer products): shape (tree_size, K-1, K-1)
+    sum_h2_conv = (
+        jnp.zeros((tree_size, basis.shape[1], basis.shape[1]), dtype=jnp.float32)
+        .at[leaf_indices]
+        .add(basis[:, :, None] * basis[:, None, :])
+    )
+    sum_h2_sev = (
+        jnp.zeros((tree_size, basis.shape[1], basis.shape[1]), dtype=jnp.float32)
+        .at[leaf_indices]
+        .add(mask_f[:, None, None] * basis[:, :, None] * basis[:, None, :])
+    )
+
+    return sum_hr_conv, sum_hr_sev, sum_h2_conv, sum_h2_sev
+
+
 def _hurdle_count_trees(
     leaf_indices: jax.Array,
     conv_mask: jax.Array,

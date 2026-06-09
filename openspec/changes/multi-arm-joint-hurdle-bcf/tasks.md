@@ -29,10 +29,10 @@ Per the v0.2 workflow shift (docs/specs/types → tests → implementation), the
 
 ## 4. Implement multivariate sufficient statistics
 
-- [ ] 4.1 Extend the tau-forest accumulators in `src/pytyche/bcf/lml.py` (`_hurdle_sufficient_stats*` / the fused NN variants) to dispatch on `basis.ndim`. Scalar basis (mu forest, K = 2) routes to the existing accumulator. The `(n, K − 1)` tau basis computes per-leaf vector + matrix sufficient statistics: `sum_hr: (num_leaves, K − 1)` and `sum_h2: (num_leaves, K − 1, K − 1) = Σ basis·basisᵀ` (depends on the arm mix of the leaf, not a count).
-- [ ] 4.2 Pure-math test: K = 2 / mu-forest scalar outputs match the locked baseline bit-identically.
-- [ ] 4.3 Pure-math test: K = 3 multivariate stats accumulate correctly on a hand-constructed example (control fills off-diagonals; treatment-j hits one diagonal).
-- [ ] 4.4 Linearity test (multi-arm): scaling the basis by α scales the first-order stats by α and the second-order (matrix) stats by α² per-element.
+- [x] 4.1 Extend the tau-forest accumulators in `src/pytyche/bcf/lml.py` (`_hurdle_sufficient_stats*` / the fused NN variants) to dispatch on `basis.ndim`. Scalar basis (mu forest, K = 2) routes to the existing accumulator. The `(n, K − 1)` tau basis computes per-leaf vector + matrix sufficient statistics: `sum_hr: (num_leaves, K − 1)` and `sum_h2: (num_leaves, K − 1, K − 1) = Σ basis·basisᵀ` (depends on the arm mix of the leaf, not a count).
+- [x] 4.2 Pure-math test: K = 2 / mu-forest scalar outputs match the locked baseline bit-identically.
+- [x] 4.3 Pure-math test: K = 3 multivariate stats accumulate correctly on a hand-constructed example (control fills off-diagonals; treatment-j hits one diagonal).
+- [x] 4.4 Linearity test (multi-arm): scaling the basis by α scales the first-order stats by α and the second-order (matrix) stats by α² per-element.
 
 ## 5. Implement the tau-forest multivariate leaf update (MCMC + GFR)
 
