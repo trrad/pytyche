@@ -471,11 +471,19 @@ step/State primitive is reached, vendor pin unchanged.
     outside (planted ~20.5, shrinkage = Bayesian reg). **The MV leaf draw genuinely separates + recovers distinct
     per-treatment effects — the method WORKS at K≥3.** This is the correctness anchor the shape/identity/fingerprint
     tests never provided. (12.4's 50-seed SBC is the later statistical backstop.)
-  - **LINT DEBT (pre-push / Phase 14):** `tests/test_bcf/test_contract.py` has 11 PRE-EXISTING ruff errors (lines
-    484–3299, from Phase 5/6 test additions — accumulated because ruff runs on PUSH not commit): F401 unused
-    `jax`(2397)/`_gfr_sweep_forest_mv`(3152), B905 zip-no-strict (2367/2463/3299), C408 dict() (2345/2421), I001
-    (1710/2082), UP037 (2180), B009 (484). **B009@484 is DELIBERATE** (`getattr(pytyche,"JointGPUBCFResult")` dodges a
-    `__dataclass_params__` pyright FP — needs `# noqa: B009`, NOT auto-fix). Fix carefully before push (no bulk `--fix`).
-  - REMAINING: §10.2/10.3/10.4 (K3/K10 STABILITY fingerprints — regression anchors, lower priority than the recovery
-    anchor just landed), §10.5 (four-layer suite). Then Phase 11 (perf), 12 (invariants + 50-seed SBC backstop),
-    13 (docs), 14 (pre-archive: ruff debt, validate, verify, vendor-pin, sync, archive).
+  - [x] **LINT DEBT cleared (commit 82f7612).** The 11 pre-existing ruff errors in test_contract.py fixed (F401/I001/
+    UP037/C408/B905); `B009@484` got `# noqa` (deliberate getattr). Branch is ruff-clean for push.
+  - [x] **§10.2/10.3/10.4 K3/K10 stability fingerprints (commit 651d2ee).** Synthetic decoupled DGP, captured to
+    `baseline_joint_k{3,10}.json`, compared within 1e-3. Both `@pytest.mark.gpu` tests pass (140s).
+  - [x] **§10.5 four-layer suite GREEN (PHASE 10 COMPLETE).** Layer 0/1 CPU 47 passed (3:53) + Layer 2/3 GPU 14 passed
+    (10:06) = 61 tests. Binary-arm bit-identical, multi-arm fingerprints + recovery establish the new reference.
+- **PHASE 10 DONE (10.1–10.5 + the recovery anchor).** GPU verification gate passed: K=2 byte-for-byte preserved,
+  K≥3 fingerprints stable, K≥3 RECOVERS planted per-treatment effects (corr 0.89). Commits: 5c7a4a2 (§10.1),
+  4c6c623 (recovery), 82f7612 (lint), 651d2ee (K3/K10 fingerprints), dcebf38 (brief). The method is validated.
+  - NEXT (remaining phases, all lower-risk now the kernel is proven): **Phase 11** (perf characterization — K=2
+    no-regression bench, K=3 ~1.5× scale-up, K=10 stress + the in-scan-factorization perf-follow-up gate),
+    **Phase 12** (invariants 12.1–12.3 [mostly already asserted in the k3 end-to-end + recovery tests] + 12.4
+    50-seed SBC backstop — runs the per-contrast SBC decided in 9-III), **Phase 13** (docs publishing: run-tests.sh
+    docs tier, frontmatter/drift, coverage-baseline), **Phase 14** (pre-archive: openspec validate → /opsx:verify →
+    vendor-pin check → sync → archive). Note 12.1–12.3 invariants substantially overlap what the recovery + k3
+    end-to-end GPU tests already assert (RPV identity, p∈[0,1], tau0 scalar>0, sigma2=1/tau0) — verify + dedupe.
