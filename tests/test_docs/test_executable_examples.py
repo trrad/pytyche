@@ -139,15 +139,32 @@ def _collect_doc_files_with_blocks() -> list[tuple[Path, list[Block]]]:
 _FILES_WITH_BLOCKS = _collect_doc_files_with_blocks()
 
 
-def _ids_for_files() -> list[str]:
-    return [str(p.relative_to(REPO_ROOT)) for p, _ in _FILES_WITH_BLOCKS]
+# Docs whose {testcode} forward-references an API that is not yet implemented.
+# Keyed by repo-relative path -> reason. Marked xfail(strict=True): once the
+# enabling change lands and the block starts passing, the xpass fails the suite,
+# forcing this entry's removal — the "flip expectation when the API lands" gate.
+_XFAIL_DOCS: dict[str, str] = {
+    "docs/tutorials/first-hurdle-bcf-fit.md": (
+        "Uses the L2 public surface (fit_hurdle_bcf -> HurdleBCFResult carrying "
+        ".rpv_cate_samples) from openspec change pytyche-l2-power-user-api, not yet "
+        "implemented. Remove this entry when that change lands."
+    ),
+}
 
 
-@pytest.mark.parametrize(
-    "doc_path,blocks",
-    _FILES_WITH_BLOCKS,
-    ids=_ids_for_files() or ["no-doc-files-with-testcode"],
-)
+def _params_for_files() -> list:
+    if not _FILES_WITH_BLOCKS:
+        return [pytest.param(None, [], id="no-doc-files-with-testcode")]
+    params = []
+    for path, blocks in _FILES_WITH_BLOCKS:
+        rel = str(path.relative_to(REPO_ROOT))
+        reason = _XFAIL_DOCS.get(rel)
+        marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
+        params.append(pytest.param(path, blocks, marks=marks, id=rel))
+    return params
+
+
+@pytest.mark.parametrize("doc_path,blocks", _params_for_files())
 def test_doc_testcode_blocks_execute(
     doc_path: Path, blocks: list[Block]
 ) -> None:
