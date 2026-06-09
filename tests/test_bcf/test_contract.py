@@ -1121,6 +1121,186 @@ def test_log_marginal_hurdle_ratio_ng_zero_when_structures_match() -> None:
     )
 
 
+def test_compute_basis_binary_arm_coding_k2() -> None:
+    """`_compute_basis` maps K=2 arms to {-0.5, +0.5} and matches the pre-change snapshot.
+
+    Preservation guard (passes before and after the multi-arm dispatch change).
+    Locks two things:
+    1. Shape, dtype, and value contract for K=2 inputs: result is (n,) float32
+       with +0.5 where Z > 0.5 and -0.5 otherwise.
+    2. Bit-identity against the pre-change baseline snapshot
+       (tests/test_bcf/baselines/compute_basis_pre_k2.json), so any regression
+       in the binary-arm path is caught even after the dispatch branch lands.
+
+    Per multi-arm-joint-hurdle-bcf spec scenario
+    "Binary-arm basis is unchanged (K=2 preservation)".
+    """
+    import json
+    from pathlib import Path
+
+    import numpy as np
+
+    from pytyche.bcf.preprocess import _compute_basis
+
+    # Small explicit array covering both arm values.
+    Z = np.array([0, 1, 1, 0, 1], dtype=np.float32)
+    result = _compute_basis(Z)
+
+    # Shape and dtype.
+    assert result.shape == (5,), (
+        f"K=2 _compute_basis must return shape (n,), got {result.shape}"
+    )
+    assert result.dtype == np.float32, (
+        f"K=2 _compute_basis must return float32, got {result.dtype}"
+    )
+
+    # Value contract: +0.5 where treated, -0.5 where control.
+    np.testing.assert_array_equal(
+        result,
+        np.array([-0.5, 0.5, 0.5, -0.5, 0.5], dtype=np.float32),
+        err_msg=(
+            "K=2 _compute_basis must return -0.5 for control (Z==0) and "
+            "+0.5 for treated (Z==1)."
+        ),
+    )
+
+    # Bit-identity against the pre-change baseline snapshot.
+    baseline_path = Path(__file__).parent / "baselines" / "compute_basis_pre_k2.json"
+    with baseline_path.open() as fh:
+        d = json.load(fh)
+    Z_snap = np.array(d["Z"], dtype=np.float32)
+    expected = np.array(d["basis"], dtype=np.float32)
+    np.testing.assert_array_equal(
+        _compute_basis(Z_snap),
+        expected,
+        err_msg=(
+            "K=2 _compute_basis output must be bit-identical to the "
+            "compute_basis_pre_k2.json snapshot."
+        ),
+    )
+
+
+def test_compute_basis_reference_contrast_k3() -> None:
+    """`_compute_basis` returns a (n, 2) reference-contrast matrix for K=3 arms.
+
+    Must FAIL before the multi-arm dispatch is implemented (current code returns
+    shape (n,) regardless of K).
+
+    Contract for K=3:
+    - result shape is (n, 2), dtype float32
+    - column 0 encodes arm 1 vs control: +0.5 where Z==1, -0.5 where Z==0, 0 where Z==2
+    - column 1 encodes arm 2 vs control: +0.5 where Z==2, -0.5 where Z==0, 0 where Z==1
+
+    Per multi-arm-joint-hurdle-bcf spec scenario
+    "Multi-arm reference-contrast coding (K=3)".
+    """
+    import numpy as np
+
+    from pytyche.bcf.preprocess import _compute_basis
+
+    # Explicit array containing all three arm values (control=0, arm1=1, arm2=2).
+    Z = np.array([0, 1, 2, 1, 0, 2, 0, 1], dtype=np.float32)
+    n = len(Z)  # 8
+
+    result = _compute_basis(Z)
+
+    # Shape: must be (n, K-1) = (8, 2) for K=3.
+    assert result.shape == (n, 2), (
+        f"K=3 _compute_basis must return shape ({n}, 2), got {result.shape}"
+    )
+    assert result.dtype == np.float32, (
+        f"K=3 _compute_basis must return float32, got {result.dtype}"
+    )
+
+    # Column 0: arm 1 vs control reference contrast.
+    expected_col0 = np.where(
+        Z == 1, 0.5, np.where(Z == 0, -0.5, 0.0)
+    ).astype(np.float32)
+    np.testing.assert_array_equal(
+        result[:, 0],
+        expected_col0,
+        err_msg=(
+            "K=3 column 0 must be +0.5 where Z==1, -0.5 where Z==0, 0.0 where Z==2."
+        ),
+    )
+
+    # Column 1: arm 2 vs control reference contrast.
+    expected_col1 = np.where(
+        Z == 2, 0.5, np.where(Z == 0, -0.5, 0.0)
+    ).astype(np.float32)
+    np.testing.assert_array_equal(
+        result[:, 1],
+        expected_col1,
+        err_msg=(
+            "K=3 column 1 must be +0.5 where Z==2, -0.5 where Z==0, 0.0 where Z==1."
+        ),
+    )
+
+
+def test_compute_basis_stress_shape_k10() -> None:
+    """`_compute_basis` returns a (n, 9) reference-contrast matrix for K=10 arms.
+
+    Must FAIL before the multi-arm dispatch is implemented (current code returns
+    shape (n,) regardless of K).
+
+    Contract for K=10:
+    - result shape is (n, 9), dtype float32
+    - for each visitor v with Z[v] > 0: column Z[v]-1 is +0.5; all other columns are 0
+    - for each visitor v with Z[v] == 0 (control): every column is -0.5
+
+    Per multi-arm-joint-hurdle-bcf spec scenario
+    "Multi-arm stress: K=10 shape and value contract".
+    """
+    import numpy as np
+
+    from pytyche.bcf.preprocess import _compute_basis
+
+    # Explicit array with at least one observation per arm 0–9 (20 observations).
+    # Arm values 0..9 appear in order; repeat a few to make n > K.
+    Z = np.array(
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 3, 5, 7, 9, 2, 4, 6, 8],
+        dtype=np.float32,
+    )
+    n = len(Z)  # 20
+    K = 10
+
+    result = _compute_basis(Z)
+
+    # Shape: must be (n, K-1) = (20, 9).
+    assert result.shape == (n, K - 1), (
+        f"K=10 _compute_basis must return shape ({n}, {K - 1}), got {result.shape}"
+    )
+    assert result.dtype == np.float32, (
+        f"K=10 _compute_basis must return float32, got {result.dtype}"
+    )
+
+    # Value contract, checked per-visitor.
+    for v in range(n):
+        arm = int(Z[v])
+        if arm == 0:
+            # Control: every column is -0.5.
+            np.testing.assert_array_equal(
+                result[v, :],
+                np.full(K - 1, -0.5, dtype=np.float32),
+                err_msg=(
+                    f"K=10 visitor {v} (Z=0, control): all columns must be -0.5, "
+                    f"got {result[v, :]}"
+                ),
+            )
+        else:
+            # Treated: column arm-1 is +0.5; all others are 0.
+            expected_row = np.zeros(K - 1, dtype=np.float32)
+            expected_row[arm - 1] = 0.5
+            np.testing.assert_array_equal(
+                result[v, :],
+                expected_row,
+                err_msg=(
+                    f"K=10 visitor {v} (Z={arm}): column {arm - 1} must be +0.5 "
+                    f"and all others 0, got {result[v, :]}"
+                ),
+            )
+
+
 # ============== Layer 2: End-to-End Numerical Fingerprints ==============
 # `@pytest.mark.gpu` — skipped at collection time when no CUDA-capable JAX backend
 # is present. Locks aggregate statistics from tiny seeded fits to BASELINE_* within

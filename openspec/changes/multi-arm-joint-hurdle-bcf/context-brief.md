@@ -183,4 +183,13 @@ step/State primitive is reached, vendor pin unchanged.
 - [ ] Deferred follow-up (post-change-suite): add a realistic-scale, GPU-enabled
   companion to the lightweight CPU `{testcode}` doc examples — run via CI runner /
   local dev loop for real production-behavior validation. Not in scope for this change.
-- [ ] Phase 3–14: 10/80 tasks complete.
+- [x] Phase 3 — `_compute_basis(Z)` multi-arm contrast coding (3.1–3.5).
+  `preprocess.py:_compute_basis` now dispatches on `K=int(Z.max())+1`: K=2 byte-identical
+  `(n,)`; K≥3 returns `(n,K-1)` reference contrast (`basis[treated, Z-1]=+0.5`,
+  `basis[control,:]=-0.5`). Layer-1 contract tests added to `test_contract.py`
+  (K=2 preservation guard + snapshot bit-identity; K=3 + K=10 value/shape). 3.5
+  snapshot → `baselines/compute_basis_multi_arm.json` (K3 [30,2], K10 [50,9]).
+  Folded in 2.7's `_compute_basis` docstring. Subagent TDD: test-writer → verified
+  red (K3/K10 fail on shape) → implementer → orchestrator review (180/0 additive,
+  contract tests unmodified, 3 pass).
+- [ ] Phase 4–14: 15/80 tasks complete.

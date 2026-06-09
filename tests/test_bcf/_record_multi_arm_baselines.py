@@ -160,6 +160,34 @@ def _capture_compute_basis() -> None:
     print(f"[1.3] wrote {path}  basis.shape={snapshot['basis_shape']}")
 
 
+def _capture_compute_basis_multi_arm() -> None:
+    """Task 3.5 — snapshot K=3 / K=10 _compute_basis outputs (fingerprint tracking).
+
+    `Z` is built as ``arange(K)`` (guaranteeing every arm 0..K-1 is present, so
+    ``K = int(Z.max()) + 1`` is deterministically correct) concatenated with a
+    seeded random tail.
+    """
+    from pytyche.bcf.preprocess import _compute_basis
+
+    snapshot: dict = {}
+    for K, n, seed in [(3, 30, 2026), (10, 50, 2026)]:
+        rng = np.random.default_rng(seed)
+        Z = np.concatenate([np.arange(K), rng.integers(0, K, n - K)]).astype(np.float32)
+        basis = np.asarray(_compute_basis(Z))
+        snapshot[f"K{K}"] = {
+            "Z": _ser(Z),
+            "basis": _ser(basis),
+            "basis_shape": list(basis.shape),
+            "_dgp": f"concat(arange({K}), default_rng({seed}).integers(0,{K},{n - K})).astype(float32)",
+        }
+    path = _BCF_BASELINES / "compute_basis_multi_arm.json"
+    path.write_text(json.dumps(snapshot, indent=1))
+    print(
+        f"[3.5] wrote {path}  K3 shape={snapshot['K3']['basis_shape']} "
+        f"K10 shape={snapshot['K10']['basis_shape']}"
+    )
+
+
 def _capture_clustered_realistic() -> None:
     """Task 1.4 — realized clustered_realistic bundle at seed=42 (no K kwarg)."""
     from pytyche.generators.core import generate_v2_core
@@ -201,7 +229,8 @@ def _capture_clustered_realistic() -> None:
 
 def main() -> None:
     print("# Pre-change baseline capture — multi-arm-joint-hurdle-bcf Phase 1")
-    _capture_compute_basis()       # cheap, CPU
+    _capture_compute_basis()       # cheap, CPU (1.3 — pre-change K=2)
+    _capture_compute_basis_multi_arm()  # cheap, CPU (3.5 — K=3 / K=10)
     _capture_clustered_realistic()  # cheap, CPU
     _capture_binary_arm()          # GPU fits — slowest, last
     print("# done")

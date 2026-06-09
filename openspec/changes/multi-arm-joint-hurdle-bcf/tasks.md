@@ -21,11 +21,11 @@ Per the v0.2 workflow shift (docs/specs/types → tests → implementation), the
 
 ## 3. Implement `_compute_basis(Z)` multi-arm contrast coding
 
-- [ ] 3.1 Extend `src/pytyche/bcf/preprocess.py:_compute_basis` to dispatch on `K = int(Z.max()) + 1`. K = 2 returns the existing `(n,)` shape (unchanged code). K ≥ 3 returns `(n, K − 1)` treatment-vs-control reference contrast matrix per design.md §`_compute_basis Z multi-arm contrast coding`.
-- [ ] 3.2 Pure-math test: verify the K = 2 path returns the locked baseline bit-identically (snapshot from §1.3).
-- [ ] 3.3 Pure-math test: K = 3 contrast coding matches design.md spec (`+0.5` for treatment, `-0.5` for control, `0` for other arms; column j codes treatment j + 1).
-- [ ] 3.4 Pure-math test: K = 10 stress shape verifies the matrix structure scales (column counts, baseline values).
-- [ ] 3.5 Snapshot K = 3 and K = 10 outputs to `tests/test_bcf/baselines/compute_basis_multi_arm.json` for fingerprint tracking.
+- [x] 3.1 Extend `src/pytyche/bcf/preprocess.py:_compute_basis` to dispatch on `K = int(Z.max()) + 1`. K = 2 returns the existing `(n,)` shape (unchanged code). K ≥ 3 returns `(n, K − 1)` treatment-vs-control reference contrast matrix per design.md §`_compute_basis Z multi-arm contrast coding`.
+- [x] 3.2 Pure-math test: verify the K = 2 path returns the locked baseline bit-identically (snapshot from §1.3).
+- [x] 3.3 Pure-math test: K = 3 contrast coding matches design.md spec (`+0.5` for treatment, `-0.5` for control, `0` for other arms; column j codes treatment j + 1).
+- [x] 3.4 Pure-math test: K = 10 stress shape verifies the matrix structure scales (column counts, baseline values).
+- [x] 3.5 Snapshot K = 3 and K = 10 outputs to `tests/test_bcf/baselines/compute_basis_multi_arm.json` for fingerprint tracking.
 
 ## 4. Implement multivariate sufficient statistics
 
