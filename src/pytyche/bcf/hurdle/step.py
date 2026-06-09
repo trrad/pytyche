@@ -15,14 +15,213 @@ from pytyche.bcf.hurdle.proposals import _propose_single_tree_with_move
 from pytyche.bcf.lml import (
     _hurdle_count_trees,
     _hurdle_resid_sums,
+    _hurdle_resid_sums_mv,
     _hurdle_sufficient_stats,
     _hurdle_sufficient_stats_ng,
     _log_marginal_hurdle_ratio_ng,
+    _mv_leaf_draw,
+    _mv_log_lk_ratio_grow,
     _precompute_leaf_terms_hurdle,
     _precompute_likelihood_terms_hurdle,
 )
 
 _DEFAULT_MIN_SAMPLES_LEAF = jnp.int32(5)
+
+
+def _hurdle_step_forest_mv(
+    key: jax.Array,
+    var_trees: jax.Array,
+    split_trees: jax.Array,
+    alpha_trees: jax.Array,
+    beta_trees: jax.Array,
+    gamma_trees: jax.Array,
+    leaf_indices_all: jax.Array,
+    X_binned: jax.Array,
+    max_split: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    tau_hat: jax.Array,
+    tau_0: jax.Array,
+    tau_conv: jax.Array,
+    tau_sev: jax.Array,
+    p_nonterminal: jax.Array,
+    n: int,
+    min_samples_leaf: jax.Array = _DEFAULT_MIN_SAMPLES_LEAF,
+    sev_weight: float = 1.0,
+    retain_topology_history: bool = False,
+) -> tuple[jax.Array, ...]:
+    """One backfitting sweep for the multivariate (K≥3) hurdle BCF (NN leaf update).
+
+    Mirrors ``_hurdle_step_forest``'s ``sequential_body_nn`` fast path but with
+    ``(K-1)``-contrast vector leaves: ``alpha_trees`` / ``beta_trees`` carry a
+    trailing ``K-1`` axis of shape ``(num_trees, tree_size, K-1)``.
+
+    This function is entered via the ``basis.ndim == 2`` dispatch at the top of
+    ``_hurdle_step_forest``; it is never called directly by user code.  The scalar
+    (``basis.ndim == 1``) path is byte-identical to pre-5b code — this function
+    adds zero overhead on that path.
+
+    Algorithm outline:
+
+    Stage 1 (vmap over trees): Propose grow/prune via
+        ``_propose_single_tree_with_move``; compute deeper leaf indices for
+        grow moves.  Pre-sample ``(K-1)``-vector noise per tree per leaf for
+        both channels.
+
+    Stage 2 (lax.scan over trees): For each tree — add back old contribution
+        (contract ``(K-1)`` leaf vector against basis row), accumulate per-leaf
+        multivariate sufficient statistics via ``_hurdle_resid_sums_mv``,
+        compute the O(1) MV log-lml ratio via ``_mv_log_lk_ratio_grow``,
+        accept/reject, merge stats at ``move.node``, draw new leaf vectors via
+        ``_mv_leaf_draw`` (Normal-Normal conjugacy), zero never-occupied leaves,
+        backfit residuals.  ``gamma_trees`` and ``tau_hat`` pass through
+        unchanged (NN path — no per-leaf-gamma update).
+
+    Stage 3 (element-wise, K-independent): Apply accepted structural moves to
+        ``var_trees`` / ``split_trees``.
+
+    Returns the same 8-tuple (or 12-tuple when ``retain_topology_history=True``)
+    as the scalar path:
+        ``(var_trees, split_trees, alpha_trees, beta_trees,
+           gamma_trees, leaf_indices_all, tau_hat, accepted_all)``
+    plus (when ``retain_topology_history=True``):
+        ``hash_lo_per_tree, hash_hi_per_tree, move_type_per_tree, internal_node_count_per_tree``
+
+    Reference
+    ---------
+    multi-arm-joint-hurdle-bcf change, batch 5b spec.
+    """
+    num_trees = var_trees.shape[0]
+    tree_size = alpha_trees.shape[1]
+    K1 = basis.shape[1]
+    k_propose, k_noise = random.split(key)
+
+    # === Stage 1: proposals (vmap), identical to the scalar NN path ===
+    propose_keys = random.split(k_propose, num_trees)
+    (prop_var_trees, prop_split_trees, prop_leaf_indices,
+     log_ratios, allowed_all, log_u_all, moves) = jax.vmap(
+        _propose_single_tree_with_move,
+        in_axes=(0, 0, 0, None, None, None, None),
+    )(propose_keys, var_trees, split_trees, X_binned, max_split,
+      p_nonterminal, min_samples_leaf)
+    leaf_indices_deep = jnp.where(
+        moves.grow[:, None], prop_leaf_indices, leaf_indices_all,
+    )
+
+    # Pre-sample (K-1)-vector noise per tree per leaf, per channel.
+    k_a, k_b = random.split(k_noise)
+    noise_alpha = random.normal(k_a, (num_trees, tree_size, K1))
+    noise_beta = random.normal(k_b, (num_trees, tree_size, K1))
+
+    sigma2_conv = jnp.float32(1.0)
+    sigma2_sev = jnp.float32(1.0) / jnp.maximum(tau_0, 1e-10)
+
+    def sequential_body_mv(carry, per_tree):
+        r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry = carry
+        (tree_idx, prop_li, li_deep_t, move_grow, move_node, move_left,
+         move_right, log_ratio_struct, allow, lu, noise_a, noise_b) = per_tree
+
+        old_alpha = a_trees[tree_idx]   # (tree_size, K1)
+        old_beta = b_trees[tree_idx]
+        old_li = li_all[tree_idx]
+
+        # Add back old contribution; CONTRACT the (K-1) leaf-vector dot basis-row.
+        r_conv = r_conv + jnp.sum(old_alpha[old_li] * basis, axis=-1)
+        r_sev = r_sev + jnp.sum(old_beta[old_li] * basis, axis=-1)
+
+        # Multivariate per-leaf sufficient stats on the deeper structure.
+        sum_hr_c, sum_hr_s, sum_h2_c, sum_h2_s = _hurdle_resid_sums_mv(
+            li_deep_t, r_conv, r_sev, conv_mask, basis, tree_size,
+        )
+
+        L, R, N = move_left, move_right, move_node
+        # O(1) grow-direction multivariate log-lml ratio from the UN-merged
+        # left/right child stats (read before merging at N; N != L, R).
+        lk_conv = _mv_log_lk_ratio_grow(
+            sum_hr_c[L], sum_h2_c[L], sum_hr_c[R], sum_h2_c[R], sigma2_conv, tau_conv,
+        )
+        lk_sev = _mv_log_lk_ratio_grow(
+            sum_hr_s[L], sum_h2_s[L], sum_hr_s[R], sum_h2_s[R], sigma2_sev, tau_sev,
+        )
+        log_lk_grow = lk_conv + sev_weight * lk_sev
+        log_lk_ratio = jnp.where(move_grow, log_lk_grow, -log_lk_grow)
+        log_accept = log_ratio_struct + log_lk_ratio
+        accepted = allow & (lu < log_accept)
+        final_li = jnp.where(accepted, prop_li, old_li)
+
+        # Merge stats at move.node so leaf sampling at N uses the total
+        # (rejected-grow / accepted-prune cases), matching the scalar path.
+        sum_hr_c = sum_hr_c.at[N].set(sum_hr_c[L] + sum_hr_c[R])
+        sum_hr_s = sum_hr_s.at[N].set(sum_hr_s[L] + sum_hr_s[R])
+        sum_h2_c = sum_h2_c.at[N].set(sum_h2_c[L] + sum_h2_c[R])
+        sum_h2_s = sum_h2_s.at[N].set(sum_h2_s[L] + sum_h2_s[R])
+
+        # Multivariate leaf draws (batched over tree_size leaves).
+        new_alpha = _mv_leaf_draw(sum_hr_c, sum_h2_c, sigma2_conv, tau_conv, noise_a)
+        new_beta = _mv_leaf_draw(sum_hr_s, sum_h2_s, sigma2_sev, tau_sev, noise_b)
+
+        # Zero never-occupied leaves (trace of sum_h2 > 0 iff >=1 obs/converter),
+        # matching the scalar `where(count>0, ..., 0)` semantics.
+        occ_conv = jnp.diagonal(sum_h2_c, axis1=-2, axis2=-1).sum(-1) > 0
+        occ_sev = jnp.diagonal(sum_h2_s, axis1=-2, axis2=-1).sum(-1) > 0
+        new_alpha = jnp.where(occ_conv[:, None], new_alpha, 0.0)
+        new_beta = jnp.where(occ_sev[:, None], new_beta, 0.0)
+
+        # Backfit: subtract new contribution (contract over contrast axis).
+        r_conv = r_conv - jnp.sum(new_alpha[final_li] * basis, axis=-1)
+        r_sev = r_sev - jnp.sum(new_beta[final_li] * basis, axis=-1)
+
+        a_trees = a_trees.at[tree_idx].set(new_alpha)
+        b_trees = b_trees.at[tree_idx].set(new_beta)
+        li_all = li_all.at[tree_idx].set(final_li)
+        # g_trees, tau_hat_carry pass through unchanged (NN path).
+
+        if retain_topology_history:
+            final_var = jnp.where(accepted, prop_var_trees[tree_idx], var_trees[tree_idx])
+            final_split = jnp.where(accepted, prop_split_trees[tree_idx], split_trees[tree_idx])
+            hash_lo, hash_hi = topology_hash_lanes(final_var, final_split)
+            move_type = jnp.where(move_grow, jnp.uint8(0), jnp.uint8(1))
+            internal_node_count = jnp.sum(final_split != 0).astype(jnp.int32)
+            scan_out = (accepted, hash_lo, hash_hi, move_type, internal_node_count)
+        else:
+            scan_out = accepted
+        return (r_conv, r_sev, a_trees, b_trees, g_trees, li_all, tau_hat_carry), scan_out
+
+    tree_indices = jnp.arange(num_trees)
+    scan_inputs = (
+        tree_indices, prop_leaf_indices, leaf_indices_deep,
+        moves.grow, moves.node, moves.left, moves.right,
+        log_ratios, allowed_all, log_u_all, noise_alpha, noise_beta,
+    )
+    init_carry = (resid_conv, resid_sev, alpha_trees, beta_trees,
+                  gamma_trees, leaf_indices_all, tau_hat)
+    if retain_topology_history:
+        (_, _, new_ats, new_bts, new_gts, new_lis, new_tau_hat), scan_outs = lax.scan(  # pyright: ignore[reportAssignmentType]
+            sequential_body_mv, init_carry, scan_inputs,
+        )
+        (accepted_all, hash_lo_per_tree, hash_hi_per_tree,
+         move_type_per_tree, internal_node_count_per_tree) = scan_outs
+    else:
+        (_, _, new_ats, new_bts, new_gts, new_lis, new_tau_hat), accepted_all = lax.scan(
+            sequential_body_mv, init_carry, scan_inputs,
+        )
+
+    # === Stage 3: structural updates (var/split trees, K-independent) ===
+    new_vts = jnp.where(
+        accepted_all[:, jnp.newaxis], prop_var_trees, var_trees,  # pyright: ignore[reportCallIssue, reportArgumentType]
+    )
+    new_sts = jnp.where(
+        accepted_all[:, jnp.newaxis], prop_split_trees, split_trees,  # pyright: ignore[reportCallIssue, reportArgumentType]
+    )
+
+    if retain_topology_history:
+        return (  # pyright: ignore[reportReturnType, reportPossiblyUnboundVariable]
+            new_vts, new_sts, new_ats, new_bts, new_gts, new_lis, new_tau_hat, accepted_all,  # pyright: ignore[reportReturnType]
+            hash_lo_per_tree, hash_hi_per_tree, move_type_per_tree, internal_node_count_per_tree,  # pyright: ignore[reportPossiblyUnboundVariable]
+        )
+    return new_vts, new_sts, new_ats, new_bts, new_gts, new_lis, new_tau_hat, accepted_all  # pyright: ignore[reportReturnType]
 
 
 def _hurdle_step_forest(
@@ -88,6 +287,15 @@ def _hurdle_step_forest(
         ``internal_node_count`` (int32). When False (default), the
         return tuple is the legacy 8-tuple — byte-identical XLA codegen.
     """
+
+    if basis.ndim == 2:
+        return _hurdle_step_forest_mv(
+            key, var_trees, split_trees, alpha_trees, beta_trees, gamma_trees,
+            leaf_indices_all, X_binned, max_split, resid_conv, resid_sev,
+            conv_mask, basis, tau_hat, tau_0, tau_conv, tau_sev,
+            p_nonterminal, n, min_samples_leaf, sev_weight,
+            retain_topology_history,
+        )
 
     num_trees = var_trees.shape[0]
     tree_size = alpha_trees.shape[1]

@@ -2121,6 +2121,529 @@ def test_mv_log_lk_ratio_grow_matches_full_mv_lml_diff() -> None:
     )
 
 
+# ============== Layer 1 continued: _hurdle_step_forest MV dispatch (batch 5b) ==============
+# These tests cover the `basis.ndim == 2` (K>=3 multi-arm) dispatch branch of
+# `_hurdle_step_forest` added in multi-arm-joint-hurdle-bcf batch 5b.
+#
+# Test 1 (`test_hurdle_step_forest_scalar_dispatch_preserved_1d_basis`) is a
+# GUARD test that must pass both before and after the MV branch is implemented —
+# it pins that the existing scalar (basis.ndim==1) path is untouched.
+#
+# Tests 2-4 are RED tests: they fail before the MV branch is implemented because
+# the current function body does not handle `basis.ndim==2` (shape crash / wrong
+# alpha/beta shapes).
+#
+# ALL tests run CPU-only (JAX_PLATFORMS=cpu).  No `@pytest.mark.gpu`.
+
+
+def _build_mv_step_inputs(
+    rng: "np.random.Generator",
+    n: int = 200,
+    p: int = 4,
+    num_trees: int = 8,
+    max_depth: int = 4,
+    num_cuts: int = 32,
+) -> dict:
+    """Build a minimal set of inputs for one `_hurdle_step_forest` call with a
+    K=3 (2-D, (n, 2)) basis matrix and `(num_trees, tree_size, 2)` alpha/beta
+    trees.
+
+    This is an analogue of `_step_inputs()` in `test_topology.py` (lines 385-459),
+    written independently so this file does not couple to test_topology's fixture.
+
+    The ONLY deltas vs the scalar `_step_inputs`:
+    - ``basis``: ``(n, 2)`` reference-contrast matrix built from K=3 arm assignment.
+    - ``alpha_trees`` / ``beta_trees``: ``(num_trees, tree_size, 2)`` float32 zeros.
+    - ``per_leaf_gamma=False`` (always for the MV path).
+
+    All other args (var/split trees, leaf_indices, X_binned, residuals, conv_mask,
+    tau_*, p_nonterminal, n) are identical in structure to the scalar setup.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    from pytyche.bcf.hurdle.proposals import _init_hurdle_forest
+    from pytyche.bcf.preprocess import _compute_basis
+
+    p_local = p
+    X_binned = jnp.asarray(rng.integers(0, num_cuts, size=(p_local, n)), dtype=jnp.uint8)
+    max_split = jnp.asarray(np.full(p_local, num_cuts, dtype=np.uint8))
+
+    z_init = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    conv_mask = jnp.asarray(rng.random(n) > 0.5)
+
+    # K=3 arm assignment: ensure all three arms are present.
+    Z_arms = np.concatenate([np.arange(3), rng.integers(0, 3, n - 3)]).astype(int)
+    rng.shuffle(Z_arms)
+    basis = jnp.asarray(_compute_basis(Z_arms))  # (n, 2) float32
+
+    # Forest init via bartz scaffolding.
+    state = _init_hurdle_forest(
+        X_binned, max_split, np.asarray(z_init), n, num_trees,
+        alpha=0.95, beta=2.0, leaf_prior_inv=float(num_trees),
+        max_depth=max_depth,
+    )
+    var_trees = state.forest.var_tree
+    split_trees = state.forest.split_tree
+    tree_size = 2 ** max_depth
+    # MV alpha/beta: trailing K-1=2 axis.
+    alpha_trees = jnp.zeros((num_trees, tree_size, 2), jnp.float32)
+    beta_trees = jnp.zeros((num_trees, tree_size, 2), jnp.float32)
+    gamma_trees = jnp.ones((num_trees, tree_size), jnp.float32)
+    leaf_indices = state.forest.leaf_indices.astype(jnp.uint8)
+    p_nonterminal = state.forest.p_nonterminal
+
+    return {
+        "key": jax.random.key(20260609_05),
+        "var_trees": var_trees,
+        "split_trees": split_trees,
+        "alpha_trees": alpha_trees,
+        "beta_trees": beta_trees,
+        "gamma_trees": gamma_trees,
+        "leaf_indices_all": leaf_indices,
+        "X_binned": X_binned,
+        "max_split": max_split,
+        "resid_conv": z_init,
+        "resid_sev": jnp.asarray(rng.standard_normal(n), dtype=jnp.float32),
+        "conv_mask": conv_mask,
+        "basis": basis,
+        "tau_hat": jnp.ones(n, jnp.float32),
+        "tau_0": jnp.float32(1.0),
+        "tau_conv": jnp.float32(1.0 / num_trees),
+        "tau_sev": jnp.float32(1.0 / num_trees),
+        "a_gamma": jnp.float32(1.0),
+        "b_gamma": jnp.float32(1.0),
+        "a_tau": jnp.float32(1.0),
+        "b_tau": jnp.float32(1.0),
+        "kappa": jnp.float32(1.0),
+        "p_nonterminal": p_nonterminal,
+        "n": n,
+        "num_trees": num_trees,
+        "tree_size": tree_size,
+    }
+
+
+def test_hurdle_step_forest_scalar_dispatch_preserved_1d_basis() -> None:
+    """GUARD: `_hurdle_step_forest` with a 1-D (scalar) basis returns scalar-shaped leaves.
+
+    This test must pass both BEFORE and AFTER the MV dispatch branch is added (batch 5b).
+    It pins that introducing the `basis.ndim==2` MV path leaves the `basis.ndim==1`
+    scalar path byte-shape-identical to the pre-5b code.
+
+    Setup mirrors `_step_inputs()` in test_topology.py: n=200, num_trees=8,
+    max_depth=4, basis is a `(n,)` float32 array drawn from {-0.5, +0.5},
+    alpha_trees / beta_trees are `(num_trees, tree_size)` zeros (NO trailing axis).
+    `per_leaf_gamma=False` (the current default NN path).
+
+    Assertions:
+    - Return is an 8-tuple.
+    - `new_alpha_trees.shape == (num_trees, tree_size)` — no trailing K-1 axis.
+    - `new_beta_trees.shape == (num_trees, tree_size)`.
+    - Calling twice with the same PRNG key gives `jnp.array_equal` outputs
+      (determinism of the scalar NN path).
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5b spec.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    from pytyche.bcf.hurdle.proposals import _init_hurdle_forest
+    from pytyche.bcf.hurdle.step import _hurdle_step_forest
+
+    rng = np.random.default_rng(20260609_51)
+    n = 200
+    p = 4
+    num_trees = 8
+    max_depth = 4
+    num_cuts = 32
+
+    X_binned = jnp.asarray(rng.integers(0, num_cuts, size=(p, n)), dtype=jnp.uint8)
+    max_split = jnp.asarray(np.full(p, num_cuts, dtype=np.uint8))
+    z_init = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    # 1-D scalar basis (binary ±0.5 treatment coding).
+    basis_1d = jnp.asarray(rng.choice([-0.5, 0.5], size=n), dtype=jnp.float32)
+    conv_mask = jnp.asarray(rng.random(n) > 0.5)
+
+    state = _init_hurdle_forest(
+        X_binned, max_split, np.asarray(z_init), n, num_trees,
+        alpha=0.95, beta=2.0, leaf_prior_inv=float(num_trees),
+        max_depth=max_depth,
+    )
+    var_trees = state.forest.var_tree
+    split_trees = state.forest.split_tree
+    tree_size = 2 ** max_depth
+    # Scalar alpha/beta: NO trailing axis.
+    alpha_trees = jnp.zeros((num_trees, tree_size), jnp.float32)
+    beta_trees = jnp.zeros((num_trees, tree_size), jnp.float32)
+    gamma_trees = jnp.ones((num_trees, tree_size), jnp.float32)
+    leaf_indices = state.forest.leaf_indices.astype(jnp.uint8)
+    p_nonterminal = state.forest.p_nonterminal
+
+    key = jax.random.key(20260609_51)
+    common_args = (
+        key,
+        var_trees, split_trees,
+        alpha_trees, beta_trees, gamma_trees,
+        leaf_indices,
+        X_binned, max_split,
+        z_init,
+        jnp.asarray(rng.standard_normal(n), dtype=jnp.float32),
+        conv_mask,
+        basis_1d,
+        jnp.ones(n, jnp.float32),   # tau_hat
+        jnp.float32(1.0),            # tau_0
+        jnp.float32(1.0 / num_trees),  # tau_conv
+        jnp.float32(1.0 / num_trees),  # tau_sev
+        jnp.float32(1.0),            # a_gamma
+        jnp.float32(1.0),            # b_gamma
+        jnp.float32(1.0),            # a_tau
+        jnp.float32(1.0),            # b_tau
+        jnp.float32(1.0),            # kappa
+        p_nonterminal,
+        n,
+    )
+    kwargs = dict(min_samples_leaf=jnp.int32(5), freeze_gamma=False,
+                  sev_weight=1.0, per_leaf_gamma=False)
+
+    result1 = _hurdle_step_forest(*common_args, **kwargs)
+    result2 = _hurdle_step_forest(*common_args, **kwargs)
+
+    assert isinstance(result1, tuple) and len(result1) == 8, (
+        f"_hurdle_step_forest must return an 8-tuple; got {type(result1)} len={len(result1)}"
+    )
+    new_alpha_trees = result1[2]
+    new_beta_trees = result1[3]
+
+    assert new_alpha_trees.shape == (num_trees, tree_size), (
+        f"Scalar (1-D basis) path must produce alpha_trees shape {(num_trees, tree_size)!r}; "
+        f"got {new_alpha_trees.shape!r}. The basis.ndim==1 dispatch must be shape-identical "
+        "to the pre-5b scalar path."
+    )
+    assert new_beta_trees.shape == (num_trees, tree_size), (
+        f"Scalar (1-D basis) path must produce beta_trees shape {(num_trees, tree_size)!r}; "
+        f"got {new_beta_trees.shape!r}."
+    )
+    # Determinism: same key → same outputs.
+    for i, (a, b) in enumerate(zip(result1, result2)):
+        assert jnp.array_equal(a, b), (
+            f"Scalar path must be deterministic: output tuple element {i} differs "
+            "between two calls with the same PRNG key."
+        )
+
+
+def test_hurdle_step_forest_mv_output_shapes_and_finite_k3() -> None:
+    """RED: `_hurdle_step_forest` with a 2-D (K=3) basis returns MV-shaped leaves.
+
+    Must FAIL before the `basis.ndim==2` MV dispatch branch is implemented (batch 5b).
+
+    The MV dispatch branch routes to a new multivariate Normal-Normal body where the
+    tau leaves carry a trailing K-1=2 axis: `alpha_trees` / `beta_trees` have shape
+    `(num_trees, tree_size, 2)`.
+
+    Setup: K=3 arm assignment, `(n, 2)` basis from `_compute_basis`, `(num_trees,
+    tree_size, 2)` alpha/beta zeros, `per_leaf_gamma=False`.
+
+    Assertions:
+    - Return is an 8-tuple.
+    - `new_alpha_trees.shape == (num_trees, tree_size, 2)`.
+    - `new_beta_trees.shape == (num_trees, tree_size, 2)`.
+    - `new_leaf_indices.shape == (num_trees, n)`.
+    - `jnp.all(jnp.isfinite(new_alpha_trees))` (no NaN/Inf from Cholesky/solve).
+    - `jnp.all(jnp.isfinite(new_beta_trees))`.
+    - Determinism: two calls with the same PRNG key give identical outputs.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5b spec.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    from pytyche.bcf.hurdle.step import _hurdle_step_forest
+
+    rng = np.random.default_rng(20260609_52)
+    inp = _build_mv_step_inputs(rng)
+
+    common_args = (
+        inp["key"],
+        inp["var_trees"], inp["split_trees"],
+        inp["alpha_trees"], inp["beta_trees"], inp["gamma_trees"],
+        inp["leaf_indices_all"],
+        inp["X_binned"], inp["max_split"],
+        inp["resid_conv"], inp["resid_sev"], inp["conv_mask"],
+        inp["basis"],
+        inp["tau_hat"],
+        inp["tau_0"], inp["tau_conv"], inp["tau_sev"],
+        inp["a_gamma"], inp["b_gamma"],
+        inp["a_tau"], inp["b_tau"],
+        inp["kappa"],
+        inp["p_nonterminal"],
+        inp["n"],
+    )
+    kwargs = dict(min_samples_leaf=jnp.int32(5), freeze_gamma=False,
+                  sev_weight=1.0, per_leaf_gamma=False)
+
+    result1 = _hurdle_step_forest(*common_args, **kwargs)
+    result2 = _hurdle_step_forest(*common_args, **kwargs)
+
+    num_trees = inp["num_trees"]
+    tree_size = inp["tree_size"]
+    n = inp["n"]
+
+    assert isinstance(result1, tuple) and len(result1) == 8, (
+        f"_hurdle_step_forest must return an 8-tuple; got len={len(result1)}"
+    )
+    new_alpha_trees = result1[2]
+    new_beta_trees = result1[3]
+    new_leaf_indices = result1[5]
+
+    assert new_alpha_trees.shape == (num_trees, tree_size, 2), (
+        f"MV (K=3) path must produce alpha_trees shape {(num_trees, tree_size, 2)!r}; "
+        f"got {new_alpha_trees.shape!r}. The basis.ndim==2 dispatch must produce a "
+        "trailing K-1=2 axis on alpha_trees."
+    )
+    assert new_beta_trees.shape == (num_trees, tree_size, 2), (
+        f"MV (K=3) path must produce beta_trees shape {(num_trees, tree_size, 2)!r}; "
+        f"got {new_beta_trees.shape!r}."
+    )
+    assert new_leaf_indices.shape == (num_trees, n), (
+        f"new_leaf_indices must have shape {(num_trees, n)!r}; got {new_leaf_indices.shape!r}."
+    )
+    assert bool(jnp.all(jnp.isfinite(new_alpha_trees))), (
+        "new_alpha_trees must be fully finite (no NaN/Inf from Cholesky/solve in MV leaf draw)."
+    )
+    assert bool(jnp.all(jnp.isfinite(new_beta_trees))), (
+        "new_beta_trees must be fully finite (no NaN/Inf from Cholesky/solve in MV leaf draw)."
+    )
+    # Determinism.
+    for i, (a, b) in enumerate(zip(result1, result2)):
+        assert jnp.array_equal(a, b), (
+            f"MV step must be deterministic: output tuple element {i} differs "
+            "between two calls with the same PRNG key."
+        )
+
+
+def test_hurdle_step_forest_mv_empty_leaves_are_zero_k3() -> None:
+    """RED: MV path zeros leaf vectors of leaves never reached by the structure.
+
+    Must FAIL before the `basis.ndim==2` MV dispatch branch is implemented (batch 5b).
+
+    The MV body must zero-out leaf vectors for leaves with no observations, matching
+    the scalar NN path's `jnp.where(count > 0, ..., 0.0)` semantics generalized to
+    `(K-1,)` vectors. The robust, scalar-consistent observable for this is a
+    forced-stump forest: with `min_samples_leaf = n + 1` every grow proposal is
+    rejected, so each tree stays a stump (all visitors at root, heap index 1) and the
+    move-aware path only ever touches the root (1) and its two proposed children
+    (heap indices 2, 3 — the deep `leaf_indices_deep` the scatter keys off, exactly
+    as the scalar fast path does). Therefore EVERY leaf with heap index >= 4 (and the
+    unused index 0) is never assigned an observation under any structure and MUST have
+    an exactly-zero `(2,)` alpha AND beta vector.
+
+    We deliberately do NOT assert leaves 2 and 3 are zero: the move-aware path
+    scatters into and samples the deeper proposed children even when the grow is
+    rejected, leaving dead-but-nonzero values there — that mirrors the scalar fast
+    path. Only never-reached leaves (idx 0 and idx >= 4) are required to be zero.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5b spec.
+    """
+    import jax.numpy as jnp
+
+    from pytyche.bcf.hurdle.step import _hurdle_step_forest
+
+    rng = np.random.default_rng(20260609_53)
+    inp = _build_mv_step_inputs(rng)
+    n = inp["n"]
+
+    result = _hurdle_step_forest(
+        inp["key"],
+        inp["var_trees"], inp["split_trees"],
+        inp["alpha_trees"], inp["beta_trees"], inp["gamma_trees"],
+        inp["leaf_indices_all"],
+        inp["X_binned"], inp["max_split"],
+        inp["resid_conv"], inp["resid_sev"], inp["conv_mask"],
+        inp["basis"],
+        inp["tau_hat"],
+        inp["tau_0"], inp["tau_conv"], inp["tau_sev"],
+        inp["a_gamma"], inp["b_gamma"],
+        inp["a_tau"], inp["b_tau"],
+        inp["kappa"],
+        inp["p_nonterminal"],
+        n,
+        # Force every grow to be rejected → forest stays a stump (all visitors at root).
+        min_samples_leaf=jnp.int32(n + 1),
+        freeze_gamma=False,
+        sev_weight=1.0,
+        per_leaf_gamma=False,
+    )
+
+    new_alpha_trees = result[2]   # (num_trees, tree_size, 2)
+    new_beta_trees = result[3]    # (num_trees, tree_size, 2)
+
+    num_trees = inp["num_trees"]
+    tree_size = inp["tree_size"]
+
+    alpha_np = np.array(new_alpha_trees)
+    beta_np = np.array(new_beta_trees)
+
+    # Leaves never reached by a single-level grow of the root: heap index 0 (unused)
+    # and every index >= 4. These must be exactly zero across all trees.
+    for t in range(num_trees):
+        for leaf in range(tree_size):
+            if leaf == 0 or leaf >= 4:
+                assert np.all(alpha_np[t, leaf] == 0.0), (
+                    f"Tree {t}, never-reached leaf {leaf}: alpha vector must be exactly "
+                    f"zero; got {alpha_np[t, leaf]!r}. Empty leaves must be zeroed by the "
+                    "MV body (matches scalar `where(count>0, ..., 0)`)."
+                )
+                assert np.all(beta_np[t, leaf] == 0.0), (
+                    f"Tree {t}, never-reached leaf {leaf}: beta vector must be exactly "
+                    f"zero; got {beta_np[t, leaf]!r}."
+                )
+
+    # Sanity: the root leaf (heap index 1) is occupied by all visitors → nonzero draw.
+    assert np.any(alpha_np[:, 1] != 0.0), (
+        "Root leaf (index 1) holds all visitors on the forced stump; its alpha draw "
+        "must not be all-zero across trees."
+    )
+
+
+def test_hurdle_step_forest_mv_recovers_posterior_mean_on_stump_k3() -> None:
+    """RED: MV leaf draw recovers the conjugate posterior mean on a forced-stump forest.
+
+    Must FAIL before the `basis.ndim==2` MV dispatch branch is implemented (batch 5b).
+
+    This test verifies that the MV leaf draw is wired correctly (spec item 5.7)
+    via a Monte-Carlo average over 150 distinct PRNG keys. It uses a SINGLE tree
+    (`num_trees=1`): with one tree there is no inter-tree backfit cascade, so the
+    tree sees the full residuals and its root-leaf draw is exactly the full-data
+    conjugate posterior. (With `num_trees>1` the additive-tree sweep backfits
+    residuals between trees within a single sweep — tree 0 sees full residuals,
+    tree 1 sees `resid - alpha_0·basis`, etc. — so the per-tree average shrinks
+    far below the single-tree posterior mean. Multi-tree backfit behavior is
+    covered by the shape/finiteness tests above and the Phase-10 K=3 fingerprint;
+    this test isolates the leaf-draw posterior recovery.) By forcing
+    `min_samples_leaf = n + 1`, every grow proposal is rejected, so all n visitors
+    stay at the root leaf (heap index 1) and the forest stays a stump. Under this
+    setup the posterior mean has a closed-form reference (`tau_conv = 1/num_trees
+    = 1.0`):
+
+    Conversion (alpha) channel — sigma2_conv = 1.0:
+        sum_hr_conv = sum_v basis_v * resid_conv_v   (K-1=2 vector, all visitors)
+        sum_h2_conv = sum_v outer(basis_v, basis_v)  (2x2 matrix)
+        P_conv = sum_h2_conv / 1.0 + (1/tau_conv) * I_2
+        mean_conv = solve(P_conv, sum_hr_conv / 1.0)
+
+    Severity (beta) channel — sigma2_sev = 1/tau_0:
+        sum_hr_sev = sum_{v: conv_mask_v} basis_v * resid_sev_v
+        sum_h2_sev = sum_{v: conv_mask_v} outer(basis_v, basis_v)
+        P_sev = sum_h2_sev / sigma2_sev + (1/tau_sev) * I_2
+        mean_sev = solve(P_sev, sum_hr_sev / sigma2_sev)
+
+    The MC average of the root-leaf alpha vector over 150 keys AND num_trees trees
+    must be within 0.05 of mean_conv; similarly for beta and mean_sev.
+
+    This is a statistical (Monte-Carlo) test: tolerance 0.05 is chosen to be
+    reliable over 150 × num_trees = 1200 independent draws. Use 150 keys (not 200)
+    to keep CPU wall-clock under ~60 s; this count is noted here so the implementer
+    can adjust if needed.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5b spec.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    from pytyche.bcf.hurdle.step import _hurdle_step_forest
+
+    rng = np.random.default_rng(20260609_54)
+    n = 200
+    num_trees = 1  # single tree: no inter-tree backfit, so the root draw is the full-data posterior
+    inp = _build_mv_step_inputs(rng, n=n, num_trees=num_trees)
+
+    basis_np = np.array(inp["basis"])          # (n, 2)
+    resid_conv_np = np.array(inp["resid_conv"])  # (n,)
+    resid_sev_np = np.array(inp["resid_sev"])    # (n,)
+    conv_mask_np = np.array(inp["conv_mask"])    # (n,) bool
+
+    # ---- Reference posterior mean (NumPy) ----
+    # Conversion channel: all visitors.
+    sum_hr_conv_ref = np.einsum("vi,v->i", basis_np, resid_conv_np)   # (2,)
+    sum_h2_conv_ref = np.einsum("vi,vj->ij", basis_np, basis_np)      # (2,2)
+    tau_conv_f = float(inp["tau_conv"])
+    sigma2_conv = 1.0
+    P_conv = sum_h2_conv_ref / sigma2_conv + (1.0 / tau_conv_f) * np.eye(2)
+    mean_conv_ref = np.linalg.solve(P_conv, sum_hr_conv_ref / sigma2_conv)  # (2,)
+
+    # Severity channel: converters only.
+    mask_f = conv_mask_np.astype(np.float32)
+    sum_hr_sev_ref = np.einsum("vi,v->i", basis_np * mask_f[:, None], resid_sev_np)  # (2,)
+    sum_h2_sev_ref = np.einsum("vi,vj->ij", basis_np * mask_f[:, None], basis_np)   # (2,2)
+    tau_0_f = float(inp["tau_0"])
+    tau_sev_f = float(inp["tau_sev"])
+    sigma2_sev = 1.0 / max(tau_0_f, 1e-10)
+    P_sev = sum_h2_sev_ref / sigma2_sev + (1.0 / tau_sev_f) * np.eye(2)
+    mean_sev_ref = np.linalg.solve(P_sev, sum_hr_sev_ref / sigma2_sev)  # (2,)
+
+    # ---- Monte-Carlo: vmap over 150 keys, all with stump-only forest ----
+    n_mc = 150
+    mc_keys = jax.random.split(jax.random.key(20260609_54), n_mc)
+
+    # Force stump by setting min_samples_leaf > n so every grow is rejected.
+    min_sl = jnp.int32(n + 1)
+
+    def _one_step(k: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """Run one MV step and return root-leaf (alpha, beta) vectors."""
+        res = _hurdle_step_forest(
+            k,
+            inp["var_trees"], inp["split_trees"],
+            inp["alpha_trees"], inp["beta_trees"], inp["gamma_trees"],
+            inp["leaf_indices_all"],
+            inp["X_binned"], inp["max_split"],
+            inp["resid_conv"], inp["resid_sev"], inp["conv_mask"],
+            inp["basis"],
+            inp["tau_hat"],
+            inp["tau_0"], inp["tau_conv"], inp["tau_sev"],
+            inp["a_gamma"], inp["b_gamma"],
+            inp["a_tau"], inp["b_tau"],
+            inp["kappa"],
+            inp["p_nonterminal"],
+            n,
+            min_samples_leaf=min_sl,
+            freeze_gamma=False,
+            sev_weight=1.0,
+            per_leaf_gamma=False,
+        )
+        # new_alpha_trees: (num_trees, tree_size, 2); new_beta_trees: same shape.
+        new_alpha = res[2]  # (num_trees, tree_size, 2)
+        new_beta = res[3]   # (num_trees, tree_size, 2)
+        # Root leaf is at heap index 1 (bartz 1-indexed heap).
+        return new_alpha[:, 1, :], new_beta[:, 1, :]  # each (num_trees, 2)
+
+    # Batch the step over 150 keys via vmap + jit.
+    batched_step = jax.jit(jax.vmap(_one_step))
+    alpha_mc, beta_mc = batched_step(mc_keys)
+    # alpha_mc: (n_mc, num_trees, 2); beta_mc: (n_mc, num_trees, 2).
+
+    # Average over MC seeds and trees.
+    alpha_mean = np.array(jnp.mean(alpha_mc, axis=(0, 1)))  # (2,)
+    beta_mean = np.array(jnp.mean(beta_mc, axis=(0, 1)))    # (2,)
+
+    tol = 0.05
+    for k_idx in range(2):
+        assert abs(float(alpha_mean[k_idx]) - float(mean_conv_ref[k_idx])) < tol, (
+            f"MC-averaged root alpha[{k_idx}] ({float(alpha_mean[k_idx]):.4f}) must be "
+            f"within {tol} of the conjugate posterior mean ({float(mean_conv_ref[k_idx]):.4f}). "
+            f"Diff = {abs(float(alpha_mean[k_idx]) - float(mean_conv_ref[k_idx])):.4f}. "
+            "This verifies the MV leaf draw is correctly wired to the posterior. "
+            f"(MC average over {n_mc} keys × {num_trees} trees = {n_mc * num_trees} draws.)"
+        )
+    for k_idx in range(2):
+        assert abs(float(beta_mean[k_idx]) - float(mean_sev_ref[k_idx])) < tol, (
+            f"MC-averaged root beta[{k_idx}] ({float(beta_mean[k_idx]):.4f}) must be "
+            f"within {tol} of the conjugate posterior mean ({float(mean_sev_ref[k_idx]):.4f}). "
+            f"Diff = {abs(float(beta_mean[k_idx]) - float(mean_sev_ref[k_idx])):.4f}. "
+            "This verifies the MV severity leaf draw is correctly wired to the posterior. "
+            f"(MC average over {n_mc} keys × {num_trees} trees = {n_mc * num_trees} draws.)"
+        )
+
+
 # ============== Layer 2: End-to-End Numerical Fingerprints ==============
 # `@pytest.mark.gpu` — skipped at collection time when no CUDA-capable JAX backend
 # is present. Locks aggregate statistics from tiny seeded fits to BASELINE_* within

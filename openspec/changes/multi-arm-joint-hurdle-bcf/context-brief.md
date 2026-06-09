@@ -234,11 +234,21 @@ step/State primitive is reached, vendor pin unchanged.
     sum_hr_L + R − T]` (reduces EXACTLY to `_hurdle_move_log_lk_ratio_grow` at K-1=1).
     Draw: `P=sum_h2/sigma2 + I/tau`, `L=chol(P)`, `mean=cho_solve((L,True),sum_hr/sigma2)`,
     `draw=mean + solve_triangular(Lᵀ,noise)` (cov `L⁻ᵀL⁻¹=P⁻¹`).
-  - 5b — `step.py` `_hurdle_step_forest` dispatch on `basis.ndim`; new MV sequential body
-    (separate fn per fingerprint-leak caution). 1-D basis → existing scalar body BYTE-
-    UNCHANGED (covers K=2 + mu forest at every K). 2-D → MV body: add-back (contract),
-    `_hurdle_resid_sums_mv` scatter, merge-at-node, `_mv_log_lk_ratio_grow` accept, per-leaf
-    `_mv_leaf_draw` (vmap over tree_size, empty-leaf zero via trace>0), subtract (contract).
+  - [x] 5b DONE (commit pending) — `step.py` `_hurdle_step_forest_mv` (separate fn, def'd at
+    step.py:31) + early `if basis.ndim == 2: return _hurdle_step_forest_mv(...)` dispatch
+    (step.py:291). Additions-only (208 ins, 0 del → scalar path byte-identical). MV body:
+    contracted add-back, `_hurdle_resid_sums_mv` scatter, O(1) `_mv_log_lk_ratio_grow` accept
+    (read L/R before merge), merge-at-node, batched `_mv_leaf_draw`, empty-leaf zero via
+    `trace(sum_h2)>0`, contracted subtract; mirrors `sequential_body_nn` incl. topology-history.
+    4 Layer-1 tests (CPU): scalar-dispatch guard (shape-preserved); MV shapes+finiteness;
+    never-reached-leaves-zero (forced stump, idx≥4 & 0 zero — NOT the over-strict "not in
+    final_li" which a faithful scalar-mirroring impl fails, since rejected-grow children
+    stay nonzero); single-tree MC posterior-mean recovery. tasks 5.1/5.2/5.7 done. pyright 0.
+    NOTE: test-4 was authored with num_trees=8 + a single-tree reference (BUG — multi-tree
+    sweeps backfit residuals between trees, shrinking the per-tree avg); orchestrator fixed
+    to num_trees=1 (isolates the leaf-draw recovery; multi-tree covered by Phase-10 fingerprint).
+    Owner directive: KEEP working features (e.g. MV topology-history) — do not drop a feature
+    to reduce pyright ignores; targeted JAX-stub suppressions mirroring the scalar twin are fine.
   - 5c — `gfr.py` MV: `_gfr_sample_leaves` MV draw + `_gfr_level_split_logps` MV (the hard
     one — matrix-valued compound-index scatter + `_log_marginal_leaves_mv` per (node,cut));
     dispatch on `basis.ndim`. Scalar `(n,K-1)*(n,)` broadcast CRASHES today → must generalize.
