@@ -15,9 +15,9 @@ Per the v0.2 workflow shift (docs/specs/types → tests → implementation), the
 - [x] 2.3 `docs/concepts/result-objects.md` shape block is **already corrected** (visitor-major `(n, S_total, K)` / `(n, S_total, K − 1)`, scalar `tau0_samples`/`sigma2_samples`, `last-human-review: 2026-06-09`); the `compute_channel_correction` glossary line is already pruned. Verify only. Note: this doc uses the **L2-renamed** names (`HurdleBCFResult`/`fit_hurdle_bcf`), which land *after* this change — its code blocks are plain ` ```python ` prose fences (not executable `{testcode}` directives) and it carries no autodoc/`:doc:`/`:ref:` cross-references, so the L2 names cannot break the docs build. Verification-only; no `xfail(strict)` registry entry is actually needed for this doc.
 - [x] 2.4 Update `docs/concepts/sequential-targeting.md` — replace the K = 2 framing in code examples; cite Option 3 as the v0.2 multi-arm estimator with a link to the new multi-arm-hurdle-bcf concept doc.
 - [x] 2.5 Update `docs/scratch/bartz-bcf-gpu-plan.md` — describe the K ≥ 3 multivariate **leaf-posterior** update as a pytyche-side `jnp.linalg` generalization of the existing scalar kernel, and make explicit that the severity precision stays scalar. The joint hurdle kernel uses bartz only as tree-array utilities (no bartz multivariate-State dispatch).
-- [ ] 2.6 Draft the extended `JointGPUBCFResult` field inventory in `src/pytyche/bcf/config.py` (legacy fields + new `p_samples`/`sev_samples (n, S_total, K)` + `rpv_cate_samples (n, S_total, K − 1)`, all `Optional`; `tau0_samples` stays scalar `(S_total,)`). Add a class-level docstring documenting the dispatch (legacy populated at K = 2, multi-arm populated at K ≥ 3, never both; `rpv_cate_samples` populated in both).
-- [ ] 2.7 Draft updated docstrings for `_compute_basis`, the tau-forest multivariate body in `_hurdle_step_forest`, `_hurdle_sufficient_stats*`, and `_compose_rpv_cate_jax` covering the K-arm dispatch.
-- [ ] 2.8 Update `docs/coverage-baseline.json` for the net public-symbol coverage delta (new docstring content increases coverage; the `compute_channel_correction` removal decreases it — confirm the baseline moves consistently and CI stays green).
+- [x] 2.6 Draft the extended `JointGPUBCFResult` field inventory in `src/pytyche/bcf/config.py` (legacy fields + new `p_samples`/`sev_samples (n, S_total, K)` + `rpv_cate_samples (n, S_total, K − 1)`, all `Optional`; `tau0_samples` stays scalar `(S_total,)`). Add a class-level docstring documenting the dispatch (legacy populated at K = 2, multi-arm populated at K ≥ 3, never both; `rpv_cate_samples` populated in both).
+- [x] 2.7 Draft updated docstrings for `_compute_basis`, the tau-forest multivariate body in `_hurdle_step_forest`, `_hurdle_sufficient_stats*`, and `_compose_rpv_cate_jax` covering the K-arm dispatch.
+- [x] 2.8 Update `docs/coverage-baseline.json` for the net public-symbol coverage delta (new docstring content increases coverage; the `compute_channel_correction` removal decreases it — confirm the baseline moves consistently and CI stays green).
 
 ## 3. Implement `_compute_basis(Z)` multi-arm contrast coding
 
@@ -126,8 +126,8 @@ This is the load-bearing verification gate. The binary-arm fingerprints MUST be 
 
 ## 14. Pre-archive cleanup
 
-- [ ] 14.1 Run `openspec validate multi-arm-joint-hurdle-bcf` — confirm clean.
+- [x] 14.1 Run `openspec validate multi-arm-joint-hurdle-bcf` — confirm clean.
 - [ ] 14.2 Run `/opsx:verify multi-arm-joint-hurdle-bcf` (or the verify skill manually) — confirm clean. Drift detector pre-vs-post on the polished tier for any change touching `src/pytyche/bcf/**/*.py`.
-- [ ] 14.3 Confirm `docs/concepts/bcf-calibration-at-scale.md` carries the `compute_channel_correction` removal note and no doc still references the removed symbol.
-- [ ] 14.4 Confirm the bartz vendor pin is unchanged from the start of this change (no submodule bump, no vendor patch).
+- [x] 14.3 Confirm `docs/concepts/bcf-calibration-at-scale.md` carries the `compute_channel_correction` removal note and no doc still references the removed symbol.
+- [x] 14.4 Confirm the bartz vendor pin is unchanged from the start of this change (no submodule bump, no vendor patch).
 - [ ] 14.5 Confirm the `bcf-public-api` and `generator-core` standing specs reflect the modified requirements post-archive (the spec deltas land in the standing specs — including the `compute_channel_correction` removal from the reachable-symbols requirement).
