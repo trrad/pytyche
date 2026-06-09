@@ -341,3 +341,24 @@ step/State primitive is reached, vendor pin unchanged.
   module gone from the build). Done by orchestrator directly (mechanical deletion + doc prune).
   Orchestrator-confirmed phantom: harness LSP flagged `pytyche.generators.{api,scenarios}` unresolved —
   both CLI pyright AND the sphinx build resolve them fine.
+- **Phase 9 — generator stack K-arm + CalibrationTruth v2 (IN PROGRESS).** Decomposed into 5 sub-batches
+  (all sequential — they touch `core.py`/`contracts.py`): 9-I type/contract layer (9.1/9.2/9.5) →
+  9-II surfaces+template (9.3) → 9-III truth computation (9.4/9.6) → 9-IV observation (9.7) →
+  9-V snapshots (9.8). Design pattern throughout = the JointGPUBCFResult one: ADDITIVE optional fields,
+  paired form bit-identical at K=2, per-arm lists at K≥3, never both.
+  - [x] **Batch 9-I (9.1/9.2/9.5) — type/contract layer.** `MetricMode` + `p_surfaces`/`m_surfaces`/
+    `sigma_surfaces` (kw-only) + `n_arms`; p0/p1 nullable; `__post_init__` dispatches (paired branch =
+    byte-identical existing validation). `AssignmentConfig` + `arm_allocation` (kw-only) + `n_arms` +
+    validation (len≥2, entries∈(0,1), sum=1±1e-9); `treatment_allocation` check unchanged.
+    `CalibrationTruth` CONTRACT_VERSION 1→2; `cate_per_visitor` → nullable; + `contrast_cate_per_visitor`
+    (K-1) / `p_per_visitor` / `m_per_visitor` (K), kw-only None defaults; `test_contracts.py:555` → ==2.
+    **Type-ripple from nullable `cate_per_visitor`:** 3 K=2-only `cate_per_visitor.values` derefs in
+    `visual_confidence.py` (:95/:114/:149) + the `build_bundle`/`_compute_binary_truth`/
+    `_compute_hurdle_truth` paired-path derefs — all guarded with narrowing asserts (fail-loud
+    "requires a K=2 bundle", not silent-degrade). This IS the 9.6 visual_confidence-guard resolution,
+    folded forward. Verified: 176 tests green (incl. test_visual_confidence), CLI pyright 0 across
+    core.py/contracts.py/visual_confidence.py. Test-writer + implementer (sonnet) dispatched; orchestrator
+    reviewed the full diff + ran the gate.
+  - NEXT: Batch 9-II — `_build_clustered_surfaces` K-arm + `_template_clustered_realistic(K=…)` explicit
+    param (today swallowed by `**_kwargs` at scenarios.py:1944). K=2 must stay bit-identical to the §1.4
+    snapshot `tests/test_generate/baselines/clustered_realistic_pre.json` (verified to exist, 506KB).

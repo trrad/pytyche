@@ -185,12 +185,27 @@ class SurfaceConfig:
 class AssignmentConfig:
     """Treatment assignment parameters.
 
+    **K=2 (paired) form:** set ``treatment_allocation`` (fraction in (0, 1));
+    leave ``arm_allocation`` as ``None``.
+
+    **K-arm form:** set ``arm_allocation`` to a length-K tuple of positive
+    fractions that sum to 1.0 (within 1e-9); ``treatment_allocation`` is
+    ignored for allocation purposes but must still be in (0, 1).
+
     Fields:
         treatment_allocation: Fraction of visitors assigned to treatment.
             Must be in the open interval (0, 1).  Default 0.5 (balanced).
+        arm_allocation: Per-arm allocation fractions for K≥2 experiments.
+            ``None`` means K=2 paired form.  Length must be ≥ 2, every
+            entry strictly in (0, 1), and entries must sum to 1.0 (±1e-9).
     """
 
     treatment_allocation: float = 0.5
+    arm_allocation: tuple[float, ...] | None = dataclasses.field(default=None, kw_only=True)
+
+    @property
+    def n_arms(self) -> int:
+        return 2 if self.arm_allocation is None else len(self.arm_allocation)
 
     def __post_init__(self) -> None:
         if not (0.0 < self.treatment_allocation < 1.0):
@@ -198,6 +213,21 @@ class AssignmentConfig:
                 f"AssignmentConfig: treatment_allocation must be in (0, 1), "
                 f"got {self.treatment_allocation}"
             )
+        if self.arm_allocation is not None:
+            if len(self.arm_allocation) < 2:
+                raise ValueError(
+                    f"AssignmentConfig: arm_allocation must have at least 2 entries, "
+                    f"got {len(self.arm_allocation)}"
+                )
+            if not all(0.0 < v < 1.0 for v in self.arm_allocation):
+                raise ValueError(
+                    "AssignmentConfig: every entry in arm_allocation must be in (0, 1)"
+                )
+            if abs(sum(self.arm_allocation) - 1.0) > 1e-9:
+                raise ValueError(
+                    f"AssignmentConfig: arm_allocation must sum to 1, "
+                    f"got {sum(self.arm_allocation)}"
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -213,60 +243,124 @@ _VALID_METRIC_IDS: frozenset[str] = frozenset(
 class MetricMode:
     """Metric-specific potential outcome surfaces.
 
-    For binary metrics (``"conversion_rate"``): only ``p0_surface`` and
-    ``p1_surface`` are required; ``m0_surface``, ``m1_surface``,
-    ``sigma0_surface``, and ``sigma1_surface`` must be ``None``.
+    **K=2 (paired) form:** populate the six paired surface fields
+    (``p0_surface``, ``p1_surface``, and for hurdle metrics ``m0/m1/sigma0/sigma1``);
+    leave ``p_surfaces``, ``m_surfaces``, and ``sigma_surfaces`` as ``None``.
 
-    For hurdle metrics (``"revenue_per_visitor"``): all six surfaces are
-    required — p0/p1 for conversion, m0/m1 for severity means, and
-    sigma0/sigma1 for LogNormal dispersion.
+    **K-arm form:** leave all six paired surface fields as ``None`` and
+    populate ``p_surfaces`` (length K) and, for hurdle metrics,
+    ``m_surfaces`` and ``sigma_surfaces`` (also length K).  K must be ≥ 2.
+
+    For binary metrics (``"conversion_rate"``): only conversion probability
+    surfaces are needed; severity/sigma surfaces must be ``None``.
+
+    For hurdle metrics (``"revenue_per_visitor"``): conversion, severity, and
+    sigma surfaces are all required.
 
     Fields:
         metric_id: Canonical metric name.  Must be a known metric.
-        p0_surface: Control conversion probability surface.
-        p1_surface: Treatment conversion probability surface.
-        m0_surface: Control severity (AOV) surface.  Hurdle metrics only.
-        m1_surface: Treatment severity (AOV) surface.  Hurdle metrics only.
-        sigma0_surface: Control LogNormal dispersion surface.  Hurdle only.
-        sigma1_surface: Treatment LogNormal dispersion surface.  Hurdle only.
+        p0_surface: Control conversion probability surface (paired form).
+        p1_surface: Treatment conversion probability surface (paired form).
+        m0_surface: Control severity (AOV) surface.  Hurdle paired form only.
+        m1_surface: Treatment severity (AOV) surface.  Hurdle paired form only.
+        sigma0_surface: Control LogNormal dispersion surface.  Hurdle paired only.
+        sigma1_surface: Treatment LogNormal dispersion surface.  Hurdle paired only.
+        p_surfaces: Per-arm conversion probability surfaces (K-arm form).
+        m_surfaces: Per-arm severity surfaces (K-arm hurdle form).
+        sigma_surfaces: Per-arm LogNormal dispersion surfaces (K-arm hurdle form).
     """
 
     metric_id: str
-    p0_surface: SurfaceConfig
-    p1_surface: SurfaceConfig
+    p0_surface: SurfaceConfig | None = None
+    p1_surface: SurfaceConfig | None = None
     m0_surface: SurfaceConfig | None = None
     m1_surface: SurfaceConfig | None = None
     sigma0_surface: SurfaceConfig | None = None
     sigma1_surface: SurfaceConfig | None = None
+    p_surfaces: list[SurfaceConfig] | None = dataclasses.field(default=None, kw_only=True)
+    m_surfaces: list[SurfaceConfig] | None = dataclasses.field(default=None, kw_only=True)
+    sigma_surfaces: list[SurfaceConfig] | None = dataclasses.field(default=None, kw_only=True)
+
+    @property
+    def n_arms(self) -> int:
+        return 2 if self.p_surfaces is None else len(self.p_surfaces)
 
     def __post_init__(self) -> None:
-        if self.metric_id not in _VALID_METRIC_IDS:
-            raise ValueError(
-                f"MetricMode: metric_id must be one of "
-                f"{sorted(_VALID_METRIC_IDS)}, got {self.metric_id!r}"
-            )
-        if self.metric_id == "conversion_rate":
-            if self.m0_surface is not None or self.m1_surface is not None:
+        if self.p_surfaces is not None:
+            # K-arm list form
+            if (
+                self.p0_surface is not None
+                or self.p1_surface is not None
+                or self.m0_surface is not None
+                or self.m1_surface is not None
+                or self.sigma0_surface is not None
+                or self.sigma1_surface is not None
+            ):
                 raise ValueError(
-                    "MetricMode: conversion_rate must not have hurdle surfaces "
-                    "(m0_surface and m1_surface must be None)"
+                    "MetricMode: cannot mix paired and per-arm surface forms"
                 )
-            if self.sigma0_surface is not None or self.sigma1_surface is not None:
+            if len(self.p_surfaces) < 2:
                 raise ValueError(
-                    "MetricMode: conversion_rate must not have sigma surfaces "
-                    "(sigma0_surface and sigma1_surface must be None)"
+                    f"MetricMode: p_surfaces must have at least 2 entries, "
+                    f"got {len(self.p_surfaces)}"
                 )
-        if self.metric_id == "revenue_per_visitor":
-            if self.m0_surface is None or self.m1_surface is None:
+            if self.metric_id not in _VALID_METRIC_IDS:
                 raise ValueError(
-                    "MetricMode: revenue_per_visitor requires both hurdle surfaces "
-                    "(m0_surface and m1_surface must not be None)"
+                    f"MetricMode: metric_id must be one of "
+                    f"{sorted(_VALID_METRIC_IDS)}, got {self.metric_id!r}"
                 )
-            if self.sigma0_surface is None or self.sigma1_surface is None:
+            if self.metric_id == "conversion_rate":
+                if self.m_surfaces is not None or self.sigma_surfaces is not None:
+                    raise ValueError(
+                        "MetricMode: conversion_rate must not have hurdle surfaces "
+                        "(m_surfaces and sigma_surfaces must be None)"
+                    )
+            if self.metric_id == "revenue_per_visitor":
+                if self.m_surfaces is None or self.sigma_surfaces is None:
+                    raise ValueError(
+                        "MetricMode: revenue_per_visitor requires m_surfaces and sigma_surfaces"
+                    )
+                if (
+                    len(self.m_surfaces) != len(self.p_surfaces)
+                    or len(self.sigma_surfaces) != len(self.p_surfaces)
+                ):
+                    raise ValueError(
+                        "MetricMode: m_surfaces and sigma_surfaces must have the same "
+                        "length as p_surfaces"
+                    )
+        else:
+            # Paired (K=2) form — run existing validation exactly as before
+            if self.p0_surface is None or self.p1_surface is None:
                 raise ValueError(
-                    "MetricMode: revenue_per_visitor requires both sigma surfaces "
-                    "(sigma0_surface and sigma1_surface must not be None)"
+                    "MetricMode: paired form requires p0_surface and p1_surface"
                 )
+            if self.metric_id not in _VALID_METRIC_IDS:
+                raise ValueError(
+                    f"MetricMode: metric_id must be one of "
+                    f"{sorted(_VALID_METRIC_IDS)}, got {self.metric_id!r}"
+                )
+            if self.metric_id == "conversion_rate":
+                if self.m0_surface is not None or self.m1_surface is not None:
+                    raise ValueError(
+                        "MetricMode: conversion_rate must not have hurdle surfaces "
+                        "(m0_surface and m1_surface must be None)"
+                    )
+                if self.sigma0_surface is not None or self.sigma1_surface is not None:
+                    raise ValueError(
+                        "MetricMode: conversion_rate must not have sigma surfaces "
+                        "(sigma0_surface and sigma1_surface must be None)"
+                    )
+            if self.metric_id == "revenue_per_visitor":
+                if self.m0_surface is None or self.m1_surface is None:
+                    raise ValueError(
+                        "MetricMode: revenue_per_visitor requires both hurdle surfaces "
+                        "(m0_surface and m1_surface must not be None)"
+                    )
+                if self.sigma0_surface is None or self.sigma1_surface is None:
+                    raise ValueError(
+                        "MetricMode: revenue_per_visitor requires both sigma surfaces "
+                        "(sigma0_surface and sigma1_surface must not be None)"
+                    )
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +700,9 @@ def _compute_binary_truth(
     features: pd.DataFrame, metric_mode: MetricMode
 ) -> TruthResult:
     """Compute per-visitor CATE for a binary (conversion_rate) metric."""
+    assert metric_mode.p0_surface is not None and metric_mode.p1_surface is not None, (
+        "_compute_binary_truth called with paired-form MetricMode missing p0/p1 surfaces"
+    )
     n = len(features)
     p0_values = _validate_surface_output(
         metric_mode.p0_surface.fn(features), n, "p0", lower_bound=0.0, upper_bound=1.0
@@ -699,6 +796,9 @@ def _compute_hurdle_truth(
     revenue_model: CartRevenueConfig | None = None,
 ) -> TruthResult:
     """Compute per-visitor CATE and additive decomposition for a hurdle metric."""
+    assert metric_mode.p0_surface is not None and metric_mode.p1_surface is not None, (
+        "_compute_hurdle_truth called with paired-form MetricMode missing p0/p1 surfaces"
+    )
     n = len(features)
     p0 = _validate_surface_output(
         metric_mode.p0_surface.fn(features), n, "p0", lower_bound=0.0, upper_bound=1.0
@@ -1394,6 +1494,9 @@ def build_bundle(
 
     # Fail-closed validation.
     validate_observed_data(observed, strict=True)
+    assert truth.cate_per_visitor is not None, (
+        "build_bundle: cate_per_visitor is None — K=2 path must populate it"
+    )
     validate_alignment(truth.cate_per_visitor, observed)
 
     return CalibrationBundle(observed=observed, truth=truth)
