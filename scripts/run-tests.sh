@@ -6,6 +6,7 @@
 #
 # Tiers:
 #   lint         ruff check src tests — the exact CI lint invocation (< 2s)
+#   docs         sphinx -W html build — the exact CI docs-build gate (needs [docs] extra)
 #   fast         Unit logic only — no statistical/MCMC/GPU (< 30s)
 #   standard     Default — includes statistical, excludes slow/calibration/gpu
 #   full         Everything including slow + calibration
@@ -28,6 +29,7 @@ Usage: $(basename "$0") [tier] [-- extra args...]
 
 Tiers:
   lint         ruff check src tests (exactly what CI runs)
+  docs         sphinx -W html build (exactly what CI docs-build runs)
   fast         Unit logic only (excludes statistical, slow, gpu)
   standard     Default — statistical included, gpu/slow/calibration excluded
   full         Everything including slow + calibration
@@ -47,7 +49,7 @@ EOF
 TIER="standard"
 if [[ $# -gt 0 ]]; then
   case "$1" in
-    lint|fast|standard|full|calibration|gpu) TIER="$1"; shift ;;
+    lint|docs|fast|standard|full|calibration|gpu) TIER="$1"; shift ;;
     -h|--help) usage ;;
   esac
 fi
@@ -65,6 +67,12 @@ case "$TIER" in
     info "pytyche lint (ruff check src tests — identical to CI)"
     uv run --no-sync ruff check src tests "$@"
     ok "Lint passed: ruff (src tests)"
+    exit 0
+    ;;
+  docs)
+    info "pytyche docs build (sphinx -W -b html — identical to CI docs-build)"
+    uv run --no-sync sphinx-build -W -b html docs/ docs/_build/html "$@"
+    ok "Docs build passed: sphinx -W (no warnings)"
     exit 0
     ;;
   fast)
