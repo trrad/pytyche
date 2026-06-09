@@ -387,8 +387,21 @@ def fit_joint_hurdle_bcf(
 
     tau_var_trees = tau_state.forest.var_tree
     tau_split_trees = tau_state.forest.split_tree
-    tau_alpha_trees = jnp.zeros_like(tau_state.forest.leaf_tree)
-    tau_beta_trees = jnp.zeros_like(tau_state.forest.leaf_tree)
+    if K >= 3:
+        # At K>=3 the tau forest leaves must carry a trailing (K-1) axis so
+        # the MV step/GFR bodies can index a_trees[tree_idx] as (tree_size, K-1).
+        _num_trees_tau, _tree_size = tau_state.forest.leaf_tree.shape
+        tau_alpha_trees = jnp.zeros(
+            (_num_trees_tau, _tree_size, K - 1),
+            dtype=tau_state.forest.leaf_tree.dtype,
+        )
+        tau_beta_trees = jnp.zeros(
+            (_num_trees_tau, _tree_size, K - 1),
+            dtype=tau_state.forest.leaf_tree.dtype,
+        )
+    else:
+        tau_alpha_trees = jnp.zeros_like(tau_state.forest.leaf_tree)
+        tau_beta_trees = jnp.zeros_like(tau_state.forest.leaf_tree)
     tau_leaf_indices = tau_state.forest.leaf_indices.astype(li_dtype)
     tau_p_nt = tau_state.forest.p_nonterminal
 
@@ -590,16 +603,34 @@ def fit_joint_hurdle_bcf(
 
     # --- MCMC sampling phase (compose RPV CATE on GPU, transfer only result) ---
     all_rpv, all_sigma2 = [], []
-    # Optional per-draw channel sample retention (CPU numpy arrays)
-    all_p0: list[np.ndarray] = [] if config.retain_channel_samples else None  # type: ignore[assignment]
-    all_p1: list[np.ndarray] = [] if config.retain_channel_samples else None  # type: ignore[assignment]
-    all_sev0: list[np.ndarray] = [] if config.retain_channel_samples else None  # type: ignore[assignment]
-    all_sev1: list[np.ndarray] = [] if config.retain_channel_samples else None  # type: ignore[assignment]
-    # Accumulate channel mean sums for running average
-    p0_sum = np.zeros(n, dtype=np.float32)
-    p1_sum = np.zeros(n, dtype=np.float32)
-    sev0_sum = np.zeros(n, dtype=np.float32)
-    sev1_sum = np.zeros(n, dtype=np.float32)
+    # Channel accumulators — only the K-appropriate set is populated.
+    # K>=3: all_p / all_sev hold (S, C, n, K) chunks; K=2 accumulators are None.
+    # K=2: all_p0/all_p1/all_sev0/all_sev1 hold (S, C, n) chunks; MV ones are None.
+    # pyright can't narrow on the host int K so use type: ignore at assignment and
+    # pyright: ignore[reportPossiblyUnboundVariable] at use sites inside branches.
+    all_p: list[np.ndarray] | None = (  # K>=3 path
+        ([] if config.retain_channel_samples else None) if K >= 3 else None
+    )
+    all_sev: list[np.ndarray] | None = (
+        ([] if config.retain_channel_samples else None) if K >= 3 else None
+    )
+    all_p0: list[np.ndarray] | None = (  # K=2 path
+        ([] if config.retain_channel_samples else None) if K < 3 else None
+    )
+    all_p1: list[np.ndarray] | None = (
+        ([] if config.retain_channel_samples else None) if K < 3 else None
+    )
+    all_sev0: list[np.ndarray] | None = (
+        ([] if config.retain_channel_samples else None) if K < 3 else None
+    )
+    all_sev1: list[np.ndarray] | None = (
+        ([] if config.retain_channel_samples else None) if K < 3 else None
+    )
+    # Running mean sums (K=2 only); None at K>=3 — guarded by K < 3 checks at use
+    p0_sum: np.ndarray | None = np.zeros(n, dtype=np.float32) if K < 3 else None
+    p1_sum: np.ndarray | None = np.zeros(n, dtype=np.float32) if K < 3 else None
+    sev0_sum: np.ndarray | None = np.zeros(n, dtype=np.float32) if K < 3 else None
+    sev1_sum: np.ndarray | None = np.zeros(n, dtype=np.float32) if K < 3 else None
     total_sc_samples = 0  # count of (S_chunk * C) for mean normalization
 
     # Optional trace persistence for full posterior analysis
@@ -639,28 +670,48 @@ def fit_joint_hurdle_bcf(
                 **_ng_kwargs,
             )
 
-        # Compose RPV CATE on GPU — mu_b etc. are (S_chunk, C, n) JAX arrays
+        # Compose RPV CATE on GPU — mu_b etc. are (S_chunk, C, n[, K-1]) JAX arrays
         # tau0_kept: (S_kept, num_chains) — use as sigma2=1/tau0 for compose
         sigma2_for_compose = 1.0 / jnp.maximum(tau0_kept, 1e-10)
-        (rpv_chunk, _p0_chunk, _p1_chunk, _sev0_chunk, _sev1_chunk,
-         p0_s, p1_s, sev0_s, sev1_s) = _compose_rpv_cate_jax(
-            mu_b, tau_b, mu_c, tau_c, sigma2_for_compose,
-        )
 
-        # Transfer only composed result + sums to CPU (float32)
-        all_rpv.append(np.array(rpv_chunk, dtype=np.float32))
-        all_sigma2.append(np.array(tau0_kept, dtype=np.float32))  # store tau_0
+        if K >= 3:
+            # K>=3: compose returns 5-tuple; tau_b/tau_c are (S, C, n, K-1)
+            (rpv_chunk, p_chunk, sev_chunk,
+             _p_sum, _sev_sum) = _compose_rpv_cate_jax(
+                mu_b, tau_b, mu_c, tau_c, sigma2_for_compose,
+            )
+            # Transfer only composed result to CPU (float32)
+            all_rpv.append(np.array(rpv_chunk, dtype=np.float32))
+            all_sigma2.append(np.array(tau0_kept, dtype=np.float32))  # store tau_0
+            # Optionally retain per-arm channel arrays on CPU
+            if all_p is not None:
+                assert all_sev is not None  # co-populated with all_p (same retain_channel_samples gate)
+                all_p.append(np.array(p_chunk, dtype=np.float32))
+                all_sev.append(np.array(sev_chunk, dtype=np.float32))
+        else:
+            # K=2: compose returns 9-tuple; tau_b/tau_c are (S, C, n)
+            (rpv_chunk, _p0_chunk, _p1_chunk, _sev0_chunk, _sev1_chunk,
+             p0_s, p1_s, sev0_s, sev1_s) = _compose_rpv_cate_jax(
+                mu_b, tau_b, mu_c, tau_c, sigma2_for_compose,
+            )
+            # Transfer only composed result + sums to CPU (float32)
+            all_rpv.append(np.array(rpv_chunk, dtype=np.float32))
+            all_sigma2.append(np.array(tau0_kept, dtype=np.float32))  # store tau_0
+            # Optionally retain per-draw channel arrays on CPU
+            if all_p0 is not None:
+                all_p0.append(np.array(_p0_chunk, dtype=np.float32))
+                assert all_p1 is not None and all_sev0 is not None and all_sev1 is not None
+                all_p1.append(np.array(_p1_chunk, dtype=np.float32))
+                all_sev0.append(np.array(_sev0_chunk, dtype=np.float32))
+                all_sev1.append(np.array(_sev1_chunk, dtype=np.float32))
+            # Running mean sums: always non-None at K=2 (guarded by outer K<3 init)
+            assert p0_sum is not None and p1_sum is not None
+            assert sev0_sum is not None and sev1_sum is not None
+            p0_sum[:] += np.array(p0_s, dtype=np.float32)
+            p1_sum[:] += np.array(p1_s, dtype=np.float32)
+            sev0_sum[:] += np.array(sev0_s, dtype=np.float32)
+            sev1_sum[:] += np.array(sev1_s, dtype=np.float32)
 
-        # Optionally retain per-draw channel arrays on CPU
-        if all_p0 is not None:
-            all_p0.append(np.array(_p0_chunk, dtype=np.float32))
-            all_p1.append(np.array(_p1_chunk, dtype=np.float32))
-            all_sev0.append(np.array(_sev0_chunk, dtype=np.float32))
-            all_sev1.append(np.array(_sev1_chunk, dtype=np.float32))
-        p0_sum[:] += np.array(p0_s, dtype=np.float32)
-        p1_sum[:] += np.array(p1_s, dtype=np.float32)
-        sev0_sum[:] += np.array(sev0_s, dtype=np.float32)
-        sev1_sum[:] += np.array(sev1_s, dtype=np.float32)
         s_chunk = rpv_chunk.shape[0]
         c_chunk = rpv_chunk.shape[1]
         total_sc_samples += s_chunk * c_chunk
@@ -715,40 +766,79 @@ def fit_joint_hurdle_bcf(
 
     # Assemble results: concatenate across chunks, then reshape across chains
     t_phase = time.time()
-    # rpv chunks: (S_chunk, C, n) → concatenated (S_per_chain, C, n)
-    rpv_all = np.concatenate(all_rpv, axis=0)    # (S_per_chain, C, n)
     s2_all = np.concatenate(all_sigma2, axis=0)  # (S_per_chain, C) — tau_0 samples
+    tau0_out = s2_all.reshape(s2_all.shape[0] * num_chains)
 
-    # Reshape to (n, S_total): (S, C, n) -> (n, S*C)
-    S_per = rpv_all.shape[0]
-    rpv_out = rpv_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
-    tau0_out = s2_all.reshape(S_per * num_chains)
-
-    # Reshape retained channel samples identically
-    p0_out = p1_out = sev0_out = sev1_out = None
-    if all_p0 is not None:
-        p0_out = np.concatenate(all_p0, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
-        p1_out = np.concatenate(all_p1, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
-        sev0_out = np.concatenate(all_sev0, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
-        sev1_out = np.concatenate(all_sev1, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
-
-    # Normalize channel mean sums → means
-    p0_mean = p0_sum / total_sc_samples
-    p1_mean = p1_sum / total_sc_samples
-    sev0_mean = sev0_sum / total_sc_samples
-    sev1_mean = sev1_sum / total_sc_samples
+    if K >= 3:
+        # rpv_all: (S_per, C, n, K-1) → (n, S_total, K-1)
+        rpv_all = np.concatenate(all_rpv, axis=0)
+        S_per = rpv_all.shape[0]
+        rpv_out = rpv_all.transpose(2, 0, 1, 3).reshape(n, S_per * num_chains, K - 1)
+        # Retained per-arm channel samples: (S_per, C, n, K) → (n, S_total, K)
+        p_samples_out: np.ndarray | None = None
+        sev_samples_out: np.ndarray | None = None
+        if all_p is not None:
+            assert all_sev is not None  # co-populated with all_p (same retain_channel_samples gate)
+            p_samples_out = np.concatenate(all_p, axis=0).transpose(2, 0, 1, 3).reshape(
+                n, S_per * num_chains, K,
+            )
+            sev_samples_out = np.concatenate(all_sev, axis=0).transpose(2, 0, 1, 3).reshape(
+                n, S_per * num_chains, K,
+            )
+        # Legacy paired means/samples are absent at K>=3
+        p0_mean_out: np.ndarray | None = None
+        p1_mean_out: np.ndarray | None = None
+        sev0_mean_out: np.ndarray | None = None
+        sev1_mean_out: np.ndarray | None = None
+        p0_out = p1_out = sev0_out = sev1_out = None
+    else:
+        # rpv_all: (S_per, C, n) → (n, S_total)
+        rpv_all = np.concatenate(all_rpv, axis=0)
+        S_per = rpv_all.shape[0]
+        rpv_out = rpv_all.transpose(2, 0, 1).reshape(n, S_per * num_chains)
+        # Reshape retained channel samples identically
+        p0_out = p1_out = sev0_out = sev1_out = None
+        if all_p0 is not None:
+            assert all_p1 is not None and all_sev0 is not None and all_sev1 is not None
+            p0_out = np.concatenate(all_p0, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
+            p1_out = np.concatenate(all_p1, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
+            sev0_out = np.concatenate(all_sev0, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
+            sev1_out = np.concatenate(all_sev1, axis=0).transpose(2, 0, 1).reshape(n, S_per * num_chains)
+        # Normalize channel mean sums → means (always non-None at K=2)
+        assert p0_sum is not None and p1_sum is not None
+        assert sev0_sum is not None and sev1_sum is not None
+        p0_mean_out = p0_sum / total_sc_samples
+        p1_mean_out = p1_sum / total_sc_samples
+        sev0_mean_out = sev0_sum / total_sc_samples
+        sev1_mean_out = sev1_sum / total_sc_samples
+        # MV arrays absent at K=2
+        p_samples_out = None
+        sev_samples_out = None
 
     compose_seconds = time.time() - t_phase
 
     elapsed = time.time() - start
 
-    # PPC summary — vectorized binned comparison of posterior means vs observed
+    # PPC summary — vectorized binned comparison of posterior means vs observed.
+    # Requires the legacy paired means (p0_mean, p1_mean, sev0_mean, sev1_mean);
+    # only available at K=2. At K>=3 skip PPC (per-arm PPC binning is out of scope).
     t_phase = time.time()
-    ppc = _compute_ppc_summary(
-        p0_mean=p0_mean, p1_mean=p1_mean,
-        sev0_mean=sev0_mean, sev1_mean=sev1_mean,
-        Z=Z, Y_rev=Y_rev, converter_mask=converter_mask,
-    )
+    if K == 2:
+        # At K=2 the paired means are always populated (set in the K=2 assembly
+        # branch above); narrow for pyright instead of suppressing per-arg.
+        assert (
+            p0_mean_out is not None and p1_mean_out is not None
+            and sev0_mean_out is not None and sev1_mean_out is not None
+        )
+        ppc = _compute_ppc_summary(
+            p0_mean=p0_mean_out,
+            p1_mean=p1_mean_out,
+            sev0_mean=sev0_mean_out,
+            sev1_mean=sev1_mean_out,
+            Z=Z, Y_rev=Y_rev, converter_mask=converter_mask,
+        )
+    else:
+        ppc = {}
 
     # Compile final diagnostics
     diagnostics = _compile_diagnostics(diag_log, s2_all) if diag_log else None
@@ -806,10 +896,10 @@ def fit_joint_hurdle_bcf(
 
     return JointGPUBCFResult(
         rpv_cate_samples=rpv_out,
-        p0_mean=p0_mean,
-        p1_mean=p1_mean,
-        sev0_mean=sev0_mean,
-        sev1_mean=sev1_mean,
+        p0_mean=p0_mean_out,
+        p1_mean=p1_mean_out,
+        sev0_mean=sev0_mean_out,
+        sev1_mean=sev1_mean_out,
         tau0_samples=tau0_out,
         tau_hat_quantiles=_tau_hat_quantiles_from_carry(carry),
         wall_clock_seconds=elapsed,
@@ -821,5 +911,7 @@ def fit_joint_hurdle_bcf(
         p1_samples=p1_out,
         sev0_samples=sev0_out,
         sev1_samples=sev1_out,
+        p_samples=p_samples_out,
+        sev_samples=sev_samples_out,
         topology_history=topology_history,
     )

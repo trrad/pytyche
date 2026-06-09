@@ -299,7 +299,21 @@ step/State primitive is reached, vendor pin unchanged.
     new `_compose_rpv_cate_jax_mv` (5-tuple: rpv_cate (S,C,n,K-1), p/sev (S,C,n,K), p/sev_sum (n,K);
     arm 0 control = -0.5·Στ, arm k = +0.5·τ[k-1]). 24/24 green incl. reduction-to-scalar anchor at
     K-1=1; pyright 0 on all touched files. Tasks 6.1/6.2 done; 7.1 fields done (docstring+V2 in P7).
-  - [ ] 6b NEXT — orchestration + model wiring (THE end-to-end seam): 6.3 swapaxes (rank-polymorphic,
-    byte-identical at K=2, fixes the 4-D transpose break), 6.4 model.py `if K>=3:` per-arm
-    accumulators + visitor-major `(n,S_total,K)`/`(n,S_total,K-1)` reshape, 6.5 `_compute_ppc_summary`
-    bypass at K≥3. Milestone: first end-to-end K≥3 `fit_joint_hurdle_bcf` (tiny n/trees/mcmc on CPU JAX).
+  - [x] 6b DONE (commit pending) — orchestration + model wiring (THE end-to-end seam). FOUR fixes:
+    (1) tau leaf-tree init gap (FOUND at Phase-6 entry, not in task text): `model.py:388`
+    `jnp.zeros((num_trees_tau, tree_size, K-1))` at K≥3 vs scalar `zeros_like` at K=2 — the scalar
+    init was the FIRST crash (`_contract_tau_basis`: tau_pred (n,) × basis (n,K-1)); `replicate()`
+    threads the axis. (2) 6.3 swapaxes (orchestration:346-349, rank-polymorphic, K=2 byte-identical).
+    (3) 6.4 model.py host `if K>=3:` branches — 5-tuple compose unpack, `all_p`/`all_sev` retention,
+    `transpose(2,0,1,3)` reshape → rpv `(n,S_total,K-1)` + p/sev `(n,S_total,K)`, paired fields None.
+    (4) 6.5 PPC bypass at K≥3 (`ppc={}`). Orchestrator replaced the implementer's 4 `# type:ignore`
+    on the PPC call with a narrowing assert. **MILESTONE HIT: `test_fit_joint_hurdle_bcf_k3_end_to_end`
+    runs a full K=3 fit end-to-end (CPU JAX, ~2min) and the RPV decomposition identity holds on the
+    real output within 1e-4.** K=2 integration regression green. CLI pyright 0 on model.py +
+    orchestration.py (harness LSP flags 195/198 = `jnp.where` Array|tuple stub FP, 828-831 = stale
+    narrowing — both confirmed phantom vs CLI). Tasks 6.3/6.4/6.5/6.6 done.
+  **PHASE 6 COMPLETE (6.1–6.6).** A full K≥3 `fit_joint_hurdle_bcf` now runs end-to-end and returns
+  populated per-arm `p_samples`/`sev_samples (n,S_total,K)` + `rpv_cate_samples (n,S_total,K-1)`.
+  Phase-6 commits: c6d315f (6a). NOTE: K=2 bit-identity is validated at the integration level (shapes
+  + populated fields) but the formal §10.1 fingerprint gate (bit-for-bit BASELINE_JOINT_SINGLE/MULTI)
+  + the K3/K10 GPU fingerprints are Phase 10.

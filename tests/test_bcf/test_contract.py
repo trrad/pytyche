@@ -4731,3 +4731,284 @@ def test_compose_rpv_cate_mv_k3_properties() -> None:
                 f"within 1e-5."
             ),
         )
+
+
+# --- Phase 6b: end-to-end K>=3 fit ---
+# Sub-batch 6b wires the END-TO-END seam so that a K>=3 `fit_joint_hurdle_bcf`
+# call runs to completion and returns populated per-arm result arrays.
+#
+# Before the 6b implementation, a K>=3 fit CRASHES (the orchestration transpose
+# is a 3-perm that breaks on the 4-D `(num_chains, chunk, n, K-1)` tau arrays,
+# and the tau leaf-tree init is scalar).  The implementer fixes the shape wiring
+# without touching K=2 behaviour.
+#
+# Two tests:
+#   (1) `test_fit_joint_hurdle_bcf_k3_end_to_end`      — MILESTONE; RED before impl
+#   (2) `test_fit_joint_hurdle_bcf_k2_integration_regression` — GUARD;  GREEN before and after
+
+
+def test_fit_joint_hurdle_bcf_k3_end_to_end() -> None:
+    """MILESTONE (RED before 6b impl): fit_joint_hurdle_bcf runs to completion for K=3.
+
+    Builds a small, deterministic K=3 dataset (3 balanced arms, n=90) and runs a tiny
+    fit (10 burn-in, 10 MCMC, thin=1, 1 chain → S_total=10) with retain_channel_samples=True.
+
+    Contract (K>=3 path):
+    - rpv_cate_samples.shape == (n, S_total, 2)   (K-1 = 2 contrasts)
+    - p_samples is not None, shape (n, S_total, 3) (K=3 arms)
+    - sev_samples is not None, shape (n, S_total, 3)
+    - p0_mean/p1_mean/sev0_mean/sev1_mean are all None  (legacy paired means absent at K>=3)
+    - p0_samples/p1_samples/sev0_samples/sev1_samples are all None  (legacy paired samples absent)
+    - tau0_samples.shape == (S_total,) and all > 0
+    - probability bounds: 0 <= p_samples <= 1 element-wise
+    - positive severity: sev_samples > 0 element-wise
+    - rpv_cate_samples, p_samples, sev_samples are all finite
+    - RPV decomposition identity (atol=1e-4, float32 full-fit path):
+        for j in {0, 1}:
+          rpv_cate_samples[:, :, j] ≈ p_samples[:, :, j+1]*sev_samples[:, :, j+1]
+                                     - p_samples[:, :, 0]*sev_samples[:, :, 0]
+
+    This test is expected RED before the 6b implementation (K>=3 orchestration crashes).
+    After the implementation it becomes the 6b milestone green.
+    """
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    rng = np.random.default_rng(20260609_61)
+    n, p = 90, 3
+    X = rng.standard_normal((n, p)).astype(np.float32)
+    Z = np.tile(np.array([0, 1, 2]), n // 3).astype(np.int32)  # balanced; all 3 arms present
+    convert = rng.random(n) < 0.5
+    Y_rev = np.where(
+        convert,
+        np.exp(rng.standard_normal(n)).astype(np.float32),
+        0.0,
+    ).astype(np.float32)
+    propensity = np.full(n, 1.0 / 3.0, dtype=np.float32)  # reserved/unused; any (n,) is fine
+    config = GPUBCFConfig(
+        num_burnin=10,
+        num_mcmc=10,
+        num_trees_mu=10,
+        num_trees_tau=5,
+        num_gfr_sweeps=2,
+        random_seed=42,
+        diagnostic_interval=10,
+        retain_channel_samples=True,
+    )
+
+    # Derive S_total from config — do NOT hardcode.
+    S_total = (config.num_mcmc // config.thin_factor) * config.num_chains
+    K = 3  # int(Z.max()) + 1
+
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+
+    # ---- RPV shape: (n, S_total, K-1) ----
+    rpv = np.asarray(result.rpv_cate_samples)
+    assert rpv.shape == (n, S_total, K - 1), (
+        f"K=3 rpv_cate_samples.shape must be ({n}, {S_total}, {K - 1}); got {rpv.shape!r}. "
+        "At K>=3 the trailing arm-contrast axis has size K-1."
+    )
+
+    # ---- Per-arm channel samples populated ----
+    assert result.p_samples is not None, (
+        "p_samples must not be None at K>=3 when retain_channel_samples=True."
+    )
+    assert result.sev_samples is not None, (
+        "sev_samples must not be None at K>=3 when retain_channel_samples=True."
+    )
+
+    p_arr = np.asarray(result.p_samples)
+    sev_arr = np.asarray(result.sev_samples)
+
+    assert p_arr.shape == (n, S_total, K), (
+        f"p_samples.shape must be ({n}, {S_total}, {K}); got {p_arr.shape!r}. "
+        "K arms are stacked in the trailing axis."
+    )
+    assert sev_arr.shape == (n, S_total, K), (
+        f"sev_samples.shape must be ({n}, {S_total}, {K}); got {sev_arr.shape!r}."
+    )
+
+    # ---- Legacy paired means absent at K>=3 ----
+    assert result.p0_mean is None, (
+        "p0_mean must be None at K>=3 (legacy paired mean absent)."
+    )
+    assert result.p1_mean is None, (
+        "p1_mean must be None at K>=3 (legacy paired mean absent)."
+    )
+    assert result.sev0_mean is None, (
+        "sev0_mean must be None at K>=3 (legacy paired mean absent)."
+    )
+    assert result.sev1_mean is None, (
+        "sev1_mean must be None at K>=3 (legacy paired mean absent)."
+    )
+
+    # ---- Legacy paired samples absent at K>=3 ----
+    assert result.p0_samples is None, (
+        "p0_samples must be None at K>=3."
+    )
+    assert result.p1_samples is None, (
+        "p1_samples must be None at K>=3."
+    )
+    assert result.sev0_samples is None, (
+        "sev0_samples must be None at K>=3."
+    )
+    assert result.sev1_samples is None, (
+        "sev1_samples must be None at K>=3."
+    )
+
+    # ---- tau0_samples: (S_total,) and all positive ----
+    tau0 = np.asarray(result.tau0_samples)
+    assert tau0.shape == (S_total,), (
+        f"tau0_samples.shape must be ({S_total},); got {tau0.shape!r}."
+    )
+    assert np.all(tau0 > 0), (
+        "tau0_samples must be > 0 element-wise (global precision is strictly positive)."
+    )
+
+    # ---- Probability bounds: 0 <= p <= 1 ----
+    assert np.all(p_arr >= 0.0) and np.all(p_arr <= 1.0), (
+        "p_samples must satisfy 0 <= p <= 1 element-wise for all arms."
+    )
+
+    # ---- Positive severity: sev > 0 ----
+    assert np.all(sev_arr > 0.0), (
+        "sev_samples must be > 0 element-wise (lognormal conditional mean is always positive)."
+    )
+
+    # ---- Finiteness ----
+    assert np.all(np.isfinite(rpv)), (
+        "rpv_cate_samples must be finite (no NaN or Inf)."
+    )
+    assert np.all(np.isfinite(p_arr)), (
+        "p_samples must be finite (no NaN or Inf)."
+    )
+    assert np.all(np.isfinite(sev_arr)), (
+        "sev_samples must be finite (no NaN or Inf)."
+    )
+
+    # ---- RPV decomposition identity ----
+    # For each contrast j in {0, 1}:
+    #   rpv_cate_samples[:, :, j] ≈ p_samples[:, :, j+1]*sev_samples[:, :, j+1]
+    #                              - p_samples[:, :, 0]*sev_samples[:, :, 0]
+    # atol=1e-4: float32 full-fit path (accumulated rounding over many MCMC draws).
+    for j in range(K - 1):
+        expected_j = p_arr[:, :, j + 1] * sev_arr[:, :, j + 1] - p_arr[:, :, 0] * sev_arr[:, :, 0]
+        np.testing.assert_allclose(
+            rpv[:, :, j],
+            expected_j,
+            atol=1e-4,
+            err_msg=(
+                f"RPV decomposition identity failed for contrast j={j}: "
+                f"rpv_cate_samples[:,:,{j}] must equal "
+                f"p_samples[:,:,{j + 1}]*sev_samples[:,:,{j + 1}] - p_samples[:,:,0]*sev_samples[:,:,0] "
+                f"within atol=1e-4."
+            ),
+        )
+
+
+def test_fit_joint_hurdle_bcf_k2_integration_regression() -> None:
+    """GUARD (GREEN before and after 6b): K=2 fit_joint_hurdle_bcf contract is unchanged.
+
+    Runs the same tiny config used for the K=3 milestone test but with a K=2 dataset
+    (n=90, Z ∈ {0,1} balanced).  Verifies that the K=2 integration path — which was
+    working end-to-end before the 6b implementation — remains unbroken after the
+    swapaxes / K-branch wiring changes.
+
+    This test is a regression guard: it is expected to be GREEN both before and after
+    the 6b implementation.  If it turns RED something in the K=2 path has been broken
+    by the multi-arm wiring changes.
+
+    Contract (K=2 path):
+    - rpv_cate_samples.shape == (n, S_total)  (2-D; no arm axis at K=2)
+    - p0_mean/p1_mean/sev0_mean/sev1_mean populated as (n,) float32 arrays (not None)
+    - p_samples is None and sev_samples is None  (K=2 does not populate MV channel arrays)
+    - p0_samples/p1_samples/sev0_samples/sev1_samples are (n, S_total) when retain_channel_samples=True
+    - tau0_samples.shape == (S_total,)
+    """
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    rng = np.random.default_rng(20260609_62)
+    n, p = 90, 3
+    X = rng.standard_normal((n, p)).astype(np.float32)
+    Z = np.tile(np.array([0, 1]), n // 2).astype(np.int32)  # balanced binary arms
+    convert = rng.random(n) < 0.5
+    Y_rev = np.where(
+        convert,
+        np.exp(rng.standard_normal(n)).astype(np.float32),
+        0.0,
+    ).astype(np.float32)
+    propensity = np.full(n, 0.5, dtype=np.float32)
+    config = GPUBCFConfig(
+        num_burnin=10,
+        num_mcmc=10,
+        num_trees_mu=10,
+        num_trees_tau=5,
+        num_gfr_sweeps=2,
+        random_seed=42,
+        diagnostic_interval=10,
+        retain_channel_samples=True,
+    )
+
+    # Derive S_total from config — do NOT hardcode.
+    S_total = (config.num_mcmc // config.thin_factor) * config.num_chains
+
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+
+    # ---- RPV shape: 2-D (n, S_total) at K=2 — no arm axis ----
+    rpv = np.asarray(result.rpv_cate_samples)
+    assert rpv.shape == (n, S_total), (
+        f"K=2 rpv_cate_samples.shape must be ({n}, {S_total}); got {rpv.shape!r}. "
+        "At K=2 the RPV CATE is a scalar per observation per draw (no trailing arm axis)."
+    )
+
+    # ---- Legacy paired means populated at K=2 ----
+    assert result.p0_mean is not None, "p0_mean must not be None at K=2."
+    assert result.p1_mean is not None, "p1_mean must not be None at K=2."
+    assert result.sev0_mean is not None, "sev0_mean must not be None at K=2."
+    assert result.sev1_mean is not None, "sev1_mean must not be None at K=2."
+
+    assert np.asarray(result.p0_mean).shape == (n,), (
+        f"K=2 p0_mean.shape must be ({n},); got {np.asarray(result.p0_mean).shape!r}."
+    )
+    assert np.asarray(result.p1_mean).shape == (n,), (
+        f"K=2 p1_mean.shape must be ({n},); got {np.asarray(result.p1_mean).shape!r}."
+    )
+    assert np.asarray(result.sev0_mean).shape == (n,), (
+        f"K=2 sev0_mean.shape must be ({n},); got {np.asarray(result.sev0_mean).shape!r}."
+    )
+    assert np.asarray(result.sev1_mean).shape == (n,), (
+        f"K=2 sev1_mean.shape must be ({n},); got {np.asarray(result.sev1_mean).shape!r}."
+    )
+
+    # ---- MV channel samples absent at K=2 ----
+    assert result.p_samples is None, (
+        "p_samples must be None at K=2 (MV channel samples only populated at K>=3)."
+    )
+    assert result.sev_samples is None, (
+        "sev_samples must be None at K=2."
+    )
+
+    # ---- Legacy paired samples populated when retain_channel_samples=True ----
+    assert result.p0_samples is not None, (
+        "p0_samples must not be None at K=2 when retain_channel_samples=True."
+    )
+    assert result.p1_samples is not None, (
+        "p1_samples must not be None at K=2 when retain_channel_samples=True."
+    )
+    assert np.asarray(result.p0_samples).shape == (n, S_total), (
+        f"K=2 p0_samples.shape must be ({n}, {S_total}); got {np.asarray(result.p0_samples).shape!r}."
+    )
+    assert np.asarray(result.p1_samples).shape == (n, S_total), (
+        f"K=2 p1_samples.shape must be ({n}, {S_total}); got {np.asarray(result.p1_samples).shape!r}."
+    )
+
+    # ---- tau0_samples: (S_total,) ----
+    tau0 = np.asarray(result.tau0_samples)
+    assert tau0.shape == (S_total,), (
+        f"K=2 tau0_samples.shape must be ({S_total},); got {tau0.shape!r}."
+    )
