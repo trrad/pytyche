@@ -227,11 +227,56 @@ def _capture_clustered_realistic() -> None:
     )
 
 
+def _capture_clustered_realistic_k3() -> None:
+    """Task 9.8 — realized clustered_realistic bundle at seed=42, K=3 (pinned snapshot).
+
+    The K = 3 multi-treatment analogue of the §1.4 snapshot: a full, deterministic
+    bundle the post-change regression test re-runs and compares bit-identically.
+    """
+    from pytyche.generators.core import generate_v2_core
+    from pytyche.generators.scenarios import TEMPLATES
+
+    invocation = {**_CLUSTERED_REALISTIC_INVOCATION, "K": 3}
+    config, metadata = TEMPLATES["clustered_realistic"](**invocation)
+    observed, truth = generate_v2_core(config)
+
+    variants = []
+    for v in observed.variants:
+        variants.append(
+            {
+                "name": v.name,
+                "n_visitors": v.n_visitors,
+                "n_conversions": v.n_conversions,
+                "total_revenue": float(v.total_revenue),
+                "visitors": {c: _ser(v.visitors[c]) for c in v.visitors.columns},
+            }
+        )
+
+    snapshot = {
+        "_invocation": invocation,
+        "metadata": _ser(metadata),
+        "observed": {
+            "experiment_id": observed.experiment_id,
+            "metric": observed.metric,
+            "variants": variants,
+        },
+        "truth": _fields_to_dict(truth),
+        "truth_contract_version": truth.CONTRACT_VERSION,
+    }
+    path = _GEN_BASELINES / "clustered_realistic_k3.json"
+    path.write_text(json.dumps(snapshot, indent=1))
+    print(
+        f"[9.8] wrote {path}  variants={[v['name'] for v in variants]} "
+        f"contract_version={truth.CONTRACT_VERSION}"
+    )
+
+
 def main() -> None:
     print("# Pre-change baseline capture — multi-arm-joint-hurdle-bcf Phase 1")
     _capture_compute_basis()       # cheap, CPU (1.3 — pre-change K=2)
     _capture_compute_basis_multi_arm()  # cheap, CPU (3.5 — K=3 / K=10)
     _capture_clustered_realistic()  # cheap, CPU
+    _capture_clustered_realistic_k3()  # cheap, CPU (9.8 — K=3 pinned)
     _capture_binary_arm()          # GPU fits — slowest, last
     print("# done")
 

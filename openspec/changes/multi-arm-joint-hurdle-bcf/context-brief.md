@@ -443,9 +443,20 @@ step/State primitive is reached, vendor pin unchanged.
     `E[m|convert]=Σ(p·m)/Σp` (NOT plain mean(m)) — converters are p-weighted, p&m correlate ≈0.38. 367 tests green;
     src pyright+ruff clean; my test regions pyright-clean (residual = pre-existing 02690ebc pandas/np.var noise).
     Fixed 4 pre-existing helper annotations (`tuple[object,object]`→`list[VariantData]`) the return-type change broke.
-  - NEXT: **Batch 9-V (9.8) — snapshots.** K=2 bit-identity vs §1.4 `clustered_realistic_pre.json` (full generate
-    pipeline, K=2 default — should match since K=2 paths byte-identical); K=3 new pinned snapshot
-    (`tests/test_generate/baselines/`); K=10 shape scaling. The assignment-balance + per-treatment observation-truth
-    spec scenarios are ALREADY covered in 9-IV. NOTE `tests/test_bcf/_record_multi_arm_baselines.py` exists (a
-    recorder scaffold). After 9-V → Phase 9 COMPLETE → Phase 10 (🎯 GPU verification gate: §10.1 K=2 fingerprints
-    bit-identical + K3/K10 fingerprints) which needs the local GPU.
+  - [x] **Batch 9-V (9.8) — snapshots. PHASE 9 COMPLETE.** `test_clustered_snapshots.py` (3 tests): **K=2 bundle
+    bit-identical to §1.4** (metadata + observed sampled data + all 11 pre-change truth fields byte-for-byte equal —
+    the K=2 RNG stream survives every Phase-9 change; only diffs are the intentional CONTRACT_VERSION 1→2 + the 3
+    new truth fields None at K=2). K=3 reproduces the new pinned `clustered_realistic_k3.json` (recorder gained
+    `_capture_clustered_realistic_k3`; pre-change §1.4/§1.2 baselines UNTOUCHED — verified via git). K=10 → 10 groups +
+    contrast list 9 + p/m_per_visitor 10. pyright + ruff clean. End-to-end `generate_v2_core` validated at K=2/K=3/K=10.
+- **PHASE 9 DONE (9.1–9.8).** The K-arm DGP/generator stack is complete: K treatment-level potential-outcome
+  surfaces, K-categorical fixed assignment + the external-assignment hook (sequential-loop seam), K-arm truth +
+  contrasts, K VariantData observation, CalibrationTruth v2. K=2 byte-for-byte preserved end-to-end. Phase-9
+  commits: bac17b6 (9-I), 8d992a2 (vocab), fadc7fa (9-II), 199341c (9-III), a04caec (9-IV), + 9-V (this batch).
+  - NEXT: **Phase 10 — GPU verification gate (🎯, runnable in THIS session — GPU confirmed: Quadro RTX 5000, JAX
+    sees CudaDevice(id=0)).** §10.1 re-run BASELINE_JOINT_SINGLE/MULTI fingerprints post-change → MUST be bit-identical
+    to §1.2 `multi_arm_pre_binary_arm.json` (the load-bearing K=2-didn't-leak gate). §10.2/10.3 run `fit_joint_hurdle_bcf`
+    on K=3 (`clustered_realistic` K=3, num_chains=1, num_mcmc=200, burnin=200) + K=10 (smaller n, num_mcmc=100) →
+    capture BASELINE_JOINT_K3/K10 to `tests/test_bcf/baselines/`. §10.4 add the K3/K10 Layer-2 `@pytest.mark.gpu`
+    fingerprint tests. §10.5 run the four-layer suite. Run via `uv run pytest -m gpu` (JAX-GPU direct) — NOT `main()`
+    of the recorder (would clobber pre-change baselines).
