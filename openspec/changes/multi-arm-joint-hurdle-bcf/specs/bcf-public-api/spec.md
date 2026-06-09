@@ -62,12 +62,12 @@ The pure-math primitives that drive BCF behavior (`_solve_gamma_prior`, `compute
 
 The three result dataclasses (`ContinuousGPUBCFResult`, `BinaryGPUBCFResult`, `JointGPUBCFResult`) SHALL remain frozen. `JointGPUBCFResult.sigma2_samples` SHALL remain a `property`.
 
-The `JointGPUBCFResult` field inventory carries two coexisting field families: the binary-arm legacy fields and the multi-arm extension fields. The dispatch on K determines which family is populated:
+All sample arrays follow the existing **visitor-major, chains-concatenated** convention: chains are flattened into the sample axis, `S_total = (num_mcmc / thin_factor) · num_chains`, and the leading axis is the visitor `n`. The `JointGPUBCFResult` field inventory carries two coexisting field families: the binary-arm legacy fields and the multi-arm extension fields. The dispatch on K determines which family is populated:
 
-- At K = 2, the legacy fields (`p0_samples`, `p1_samples`, `sev0_samples`, `sev1_samples`, `rpv_cate_samples` with shape `(num_chains, num_mcmc, n)`, scalar `tau0_samples` with shape `(num_chains, num_mcmc)`) are populated bit-identically to the pre-change implementation. The multi-arm fields (`p_samples`, `sev_samples`, multi-arm-shaped `rpv_cate_samples`, matrix-shaped `tau0_samples`) are `None`.
-- At K ≥ 3, the multi-arm fields (`p_samples: (num_chains, num_mcmc, n, K)`, `sev_samples: (num_chains, num_mcmc, n, K)`, `rpv_cate_samples: (num_chains, num_mcmc, n, K − 1)`, `tau0_samples: (num_chains, num_mcmc, K − 1, K − 1)`) are populated. The legacy paired fields are `None`.
+- At K = 2, the legacy fields (`p0_samples`, `p1_samples`, `sev0_samples`, `sev1_samples` with shape `(n, S_total)` — `jax.Array`, populated only when `retain_channel_samples=True`; `rpv_cate_samples` with shape `(n, S_total)`) are populated bit-identically to the pre-change implementation. The multi-arm fields (`p_samples`, `sev_samples`) are `None`.
+- At K ≥ 3, the multi-arm fields (`p_samples: (n, S_total, K)`, `sev_samples: (n, S_total, K)` — populated only when `retain_channel_samples=True`; `rpv_cate_samples: (n, S_total, K − 1)`) are populated. The legacy paired fields (`p0_samples`, `p1_samples`, `sev0_samples`, `sev1_samples`) are `None`.
 
-`sigma2_samples` generalizes: at K = 2 the property returns `1.0 / tau0_samples` (scalar shape, bit-identical to pre-change). At K ≥ 3 the property returns the inverse of the K − 1 dimensional precision matrix (covariance matrix shape `(num_chains, num_mcmc, K − 1, K − 1)`).
+`tau0_samples` and `sigma2_samples` are **shape-invariant in K**: `tau0_samples` is the scalar global severity precision `(S_total,)` at every K (the severity residual is scalar per visitor — there is no `(K − 1, K − 1)` residual covariance), and `sigma2_samples` SHALL remain the scalar `1.0 / tau0_samples` property at every K.
 
 `ContinuousGPUBCFResult` and `BinaryGPUBCFResult` field inventories are unchanged by this delta.
 
@@ -81,33 +81,34 @@ The `JointGPUBCFResult` field inventory carries two coexisting field families: t
 - **THEN** the resulting list matches `RESULT_FIELDS_SNAPSHOTS_V2["JointGPUBCFResult"]` — the updated snapshot includes the legacy fields AND the new per-arm fields (`p_samples`, `sev_samples`)
 - **AND** `JointGPUBCFResult.__dataclass_params__.frozen` is `True`
 
-#### Scenario: sigma2_samples is a property computing the appropriate inverse
+#### Scenario: sigma2_samples is a property computing the scalar inverse at every K
 - **WHEN** `inspect.getattr_static(JointGPUBCFResult, "sigma2_samples")` is accessed
 - **THEN** the descriptor is a `property` instance with a non-None `fget`
 - **AND** in Layer 3 on a K = 2 fit, `result.sigma2_samples == 1.0 / result.tau0_samples` element-wise (scalar identity)
-- **AND** in Layer 3 on a K = 3 fit, `result.sigma2_samples` has shape `(num_chains, num_mcmc, 2, 2)` and equals `np.linalg.inv(result.tau0_samples)` element-wise within `1e-7`
+- **AND** in Layer 3 on a K = 3 fit, `result.tau0_samples` has shape `(S_total,)` and `result.sigma2_samples == 1.0 / result.tau0_samples` element-wise (the property is unchanged — `tau0_samples` stays scalar at K ≥ 3)
 
 #### Scenario: K = 2 fit populates legacy fields, leaves multi-arm fields None
-- **WHEN** `fit_joint_hurdle_bcf` is called with `Z` containing only `{0, 1}`
-- **THEN** `result.p0_samples`, `result.p1_samples`, `result.sev0_samples`, `result.sev1_samples` are all populated `(num_chains, num_mcmc, n)` arrays
-- **AND** `result.rpv_cate_samples` is shape `(num_chains, num_mcmc, n)`
-- **AND** `result.tau0_samples` is shape `(num_chains, num_mcmc)`
+- **WHEN** `fit_joint_hurdle_bcf` is called with `Z` containing only `{0, 1}` and `retain_channel_samples=True`
+- **THEN** `result.p0_samples`, `result.p1_samples`, `result.sev0_samples`, `result.sev1_samples` are all populated `(n, S_total)` arrays
+- **AND** `result.rpv_cate_samples` is shape `(n, S_total)`
+- **AND** `result.tau0_samples` is shape `(S_total,)`
 - **AND** `result.p_samples`, `result.sev_samples` are `None`
 
 #### Scenario: K = 3 fit populates multi-arm fields, leaves legacy fields None
-- **WHEN** `fit_joint_hurdle_bcf` is called with `Z` containing `{0, 1, 2}`
-- **THEN** `result.p_samples` has shape `(num_chains, num_mcmc, n, 3)`, populated
-- **AND** `result.sev_samples` has shape `(num_chains, num_mcmc, n, 3)`, populated
-- **AND** `result.rpv_cate_samples` has shape `(num_chains, num_mcmc, n, 2)`, populated (K − 1 = 2 contrast columns)
-- **AND** `result.tau0_samples` has shape `(num_chains, num_mcmc, 2, 2)`, populated
+- **WHEN** `fit_joint_hurdle_bcf` is called with `Z` containing `{0, 1, 2}` and `retain_channel_samples=True`
+- **THEN** `result.p_samples` has shape `(n, S_total, 3)`, populated
+- **AND** `result.sev_samples` has shape `(n, S_total, 3)`, populated
+- **AND** `result.rpv_cate_samples` has shape `(n, S_total, 2)`, populated (K − 1 = 2 contrast columns)
+- **AND** `result.tau0_samples` has shape `(S_total,)`, populated (scalar precision, unchanged in K)
 - **AND** `result.p0_samples`, `result.p1_samples`, `result.sev0_samples`, `result.sev1_samples` are `None`
 
 #### Scenario: K = 3 multivariate update is computed in pytyche, not dispatched to bartz
-- **GIVEN** an `ObservedExperimentData` with hurdle Y and Z cardinality K = 3
-- **WHEN** the multi-arm `fit_joint_hurdle_bcf(observed, ...)` code path is traced
-- **THEN** the multivariate Stage 1b leaf posterior (the `(K−1)×(K−1)` Cholesky solve + multivariate-normal draw) and the Stage 2 `(K−1)×(K−1)` precision draw are computed in pytyche's own kernels (`lml.py`, `hurdle/step.py`, `hurdle/model.py`) using `jnp.linalg`
+- **GIVEN** hurdle `Y_rev` and a `Z` of cardinality K = 3 passed to `fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)`
+- **WHEN** the multi-arm code path is traced
+- **THEN** the multivariate **Stage 1b tau-forest leaf posterior** (the per-leaf `(K−1)×(K−1)` Cholesky solve + correlated multivariate-normal draw) is computed in pytyche's own kernels (`lml.py`, `hurdle/step.py`) using `jnp.linalg`
+- **AND** **Stage 2** (the global severity precision `tau_0`) is the unchanged scalar Gamma draw in `hurdle/model.py` — there is no `(K−1)×(K−1)` precision matrix and no Wishart draw on this path
 - **AND** the K ≥ 3 fit calls no bartz step primitive (`step_trees`, `step_error_cov_inv`, `step_z`) and constructs no bartz mixed/multivariate State — consistent with `bartz-interface-migration`'s operational requirement that the joint hurdle kernel uses bartz only as tree-array utilities
-- **AND** the only bartz primitive optionally reachable on this path is the Wishart-Bartlett precision sampler, used as a free function if re-exported (otherwise reimplemented in jnp) — never via a State-level dispatch
+- **AND** no bartz precision-sampler (Wishart-Bartlett or otherwise) is reached
 
 ### Requirement: End-to-end BCF fits match locked numerical fingerprints
 
@@ -144,17 +145,17 @@ These tests require GPU and are marked `@pytest.mark.gpu`; they run on the canon
 #### Scenario: Joint hurdle BCF K = 3 fingerprint matches new baseline
 - **WHEN** `fit_joint_hurdle_bcf` runs with `BASELINE_JOINT_K3`-pinned inputs (small seeded K = 3 DGP, single chain)
 - **THEN** the per-arm `(p_first5_per_arm, sev_first5_per_arm)` arrays match `BASELINE_JOINT_K3` within `1e-3`
-- **AND** the K − 1 contrast samples `rpv_cate_first5_per_contrast` match `BASELINE_JOINT_K3` within `1e-3`
-- **AND** the per-leaf precision matrix `tau0_first` matches `BASELINE_JOINT_K3["tau0_first"]` within `1e-3`
+- **AND** the K − 1 contrast samples `rpv_cate_first5_per_contrast` (from `rpv_cate_samples` of shape `(n, S_total, 2)`) match `BASELINE_JOINT_K3` within `1e-3`
+- **AND** the scalar `tau0_samples` first-5 (`tau0_first5`, shape `(S_total,)`) matches `BASELINE_JOINT_K3["tau0_first5"]` within `1e-3`
 
 #### Scenario: Joint hurdle BCF K = 10 fingerprint matches new baseline
 - **WHEN** `fit_joint_hurdle_bcf` runs with `BASELINE_JOINT_K10`-pinned inputs (smaller seeded K = 10 stress DGP, single chain)
 - **THEN** the per-arm aggregates `(rpv_cate_mean_per_contrast, rpv_cate_std_per_contrast)` match `BASELINE_JOINT_K10` within `1e-3`
-- **AND** the multi-arm shape `(num_chains, num_mcmc, n, 9)` for `rpv_cate_samples` holds
+- **AND** the multi-arm shape `(n, S_total, 9)` for `rpv_cate_samples` holds (K − 1 = 9 contrast columns)
 
 ### Requirement: Module-level invariants hold across the orchestrator
 
-The BCF orchestrator SHALL preserve module-level invariants that catch subtleties recovery-style tests would miss: JIT cache reuse on identical config, RPV decomposition arithmetic identity per draw, probability bounds in `[0, 1]`, strictly-positive variance traces. These invariants generalize from binary-arm to multi-arm — the identity must hold per-contrast at K ≥ 3, probabilities must lie in `[0, 1]` per arm, and the precision matrix at K ≥ 3 must be positive-definite.
+The BCF orchestrator SHALL preserve module-level invariants that catch subtleties recovery-style tests would miss: JIT cache reuse on identical config, RPV decomposition arithmetic identity per draw, probability bounds in `[0, 1]`, strictly-positive variance traces. These invariants generalize from binary-arm to multi-arm — the identity must hold per-contrast at K ≥ 3, probabilities must lie in `[0, 1]` per arm, and the scalar precision trace `tau0_samples` must stay strictly positive at every K (it does not become a matrix).
 
 These tests run on GPU (`@pytest.mark.gpu`) using module-scope fixtures so the joint fits are paid once and amortized across the invariant checks.
 
@@ -169,8 +170,8 @@ These tests run on GPU (`@pytest.mark.gpu`) using module-scope fixtures so the j
 - **THEN** the per-draw arithmetic identity holds within `1e-5` element-wise
 
 #### Scenario: RPV decomposition identity holds per draw per contrast (K ≥ 3)
-- **GIVEN** a K = 3 `JointGPUBCFResult` from the multi-arm module-scope fixture
-- **WHEN** for each contrast `j ∈ {0, 1}`, `result.rpv_cate_samples[draw, :, j]` is compared against `result.p_samples[draw, :, j + 1] * result.sev_samples[draw, :, j + 1] - result.p_samples[draw, :, 0] * result.sev_samples[draw, :, 0]`
+- **GIVEN** a K = 3 `JointGPUBCFResult` (fit with `retain_channel_samples=True`) from the multi-arm module-scope fixture
+- **WHEN** for each contrast `j ∈ {0, 1}` and each draw, `result.rpv_cate_samples[:, draw, j]` is compared against `result.p_samples[:, draw, j + 1] * result.sev_samples[:, draw, j + 1] - result.p_samples[:, draw, 0] * result.sev_samples[:, draw, 0]` (visitor-major indexing: axis 0 = `n`, axis 1 = `S_total`, axis 2 = contrast/arm)
 - **THEN** the per-draw arithmetic identity holds within `1e-5` element-wise per contrast
 
 #### Scenario: Probability samples lie in the unit interval (per arm)
@@ -178,40 +179,52 @@ These tests run on GPU (`@pytest.mark.gpu`) using module-scope fixtures so the j
 - **THEN** every element is in `[0.0, 1.0]` across all arms (no negative or super-unit probabilities)
 - **AND** for K = 2 fits the binary-arm `result.p0_samples` and `result.p1_samples` satisfy the same bound
 
-#### Scenario: Variance / precision traces are strictly positive
+#### Scenario: Variance / precision traces are strictly positive (every K)
 - **WHEN** `result.sigma2_samples` and `result.tau0_samples` are inspected from a K = 2 fit
 - **THEN** every element is strictly positive (`> 0`)
 - **AND** `result.sigma2_samples == 1.0 / result.tau0_samples` element-wise within `1e-7`
 
-#### Scenario: Precision matrix is positive-definite (K ≥ 3)
-- **WHEN** `result.tau0_samples` is inspected from a K = 3 fit (shape `(num_chains, num_mcmc, 2, 2)`)
-- **THEN** for every `(chain, draw)` slice the matrix is symmetric positive-definite (all eigenvalues > 0)
-- **AND** `result.sigma2_samples[chain, draw] == np.linalg.inv(result.tau0_samples[chain, draw])` within `1e-7`
+#### Scenario: tau0_samples stays scalar and positive at K ≥ 3
+- **WHEN** `result.tau0_samples` is inspected from a K = 3 fit
+- **THEN** it has shape `(S_total,)` (scalar per draw — not a `(K − 1, K − 1)` matrix)
+- **AND** every element is strictly positive (`> 0`)
+- **AND** `result.sigma2_samples == 1.0 / result.tau0_samples` element-wise within `1e-7`
 
-### Requirement: Channel correction supports per-arm IPW
+### Requirement: BCF public symbols are reachable at canonical paths
 
-`compute_channel_correction` (canonical home `pytyche.bcf.hurdle.correction`) SHALL accept binary-arm inputs as before and SHALL ALSO accept multi-arm inputs at K ≥ 3.
+The BCF public surface SHALL be reachable both via top-level `pytyche.*` re-exports (per the public `__init__.py`) and via canonical submodule paths under `pytyche.bcf.*`. This change **removes** `compute_channel_correction` from the locked set: the semiparametric per-segment correction it prototyped did not translate to a calibrated composed RPV GATE in pytyche's zero-inflated data regime (negative result documented in `docs/concepts/bcf-calibration-at-scale.md` §`Semiparametric correction`), and it has no live consumers. `correction.py`, the `__init__` re-export, and the contract-test entries are removed with it. The remaining set of locked public symbols, with their canonical homes:
 
-The binary-arm signature `(p0, p1, sev0, sev1, Y, Z, pi, leaf_ids, key, num_segments, sigma2)` is preserved. At K ≥ 3, the multi-arm signature accepts `(p, sev, Y, Z, pi, leaf_ids, key, num_segments, sigma2)` where `p: (n, S, K)`, `sev: (n, S, K)`, `Z: (n,)` integer in `{0, ..., K − 1}`, `pi: (n, K)` known per-arm propensity matrix.
+- `fit_continuous_bcf` — `pytyche.bcf.continuous`
+- `fit_binary_bcf` — `pytyche.bcf.binary`
+- `fit_hurdle_bcf` — `pytyche.bcf.hurdle.compose`
+- `fit_joint_hurdle_bcf` — `pytyche.bcf.hurdle.model`
+- `compute_num_trees_tau` — `pytyche.bcf.config`
+- `GPUBCFConfig`, `ContinuousGPUBCFResult`, `BinaryGPUBCFResult`, `JointGPUBCFResult` — `pytyche.bcf.config`
 
-At K = 2 the output keys (`gate_channel`, `gate_rpv`, `gate_log`, `seg_counts`) carry the same shapes as before (`(num_segments, S)` for the three GATE arrays, `(num_segments,)` for `seg_counts`). At K ≥ 3 the output keys carry shapes `(K − 1, num_segments, S)` for the three GATE arrays — one slice per treatment-vs-control contrast — and `(num_segments,)` for `seg_counts`.
+Underscore-prefixed helpers consumed externally (by tests and ad-hoc scripts) SHALL ALSO be reachable at canonical submodule paths:
 
-The per-arm IPW math: for contrast `j ∈ {1, ..., K − 1}`, the weight on visitor `v` is `1 / pi[v, j]` if `Z[v] == j`, `1 / pi[v, 0]` if `Z[v] == 0`, `0` otherwise. The three GATE decompositions (ratio EIF, per-arm RPV, log-space severity) are computed on the (control, treatment-j) pair per contrast.
+- `_compute_basis`, `_preprocess_covariates` — `pytyche.bcf.preprocess`
+- `_fused_scatter_add` — `pytyche.bcf.kernels`
+- `_init_hurdle_forest`, `_hurdle_propose_grow`, `_hurdle_propose_prune`, `_propose_single_tree` — `pytyche.bcf.hurdle.proposals`
+- `_hurdle_step_forest` — `pytyche.bcf.hurdle.step`
+- `_solve_gamma_prior`, `_log_marginal_leaves`, `_hurdle_sufficient_stats*` — `pytyche.bcf.lml`
 
-#### Scenario: Binary-arm correction signature preserved
-- **WHEN** `compute_channel_correction(p0, p1, sev0, sev1, Y, Z, pi, leaf_ids, key, num_segments, sigma2)` is called with K = 2 inputs (binary `Z`, scalar `pi`)
-- **THEN** the call returns the same dict shape as pre-change: `gate_channel`, `gate_rpv`, `gate_log` each of shape `(num_segments, S)`, `seg_counts` of shape `(num_segments,)`
-- **AND** the values are bit-identical to the pre-change implementation on the locked `BASELINE_CORRECTION` snapshot inputs
+The `pytyche.v2.*` namespace SHALL NOT exist, and the `pytyche.bcf.hurdle.correction` module SHALL NOT exist after this change.
 
-#### Scenario: Multi-arm correction returns per-contrast GATE slices
-- **GIVEN** K = 3 inputs (`p: (n, S, 3)`, `sev: (n, S, 3)`, `Z: (n,)` integer in `{0, 1, 2}`, `pi: (n, 3)`)
-- **WHEN** `compute_channel_correction(p, sev, Y, Z, pi, leaf_ids, key, num_segments, sigma2)` is called
-- **THEN** the returned dict carries `gate_channel`, `gate_rpv`, `gate_log` each of shape `(2, num_segments, S)`
-- **AND** `seg_counts` has shape `(num_segments,)`
-- **AND** for visitors with `Z[v] == 0` the IPW weight contributing to contrast `j` is `1 / pi[v, 0]`; for visitors with `Z[v] == j` the weight is `1 / pi[v, j]`; for visitors with `Z[v] != 0` and `Z[v] != j` the weight is exactly zero
+#### Scenario: Top-level package imports succeed (compute_channel_correction removed)
+- **WHEN** `from pytyche import fit_continuous_bcf, fit_binary_bcf, fit_hurdle_bcf, fit_joint_hurdle_bcf, compute_num_trees_tau, GPUBCFConfig, ContinuousGPUBCFResult, BinaryGPUBCFResult, JointGPUBCFResult` is executed in a fresh interpreter
+- **THEN** all nine names resolve without ImportError
+- **AND** each callable retains its `inspect.signature` shape (parameter names, kinds, defaults, annotations) per the snapshot captured at change-start in `SIGNATURE_SNAPSHOTS`
+- **AND** `pytyche.__all__` contains every public name and does NOT contain `compute_channel_correction`
+- **AND** `import pytyche.bcf.hurdle.correction` raises `ModuleNotFoundError`
 
-#### Scenario: Multi-arm correction reduces to binary at K = 2 special case
-- **GIVEN** K = 2 inputs rephrased as multi-arm tensors (`p: (n, S, 2)` from stacking `p0`/`p1`; `pi: (n, 2)` from stacking `1 - pi_scalar` and `pi_scalar`)
-- **WHEN** `compute_channel_correction` is called via the multi-arm code path
-- **THEN** the output `gate_channel[0]`, `gate_rpv[0]`, `gate_log[0]` slices match the binary-arm `BASELINE_CORRECTION` values within `1e-5`
-- **AND** the output shapes are `(1, num_segments, S)` (K − 1 = 1 contrast at K = 2)
+#### Scenario: Canonical submodule paths resolve
+- **WHEN** `from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates`, `from pytyche.bcf.hurdle.proposals import _init_hurdle_forest, _hurdle_propose_grow, _hurdle_propose_prune`, and `from pytyche.bcf.kernels import _fused_scatter_add` are executed
+- **THEN** every name resolves
+- **AND** each is the same object (by `is`-comparison) as the corresponding attribute on its canonical module
+
+#### Scenario: Old namespace and removed module are gone
+- **WHEN** `import pytyche.v2` is attempted
+- **THEN** `ModuleNotFoundError` is raised
+- **AND** no module under `pytyche.v2.*` is importable
+- **AND** `import pytyche.bcf.hurdle.correction` likewise raises `ModuleNotFoundError`

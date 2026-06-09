@@ -2,7 +2,7 @@
 
 The methodology decision (Option 3) is locked in `docs/scratch/api-design-notes-2026-06-03.md` §9.2 and reaffirmed in the `sequential-experiment-api` proposal's Dependencies section. This document does not re-litigate Option 1 / Option 2 / Option 3; it specifies how Option 3 lands in pytyche given (a) the binary-arm code path that already exists, (b) pytyche's home-rolled joint hurdle kernel that this change generalizes with `jnp.linalg` (NOT a bartz multivariate-State consumer — see the Dependencies section), and (c) the locked `bcf-public-api` spec.
 
-The work is mechanical generalization of pytyche's existing shared-topology joint hurdle BCF mechanism — dual scalar leaves become dual K − 1 vector leaves; scalar Normal-Normal conjugate at Stages 1b + 2 of `_hurdle_step_forest` becomes multivariate Normal-Normal conjugate; `_compute_basis(Z)` produces a contrast matrix; result and correction-API shapes carry an arm axis. The architectural call this design centers on is the dispatch boundary between binary-arm and multi-arm code paths.
+The work generalizes pytyche's existing shared-topology joint hurdle BCF mechanism — the **tau (treatment) forest's** scalar treatment leaves become `(K − 1)` contrast vectors, so its Stage 1b leaf draw becomes a multivariate Normal-Normal conjugate (the mu forest and the scalar Stage-2 severity precision are unchanged); `_compute_basis(Z)` produces a contrast matrix; result shapes gain a trailing arm/contrast axis; and the dead `compute_channel_correction` prototype is removed rather than carried to K-arm. It is *not* a pure scalar→matrix find-replace: the binary fast path's count-based precompute relies on a uniform-`basis²` shortcut that does not survive contrast coding (see §`Implementation approach`), so the tau-forest leaf body is genuinely new code. The architectural call this design centers on is the dispatch boundary between binary-arm and multi-arm code paths.
 
 ## The dispatch decision: K = 2 stays binary-arm
 
@@ -28,13 +28,13 @@ The locked spec carries snapshot-pinned behavioral requirements. This change pro
 
 1. **`_compute_basis(Z)` output shape** generalizes from `(n,)` to `(n,)` at K = 2 (unchanged) and `(n, K − 1)` at K ≥ 3. Justification: the scalar basis cannot encode K − 1 contrasts; the multi-arm Normal-Normal conjugate requires the contrast matrix as the basis. The K = 2 scenario in the locked spec (currently implicit in the binary-arm fingerprint tests) is preserved exactly.
 
-2. **`_hurdle_step_forest` Stages 1b + 2** generalize from scalar Normal-Normal conjugate to multivariate Normal-Normal conjugate at K ≥ 3. Justification: this is the load-bearing math change for Option 3 — the joint K-vector leaf posterior is computed from the multivariate Normal-Normal conjugate with the K − 1 dimensional precision matrix. The 3-stage pattern (Stage 1a per-channel propagation, Stage 1b joint treatment-leaf update, Stage 2 joint error-variance update) is preserved; the per-leaf math at Stages 1b + 2 generalizes. K = 2 runs the legacy scalar code unchanged.
+2. **`_hurdle_step_forest` tau-forest Stage 1b** generalizes from a scalar Normal-Normal conjugate leaf draw to a **multivariate Normal-Normal conjugate over the `(K − 1)` contrast vector** at K ≥ 3, with a fixed diagonal prior precision `(1 / tau_prior_var) · I`. Justification: this is the load-bearing math change for Option 3 — the joint `(K − 1)`-vector leaf posterior couples the contrasts because control visitors load on every contrast column. Dispatch is on `basis.ndim`: the **mu (prognostic) forest stays scalar** at every K (its basis is `ones(n)`); only the tau forest's `(n, K − 1)` basis triggers the multivariate body. **Stage 2 (the global severity-precision `tau_0`) is unchanged** — see §`Stage 2: severity precision stays scalar`. K = 2 runs the legacy scalar code unchanged.
 
-3. **`JointGPUBCFResult` field inventory** expands at K ≥ 3 to carry per-arm channel samples (`p_samples: (num_chains, num_mcmc, n, K)`, `sev_samples: (num_chains, num_mcmc, n, K)`) and per-arm CATE samples (`rpv_cate_samples: (num_chains, num_mcmc, n, K − 1)`). At K = 2 the legacy field names (`p0_samples`, `p1_samples`, `sev0_samples`, `sev1_samples`, scalar `rpv_cate_samples` with shape `(num_chains, num_mcmc, n)`) are preserved. Justification: binary-arm consumers cannot break; the multi-arm fields need separate names because they carry an additional axis. See §`Result dataclass shape evolution` below for the field inventory in full.
+3. **`JointGPUBCFResult` field inventory** expands at K ≥ 3 to carry per-arm channel samples (`p_samples: (n, S_total, K)`, `sev_samples: (n, S_total, K)`) and per-arm CATE samples (`rpv_cate_samples: (n, S_total, K − 1)`), following the existing **visitor-major, chains-concatenated** convention (`S_total = (num_mcmc / thin_factor) · num_chains`). `tau0_samples` stays scalar `(S_total,)` and `sigma2_samples` stays `1 / tau0_samples` at every K. At K = 2 the legacy field names (`p0_samples`, `p1_samples`, `sev0_samples`, `sev1_samples`, scalar `rpv_cate_samples` with shape `(n, S_total)`) are preserved. Justification: binary-arm consumers cannot break; the multi-arm fields need separate names because they carry an additional arm axis. See §`Result dataclass shape evolution` below for the field inventory in full.
 
-4. **`compute_channel_correction` signature** broadens to accept per-arm channel samples and K-categorical Z. At K = 2 the existing `(p0, p1, sev0, sev1, Z, pi, ...)` signature is preserved with binary-arm dispatch. At K ≥ 3 the signature accepts `(p, sev, Z, pi, ...)` with shapes `p: (n, S, K)`, `sev: (n, S, K)`, `Z: (n,)` integer, `pi: (n, K)`. Output keys (`gate_channel`, `gate_rpv`, `gate_log`, `seg_counts`) are preserved; their shapes become `(K − 1, num_segments, S)` for the contrast outputs. Justification: the function's purpose (per-channel semiparametric correction for segment GATEs) is preserved; the multi-arm extension is per-arm IPW within the same EIF / pseudo-outcome decomposition.
+4. **`compute_channel_correction` is removed**, not extended. At proposal time it was slated to broaden to per-arm IPW; on review it is a failed prototype (per-channel semiparametric correction never translated to a calibrated composed RPV GATE — `docs/concepts/bcf-calibration-at-scale.md` §`Semiparametric correction`). The change drops the symbol from the locked reachable-symbols requirement, deletes `correction.py`, and prunes the `__init__` export + contract-test entries. Justification: the K-arm surface should not inherit a dead primitive; the negative result is documented rather than carried forward.
 
-5. **`_hurdle_sufficient_stats*` helpers** generalize from scalar to multivariate; the K = 2 path remains scalar. Justification: these are the per-leaf sufficient-statistics accumulators that feed `_hurdle_step_forest`'s leaf updates; multivariate updates require multivariate sufficient statistics.
+5. **`_hurdle_sufficient_stats*` helpers** generalize the tau-forest accumulators from scalar to per-leaf `(K − 1)` first-order (`sum_hr`) and `(K − 1, K − 1)` second-order (`sum_h2 = Σ basis·basisᵀ`) statistics at K ≥ 3; the K = 2 path and the mu-forest (scalar) path remain scalar. Justification: these per-leaf accumulators feed the Stage-1b leaf draw, which now needs the matrix `sum_h2` (it depends on the arm composition of the leaf, not just the count — the binary uniform-`basis²` shortcut does not survive contrast coding).
 
 6. **`GPUBCFConfig`** field inventory is unchanged. K is inferred from `Z`, not configured. Justification: K is an attribute of the data, not the inference engine. The `GPUBCFConfig` 25-field snapshot in the locked spec is preserved.
 
@@ -67,70 +67,75 @@ The multivariate generalization for K ≥ 3 carries:
 - **Per-leaf sufficient statistics**: `sum_hr` becomes a `(K − 1,)` vector accumulating `basis_visitor.T @ residual_visitor` across visitors in the leaf; `sum_h2` becomes a `(K − 1, K − 1)` matrix accumulating `basis_visitor.T @ basis_visitor` across visitors in the leaf.
 - **Per-leaf posterior**: `Normal((sum_h2 + tau_prior_matrix)^{-1} @ sum_hr, (sum_h2 + tau_prior_matrix)^{-1})` where `tau_prior_matrix` is the prior precision matrix on the K − 1 dimensional contrast vector.
 
-The prior precision matrix at the start is diagonal with the same `1 / tau_prior_var` on each diagonal entry, where `tau_prior_var` is the scalar prior variance from `GPUBCFConfig` — preserving the binary-arm semantics (each contrast has the same prior variance as the binary-arm scalar).
+The prior precision matrix is **fixed** and diagonal — the same `1 / tau_prior_var` on each diagonal entry, where `tau_prior_var` is the scalar prior variance from `GPUBCFConfig` — preserving the binary-arm semantics (each contrast has the same prior variance as the binary-arm scalar). It is **not** sampled; there is no Inverse-Wishart hyperprior on the leaf covariance in v0.2 (that would be a separate, larger methodology addition with no scalar precedent to generalize — explicitly out of scope).
 
-This is implemented entirely in pytyche's own kernels: `_hurdle_sufficient_stats*` (in `lml.py`) accumulates the per-leaf `(K−1,)` first-order and `(K−1, K−1)` second-order statistics, and `_hurdle_step_forest` (in `step.py`) computes the multivariate leaf posterior — the per-leaf Cholesky solve of `(sum_h2 + tau_prior_matrix)` and the multivariate-normal leaf draw — with `jnp.linalg`, inside the existing vmap/scan structure. There is no dispatch to bartz here; the joint hurdle kernel does not consume bartz's step primitives (see `bartz-interface-migration`). The bartz mixed/multivariate State machinery is not on this path.
+This is implemented entirely in pytyche's own kernels: `_hurdle_sufficient_stats*` (in `lml.py`) accumulates the per-leaf `(K−1,)` first-order and `(K−1, K−1)` second-order statistics, and `_hurdle_step_forest` (in `step.py`) computes the multivariate leaf posterior — the per-leaf Cholesky solve of `(sum_h2 + tau_prior_matrix)` and the correlated multivariate-normal leaf draw — with `jnp.linalg`, inside the existing vmap/scan structure. There is no dispatch to bartz here; the joint hurdle kernel does not consume bartz's step primitives (see `bartz-interface-migration`). The bartz mixed/multivariate State machinery is not on this path.
 
-## Multivariate Normal-Inverse-Wishart at Stage 2
+### Implementation approach: correctness-first, in-scan (the fast-path shortcut does not survive)
 
-The binary-arm Stage 2 update is Normal-Inverse-Gamma for the scalar error variance (`sigma2`). The multivariate generalization is Normal-Inverse-Wishart for the K − 1 dimensional error covariance matrix.
+The binary-arm NN fast path (`sequential_body_nn`) is fast because every visitor's basis is `±0.5`, so `basis² = 0.25` is a single constant and each leaf's precision is just `count × 0.25` — depending only on *how many* visitors are in a leaf, never *which*. That lets the structure-only factors (leaf-posterior `mean_factor`/`centered_leaves`, the O(1) split-ratio denominators) be precomputed from **counts alone** in the parallel Stage 1 (`_precompute_likelihood_terms_hurdle`, `_precompute_leaf_terms_hurdle`).
 
-Pytyche computes the multivariate sufficient statistics across the joint posterior at the end of each Gibbs sweep and samples the `(K−1)×(K−1)` precision matrix from the Wishart posterior — generalizing the existing scalar `tau_0` Gamma draw in `model.py`. The Wishart-Bartlett sampler is a ~10-line jnp routine (Cholesky of the posterior scale, lower-triangle normals + chi/gamma diagonal); optionally it can reuse bartz's private `_sample_wishart_bartlett` if we re-export it, but there is no State-level dispatch — pytyche owns this draw, as it owns the scalar one today. Note: bartz's mixed `_step_error_cov_inv_diag` (`_step.py:2334-2361`) is the *diagonal* per-component update and is NOT the right primitive — the severity contrasts need a *full* covariance because they share the control arm.
+This shortcut **does not survive contrast coding.** With treatment-vs-control coding a control visitor contributes `0.25` to *every* entry of the `(K − 1, K − 1)` matrix (its basis is `(−0.5, …, −0.5)`) while a treatment-`j` visitor contributes `0.25` to a single diagonal entry. So per-leaf `sum_h2` is a genuine matrix that depends on the *arm mix* of the leaf, not a count — it cannot be recovered from `count × basis_sq`.
 
-The prior on the precision matrix is Wishart with `df = K` (just above the diffuse threshold — for a (K − 1) × (K − 1) precision matrix the prior is proper iff `df > K − 2`, so `df = K` is one above the reference) and scale matrix proportional to identity, chosen to recover the binary-arm Inverse-Gamma prior exactly at K = 2.
+**v0.2 ships the correctness-first path (Option B):** the tau-forest multivariate body scatters per-leaf `(K − 1)` `sum_hr` and `(K − 1, K − 1)` `sum_h2 = Σ basis·basisᵀ`, then does the per-leaf Cholesky solve + correlated MV draw **inside the `lax.scan`**, without porting the count-based precompute. The structure-only `sum_h2` matrices *could* be hoisted to the parallel stage (they don't depend on residuals), but doing so means porting the matrix-valued precompute + the merge-at-`move.node` machinery — semi-significant new code for a saving that is negligible at K = 3 and only potentially material at K = 10 / large `tree_size`. The optimized hoist is therefore a **profile-driven follow-up** (gated on the task-11 K = 10 characterization), not v0.2 scope. The move-aware O(1) split-ratio and the fused residual scatter-adds from the parallel-LML refactor are retained in both forms — the only thing left in-scan under Option B is the per-leaf leaf-sampling factorization.
 
-**Rationale for `df = K` specifically** (vs `df = K − 1`, `df = K + 1`, or larger values): not anchored to a literature citation or own-data benchmark; `df = K` is the smallest integer strictly above the proper-prior threshold (`df > K − 2` for proper, so `df = K` is one above the reference of `df = K − 1`). The choice reflects a "diffuse-as-possible-while-proper" instinct rather than a derived optimum — at small leaves the data are weak, so tightening the prior would risk dominating the posterior, and the marginal sufficiency of `df = K − 1` is borderline. Treating this as a semi-reasonable starting point pending tuning.
+## Stage 2: severity precision stays scalar
 
-Future tuning candidate: revisit if the K ≥ 3 calibration sweep shows systematic over- or under-coverage on the off-diagonal contrast intervals.
+An earlier draft of this design proposed generalizing Stage 2 to a Normal-Inverse-Wishart draw of a `(K − 1) × (K − 1)` error-precision matrix, with `tau0_samples` becoming a matrix and `sigma2_samples` its inverse. **That is wrong for this model, and is dropped.**
+
+`tau_0` in `model.py` is the precision of the **scalar** severity residual `sev_combined = y_log − mu_sev − (tau_sev · basis)`. Each visitor is assigned to exactly one arm and observes exactly one log-revenue, so its severity residual is a scalar **regardless of K** — `tau_sev · basis` is a per-visitor dot product `(K − 1) · (K − 1) → scalar`. There is no `(K − 1)`-vector of residuals per visitor (potential outcomes are not jointly observed), hence no `(K − 1) × (K − 1)` residual covariance to sample. **Stage 2 stays the existing scalar Normal-Inverse-Gamma / Gamma draw at every K**, byte-for-byte the same code; `tau0_samples` stays `(S_total,)` and `sigma2_samples` stays the scalar `1 / tau0_samples` property.
+
+Where did the matrix come from? The genuine `(K − 1) × (K − 1)` coupling lives at **Stage 1b** — the tau-forest *leaf-vector* posterior covariance, which is full because control visitors load on every contrast column. The earlier draft conflated that (legitimate, leaf-level) covariance with a (nonexistent) Stage-2 residual covariance. The conflation traces to the api-design-notes framing of multi-arm as "integrating bartz's multivariate primitives," which carry a `k × k` *residual* covariance because genuine multivariate BART has `k` observed outcomes per row. Pytyche's hurdle has one observed scalar outcome per row, so that primitive's `k × k` Σ has no analogue here. The proposal correctly revised away from the bartz-State dispatch; this section completes that revision by dropping the residual-covariance idea that came with it.
+
+Consequences: no Wishart-Bartlett sampler, no `df` prior to choose, no bartz precision-sampler decision, no `(K − 1, K − 1)` `tau0_samples` field, and no "precision matrix is positive-definite" invariant. The variance/precision-positivity invariant remains (scalar `tau_0 > 0` at every K).
 
 ## Result dataclass shape evolution
 
-The locked `JointGPUBCFResult` field inventory at K = 2 carries (per the spec's `RESULT_FIELDS_SNAPSHOTS`):
+The result arrays follow a **visitor-major, chains-concatenated** convention — chains are flattened into the sample axis, `S_total = (num_mcmc / thin_factor) · num_chains`, and the leading axis is the visitor `n` (see `model.py:633-650`). The locked `JointGPUBCFResult` sample-array inventory at K = 2 is:
 
 ```
-   p0_samples       (num_chains, num_mcmc, n)
-   p1_samples       (num_chains, num_mcmc, n)
-   sev0_samples     (num_chains, num_mcmc, n)
-   sev1_samples     (num_chains, num_mcmc, n)
-   rpv_cate_samples (num_chains, num_mcmc, n)
-   tau0_samples     (num_chains, num_mcmc)
+   rpv_cate_samples (n, S_total)            float32 CPU — always populated
+   p0_samples       (n, S_total)            jax.Array  — None unless retain_channel_samples
+   p1_samples       (n, S_total)            jax.Array  — None unless retain_channel_samples
+   sev0_samples     (n, S_total)            jax.Array  — None unless retain_channel_samples
+   sev1_samples     (n, S_total)            jax.Array  — None unless retain_channel_samples
+   tau0_samples     (S_total,)              float32    — scalar global precision
    sigma2_samples   property → 1 / tau0_samples
-   ...
+   (plus p0_mean/p1_mean/sev0_mean/sev1_mean, tau_hat_quantiles, num_chains,
+    num_gfr_sweeps, diagnostics, phase_timing, topology_history — full
+    inventory pinned in RESULT_FIELDS_SNAPSHOTS_V2)
 ```
 
-The K ≥ 3 extension adds the per-arm forms alongside (not replacing) the binary-arm fields:
+The K ≥ 3 extension adds the per-arm forms alongside (not replacing) the binary-arm fields, in the **same** visitor-major convention with a trailing arm axis:
 
 ```
-   p_samples        (num_chains, num_mcmc, n, K)         [populated at K >= 3]
-   sev_samples      (num_chains, num_mcmc, n, K)         [populated at K >= 3]
-   rpv_cate_samples (num_chains, num_mcmc, n, K - 1)     [populated at K >= 3 with the K - 1 contrast vector]
-   tau0_samples     (num_chains, num_mcmc, K - 1, K - 1) [precision matrix at K >= 3]
+   rpv_cate_samples (n, S_total, K - 1)     float32 CPU — always populated; the
+                                            jointly-sampled K-1 contrast vector
+   p_samples        (n, S_total, K)         jax.Array  — None unless retain_channel_samples
+   sev_samples      (n, S_total, K)         jax.Array  — None unless retain_channel_samples
+   tau0_samples     (S_total,)              float32    — scalar, UNCHANGED at K>=3
 ```
 
-At K = 2, the new per-arm fields are `None` and the legacy fields are populated. At K ≥ 3, the legacy paired fields (`p0_samples`, `p1_samples`, etc.) are `None` and the per-arm fields are populated.
+At K = 2, the new per-arm fields (`p_samples`, `sev_samples`) are `None` and the legacy fields are populated. At K ≥ 3, the legacy paired fields (`p0_samples`, `p1_samples`, etc.) are `None` and the per-arm fields are populated; `rpv_cate_samples` is populated in both cases (scalar contrast at K = 2, `(K − 1)` contrast vector at K ≥ 3). The `(n, S_total, K − 1)` `rpv_cate_samples` is the always-present primary output — the jointly-sampled contrast posterior the recommendation engine reads `P(arm_k best | segment)` from.
 
-The `sigma2_samples` property generalizes: at K = 2 it remains `1 / tau0_samples` (scalar); at K ≥ 3 it returns the inverse of the precision matrix (covariance matrix) of the residuals. The locked spec's "sigma2_samples is a property computing 1 / tau0_samples" scenario is updated to cover both shapes.
+`tau0_samples` and `sigma2_samples` are **shape-invariant in K**: scalar `(S_total,)` precision and the scalar `1 / tau0_samples` property at every K (per §`Stage 2: severity precision stays scalar`). The locked spec's "sigma2_samples is a property computing 1 / tau0_samples" scenario is unchanged.
 
-This expansion is additive — no existing field is removed or renamed. Binary-arm code that accesses `result.p0_samples` continues to work at K = 2 and gets `None` at K ≥ 3. Multi-arm code accesses `result.p_samples` and indexes into the K axis. Downstream consumers (the `sequential-experiment-api` change's recommendation engine) dispatch on which set of fields is populated.
+This expansion is additive — no existing field is removed or renamed. Binary-arm code that accesses `result.p0_samples` continues to work at K = 2 and gets `None` at K ≥ 3. Multi-arm code accesses `result.p_samples`/`result.rpv_cate_samples` and indexes the trailing arm/contrast axis. Downstream consumers (the `sequential-experiment-api` recommendation engine) dispatch on which set of fields is populated.
 
-## `compute_channel_correction` per-arm IPW
+## `compute_channel_correction` is removed
 
-The binary-arm correction (per `src/pytyche/bcf/hurdle/correction.py:20-66`) computes three GATE quantities per segment:
+At proposal time this section specified a per-arm IPW generalization of `compute_channel_correction`. On review the primitive is **removed instead**.
 
-- `gate_channel`: ratio EIF decomposition (binary + severity on full sample)
-- `gate_rpv`: per-arm RPV pseudo-outcome
-- `gate_log`: converter-restricted log-space severity correction (requires sigma2)
+`compute_channel_correction` is a public symbol (in the locked `bcf-public-api` reachable-symbols set, exported from `__init__`, pinned in the contract-test surface) but it is **not on any live path** — `target/sequential.py` and the calibration pipeline consume `result.rpv_cate_samples` directly; the function only ever existed as a prototype of the semiparametric per-segment EIF/IPW correction explored in `docs/concepts/bcf-calibration-at-scale.md` §`Semiparametric correction`. That section already records the negative result: all four decomposition variants (naive RPV, ratio EIF, log-space, `gate_dp`) failed to translate per-channel correction into a calibrated composed RPV GATE — the product `p · m` amplifies residual binary bias through a nonlinear composition the per-channel correction does not account for.
 
-Each is computed from the binary-arm `(p0, p1, sev0, sev1)` channel samples + `Z` + `pi` + segment assignments. The per-segment IPW math uses `1 / pi` weights for treated visitors and `1 / (1 - pi)` weights for control visitors.
+Rather than carry a dead primitive into the K-arm surface (and re-derive its under-specified `gate_log` converter-propensity and the omitted `gate_dp` for K arms), this change deletes it:
 
-The multi-arm extension per arm uses the same EIF decomposition. For each contrast `j ∈ {1, ..., K − 1}` (treatment `j` vs control):
+- `correction.py` is removed.
+- The `compute_channel_correction` entry leaves the `bcf-public-api` "BCF public symbols are reachable at canonical paths" requirement (a MODIFIED delta) and its import scenario.
+- The `__init__` re-export and the `tests/test_bcf/test_contract.py` signature/import entries are pruned.
+- `docs/concepts/bcf-calibration-at-scale.md` gains a one-line "removed" status on the §`Semiparametric correction` section; `docs/concepts/glossary.md` drops the symbol's line.
 
-- Per-visitor IPW weight for the contrast: `1 / pi[v, j]` if `Z[v] == j`, `1 / pi[v, 0]` if `Z[v] == 0`, `0` otherwise (visitors assigned to other treatments do not contribute to this contrast).
-- Per-segment GATE: same ratio EIF / per-arm RPV / log-space severity decomposition as binary-arm, applied to the (control, treatment-j) pair.
-
-Output shapes: `gate_channel`, `gate_rpv`, `gate_log` each become `(K − 1, num_segments, S)` arrays at K ≥ 3 — one `(num_segments, S)` slice per treatment-vs-control contrast. At K = 2 the existing `(num_segments, S)` shape (called `(K, S)` in the locked spec where `K = num_segments`) is preserved.
-
-The naming overlap between "K = number of treatments" and the spec's existing "K = number of segments" is unfortunate. Design.md treats `K` as treatments throughout; `num_segments` is used for segment count to avoid the collision. The spec delta should also adopt `num_segments` explicitly to disambiguate.
+If a future change wants a calibrated per-segment correction, it starts from the documented negative result, not from this prototype.
 
 ## TruthResult shape evolution
 
@@ -143,6 +148,15 @@ The binary-arm `TruthResult` carries `(p0_values, p1_values, m0_values, m1_value
 ```
 
 At K = 2 the legacy paired fields are populated; at K ≥ 3 the per-arm lists are populated. `build_truth` constructs the `CalibrationTruth.true_tau` array as a list of K − 1 per-contrast arrays at K ≥ 3, or the scalar per-visitor `true_tau` array at K = 2 (legacy form).
+
+### Upstream generator types the K-arm truth flows through
+
+Two binary-baked types upstream of `TruthResult` must also extend (these were missing from the original proposal's generator scope):
+
+- **`MetricMode`** (`generators/core.py`) currently carries exactly `p0/p1/m0/m1/sigma0/sigma1_surface` with `__post_init__` validation demanding the paired hurdle surfaces. K-arm needs per-arm surfaces — extend to carry per-arm surface lists (length K) for the hurdle metric, with K = 2 preserving the paired-field form bit-identically. `compute_potential_outcomes` reads K from the `MetricMode` arm count (it has no separate `K` parameter).
+- **`AssignmentConfig`** currently carries only `treatment_allocation: float` (validated in `(0, 1)`). K-arm needs a categorical field (e.g. `p_assign: tuple[float, ...] | None`) summing to 1; default uniform `[1/K, …, 1/K]` at K > 2, the `0.5` default preserved at K = 2.
+
+`CalibrationTruth.true_tau` becoming list-valued at K ≥ 3 is a contract-type shape change — confirm no downstream calibration consumer assumes a single array before landing it (the K = 2 form stays a single array). A broader prune/redesign of staler generator surface (e.g. the `MetricMode` two-arm shape) is explicitly deferred to a follow-up; this change does the minimum to produce correct K-arm `clustered_realistic` truth.
 
 ## Binary-arm fingerprint preservation: the verification gate
 
@@ -177,7 +191,7 @@ This change does NOT functionally depend on `bartz-interface-migration`. (An ear
 
 The real ordering constraint is with `pytyche-l2-power-user-api`, which renames `fit_joint_hurdle_bcf → fit_hurdle_bcf(pooling="joint")` and reshapes `JointGPUBCFResult → HurdleBCFResult` over this estimator. The intended apply-order is multi-arm → L2 → L1 (L2's `pt.fit` dispatcher already assumes `fit_hurdle_bcf` handles K≥3).
 
-The vendor pin (`vendor/bartz @ feat/hurdle-bcf-nonlocal-mh-moves`) stays. No vendor bump is needed unless we opt to re-export the Wishart-Bartlett precision sampler (a one-line patch); otherwise that sampler is reimplemented in jnp.
+The vendor pin (`vendor/bartz @ feat/hurdle-bcf-nonlocal-mh-moves`) stays, with no bump and no patch — the multivariate work is entirely pytyche-side `jnp.linalg` at Stage 1b, and Stage 2 reuses the existing scalar Gamma draw, so no bartz precision-sampler is reached.
 
 Downstream changes that depend on this:
 
@@ -192,4 +206,4 @@ Downstream changes that depend on this:
 - **bartz upstream contributions.** Consumes existing primitives at the vendor pin.
 - **Option 2 scope hedge.** Explicitly rejected per the `sequential-experiment-api` proposal's Dependencies note. v0.2 commits to Option 3.
 - **Per-leaf precision modifiers (NG) extension to multivariate.** The single-forest NG shortcut stays at binary-arm legacy in v0.2; K ≥ 3 uses NN. The lit-supported successor (separate variance forest) is v0.3+ scope per api-design-notes §9.12.
-- **Public API signature breakage.** `fit_joint_hurdle_bcf`, `GPUBCFConfig`, `compute_channel_correction`, `_compute_basis`, `JointGPUBCFResult` all retain backwards-compatible signatures. K = 2 inputs produce K = 2 outputs as before; K ≥ 3 inputs produce K-arm-shaped outputs.
+- **Public API signature breakage on the load-bearing surface.** `fit_joint_hurdle_bcf`, `GPUBCFConfig`, `_compute_basis`, `JointGPUBCFResult` all retain backwards-compatible signatures. K = 2 inputs produce K = 2 outputs as before; K ≥ 3 inputs produce K-arm-shaped outputs. The one deliberate removal is `compute_channel_correction` (a non-load-bearing failed prototype, dropped per §`compute_channel_correction is removed`) — a breaking removal of that symbol only, with no live consumers.
