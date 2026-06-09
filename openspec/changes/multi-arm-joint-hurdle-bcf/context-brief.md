@@ -263,6 +263,17 @@ step/State primitive is reached, vendor pin unchanged.
     NOTE divergence-by-design: 5b MCMC body zeros beta by SEV occupancy (mirrors
     `sequential_body_nn`); 5c GFR zeros beta by CONV occupancy (mirrors `_gfr_sample_leaves`'s
     `count_c>0`) — each mirrors its own scalar twin to preserve K=2 byte-identity.
-  - 5d — `model.py`/`gfr.py` D10 residual contraction (`tau_*·basis → jnp.sum(...,axis=-1)`
-    at model.py:96-97,139-140,193,205 + gfr.py:571-572,586-587,602,610); Stage-2 byte-unchanged
-    confirm (5.3); CPU-GFR `NotImplementedError` at K≥3 (5.5); `# perf-follow-up` marker (5.9).
+  - [x] 5d DONE — `kernels._contract_tau_basis(tau_pred, basis)` (basis.ndim-aware: `tau*basis`
+    `(n,)` at K=2 byte-identical, `jnp.sum(tau*basis,axis=-1)` `(n,)` at K≥3 — avoids the
+    n-axis-collapse trap of an unconditional sum). Applied at all 6 residual sites in
+    `_single_chain_step` (model.py) + all 6 in `_gfr_single_chain_sweep` (gfr.py). Early
+    CPU-GFR `NotImplementedError` guard (K≥3 + gfr_backend="cpu") placed BEFORE the GFR phase
+    (StochTree silently completes a wrong K=3 sweep otherwise). 2 perf-follow-up markers (5.9).
+    3 Layer-1 tests: contraction helper (K=2 byte-identical, K=3 contracted, K=3 not (n,2));
+    K=3 `_single_chain_step` smoke (mu channels (n,), tau channels (n,2), tau_0 scalar+>0,
+    finite); CPU-GFR raise. 27/27 multi-arm+scalar Layer-1 green; pyright 0. Tasks 5.3/5.5/5.6/
+    5.8/5.9/5.10 done.
+  **PHASE 5 COMPLETE (5.1–5.10).** Multi-arm MCMC + GFR numerical core lands. NOTE: a full
+  K≥3 `fit_joint_hurdle_bcf` still CANNOT run end-to-end until Phase 6 (orchestration transpose
+  6.3 + result reshape 6.4 + kernels eval 6.1 confirm + compose 6.2); all Phase-5 validation is
+  unit/single-step level. Phase-5 commits: 00bd00d (5a), 0c1f62f (5b), 4482d38 (5c), +5d.

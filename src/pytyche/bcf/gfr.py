@@ -32,6 +32,7 @@ from bartz.jaxext import truncated_normal_onesided
 from jax import lax, random
 
 from pytyche.bcf.kernels import (
+    _contract_tau_basis,
     _fused_scatter_add,
     _hurdle_evaluate_dual_forest,
 )
@@ -626,6 +627,7 @@ def _gfr_level_split_logps_mv(
 
         # Conv channel: scatter MV stats
         hr_c = jnp.zeros((compound_size, K1)).at[cidx].add(h * resid_conv[:, None])
+        # perf-follow-up: this structure-only sum_h2 (residual-independent) could be hoisted to the parallel pre-compute stage; gated on the K=10 characterization (tasks.md 11.3).
         h2_c = jnp.zeros((compound_size, K1, K1)).at[cidx].add(h[:, :, None] * basis[:, None, :])
         r2_c = jnp.zeros((compound_size,)).at[cidx].add(r_conv_masked * resid_conv)
         cnt_c = jnp.zeros((compound_size,)).at[cidx].add(in_level_f)
@@ -1025,8 +1027,8 @@ def _gfr_single_chain_sweep(
     tau_conv, tau_sev = _hurdle_evaluate_dual_forest(tau_li, tau_at, tau_bt)
 
     # === Mu forest GFR sweep ===
-    r_conv_mu = z - tau_conv * basis - mu_conv
-    r_sev_mu = y_log - tau_sev * basis - mu_sev
+    r_conv_mu = z - _contract_tau_basis(tau_conv, basis) - mu_conv
+    r_sev_mu = y_log - _contract_tau_basis(tau_sev, basis) - mu_sev
 
     (mu_vt, mu_st, mu_at, mu_bt, mu_li,
      r_conv_mu, r_sev_mu) = _gfr_sweep_forest(
@@ -1040,8 +1042,8 @@ def _gfr_single_chain_sweep(
     mu_conv_new, mu_sev_new = _hurdle_evaluate_dual_forest(mu_li, mu_at, mu_bt)
 
     # === Tau forest GFR sweep ===
-    r_conv_tau = z - mu_conv_new - tau_conv * basis
-    r_sev_tau = y_log - mu_sev_new - tau_sev * basis
+    r_conv_tau = z - mu_conv_new - _contract_tau_basis(tau_conv, basis)
+    r_sev_tau = y_log - mu_sev_new - _contract_tau_basis(tau_sev, basis)
 
     (tau_vt, tau_st, tau_at, tau_bt, tau_li,
      r_conv_tau, r_sev_tau) = _gfr_sweep_forest(
@@ -1056,7 +1058,7 @@ def _gfr_single_chain_sweep(
 
     # === Sample tau_0 (global precision, conjugate Gamma; tau_hat=ones during GFR) ===
     conv_float = conv_mask.astype(jnp.float32)
-    sev_combined = y_log - mu_sev_new - tau_sev_new * basis
+    sev_combined = y_log - mu_sev_new - _contract_tau_basis(tau_sev_new, basis)
     sev_sse = jnp.sum(jnp.where(conv_mask, sev_combined ** 2, 0.0))
     n_conv = jnp.sum(conv_float)
     a_post = 3.0 + n_conv / 2.0
@@ -1064,7 +1066,7 @@ def _gfr_single_chain_sweep(
     tau_0 = random.gamma(k_sig, a_post) / b_post
 
     # === Albert-Chib: sample latent probit z ===
-    combined_conv = mu_conv_new + tau_conv_new * basis
+    combined_conv = mu_conv_new + _contract_tau_basis(tau_conv_new, basis)
     resid_z = truncated_normal_onesided(k_z, (), ~conv_mask, -combined_conv)
     z = combined_conv + resid_z
 

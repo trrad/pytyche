@@ -3247,6 +3247,330 @@ def test_gfr_sweep_forest_mv_smoke_and_dispatch_k3() -> None:
         )
 
 
+# ============== Layer 1 continued: residual contraction + CPU-GFR guard (batch 5d) ==============
+# Three tests for the D10 design decision: the tau-forest channel predictions are
+# (n, K-1) at K>=3, so `tau_pred * basis` is a (n, K-1) elementwise product that
+# must be CONTRACTED over the contrast axis to produce a per-visitor scalar (n,)
+# residual. An unconditional `jnp.sum(..., axis=-1)` would silently collapse the n-axis
+# at K=2 (silent-broadcast trap), so the contraction is basis.ndim-aware.
+#
+# The implementer will add `_contract_tau_basis(tau_pred, basis)` to
+# `src/pytyche/bcf/kernels.py` and apply it at every `tau_* * basis` residual site
+# in `_single_chain_step` (model.py) and `_gfr_single_chain_sweep` (gfr.py). The
+# CPU-GFR guard raises `NotImplementedError` for K>=3 early in `fit_joint_hurdle_bcf`.
+#
+# ALL tests run CPU-only (JAX_PLATFORMS=cpu). No `@pytest.mark.gpu`.
+
+
+def test_contract_tau_basis_k2_and_k3() -> None:
+    """RED: `_contract_tau_basis` is missing from `pytyche.bcf.kernels` — ImportError before impl.
+
+    Pure-math unit test of the contraction helper added in multi-arm-joint-hurdle-bcf
+    batch 5d (design decision D10).
+
+    At K=2, `basis.ndim == 1`: the helper is the IDENTITY of `tau_pred * basis` —
+    an exact elementwise product (n,). The byte-identity guarantee ensures that
+    the K=2 MCMC path is unchanged after the helper is introduced.
+
+    At K>=3, `basis.ndim == 2`: the helper contracts the K-1 contrast axis, producing
+    a per-visitor scalar (n,) = sum over j of tau_pred[v,j]*basis[v,j].
+
+    Negative guard: the K=3 result must NOT have shape (n, 2) — the contraction must
+    actually fire, not silently broadcast.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5d spec (design decision D10).
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from pytyche.bcf.kernels import _contract_tau_basis  # does not exist yet → RED
+
+    rng = np.random.default_rng(20260609_5401)
+    n = 50
+
+    # ---- K=2 path: both arrays are (n,) ----
+    tau_pred_k2 = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    basis_k2 = jnp.asarray(rng.choice([-0.5, 0.5], size=n), dtype=jnp.float32)
+
+    result_k2 = _contract_tau_basis(tau_pred_k2, basis_k2)
+
+    assert result_k2.shape == (n,), (
+        f"K=2: _contract_tau_basis must return shape ({n},) for 1-D inputs; "
+        f"got {result_k2.shape!r}"
+    )
+    # Byte-identity guarantee: at ndim==1, result is EXACTLY tau_pred * basis.
+    assert bool(jnp.array_equal(result_k2, tau_pred_k2 * basis_k2)), (
+        "K=2: _contract_tau_basis(tau_pred, basis) must be EXACTLY tau_pred * basis "
+        "element-wise when basis.ndim == 1 (byte-identical, not just close)."
+    )
+
+    # ---- K=3 path: both arrays are (n, 2) ----
+    tau_pred_k3 = jnp.asarray(rng.standard_normal((n, 2)), dtype=jnp.float32)
+    basis_k3 = jnp.asarray(rng.standard_normal((n, 2)), dtype=jnp.float32)
+
+    result_k3 = _contract_tau_basis(tau_pred_k3, basis_k3)
+
+    assert result_k3.shape == (n,), (
+        f"K=3: _contract_tau_basis must return shape ({n},) for 2-D inputs "
+        f"(contrast axis contracted); got {result_k3.shape!r}"
+    )
+
+    # Per-visitor dot product: sum over j of tau_pred[v,j] * basis[v,j].
+    expected_k3 = np.sum(np.asarray(tau_pred_k3) * np.asarray(basis_k3), axis=-1)
+    np.testing.assert_allclose(
+        np.asarray(result_k3),
+        expected_k3,
+        atol=1e-6,
+        err_msg=(
+            "K=3: _contract_tau_basis must compute jnp.sum(tau_pred * basis, axis=-1) "
+            "— the per-visitor dot product over the contrast axis — within 1e-6."
+        ),
+    )
+
+    # Negative guard: the K=3 result must NOT be (n, 2) — contraction must fire.
+    assert result_k3.shape != (n, 2), (
+        "K=3: _contract_tau_basis must NOT return shape (n, 2). "
+        "The contraction over the contrast axis must produce (n,), not broadcast (n, 2). "
+        "This is the silent-broadcast-trap guard."
+    )
+
+
+def test_single_chain_step_k3_runs_and_keeps_tau0_scalar() -> None:
+    """RED: K=3 `_single_chain_step` crashes today on the un-contracted residual.
+
+    Fails before the `_contract_tau_basis` fix lands in model.py (batch 5d): the
+    current `tau_conv * basis` at K=3 is `(n, 2) * (n, 2) -> (n, 2)`, and feeding
+    that shape into the scalar mu-sweep and Albert-Chib residuals causes a shape error.
+
+    After the fix, `_single_chain_step` with a K=3 `(n, 2)` basis must:
+    - run end-to-end without error
+    - return mu-channel arrays as scalar `(n,)` at every K (mu forest is always scalar)
+    - return tau-channel arrays as `(n, 2)` (MV tau forest)
+    - return tau_0 at index 13 (carry) and index 20 (output duplicate) as a SCALAR
+      with shape () and strictly positive value — Stage-2 precision stays scalar at K>=3
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5d spec (design decision D10).
+    """
+    import jax
+    import jax.numpy as jnp
+
+    from pytyche.bcf.hurdle.model import _single_chain_step
+    from pytyche.bcf.hurdle.proposals import _init_hurdle_forest
+    from pytyche.bcf.preprocess import _compute_basis
+
+    rng = np.random.default_rng(20260609_5402)
+    n = 200
+    p = 4
+    num_mu = 10
+    num_tau = 10
+    max_depth = 4
+    num_cuts = 32
+    tree_size = 2 ** max_depth  # 16
+
+    X_binned = jnp.asarray(rng.integers(0, num_cuts, size=(p, n)), dtype=jnp.uint8)
+    max_split = jnp.asarray(np.full(p, num_cuts, dtype=np.uint8))
+
+    z_init = rng.standard_normal(n).astype(np.float32)
+
+    # Build mu forest (scalar leaves: no trailing K-1 axis)
+    mu_state = _init_hurdle_forest(
+        X_binned, max_split, z_init, n,
+        num_mu, 0.95, 2.0, float(num_mu), max_depth,
+    )
+    # Build tau forest (scalar structure; MV leaves will be created separately)
+    tau_state = _init_hurdle_forest(
+        X_binned, max_split, z_init, n,
+        num_tau, 0.75, 3.0, float(num_tau) * 4.0, max_depth,
+    )
+
+    mu_vt = mu_state.forest.var_tree
+    mu_st = mu_state.forest.split_tree
+    mu_at = jnp.zeros((num_mu, tree_size), jnp.float32)         # scalar conv leaves
+    mu_bt = jnp.zeros((num_mu, tree_size), jnp.float32)         # scalar sev leaves
+    mu_gt = jnp.ones((num_mu, tree_size), jnp.float32)          # gamma trees (scalar)
+    mu_li = mu_state.forest.leaf_indices.astype(jnp.uint8)
+
+    tau_vt = tau_state.forest.var_tree
+    tau_st = tau_state.forest.split_tree
+    tau_at = jnp.zeros((num_tau, tree_size, 2), jnp.float32)    # MV conv leaves (K-1=2)
+    tau_bt = jnp.zeros((num_tau, tree_size, 2), jnp.float32)    # MV sev leaves (K-1=2)
+    tau_gt = jnp.ones((num_tau, tree_size), jnp.float32)        # gamma trees (scalar)
+    tau_li = tau_state.forest.leaf_indices.astype(jnp.uint8)
+
+    # K=3 arm assignment (all three arms present)
+    Z_arms = np.concatenate([np.arange(3), rng.integers(0, 3, n - 3)]).astype(int)
+    rng.shuffle(Z_arms)
+    basis = jnp.asarray(_compute_basis(Z_arms), dtype=jnp.float32)  # (n, 2)
+
+    z = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    tau_0 = jnp.float32(1.0)
+    tau_hat = jnp.ones(n, jnp.float32)
+    key = jax.random.key(20260609_5402)
+
+    y_log = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
+    conv_mask = jnp.asarray(rng.random(n) > 0.5)
+
+    mu_pnt = mu_state.forest.p_nonterminal
+    tau_pnt = tau_state.forest.p_nonterminal
+
+    min_samples_leaf = jnp.int32(5)
+    a_gamma = b_gamma = a_tau_ng = b_tau_ng = kappa_ng = jnp.float32(1.0)
+    tau0_a_prior = tau0_b_prior = jnp.float32(1.0)
+
+    # Call _single_chain_step with retain_topology_history=False → 24-element tuple.
+    # Signature (lines 54-66 of model.py):
+    #   (mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+    #    tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+    #    z, tau_0, tau_hat, key,
+    #    X_binned, max_split, y_log, basis, conv_mask,
+    #    mu_pnt, tau_pnt, min_samples_leaf,
+    #    a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
+    #    tau0_a_prior, tau0_b_prior,
+    #    freeze_gamma=False, sev_weight=1.0, per_leaf_gamma=False,
+    #    retain_topology_history=False)
+    result = _single_chain_step(
+        mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
+        tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
+        z, tau_0, tau_hat, key,
+        X_binned, max_split, y_log, basis, conv_mask,
+        mu_pnt, tau_pnt, min_samples_leaf,
+        a_gamma, b_gamma, a_tau_ng, b_tau_ng, kappa_ng,
+        tau0_a_prior, tau0_b_prior,
+        freeze_gamma=False,
+        sev_weight=1.0,
+        per_leaf_gamma=False,
+        retain_topology_history=False,
+    )
+
+    # Return tuple (retain_topology_history=False): 24 elements.
+    # Indices per model.py lines 232-236:
+    #   0..5  : mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li
+    #   6..11 : tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li
+    #   12    : z
+    #   13    : tau_0          (carry scalar)
+    #   14    : tau_hat
+    #   15    : key
+    #   16    : mu_conv_new    (n,)
+    #   17    : tau_conv_new   (n, 2)
+    #   18    : mu_sev_new     (n,)
+    #   19    : tau_sev_new    (n, 2)
+    #   20    : tau_0          (output duplicate, same as index 13)
+    #   21    : th_q
+    #   22    : mu_accept_rate
+    #   23    : tau_accept_rate
+    assert len(result) == 24, (
+        f"_single_chain_step with retain_topology_history=False must return a "
+        f"24-element tuple; got {len(result)}"
+    )
+
+    mu_conv_new = result[16]
+    tau_conv_new = result[17]
+    mu_sev_new = result[18]
+    tau_sev_new = result[19]
+    tau_0_carry = result[13]
+    tau_0_out = result[20]
+    returned_tau_at = result[8]  # index 8 = tau_at in the carry fields
+
+    # Mu forest is always scalar (basis=ones(n) at every K).
+    assert mu_conv_new.shape == (n,), (
+        f"mu_conv_new must be shape ({n},) at K=3 — mu forest uses scalar basis; "
+        f"got {mu_conv_new.shape!r}"
+    )
+    assert mu_sev_new.shape == (n,), (
+        f"mu_sev_new must be shape ({n},) at K=3; got {mu_sev_new.shape!r}"
+    )
+
+    # Tau forest is MV: leaves carry K-1=2 trailing axis.
+    assert tau_conv_new.shape == (n, 2), (
+        f"tau_conv_new must be shape ({n}, 2) at K=3 — tau forest has MV leaves; "
+        f"got {tau_conv_new.shape!r}"
+    )
+    assert tau_sev_new.shape == (n, 2), (
+        f"tau_sev_new must be shape ({n}, 2) at K=3; got {tau_sev_new.shape!r}"
+    )
+
+    # MV tau leaves threaded through the carry.
+    assert returned_tau_at.shape == (num_tau, tree_size, 2), (
+        f"returned tau_at (index 8) must have shape ({num_tau}, {tree_size}, 2); "
+        f"got {returned_tau_at.shape!r}"
+    )
+
+    # tau_0 must be a SCALAR (shape ()) and strictly positive.
+    # Stage-2 (conjugate Gamma update for global severity precision) stays scalar
+    # at every K: each visitor observes one log-revenue value.
+    assert jnp.ndim(tau_0_carry) == 0, (
+        f"tau_0 at index 13 (carry) must be a scalar (ndim==0, shape ()); "
+        f"got ndim={jnp.ndim(tau_0_carry)}, shape={jnp.shape(tau_0_carry)!r}. "
+        "Stage-2 precision is scalar at K>=3 — not a (K-1, K-1) matrix."
+    )
+    assert float(tau_0_carry) > 0, (
+        f"tau_0 at index 13 must be strictly positive (Gamma draw); "
+        f"got {float(tau_0_carry)!r}"
+    )
+    assert jnp.ndim(tau_0_out) == 0, (
+        f"tau_0 at index 20 (output duplicate) must also be scalar (ndim==0); "
+        f"got ndim={jnp.ndim(tau_0_out)}, shape={jnp.shape(tau_0_out)!r}."
+    )
+
+    # All four channel arrays must be finite (no NaN/Inf from shape errors).
+    assert bool(jnp.all(jnp.isfinite(mu_conv_new))), (
+        "mu_conv_new must be fully finite after K=3 step."
+    )
+    assert bool(jnp.all(jnp.isfinite(tau_conv_new))), (
+        "tau_conv_new must be fully finite after K=3 step."
+    )
+    assert bool(jnp.all(jnp.isfinite(mu_sev_new))), (
+        "mu_sev_new must be fully finite after K=3 step."
+    )
+    assert bool(jnp.all(jnp.isfinite(tau_sev_new))), (
+        "tau_sev_new must be fully finite after K=3 step."
+    )
+
+
+def test_fit_joint_hurdle_bcf_cpu_gfr_raises_at_k3() -> None:
+    """RED: `fit_joint_hurdle_bcf` with `gfr_backend="cpu"` and K>=3 must raise NotImplementedError.
+
+    No such early guard exists today — calling `fit_joint_hurdle_bcf` with K=3 and
+    `gfr_backend="cpu"` currently proceeds past the K-detection point and either
+    fails deep in StochTree (which doesn't understand the multi-arm basis) or silently
+    produces wrong results. The guard must fire EARLY (before any GPU or StochTree
+    work), so this test is fast on CPU.
+
+    The CPU GFR backend (StochTree) is K=2-only. K>=3 with `gfr_backend="cpu"` must
+    raise `NotImplementedError` with a message that references K>=3, cpu, or multi-arm.
+
+    Per multi-arm-joint-hurdle-bcf change, batch 5d spec.
+    """
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    rng = np.random.default_rng(20260609_5403)
+    n = 60
+    p = 3
+
+    X = rng.standard_normal((n, p)).astype(np.float32)
+    # K=3: treatment vector in {0, 1, 2} with all arms present.
+    Z_base = np.array([0, 1, 2], dtype=int)
+    Z = np.concatenate([Z_base, rng.integers(0, 3, n - 3)]).astype(int)
+    rng.shuffle(Z)
+    Y_rev = rng.exponential(scale=20.0, size=n).astype(np.float32)
+    # ~half non-converters (zero revenue).
+    Y_rev[rng.random(n) < 0.5] = 0.0
+    propensity = np.full(n, 0.5, dtype=np.float32)
+
+    config = GPUBCFConfig(
+        gfr_backend="cpu",
+        num_gfr_sweeps=1,
+        num_burnin=2,
+        num_mcmc=2,
+        num_chains=1,
+        diagnostic_interval=2,
+    )
+
+    with pytest.raises(NotImplementedError):
+        fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+
+
 # ============== Layer 2: End-to-End Numerical Fingerprints ==============
 # `@pytest.mark.gpu` — skipped at collection time when no CUDA-capable JAX backend
 # is present. Locks aggregate statistics from tiny seeded fits to BASELINE_* within

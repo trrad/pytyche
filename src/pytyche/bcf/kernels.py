@@ -67,6 +67,21 @@ def _fused_scatter_add(
 # ---------------------------------------------------------------------------
 
 
+def _contract_tau_basis(tau_pred: jax.Array, basis: jax.Array) -> jax.Array:
+    """Per-visitor tau-forest residual contribution, basis.ndim-aware.
+
+    At K=2 (basis.ndim==1) returns the elementwise ``tau_pred * basis`` ``(n,)``
+    (byte-identical to the pre-multi-arm code). At K>=3 (basis.ndim==2,
+    ``tau_pred`` and ``basis`` are ``(n, K-1)``) returns the per-visitor dot
+    product ``jnp.sum(tau_pred * basis, axis=-1)`` ``(n,)`` — the contrast axis is
+    contracted because each visitor occupies exactly one arm and sees one outcome.
+
+    basis.ndim is static at trace time, so the K=2 branch traces to exactly
+    ``tau_pred * basis`` (no XLA cond) — preserving the binary-arm fingerprint.
+    """
+    return tau_pred * basis if basis.ndim == 1 else jnp.sum(tau_pred * basis, axis=-1)
+
+
 def _hurdle_evaluate_dual_forest(
     leaf_indices: jax.Array,
     alpha_trees: jax.Array,

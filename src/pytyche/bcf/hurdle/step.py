@@ -131,6 +131,7 @@ def _hurdle_step_forest_mv(
         r_conv = r_conv + jnp.sum(old_alpha[old_li] * basis, axis=-1)
         r_sev = r_sev + jnp.sum(old_beta[old_li] * basis, axis=-1)
 
+        # perf-follow-up: this structure-only sum_h2 (residual-independent) could be hoisted to the parallel pre-compute stage; gated on the K=10 characterization (tasks.md 11.3).
         # Multivariate per-leaf sufficient stats on the deeper structure.
         sum_hr_c, sum_hr_s, sum_h2_c, sum_h2_s = _hurdle_resid_sums_mv(
             li_deep_t, r_conv, r_sev, conv_mask, basis, tree_size,

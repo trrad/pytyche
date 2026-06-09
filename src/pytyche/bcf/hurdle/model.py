@@ -41,7 +41,7 @@ from pytyche.bcf.hurdle.orchestration import (
 )
 from pytyche.bcf.hurdle.proposals import _init_hurdle_forest
 from pytyche.bcf.hurdle.step import _hurdle_step_forest
-from pytyche.bcf.kernels import _hurdle_evaluate_dual_forest
+from pytyche.bcf.kernels import _contract_tau_basis, _hurdle_evaluate_dual_forest
 from pytyche.bcf.lml import _solve_gamma_prior
 from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
 from pytyche.diagnostics.convergence import (
@@ -93,8 +93,8 @@ def _single_chain_step(
     tau_conv, tau_sev = _hurdle_evaluate_dual_forest(tau_li, tau_at, tau_bt)
 
     # === Mu forest sweep ===
-    r_conv_mu = z - tau_conv * basis - mu_conv
-    r_sev_mu = y_log - tau_sev * basis - mu_sev
+    r_conv_mu = z - _contract_tau_basis(tau_conv, basis) - mu_conv
+    r_sev_mu = y_log - _contract_tau_basis(tau_sev, basis) - mu_sev
 
     if retain_topology_history:
         (mu_vt, mu_st, mu_at, mu_bt, mu_gt,
@@ -136,8 +136,8 @@ def _single_chain_step(
     mu_accept_rate = mu_acc.astype(jnp.float32).mean()
 
     # === Tau forest sweep ===
-    r_conv_tau = z - mu_conv_new - tau_conv * basis
-    r_sev_tau = y_log - mu_sev_new - tau_sev * basis
+    r_conv_tau = z - mu_conv_new - _contract_tau_basis(tau_conv, basis)
+    r_sev_tau = y_log - mu_sev_new - _contract_tau_basis(tau_sev, basis)
 
     if retain_topology_history:
         (tau_vt, tau_st, tau_at, tau_bt, tau_gt,
@@ -190,7 +190,7 @@ def _single_chain_step(
         tau_0 = tau_0 * scale
 
     # === Sample tau_0 (global precision, conjugate Gamma update) ===
-    sev_combined = y_log - mu_sev_new - tau_sev_new * basis
+    sev_combined = y_log - mu_sev_new - _contract_tau_basis(tau_sev_new, basis)
     if per_leaf_gamma:
         weighted_sse = jnp.sum(jnp.where(conv_mask, tau_hat * sev_combined ** 2, 0.0))
     else:
@@ -202,7 +202,7 @@ def _single_chain_step(
     tau_0 = random.gamma(k_sig, a_post) / b_post
 
     # === Albert-Chib: sample latent probit z ===
-    combined_conv = mu_conv_new + tau_conv_new * basis
+    combined_conv = mu_conv_new + _contract_tau_basis(tau_conv_new, basis)
     resid_z = truncated_normal_onesided(k_z, (), ~conv_mask, -combined_conv)
     z = combined_conv + resid_z
 
@@ -343,6 +343,12 @@ def fit_joint_hurdle_bcf(
     n = X.shape[0]
     num_chains = config.num_chains
     basis = _compute_basis(Z)
+    K = int(Z.max()) + 1
+    if K >= 3 and config.gfr_backend == "cpu":
+        raise NotImplementedError(
+            "gfr_backend='cpu' (StochTree CPU GFR) supports only K=2 (binary-arm); "
+            f"got K={K}. Use the default gfr_backend='gpu' for multi-arm (K>=3) fits."
+        )
     converter_mask = (Y_rev > 0)
     Y_log = np.zeros(n, dtype=np.float32)
     Y_log[converter_mask] = np.log(
