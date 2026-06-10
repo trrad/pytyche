@@ -297,7 +297,6 @@ Public top-level helper. Returns a `SetupReport` carrying:
 - `jax_devices` (list of strings, e.g. `['cuda:0 (NVIDIA T4)']`)
 - `cuda_available` (bool)
 - `bartz_version`
-- `bartz_mv_primitives_available` (bool — confirms the multi-arm joint hurdle BCF can run)
 - `calibration_registry` (list of shipped artifact names; `['clustered_realistic_v1']` for v0.2)
 - `recommended_install` (string with the right install command when something's missing, else None)
 
@@ -365,7 +364,7 @@ Exact wording lives in the tasks.md item; the design here is the enumeration.
 ## What this change does NOT do
 
 - **Multi-arm BCF inference.** Provided by `multi-arm-joint-hurdle-bcf`; this change consumes it.
-- **Bartz interface migration.** Provided by `bartz-interface-migration`; this change inherits the enum-based BCF surface from it via the multi-arm change.
+- **Bartz interface migration.** Provided by `bartz-interface-migration` (archived). Note the multi-arm change did not functionally depend on it — the joint hurdle kernel reaches no bartz step/State primitive; this change simply inherits whatever BCF surface the upstream changes left in place.
 - **L2 atomic analysis surface and primitives** (`pt.analyze(observed, posterior)`, `pt.fit_policy_tree`, `pt.thompson_allocation`, `pt.apply_calibration`, etc.). Scoped into the parallel `pytyche-l2-power-user-api` change. This sequential surface consumes those primitives via the recommendation engine's per-round pipeline; the primitives don't ship from this change.
 - **Power simulation / design-space sweep API.** `pt.power(...)`, `pt.design.sweep(...)` are OPEN in the type stubs. Deferred to v0.2.x or v0.3+ per `api-design-notes` §`Power simulation`.
 - **JSON serialization of NextRoundPlan.** The dataclass is the canonical Python output. Platform handoff JSON is a follow-up.
@@ -382,7 +381,7 @@ These items came up in the cross-change audit and are flagged for deeper maintai
 
 - **§9.5 decision-theoretic inputs completeness.** The vision prescribed three inputs on the L1 result: `expected_loss_if_ship`, `expected_value_of_one_more_round`, `P(arm_k_is_best | cell)`. The current `ExpectedLossRule` covers expected-loss + p_positive + p_better but does not surface info-theoretic stopping value or per-cell P(arm-best) on `Experiment` / `NextRoundPlan` as decision-theoretic inputs. Pending review.
 - **DiscoveredSegment / segment contract review.** Tutorial cells print `seg.rule`, `seg.gate_estimate`, `seg.gate_ci`, `seg.stability_score` without these being pinned by any spec scenario in this change set. The broader segment-contract review is owed — including its eventual relationship to a v1+ feature-repository / segment-repository / assignment-engine surface that may ship as a sister library or extension. Current v0.2 focus is pytyche / statistical-level outputs, not direct integration into serving platforms; the segment contract may evolve as that integration story lands.
-- **OutcomeType enum scenario for multi-arm bcf-public-api delta.** Multi-arm's K ≥ 3 dispatch consumes the bartz multivariate primitives but no spec scenario in multi-arm's bcf-public-api delta ties multivariate dispatch to the enum interface. Pending review: understand what current bartz internal access patterns enable that the public enum interface doesn't support, or confirm this is a clean mechanical re-routing.
+- **OutcomeType enum scenario for multi-arm bcf-public-api delta — RESOLVED (multi-arm implementation).** The premise was wrong: multi-arm's K ≥ 3 path consumes NO bartz multivariate primitive — the multivariate Stage-1b leaf math is computed in pytyche's own kernels with `jnp.linalg`, Stage 2 stays the scalar Gamma draw, and the joint hurdle kernel uses bartz only as tree-array utilities. The multi-arm delta's scenario "K = 3 multivariate update is computed in pytyche, not dispatched to bartz" pins exactly this. No enum-interface scenario is needed.
 - **Graduation candidate data model.** Per §`Posterior as the root primitive`, the current `GraduationCandidate(treatment, segment, sustained_rounds, latest_monitoring)` may be more prescriptive than the posterior-as-root framing wants. A simpler derived-predicate shape (graduation as a function over posterior + history rather than a structured artifact) may fit better. Pending design pass.
 
 ## Dependencies and ordering

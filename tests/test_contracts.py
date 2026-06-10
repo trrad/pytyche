@@ -552,7 +552,69 @@ class TestCalibrationTruth:
         assert isinstance(truth.metric_family, MetricFamily)
 
     def test_has_contract_version(self):
-        assert CalibrationTruth.CONTRACT_VERSION == 1
+        assert CalibrationTruth.CONTRACT_VERSION == 2
+
+    def test_calibration_truth_k2_legacy_fields_unchanged(self) -> None:
+        """K=2 hurdle CalibrationTruth with legacy paired fields still constructs;
+        the three new K-arm list fields default to None."""
+        n = 200
+        cate = _make_cate(n_visitors=n, effect=0.05)
+        arm_field = AlignedVisitorArray(values=np.full(n, 0.3), n_visitors=n)
+        truth = CalibrationTruth(
+            effect=0.05,
+            metric_id="revenue_per_visitor",
+            metric_family=MetricFamily.HURDLE_REAL,
+            effect_components={"conv_effect": 0.02, "aov_effect": 0.03},
+            cate_per_visitor=cate,
+            p0_per_visitor=arm_field,
+            p1_per_visitor=arm_field,
+            m0_per_visitor=arm_field,
+            m1_per_visitor=arm_field,
+        )
+        assert truth.contrast_cate_per_visitor is None
+        assert truth.p_per_visitor is None
+        assert truth.m_per_visitor is None
+
+    def test_calibration_truth_k3_per_contrast_and_per_arm_lists(self) -> None:
+        """K=3 CalibrationTruth: cate_per_visitor=None, contrast_cate_per_visitor
+        has length K-1=2, p_per_visitor/m_per_visitor have length K=3;
+        all legacy 1-D paired arm fields are None."""
+        n = 4
+        arr = AlignedVisitorArray(values=np.array([0.1, 0.2, 0.3, 0.4]), n_visitors=n)
+
+        truth = CalibrationTruth(
+            effect=0.05,
+            metric_id="revenue_per_visitor",
+            metric_family=MetricFamily.HURDLE_REAL,
+            effect_components={"conv_effect": 0.02, "aov_effect": 0.03},
+            cate_per_visitor=None,
+            contrast_cate_per_visitor=[arr, arr],
+            p_per_visitor=[arr, arr, arr],
+            m_per_visitor=[arr, arr, arr],
+        )
+        assert len(truth.contrast_cate_per_visitor) == 2  # type: ignore[arg-type]
+        assert len(truth.p_per_visitor) == 3  # type: ignore[arg-type]
+        assert len(truth.m_per_visitor) == 3  # type: ignore[arg-type]
+        # Legacy paired arm fields default to None at K≥3
+        assert truth.p0_per_visitor is None
+        assert truth.p1_per_visitor is None
+        assert truth.m0_per_visitor is None
+        assert truth.m1_per_visitor is None
+
+    def test_calibration_truth_new_fields_are_keyword_only(self) -> None:
+        """contrast_cate_per_visitor, p_per_visitor, and m_per_visitor
+        are keyword-only parameters on CalibrationTruth."""
+        import inspect
+        sig = inspect.signature(CalibrationTruth)
+        for field_name in ("contrast_cate_per_visitor", "p_per_visitor", "m_per_visitor"):
+            assert field_name in sig.parameters, (
+                f"Expected field {field_name!r} in CalibrationTruth signature"
+            )
+            param = sig.parameters[field_name]
+            assert param.kind == inspect.Parameter.KEYWORD_ONLY, (
+                f"Expected {field_name!r} to be KEYWORD_ONLY, "
+                f"got {param.kind!r}"
+            )
 
 
 class TestCalibrationBundle:

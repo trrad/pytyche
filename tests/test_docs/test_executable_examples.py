@@ -149,6 +149,10 @@ _XFAIL_DOCS: dict[str, str] = {
         ".rpv_cate_samples) from openspec change pytyche-l2-power-user-api, not yet "
         "implemented. Remove this entry when that change lands."
     ),
+    # NOTE: the docs/concepts/multi-arm-hurdle-bcf.md K=3 worked-example entry was
+    # removed when the K >= 3 path landed (openspec change multi-arm-joint-hurdle-bcf,
+    # Phase 6+) — the strict xpass flipped, confirming the block now executes against
+    # the real multi-arm implementation. Its {testcode} block runs as a normal test.
 }
 
 

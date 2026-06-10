@@ -816,3 +816,378 @@ class TestMultiClusterStructure:
         )
         assert "n_clusters" in meta, "metadata must include 'n_clusters'"
         assert "hte_scale" in meta, "metadata must include 'hte_scale'"
+
+
+# ---------------------------------------------------------------------------
+# Task 9.3 — K-arm generalization of clustered_realistic
+# ---------------------------------------------------------------------------
+
+
+def _eval_karm_rpv(
+    config,
+    n: int = 2000,
+    seed: int = 42,
+) -> tuple[list[np.ndarray], np.ndarray]:
+    """Return (pv_list, cluster_ids): pv_list[k] = per-visitor RPV potential outcome
+    p_k(x)*m_k(x) under treatment level k, for a revenue_per_visitor K-arm config.
+    """
+    assert isinstance(config.feature_sampler, MixtureConfig)
+    rng = np.random.default_rng(seed)
+    X = sample_features(config.feature_sampler, rng, n=n)
+    mm = config.metric_mode
+    pv = [mm.p_surfaces[k].fn(X) * mm.m_surfaces[k].fn(X) for k in range(mm.n_treatments)]
+    cluster_ids = X["cluster_id"].values
+    return pv, cluster_ids
+
+
+class TestClusteredRealisticKArm:
+    """K-arm generalization of clustered_realistic template (task 9.3).
+
+    Tests assert observable properties of the returned config, not the
+    internal surface-construction formula — the implementer is free to
+    choose how to build distinct per-treatment surfaces.
+    """
+
+    # ------------------------------------------------------------------
+    # Test 1: K=2 default path is structurally unchanged
+    # ------------------------------------------------------------------
+
+    def test_k2_default_config_unchanged_shape(self) -> None:
+        """K=2 (default, no K kwarg): paired form intact, list surfaces all None.
+
+        Calling the template with no K argument must preserve the existing
+        K=2 paired config shape: six named surfaces populated, p_surfaces /
+        m_surfaces / sigma_surfaces all None, and assignment in paired form.
+        """
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+        )
+        mm = config.metric_mode
+        assert mm.n_treatments == 2, f"K=2 default: expected n_treatments=2, got {mm.n_treatments}"
+        assert mm.p0_surface is not None, "K=2 default: p0_surface must be non-None"
+        assert mm.p1_surface is not None, "K=2 default: p1_surface must be non-None"
+        assert mm.m0_surface is not None, "K=2 default: m0_surface must be non-None"
+        assert mm.m1_surface is not None, "K=2 default: m1_surface must be non-None"
+        assert mm.sigma0_surface is not None, "K=2 default: sigma0_surface must be non-None"
+        assert mm.sigma1_surface is not None, "K=2 default: sigma1_surface must be non-None"
+        assert mm.p_surfaces is None, "K=2 default: p_surfaces must be None (paired form)"
+        assert mm.m_surfaces is None, "K=2 default: m_surfaces must be None (paired form)"
+        assert mm.sigma_surfaces is None, "K=2 default: sigma_surfaces must be None (paired form)"
+        assert config.assignment.treatment_probabilities is None, (
+            "K=2 default: treatment_probabilities must be None (paired form)"
+        )
+        assert config.assignment.treatment_allocation == 0.5, (
+            "K=2 default: treatment_allocation must be 0.5"
+        )
+
+    # ------------------------------------------------------------------
+    # Test 2: K=3 produces K-arm MetricMode
+    # ------------------------------------------------------------------
+
+    def test_k3_produces_karm_metricmode(self) -> None:
+        """K=3: MetricMode uses list form with three surfaces per component.
+
+        The six paired fields must all be None; treatment_probabilities must be
+        length 3, uniform (each entry ≈ 1/3), and sum to 1.
+        """
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            K=3,
+        )
+        mm = config.metric_mode
+        assert mm.n_treatments == 3, f"K=3: expected n_treatments=3, got {mm.n_treatments}"
+        assert mm.p_surfaces is not None, "K=3: p_surfaces must be non-None"
+        assert mm.m_surfaces is not None, "K=3: m_surfaces must be non-None"
+        assert mm.sigma_surfaces is not None, "K=3: sigma_surfaces must be non-None"
+        assert len(mm.p_surfaces) == 3, f"K=3: expected len(p_surfaces)=3, got {len(mm.p_surfaces)}"
+        assert len(mm.m_surfaces) == 3, f"K=3: expected len(m_surfaces)=3, got {len(mm.m_surfaces)}"
+        assert len(mm.sigma_surfaces) == 3, (
+            f"K=3: expected len(sigma_surfaces)=3, got {len(mm.sigma_surfaces)}"
+        )
+        assert mm.p0_surface is None, "K=3: p0_surface must be None (list form)"
+        assert mm.p1_surface is None, "K=3: p1_surface must be None (list form)"
+        assert mm.m0_surface is None, "K=3: m0_surface must be None (list form)"
+        assert mm.m1_surface is None, "K=3: m1_surface must be None (list form)"
+        assert mm.sigma0_surface is None, "K=3: sigma0_surface must be None (list form)"
+        assert mm.sigma1_surface is None, "K=3: sigma1_surface must be None (list form)"
+
+        asgn = config.assignment
+        assert asgn.n_treatments == 3, f"K=3: assignment.n_treatments must be 3, got {asgn.n_treatments}"
+        assert asgn.treatment_probabilities is not None, "K=3: treatment_probabilities must not be None"
+        assert len(asgn.treatment_probabilities) == 3, (
+            f"K=3: expected len(treatment_probabilities)=3, got {len(asgn.treatment_probabilities)}"
+        )
+        for i, frac in enumerate(asgn.treatment_probabilities):
+            assert abs(frac - 1 / 3) < 1e-9, (
+                f"K=3: treatment_probabilities[{i}]={frac} expected ≈1/3 (diff={abs(frac - 1/3):.2e})"
+            )
+        assert abs(sum(asgn.treatment_probabilities) - 1.0) < 1e-9, (
+            f"K=3: treatment_probabilities must sum to 1, got {sum(asgn.treatment_probabilities)}"
+        )
+
+    # ------------------------------------------------------------------
+    # Test 3: K=10 produces K-arm MetricMode
+    # ------------------------------------------------------------------
+
+    def test_k10_produces_karm_metricmode(self) -> None:
+        """K=10: MetricMode list form with ten surfaces; treatment_probabilities uniform at 0.1."""
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            K=10,
+        )
+        mm = config.metric_mode
+        assert mm.n_treatments == 10, f"K=10: expected n_treatments=10, got {mm.n_treatments}"
+        assert mm.p_surfaces is not None
+        assert mm.m_surfaces is not None
+        assert mm.sigma_surfaces is not None
+        assert len(mm.p_surfaces) == 10, f"K=10: expected 10 p_surfaces, got {len(mm.p_surfaces)}"
+        assert len(mm.m_surfaces) == 10
+        assert len(mm.sigma_surfaces) == 10
+
+        asgn = config.assignment
+        assert asgn.treatment_probabilities is not None
+        assert len(asgn.treatment_probabilities) == 10
+        for i, frac in enumerate(asgn.treatment_probabilities):
+            assert abs(frac - 0.1) < 1e-9, (
+                f"K=10: treatment_probabilities[{i}]={frac} expected ≈0.1"
+            )
+
+    # ------------------------------------------------------------------
+    # Test 5: K=3 preserves the four-cluster mixture sampler
+    # ------------------------------------------------------------------
+
+    def test_k3_four_cluster_mixture_preserved(self) -> None:
+        """K=3 config: feature_sampler is a MixtureConfig with 4 clusters.
+
+        The mixture weights must equal the K=2 config's sampler weights —
+        the 4-cluster e-commerce mixture structure is K-invariant.
+        """
+        cfg_k2, _ = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+        )
+        cfg_k3, _ = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            K=3,
+        )
+        assert isinstance(cfg_k3.feature_sampler, MixtureConfig), (
+            "K=3: feature_sampler must be a MixtureConfig"
+        )
+        assert len(cfg_k3.feature_sampler.weights) == 4, (
+            f"K=3: expected 4 mixture clusters, got {len(cfg_k3.feature_sampler.weights)}"
+        )
+        assert np.allclose(cfg_k3.feature_sampler.weights, cfg_k2.feature_sampler.weights), (
+            "K=3: mixture weights must match the K=2 config weights — "
+            "the 4-cluster structure is K-invariant"
+        )
+
+    # ------------------------------------------------------------------
+    # Test 6: K=3 treatment levels move population RPV off control
+    # ------------------------------------------------------------------
+
+    def test_k3_treatment_outcomes_distinct_from_control(self) -> None:
+        """K=3: each treatment level (k=1, k=2) has population RPV distinct from control.
+
+        We assert abs(mean(pv[k]) - mean(pv[0])) > NUMERICAL for k in {1, 2}.
+        This confirms each treatment arm is not degenerate / identical to control.
+        """
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            K=3,
+        )
+        pv, _ = _eval_karm_rpv(config, n=2000, seed=42)
+        control_mean = float(np.mean(pv[0]))
+        for k in (1, 2):
+            treated_mean = float(np.mean(pv[k]))
+            diff = abs(treated_mean - control_mean)
+            assert diff > NUMERICAL, (
+                f"K=3: treatment level k={k} mean RPV={treated_mean:.6f} is too close "
+                f"to control mean RPV={control_mean:.6f} (diff={diff:.2e} < NUMERICAL={NUMERICAL}). "
+                "Each treatment level must produce a non-trivial effect on population RPV."
+            )
+
+    # ------------------------------------------------------------------
+    # Test 7: K=3 treatment levels differ from each other
+    # ------------------------------------------------------------------
+
+    def test_k3_treatments_distinct_from_each_other(self) -> None:
+        """K=3: per-visitor RPV arrays for k=1 and k=2 are genuinely different.
+
+        np.allclose(pv[1], pv[2]) must be False — the two treated potential
+        outcomes are not identical (not a copy or a trivial renaming).
+        """
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            K=3,
+        )
+        pv, _ = _eval_karm_rpv(config, n=2000, seed=42)
+        assert not np.allclose(pv[1], pv[2]), (
+            "K=3: pv[1] and pv[2] are equal (np.allclose). "
+            "The two treatment-level potential outcomes must be distinct."
+        )
+
+    # ------------------------------------------------------------------
+    # Test 8: K=3 treatment effects are non-collinear across clusters
+    # ------------------------------------------------------------------
+
+    def test_k3_treatment_effects_non_collinear(self) -> None:
+        """K=3: per-cluster CATE signatures for k=1 and k=2 must not be collinear.
+
+        For each treatment k, compute the length-4 vector of per-cluster mean
+        (pv[k] - pv[0]).  A construction that uses all treatments as scalar
+        multiples of one direction would give |pearson_corr(sig_1, sig_2)| ≈ 1.0.
+        We require |corr| < 0.98 to reject this "single-direction" construction.
+        """
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            K=3,
+        )
+        pv, cluster_ids = _eval_karm_rpv(config, n=4000, seed=42)
+        n_clusters = 4
+        sigs = []
+        for k in (1, 2):
+            sig = np.array(
+                [float(np.mean((pv[k] - pv[0])[cluster_ids == c])) for c in range(n_clusters)]
+            )
+            sigs.append(sig)
+        sig_1, sig_2 = sigs[0], sigs[1]
+
+        # Guard against zero-variance vectors (would make corrcoef undefined).
+        # A zero-variance signature means a treatment has identical effect across
+        # all clusters — that itself would be a degenerate construction, so we
+        # let the test catch it via the correlation threshold rather than a
+        # special-case skip.
+        corr_matrix = np.corrcoef(sig_1, sig_2)
+        corr = float(corr_matrix[0, 1])
+        assert abs(corr) < 0.98, (
+            f"K=3: per-cluster CATE signatures for k=1 and k=2 are nearly collinear "
+            f"(|pearson_corr|={abs(corr):.4f} ≥ 0.98). "
+            "This rejects 'all treatments are a scaled copy of one effect direction.' "
+            f"Cluster-level mean CATEs — sig_1={sig_1}, sig_2={sig_2}."
+        )
+
+    # ------------------------------------------------------------------
+    # Test 9: K=3 config is deterministic given a seed
+    # ------------------------------------------------------------------
+
+    def test_k3_deterministic_given_seed(self) -> None:
+        """K=3: building the config twice with the same seed yields identical surfaces.
+
+        Evaluating _eval_karm_rpv on both configs with the same eval seed must
+        produce bit-identical per-visitor RPV arrays for every level k.
+        """
+        build_kwargs = {
+            "metric_id": "revenue_per_visitor",
+            "effect_scale": 1.0,
+            "n_visitors": 500,
+            "seed": 42,
+            "K": 3,
+        }
+        cfg_a, _ = TEMPLATES["clustered_realistic"](**build_kwargs)
+        cfg_b, _ = TEMPLATES["clustered_realistic"](**build_kwargs)
+
+        pv_a, _ = _eval_karm_rpv(cfg_a, n=1000, seed=99)
+        pv_b, _ = _eval_karm_rpv(cfg_b, n=1000, seed=99)
+
+        for k in range(3):
+            assert np.array_equal(pv_a[k], pv_b[k]), (
+                f"K=3 determinism: pv[{k}] differs between two identically-seeded builds. "
+                "The DGP must be fully deterministic given the seed."
+            )
+
+    # ------------------------------------------------------------------
+    # Test 10: K=3 conversion potential outcomes are in [0, 1]
+    # ------------------------------------------------------------------
+
+    def test_k3_conversion_potential_outcomes_in_unit_interval(self) -> None:
+        """K=3: p_surfaces[k].fn(X) ∈ [0, 1] for all k and all sampled visitors."""
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            K=3,
+        )
+        assert isinstance(config.feature_sampler, MixtureConfig)
+        rng = np.random.default_rng(42)
+        X = sample_features(config.feature_sampler, rng, n=2000)
+        mm = config.metric_mode
+        for k in range(mm.n_treatments):
+            p_vals = mm.p_surfaces[k].fn(X)
+            assert np.all(p_vals >= 0.0), (
+                f"K=3: p_surfaces[{k}].fn(X) contains values < 0 "
+                f"(min={float(p_vals.min()):.6f}). Conversion probabilities must be in [0, 1]."
+            )
+            assert np.all(p_vals <= 1.0), (
+                f"K=3: p_surfaces[{k}].fn(X) contains values > 1 "
+                f"(max={float(p_vals.max()):.6f}). Conversion probabilities must be in [0, 1]."
+            )
+
+    # ------------------------------------------------------------------
+    # Test 11: K < 2 raises ValueError
+    # ------------------------------------------------------------------
+
+    def test_k_below_2_raises(self) -> None:
+        """K=1 and K=0 must raise ValueError — K < 2 is not a valid experiment."""
+        for bad_k in (1, 0):
+            with pytest.raises(ValueError):
+                TEMPLATES["clustered_realistic"](
+                    metric_id="revenue_per_visitor",
+                    effect_scale=1.0,
+                    n_visitors=500,
+                    seed=42,
+                    K=bad_k,
+                )
+
+    # ------------------------------------------------------------------
+    # Test 12: K=3 conversion_rate metric has no severity lists
+    # ------------------------------------------------------------------
+
+    def test_k3_conversion_rate_metric_has_no_severity_lists(self) -> None:
+        """K=3 with conversion_rate: p_surfaces is length 3, m_surfaces and sigma_surfaces None.
+
+        Binary metrics need conversion surfaces only; the hurdle component
+        (severity / sigma) must be absent even in the K-arm form.
+        """
+        config, _ = TEMPLATES["clustered_realistic"](
+            metric_id="conversion_rate",
+            effect_scale=1.0,
+            n_visitors=500,
+            seed=42,
+            K=3,
+        )
+        mm = config.metric_mode
+        assert mm.n_treatments == 3, f"K=3 conversion_rate: expected n_treatments=3, got {mm.n_treatments}"
+        assert mm.p_surfaces is not None, "K=3 conversion_rate: p_surfaces must be non-None"
+        assert len(mm.p_surfaces) == 3, (
+            f"K=3 conversion_rate: expected len(p_surfaces)=3, got {len(mm.p_surfaces)}"
+        )
+        assert mm.m_surfaces is None, (
+            "K=3 conversion_rate: m_surfaces must be None (binary metric has no severity)"
+        )
+        assert mm.sigma_surfaces is None, (
+            "K=3 conversion_rate: sigma_surfaces must be None (binary metric has no sigma)"
+        )

@@ -219,6 +219,20 @@ class JointGPUBCFResult:
     When num_chains > 1, samples are concatenated across chains:
     S_total = (num_mcmc / thin_factor) * num_chains.
 
+    **Arm-count dispatch** (``K = int(Z.max()) + 1``). At K = 2 (binary arm) the
+    legacy paired fields are populated — ``p0_mean``/``p1_mean``/``sev0_mean``/
+    ``sev1_mean`` ``(n,)`` and, when ``retain_channel_samples=True``,
+    ``p0_samples``/``p1_samples``/``sev0_samples``/``sev1_samples`` ``(n, S_total)``
+    — ``rpv_cate_samples`` is ``(n, S_total)``, and the per-arm fields
+    ``p_samples``/``sev_samples`` are ``None``. At K >= 3 (multi-arm) the per-arm
+    fields are populated instead — ``p_samples``/``sev_samples`` ``(n, S_total, K)``
+    (when retained) and ``rpv_cate_samples`` ``(n, S_total, K - 1)`` (the jointly
+    sampled contrast posterior) — and the legacy paired fields are ``None``. The
+    two field families are never populated together. ``tau0_samples`` ``(S_total,)``
+    and the ``sigma2_samples = 1 / tau0_samples`` property are scalar at every K
+    (each visitor sees one outcome, so the severity residual is scalar per visitor
+    — there is no per-arm severity precision).
+
     The ``topology_history`` field is populated only when the producing fit
     set ``GPUBCFConfig.retain_topology_history=True``. When the flag is off
     (default), the field is ``None`` and the fit's wall-clock + PRNG state is
@@ -226,10 +240,10 @@ class JointGPUBCFResult:
     """
 
     rpv_cate_samples: np.ndarray    # (n, S_total) float32 — composed on GPU, transferred to CPU
-    p0_mean: np.ndarray             # (n,) float32 — E[Φ(μ_b + b₀·τ_b)]
-    p1_mean: np.ndarray             # (n,) float32 — E[Φ(μ_b + b₁·τ_b)]
-    sev0_mean: np.ndarray           # (n,) float32 — E[exp(μ_c + b₀·τ_c + σ²/2)]
-    sev1_mean: np.ndarray           # (n,) float32 — E[exp(μ_c + b₁·τ_c + σ²/2)]
+    p0_mean: np.ndarray | None      # (n,) float32 — E[Φ(μ_b + b₀·τ_b)]; None at K>=3
+    p1_mean: np.ndarray | None      # (n,) float32 — E[Φ(μ_b + b₁·τ_b)]; None at K>=3
+    sev0_mean: np.ndarray | None    # (n,) float32 — E[exp(μ_c + b₀·τ_c + σ²/2)]; None at K>=3
+    sev1_mean: np.ndarray | None    # (n,) float32 — E[exp(μ_c + b₁·τ_c + σ²/2)]; None at K>=3
     tau0_samples: np.ndarray        # (S_total,) float32 — global precision
     tau_hat_quantiles: np.ndarray | None  # (S_total, 5) [q05,q25,q50,q75,q95] or None
     wall_clock_seconds: float
@@ -242,6 +256,8 @@ class JointGPUBCFResult:
     p1_samples: Any | None = None   # jax.Array (n, S_total) — P(convert|treated) per draw
     sev0_samples: Any | None = None  # jax.Array (n, S_total) — E[sev|control,convert] per draw
     sev1_samples: Any | None = None  # jax.Array (n, S_total) — E[sev|treated,convert] per draw
+    p_samples: Any | None = None   # jax.Array (n, S_total, K) — per-arm P(convert) per draw; None at K=2
+    sev_samples: Any | None = None  # jax.Array (n, S_total, K) — per-arm E[sev|convert] per draw; None at K=2
     # Optional retained topology trace, populated only when the producing fit
     # set ``GPUBCFConfig.retain_topology_history=True``. ``None`` otherwise.
     topology_history: "TopologyHistory | None" = None  # noqa: UP037 — string form pinned by RESULT_FIELDS_SNAPSHOTS contract

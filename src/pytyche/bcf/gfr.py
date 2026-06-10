@@ -32,12 +32,16 @@ from bartz.jaxext import truncated_normal_onesided
 from jax import lax, random
 
 from pytyche.bcf.kernels import (
+    _contract_tau_basis,
     _fused_scatter_add,
     _hurdle_evaluate_dual_forest,
 )
 from pytyche.bcf.lml import (
+    _hurdle_resid_sums_mv,
     _hurdle_sufficient_stats,
     _log_marginal_leaves,
+    _log_marginal_leaves_mv,
+    _mv_leaf_draw,
 )
 
 # ---------------------------------------------------------------------------
@@ -478,6 +482,12 @@ def _gfr_sweep_forest(
     Returns updated (var_trees, split_trees, alpha_trees, beta_trees,
     leaf_indices_all, resid_conv, resid_sev).
     """
+    if basis.ndim == 2:
+        return _gfr_sweep_forest_mv(
+            key, var_trees, split_trees, alpha_trees, beta_trees, leaf_indices_all,
+            X_binned, max_split, resid_conv, resid_sev, conv_mask, basis,
+            sigma2_sev, tau_conv, tau_sev, alpha, beta, max_depth, n, max_cuts,
+        )
     num_trees = var_trees.shape[0]
     tree_size = alpha_trees.shape[1]
     half_size = split_trees.shape[1]
@@ -533,6 +543,455 @@ def _gfr_sweep_forest(
     return new_vts, new_sts, new_ats, new_bts, new_lis, r_conv_out, r_sev_out
 
 
+def _gfr_level_split_logps_mv(
+    node_assignments: jax.Array,
+    level_start: int,
+    num_nodes: int,
+    X_binned: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    sigma2_sev: jax.Array,
+    tau_conv: jax.Array,
+    tau_sev: jax.Array,
+    max_split: jax.Array,
+    depth: int,
+    alpha: float,
+    beta: float,
+    max_cuts: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Compute split log-probabilities for ALL nodes at a depth level (multivariate basis).
+
+    Multivariate analogue of ``_gfr_level_split_logps`` for a ``(n, K-1)`` basis
+    matrix.  Accumulates ``(K-1)`` first-order and ``(K-1, K-1)`` second-order
+    stats per (node, cut) and scores with ``_log_marginal_leaves_mv``.  The K-1
+    axis is internal; output shapes are identical to the scalar twin.
+
+    Parameters
+    ----------
+    node_assignments : (n,) which tree node each observation currently sits in
+    level_start : first node index at this depth (2^depth)
+    num_nodes : number of nodes at this depth (2^depth)
+    X_binned : (p, n) binned covariates
+    resid_conv, resid_sev : (n,) current residuals
+    conv_mask : (n,) bool — converter mask
+    basis : (n, K-1) basis weight matrix
+    sigma2_sev, tau_conv, tau_sev : scalars
+    max_split : (p,) max bin index per feature
+    depth : current depth (for tree prior)
+    alpha, beta : tree prior hyperparameters
+    max_cuts : max cutpoint bins
+
+    Returns
+    -------
+    (split_logps, no_split_logps, node_counts)
+    split_logps : (num_nodes, p * max_cuts) log-probs per (node, feature*cut)
+    no_split_logps : (num_nodes,) log-prob of not splitting per node
+    node_counts : (num_nodes,) count of observations per node
+
+    Mirrors the scalar ``_gfr_level_split_logps``; spec: multi-arm-joint-hurdle-bcf
+    batch 5c.
+    """
+    K1 = basis.shape[1]
+    p = X_binned.shape[0]
+    level_end = level_start + num_nodes
+
+    # Mask: which observations are at this depth level
+    in_level = (node_assignments >= level_start) & (node_assignments < level_end)
+    in_level_f = in_level.astype(jnp.float32)
+    conv_in_level = in_level & conv_mask
+    conv_in_level_f = conv_in_level.astype(jnp.float32)
+
+    # Local node index (0..num_nodes-1) for each observation
+    local_node = node_assignments - level_start  # may be negative for out-of-level obs
+
+    # Weighted quantities for scatter (out-of-level obs get zero weight)
+    h = basis * in_level_f[:, None]                    # (n, K1)
+    h_conv = basis * conv_in_level_f[:, None]          # (n, K1)
+    r_conv_masked = resid_conv * in_level_f
+    r_sev_masked = resid_sev * conv_in_level_f
+
+    # Tree prior
+    p_split = alpha / (1.0 + depth) ** beta
+    log_split_prior = jnp.log(p_split)
+    log_no_split = jnp.log(1.0 - p_split)
+
+    compound_size = num_nodes * max_cuts
+
+    def eval_feature(f):
+        """Evaluate all cutpoints for feature f across all nodes at this level (MV)."""
+        x_f = X_binned[f]  # (n,) bin indices
+
+        cidx = jnp.clip(local_node, 0) * max_cuts + x_f
+
+        # Conv channel: scatter MV stats
+        hr_c = jnp.zeros((compound_size, K1)).at[cidx].add(h * resid_conv[:, None])
+        # perf-follow-up: this structure-only sum_h2 (residual-independent) could be hoisted to the parallel pre-compute stage; gated on the K=10 characterization (tasks.md 11.3).
+        h2_c = jnp.zeros((compound_size, K1, K1)).at[cidx].add(h[:, :, None] * basis[:, None, :])
+        r2_c = jnp.zeros((compound_size,)).at[cidx].add(r_conv_masked * resid_conv)
+        cnt_c = jnp.zeros((compound_size,)).at[cidx].add(in_level_f)
+
+        # Sev channel: converters only
+        hr_s = jnp.zeros((compound_size, K1)).at[cidx].add(h_conv * resid_sev[:, None])
+        h2_s = jnp.zeros((compound_size, K1, K1)).at[cidx].add(h_conv[:, :, None] * basis[:, None, :])
+        r2_s = jnp.zeros((compound_size,)).at[cidx].add(r_sev_masked * resid_sev)
+        cnt_s = jnp.zeros((compound_size,)).at[cidx].add(conv_in_level_f)
+
+        # Reshape + cumsum over the cut axis
+        hr_c = jnp.cumsum(hr_c.reshape(num_nodes, max_cuts, K1), axis=1)
+        h2_c = jnp.cumsum(h2_c.reshape(num_nodes, max_cuts, K1, K1), axis=1)
+        r2_c = jnp.cumsum(r2_c.reshape(num_nodes, max_cuts), axis=1)
+        cnt_c = jnp.cumsum(cnt_c.reshape(num_nodes, max_cuts), axis=1)
+
+        hr_s = jnp.cumsum(hr_s.reshape(num_nodes, max_cuts, K1), axis=1)
+        h2_s = jnp.cumsum(h2_s.reshape(num_nodes, max_cuts, K1, K1), axis=1)
+        r2_s = jnp.cumsum(r2_s.reshape(num_nodes, max_cuts), axis=1)
+        cnt_s = jnp.cumsum(cnt_s.reshape(num_nodes, max_cuts), axis=1)
+
+        # Node totals = last cut (keepdims for broadcast)
+        tot_hr_c = hr_c[:, -1:, :]       # (num_nodes, 1, K1)
+        tot_h2_c = h2_c[:, -1:, :, :]   # (num_nodes, 1, K1, K1)
+        tot_r2_c = r2_c[:, -1:]          # (num_nodes, 1)
+        tot_cnt_c = cnt_c[:, -1:]        # (num_nodes, 1)
+        tot_hr_s = hr_s[:, -1:, :]
+        tot_h2_s = h2_s[:, -1:, :, :]
+        tot_r2_s = r2_s[:, -1:]
+        tot_cnt_s = cnt_s[:, -1:]
+
+        # Right child = total − left
+        right_hr_c = tot_hr_c - hr_c
+        right_h2_c = tot_h2_c - h2_c
+        right_r2_c = tot_r2_c - r2_c
+        right_cnt_c = tot_cnt_c - cnt_c
+        right_hr_s = tot_hr_s - hr_s
+        right_h2_s = tot_h2_s - h2_s
+        right_r2_s = tot_r2_s - r2_s
+        right_cnt_s = tot_cnt_s - cnt_s
+
+        # LMLs via _log_marginal_leaves_mv — broadcasts over (num_nodes, max_cuts)
+        left_lml = (
+            _log_marginal_leaves_mv(hr_c, h2_c, r2_c, cnt_c, jnp.float32(1.0), tau_conv)
+            + _log_marginal_leaves_mv(hr_s, h2_s, r2_s, cnt_s, sigma2_sev, tau_sev)
+        )
+        right_lml = (
+            _log_marginal_leaves_mv(right_hr_c, right_h2_c, right_r2_c, right_cnt_c,
+                                    jnp.float32(1.0), tau_conv)
+            + _log_marginal_leaves_mv(right_hr_s, right_h2_s, right_r2_s, right_cnt_s,
+                                      sigma2_sev, tau_sev)
+        )
+        split_lml = left_lml + right_lml  # (num_nodes, max_cuts)
+
+        # Validity mask: min 5 obs per child, cutpoint < max_split[f]
+        cut_indices = jnp.arange(max_cuts)[jnp.newaxis, :]  # (1, max_cuts)
+        valid = (cnt_c >= 5) & (right_cnt_c >= 5) & (cut_indices < max_split[f])
+
+        return jnp.where(valid, split_lml + log_split_prior, -jnp.inf)
+
+    # Vectorize over features: result is (p, num_nodes, max_cuts)
+    per_feature = jax.vmap(eval_feature)(jnp.arange(p))
+
+    # Reshape to (num_nodes, p * max_cuts) — matches the Gumbel-max indexing
+    split_logps = jnp.transpose(per_feature, (1, 0, 2)).reshape(num_nodes, p * max_cuts)
+
+    # --- No-split log-probs per node ---
+    ln = jnp.clip(local_node, 0)
+    ns_hr_c = jnp.zeros((num_nodes, K1)).at[ln].add(h * resid_conv[:, None])
+    ns_h2_c = jnp.zeros((num_nodes, K1, K1)).at[ln].add(h[:, :, None] * basis[:, None, :])
+    ns_r2_c = jnp.zeros((num_nodes,)).at[ln].add(r_conv_masked * resid_conv)
+    ns_cnt_c = jnp.zeros((num_nodes,)).at[ln].add(in_level_f)
+
+    ns_hr_s = jnp.zeros((num_nodes, K1)).at[ln].add(h_conv * resid_sev[:, None])
+    ns_h2_s = jnp.zeros((num_nodes, K1, K1)).at[ln].add(h_conv[:, :, None] * basis[:, None, :])
+    ns_r2_s = jnp.zeros((num_nodes,)).at[ln].add(r_sev_masked * resid_sev)
+    ns_cnt_s = jnp.zeros((num_nodes,)).at[ln].add(conv_in_level_f)
+
+    no_split_lml = (
+        _log_marginal_leaves_mv(ns_hr_c, ns_h2_c, ns_r2_c, ns_cnt_c,
+                                jnp.float32(1.0), tau_conv)
+        + _log_marginal_leaves_mv(ns_hr_s, ns_h2_s, ns_r2_s, ns_cnt_s,
+                                  sigma2_sev, tau_sev)
+    )
+    # XBART cutpoint-count adjustment: same as scalar twin
+    num_valid_splits = jnp.sum(split_logps > -jnp.inf, axis=1)  # (num_nodes,)
+    cutpoint_adj = jnp.log(jnp.maximum(num_valid_splits, 1).astype(jnp.float32))
+    no_split_logps = no_split_lml + log_no_split + cutpoint_adj  # (num_nodes,)
+
+    return split_logps, no_split_logps, ns_cnt_c
+
+
+def _gfr_sample_leaves_mv(
+    key: jax.Array,
+    leaf_indices: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    sigma2_sev: jax.Array,
+    tau_conv: jax.Array,
+    tau_sev: jax.Array,
+    tree_size: int,
+    n: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Sample MV leaf values from posterior given fixed tree structure.
+
+    Multivariate analogue of ``_gfr_sample_leaves`` for a ``(n, K-1)`` basis
+    matrix.  Returns ``(alpha_leaves, beta_leaves)`` each of shape
+    ``(tree_size, K-1)``.  Empty leaves are zeroed by the conversion-channel
+    occupancy check (same semantic as the scalar twin which zeros by
+    ``count_c > 0``).
+
+    Mirrors the scalar ``_gfr_sample_leaves``; spec: multi-arm-joint-hurdle-bcf
+    batch 5c.
+    """
+    K1 = basis.shape[1]
+    k_a, k_b = random.split(key)
+    sum_hr_c, sum_hr_s, sum_h2_c, sum_h2_s = _hurdle_resid_sums_mv(
+        leaf_indices, resid_conv, resid_sev, conv_mask, basis, tree_size,
+    )
+    noise_a = random.normal(k_a, (tree_size, K1))
+    noise_b = random.normal(k_b, (tree_size, K1))
+    alpha_leaves = _mv_leaf_draw(sum_hr_c, sum_h2_c, jnp.float32(1.0), tau_conv, noise_a)
+    beta_leaves = _mv_leaf_draw(sum_hr_s, sum_h2_s, sigma2_sev, tau_sev, noise_b)
+    # Zero empty leaves by conversion-count occupancy — mirrors the scalar
+    # _gfr_sample_leaves which zeros BOTH channels by `count_c > 0` (gfr.py:434,445).
+    occ = jnp.diagonal(sum_h2_c, axis1=-2, axis2=-1).sum(-1) > 0  # (tree_size,) trace>0 iff >=1 obs
+    alpha_leaves = jnp.where(occ[:, None], alpha_leaves, 0.0)
+    beta_leaves = jnp.where(occ[:, None], beta_leaves, 0.0)
+    return alpha_leaves, beta_leaves
+
+
+def _gfr_grow_tree_mv(
+    key: jax.Array,
+    X_binned: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    max_split: jax.Array,
+    sigma2_sev: jax.Array,
+    tau_conv: jax.Array,
+    tau_sev: jax.Array,
+    alpha: float,
+    beta: float,
+    max_depth: int,
+    half_size: int,
+    max_cuts: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Grow one tree from root via GFR using a multivariate basis.
+
+    Verbatim copy of ``_gfr_grow_tree`` with ``_gfr_level_split_logps`` replaced
+    by ``_gfr_level_split_logps_mv``.  All other logic (BFS growth, Gumbel-max,
+    node-assignment update, leaf-index dtype) is K-independent and stays
+    identical.
+
+    Parameters
+    ----------
+    key : PRNG key
+    X_binned : (p, n) binned covariates
+    resid_conv, resid_sev : (n,) current residuals
+    conv_mask : (n,) converter mask
+    basis : (n, K-1) basis weight matrix
+    max_split : (p,) max split index per feature
+    sigma2_sev : scalar, severity variance
+    tau_conv, tau_sev : scalar, leaf prior variances
+    alpha, beta : tree prior hyperparameters
+    max_depth : maximum tree depth
+    half_size : internal node array size
+    max_cuts : max cutpoint bins
+
+    Returns
+    -------
+    (var_tree, split_tree, leaf_indices)
+    var_tree : (half_size,) split variables
+    split_tree : (half_size,) split points (0 = leaf)
+    leaf_indices : (n,) which leaf each obs falls into
+
+    Mirrors the scalar ``_gfr_grow_tree``; spec: multi-arm-joint-hurdle-bcf
+    batch 5c.
+    """
+    n = X_binned.shape[1]
+    p = X_binned.shape[0]
+
+    # Initialize tree arrays (all zeros = all leaves = stump)
+    var_tree = jnp.zeros(half_size, dtype=jnp.uint8)
+    split_tree = jnp.zeros(half_size, dtype=jnp.uint8)
+
+    # Track which node each obs belongs to (start at root = node 1)
+    node_assignments = jnp.ones(n, dtype=jnp.int32)
+
+    for depth in range(max_depth - 1):
+        key, k_depth = random.split(key)
+        level_start = 2 ** depth
+        num_nodes = 2 ** depth
+        level_end = level_start + num_nodes
+
+        # Skip if all nodes at this level are beyond half_size
+        if level_start >= half_size:
+            break
+        # Skip if children would be beyond the tree
+        if level_start * 2 + 1 >= 2 * half_size:
+            break
+
+        # 1. Vectorized split evaluation — all nodes at this depth at once
+        split_logps, no_split_logps, node_counts = _gfr_level_split_logps_mv(
+            node_assignments, level_start, num_nodes,
+            X_binned, resid_conv, resid_sev, conv_mask, basis,
+            sigma2_sev, tau_conv, tau_sev, max_split,
+            depth, alpha, beta, max_cuts,
+        )
+
+        # 2. Vectorized Gumbel-max sampling — all nodes in parallel
+        all_logps = jnp.concatenate(
+            [split_logps, no_split_logps[:, jnp.newaxis]], axis=1,
+        )  # (num_nodes, p * max_cuts + 1)
+        gumbel_noise = -jnp.log(-jnp.log(
+            random.uniform(k_depth, all_logps.shape, minval=1e-10, maxval=1.0 - 1e-7),
+        ))
+        chosen = jnp.argmax(all_logps + gumbel_noise, axis=1)  # (num_nodes,)
+
+        # 3. Decode split decisions
+        is_no_split = (chosen == p * max_cuts) | (node_counts < 2)
+        chosen_feature = (chosen // max_cuts).astype(jnp.int32)
+        chosen_cut = chosen % max_cuts
+        chosen_split_val = (chosen_cut + 1).astype(jnp.int32)
+
+        # Node indices in the tree array
+        node_indices = jnp.arange(num_nodes) + level_start
+
+        # Clamp node_indices to valid range for nodes beyond half_size
+        valid_node = node_indices < half_size
+        split_mask = ~is_no_split & valid_node
+
+        # 4. Vectorized tree array update
+        var_tree = var_tree.at[node_indices].set(
+            jnp.where(split_mask,
+                       chosen_feature.astype(jnp.uint8),
+                       var_tree[node_indices]),
+        )
+        split_tree = split_tree.at[node_indices].set(
+            jnp.where(split_mask,
+                       chosen_split_val.astype(jnp.uint8),
+                       split_tree[node_indices]),
+        )
+
+        # 5. Vectorized node_assignments update — all obs in parallel
+        obs_local = node_assignments - level_start  # local node index per obs
+        in_level = (node_assignments >= level_start) & (node_assignments < level_end)
+
+        obs_local_safe = jnp.clip(obs_local, 0, num_nodes - 1)
+        obs_splits = split_mask[obs_local_safe]
+        obs_feat = chosen_feature[obs_local_safe]
+        obs_split_val = chosen_split_val[obs_local_safe]
+
+        obs_x = X_binned[obs_feat, jnp.arange(n)]
+        goes_right = obs_x >= obs_split_val
+
+        node_assignments = jnp.where(
+            in_level & obs_splits,
+            node_assignments * 2 + goes_right.astype(jnp.int32),
+            node_assignments,
+        )
+
+    li_dtype = jnp.uint8 if half_size * 2 <= 256 else jnp.uint16
+    return var_tree, split_tree, node_assignments.astype(li_dtype)
+
+
+def _gfr_sweep_forest_mv(
+    key: jax.Array,
+    var_trees: jax.Array,
+    split_trees: jax.Array,
+    alpha_trees: jax.Array,
+    beta_trees: jax.Array,
+    leaf_indices_all: jax.Array,
+    X_binned: jax.Array,
+    max_split: jax.Array,
+    resid_conv: jax.Array,
+    resid_sev: jax.Array,
+    conv_mask: jax.Array,
+    basis: jax.Array,
+    sigma2_sev: jax.Array,
+    tau_conv: jax.Array,
+    tau_sev: jax.Array,
+    alpha: float,
+    beta: float,
+    max_depth: int,
+    n: int,
+    max_cuts: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array,
+           jax.Array, jax.Array]:
+    """One GFR backfitting sweep over all trees in a forest (multivariate basis).
+
+    Multivariate analogue of ``_gfr_sweep_forest`` for a ``(n, K-1)`` basis
+    matrix.  The add-back and subtract lines use dot-product contractions:
+    ``jnp.sum(old_alpha[old_li] * basis, axis=-1)`` to reduce ``(n, K-1)``
+    to ``(n,)`` residuals.  The ``alpha_trees``/``beta_trees`` arrays carry
+    the ``(num_trees, tree_size, K-1)`` shape; ``.at[tree_idx].set(new_alpha)``
+    handles ``(tree_size, K-1)`` leaves fine.
+
+    Returns updated (var_trees, split_trees, alpha_trees, beta_trees,
+    leaf_indices_all, resid_conv, resid_sev) — same 7-tuple as the scalar twin,
+    with ``new_ats``/``new_bts`` of shape ``(num_trees, tree_size, K-1)`` and
+    ``r_conv_out``/``r_sev_out`` of shape ``(n,)``.
+
+    Mirrors the scalar ``_gfr_sweep_forest``; spec: multi-arm-joint-hurdle-bcf
+    batch 5c.
+    """
+    num_trees = var_trees.shape[0]
+    tree_size = alpha_trees.shape[1]
+    half_size = split_trees.shape[1]
+    keys = random.split(key, num_trees)
+
+    # Sequential over trees (backfitting requires it)
+    def body(carry, per_tree):
+        r_conv, r_sev, a_trees, b_trees, li_all, vt_all, st_all = carry
+        tree_idx, tree_key = per_tree
+
+        old_alpha = a_trees[tree_idx]   # (tree_size, K-1)
+        old_beta = b_trees[tree_idx]    # (tree_size, K-1)
+        old_li = li_all[tree_idx]
+
+        # Add back old contribution (contract over K-1 axis)
+        r_conv = r_conv + jnp.sum(old_alpha[old_li] * basis, axis=-1)
+        r_sev = r_sev + jnp.sum(old_beta[old_li] * basis, axis=-1)
+
+        # Grow new tree from root
+        k_grow, k_leaves = random.split(tree_key)
+        new_vt, new_st, new_li = _gfr_grow_tree_mv(
+            k_grow, X_binned, r_conv, r_sev, conv_mask, basis,
+            max_split, sigma2_sev, tau_conv, tau_sev,
+            alpha, beta, max_depth, half_size, max_cuts,
+        )
+
+        # Sample leaf values
+        new_alpha, new_beta = _gfr_sample_leaves_mv(
+            k_leaves, new_li, r_conv, r_sev, conv_mask, basis,
+            sigma2_sev, tau_conv, tau_sev, tree_size, n,
+        )
+
+        # Subtract new contribution (contract over K-1 axis)
+        r_conv = r_conv - jnp.sum(new_alpha[new_li] * basis, axis=-1)
+        r_sev = r_sev - jnp.sum(new_beta[new_li] * basis, axis=-1)
+
+        # Update arrays
+        a_trees = a_trees.at[tree_idx].set(new_alpha)
+        b_trees = b_trees.at[tree_idx].set(new_beta)
+        li_all = li_all.at[tree_idx].set(new_li)
+        vt_all = vt_all.at[tree_idx].set(new_vt)
+        st_all = st_all.at[tree_idx].set(new_st)
+
+        return (r_conv, r_sev, a_trees, b_trees, li_all, vt_all, st_all), None
+
+    tree_indices = jnp.arange(num_trees)
+    init_carry = (resid_conv, resid_sev, alpha_trees, beta_trees,
+                  leaf_indices_all, var_trees, split_trees)
+    (r_conv_out, r_sev_out, new_ats, new_bts, new_lis, new_vts, new_sts), _ = lax.scan(
+        body, init_carry, (tree_indices, keys),
+    )
+
+    return new_vts, new_sts, new_ats, new_bts, new_lis, r_conv_out, r_sev_out
+
+
 def _gfr_single_chain_sweep(
     mu_vt, mu_st, mu_at, mu_bt, mu_gt, mu_li,
     tau_vt, tau_st, tau_at, tau_bt, tau_gt, tau_li,
@@ -568,8 +1027,8 @@ def _gfr_single_chain_sweep(
     tau_conv, tau_sev = _hurdle_evaluate_dual_forest(tau_li, tau_at, tau_bt)
 
     # === Mu forest GFR sweep ===
-    r_conv_mu = z - tau_conv * basis - mu_conv
-    r_sev_mu = y_log - tau_sev * basis - mu_sev
+    r_conv_mu = z - _contract_tau_basis(tau_conv, basis) - mu_conv
+    r_sev_mu = y_log - _contract_tau_basis(tau_sev, basis) - mu_sev
 
     (mu_vt, mu_st, mu_at, mu_bt, mu_li,
      r_conv_mu, r_sev_mu) = _gfr_sweep_forest(
@@ -583,8 +1042,8 @@ def _gfr_single_chain_sweep(
     mu_conv_new, mu_sev_new = _hurdle_evaluate_dual_forest(mu_li, mu_at, mu_bt)
 
     # === Tau forest GFR sweep ===
-    r_conv_tau = z - mu_conv_new - tau_conv * basis
-    r_sev_tau = y_log - mu_sev_new - tau_sev * basis
+    r_conv_tau = z - mu_conv_new - _contract_tau_basis(tau_conv, basis)
+    r_sev_tau = y_log - mu_sev_new - _contract_tau_basis(tau_sev, basis)
 
     (tau_vt, tau_st, tau_at, tau_bt, tau_li,
      r_conv_tau, r_sev_tau) = _gfr_sweep_forest(
@@ -599,7 +1058,7 @@ def _gfr_single_chain_sweep(
 
     # === Sample tau_0 (global precision, conjugate Gamma; tau_hat=ones during GFR) ===
     conv_float = conv_mask.astype(jnp.float32)
-    sev_combined = y_log - mu_sev_new - tau_sev_new * basis
+    sev_combined = y_log - mu_sev_new - _contract_tau_basis(tau_sev_new, basis)
     sev_sse = jnp.sum(jnp.where(conv_mask, sev_combined ** 2, 0.0))
     n_conv = jnp.sum(conv_float)
     a_post = 3.0 + n_conv / 2.0
@@ -607,7 +1066,7 @@ def _gfr_single_chain_sweep(
     tau_0 = random.gamma(k_sig, a_post) / b_post
 
     # === Albert-Chib: sample latent probit z ===
-    combined_conv = mu_conv_new + tau_conv_new * basis
+    combined_conv = mu_conv_new + _contract_tau_basis(tau_conv_new, basis)
     resid_z = truncated_normal_onesided(k_z, (), ~conv_mask, -combined_conv)
     z = combined_conv + resid_z
 

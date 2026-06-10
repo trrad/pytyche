@@ -1,7 +1,7 @@
 ---
 title: Result objects
 review-state: drafting
-last-human-review: "2026-06-06"
+last-human-review: "2026-06-09"
 depends-on:
   - src/pytyche/contracts.py
   - src/pytyche/bcf/config.py
@@ -64,20 +64,23 @@ from pytyche import fit_hurdle_bcf
 
 posterior = fit_hurdle_bcf(X, Z, Y, propensity, ...)
 
-# Per-arm conversion + severity samples
-posterior.p_samples          # (num_chains, num_mcmc, n, K) at K >= 3
+# Sample arrays are visitor-major with chains concatenated into the
+# sample axis: S_total = (num_mcmc / thin_factor) * num_chains.
+
+# Per-arm conversion + severity samples (retained only when
+# retain_channel_samples=True)
+posterior.p_samples          # (n, S_total, K) at K >= 3
                              # legacy p0_samples / p1_samples at K = 2
-posterior.sev_samples        # (num_chains, num_mcmc, n, K) at K >= 3
+posterior.sev_samples        # (n, S_total, K) at K >= 3
 
-# Per-visitor revenue-per-visitor contrasts
-posterior.rpv_cate_samples   # (num_chains, num_mcmc, n, K - 1) at K >= 3
-                             # (num_chains, num_mcmc, n) at K = 2
+# Per-visitor revenue-per-visitor contrasts (always populated)
+posterior.rpv_cate_samples   # (n, S_total, K - 1) at K >= 3 — the
+                             # jointly-sampled contrast vector
+                             # (n, S_total) at K = 2
 
-# Precision / variance trace
-posterior.tau0_samples       # (num_chains, num_mcmc, K - 1, K - 1) at K >= 3
-                             # (num_chains, num_mcmc) at K = 2
-posterior.sigma2_samples     # property: matrix inverse at K >= 3,
-                             # 1 / tau0 at K = 2
+# Precision / variance trace — scalar severity precision, shape-invariant in K
+posterior.tau0_samples       # (S_total,) at every K
+posterior.sigma2_samples     # property: 1 / tau0_samples (scalar) at every K
 ```
 
 The posterior carries the full uncertainty structure from the joint

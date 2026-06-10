@@ -302,3 +302,46 @@ class TestInputValidation:
             generate(
                 n_visitors=100, segments=bad, metric="revenue_per_visitor"
             )
+
+
+class TestGeneratorsAttributeAccess:
+    """generator-core spec: pt.generators.<name> attribute-access sugar.
+
+    Per the scenarios "Each registered template is callable via
+    pt.generators.<name>" and "Attribute-access for an unregistered name
+    raises AttributeError".
+    """
+
+    def test_every_registered_template_is_callable_attribute(self) -> None:
+        import pytyche as pt
+        from pytyche.generators.scenarios import TEMPLATES
+
+        for name in TEMPLATES:
+            attr = getattr(pt.generators, name)
+            assert callable(attr), f"pt.generators.{name} must be callable"
+            assert attr is TEMPLATES[name], (
+                f"pt.generators.{name} must be the SAME object as "
+                f"TEMPLATES[{name!r}] (sugar, not a wrapper)"
+            )
+
+    def test_attribute_call_matches_dict_access_call(self) -> None:
+        import pytyche as pt
+        from pytyche.generators.scenarios import TEMPLATES
+
+        kwargs = {
+            "metric_id": "revenue_per_visitor",
+            "effect_scale": 1.0,
+            "n_visitors": 500,
+            "seed": 42,
+        }
+        cfg, meta = pt.generators.clustered_realistic(**kwargs)
+        cfg_dict, meta_dict = TEMPLATES["clustered_realistic"](**kwargs)
+        assert type(cfg) is type(cfg_dict)
+        assert meta == meta_dict
+        assert "scenario_class" in meta
+
+    def test_unregistered_name_raises_attribute_error(self) -> None:
+        import pytyche as pt
+
+        with pytest.raises(AttributeError, match=r"TEMPLATES"):
+            _ = pt.generators.not_a_real_template

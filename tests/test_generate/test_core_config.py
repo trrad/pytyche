@@ -398,3 +398,183 @@ class TestMetricModeSigma:
                 p1_surface=SurfaceConfig(fn=fn),
                 sigma0_surface=SurfaceConfig(fn=fn),
             )
+
+
+# --- Phase 9.1: MetricMode per-arm surfaces ---
+
+
+def _make_surface() -> SurfaceConfig:
+    """Return a minimal SurfaceConfig for use in K-arm surface list tests."""
+    return SurfaceConfig(fn=lambda X: np.zeros(len(X)))  # type: ignore[arg-type]
+
+
+class TestMetricModePerArmSurfaces:
+    """Phase 9.1 — MetricMode K-arm surface list fields and n_treatments property."""
+
+    def test_metric_mode_k2_paired_form_unchanged(self) -> None:
+        """K=2 revenue_per_visitor with six paired surfaces still constructs; n_treatments==2;
+        per-arm list fields are all None."""
+        s = _make_surface()
+        mode = MetricMode(
+            metric_id="revenue_per_visitor",
+            p0_surface=s,
+            p1_surface=s,
+            m0_surface=s,
+            m1_surface=s,
+            sigma0_surface=s,
+            sigma1_surface=s,
+        )
+        assert mode.n_treatments == 2
+        assert mode.p_surfaces is None
+        assert mode.m_surfaces is None
+        assert mode.sigma_surfaces is None
+
+    def test_metric_mode_k2_paired_validation_preserved(self) -> None:
+        """Existing __post_init__ validation still fires bit-for-bit after the new fields are added."""
+        s = _make_surface()
+        # conversion_rate with an m0_surface must still raise
+        with pytest.raises(ValueError, match="conversion_rate"):
+            MetricMode(
+                metric_id="conversion_rate",
+                p0_surface=s,
+                p1_surface=s,
+                m0_surface=s,
+            )
+        # revenue_per_visitor missing m1_surface must still raise
+        with pytest.raises(ValueError, match="revenue_per_visitor"):
+            MetricMode(
+                metric_id="revenue_per_visitor",
+                p0_surface=s,
+                p1_surface=s,
+                m0_surface=s,
+                # m1_surface intentionally absent
+            )
+
+    def test_metric_mode_k3_per_arm_surface_lists(self) -> None:
+        """revenue_per_visitor with len-3 per-arm surface lists constructs; n_treatments==3."""
+        s = _make_surface()
+        mode = MetricMode(
+            metric_id="revenue_per_visitor",
+            p0_surface=None,  # type: ignore[arg-type]
+            p1_surface=None,  # type: ignore[arg-type]
+            p_surfaces=[s, s, s],
+            m_surfaces=[s, s, s],
+            sigma_surfaces=[s, s, s],
+        )
+        assert mode.n_treatments == 3
+
+    def test_metric_mode_k10_per_arm_surface_lists(self) -> None:
+        """revenue_per_visitor with len-10 per-arm surface lists constructs; n_treatments==10."""
+        s = _make_surface()
+        mode = MetricMode(
+            metric_id="revenue_per_visitor",
+            p0_surface=None,  # type: ignore[arg-type]
+            p1_surface=None,  # type: ignore[arg-type]
+            p_surfaces=[s] * 10,
+            m_surfaces=[s] * 10,
+            sigma_surfaces=[s] * 10,
+        )
+        assert mode.n_treatments == 10
+
+    @pytest.mark.parametrize(
+        "kwargs,expected_n_arms",
+        [
+            (
+                # paired form → 2
+                {
+                    "metric_id": "revenue_per_visitor",
+                    "p0_surface": _make_surface(),
+                    "p1_surface": _make_surface(),
+                    "m0_surface": _make_surface(),
+                    "m1_surface": _make_surface(),
+                    "sigma0_surface": _make_surface(),
+                    "sigma1_surface": _make_surface(),
+                },
+                2,
+            ),
+            (
+                # len-3 list form → 3
+                {
+                    "metric_id": "revenue_per_visitor",
+                    "p0_surface": None,
+                    "p1_surface": None,
+                    "p_surfaces": [_make_surface(), _make_surface(), _make_surface()],
+                    "m_surfaces": [_make_surface(), _make_surface(), _make_surface()],
+                    "sigma_surfaces": [_make_surface(), _make_surface(), _make_surface()],
+                },
+                3,
+            ),
+            (
+                # len-10 list form → 10
+                {
+                    "metric_id": "revenue_per_visitor",
+                    "p0_surface": None,
+                    "p1_surface": None,
+                    "p_surfaces": [_make_surface()] * 10,
+                    "m_surfaces": [_make_surface()] * 10,
+                    "sigma_surfaces": [_make_surface()] * 10,
+                },
+                10,
+            ),
+        ],
+    )
+    def test_metric_mode_n_arms_property(
+        self, kwargs: dict, expected_n_arms: int
+    ) -> None:
+        """n_treatments returns 2 for paired form; len(p_surfaces) for list form."""
+        mode = MetricMode(**kwargs)  # type: ignore[arg-type]
+        assert mode.n_treatments == expected_n_arms
+
+    def test_metric_mode_list_form_requires_k_at_least_3(self) -> None:
+        """A 2-entry surface list raises: the truth-computation dispatch routes
+        list-form surfaces through the multi-treatment path only at K >= 3, so a
+        list-form K=2 would die later on an internal assert — the constructor
+        must reject it loudly and point at the paired form."""
+        s = _make_surface()
+        with pytest.raises(ValueError, match=r"K >= 3"):
+            MetricMode(
+                metric_id="revenue_per_visitor",
+                p0_surface=None,  # type: ignore[arg-type]
+                p1_surface=None,  # type: ignore[arg-type]
+                p_surfaces=[s, s],
+                m_surfaces=[s, s],
+                sigma_surfaces=[s, s],
+            )
+
+    def test_metric_mode_rejects_mixed_paired_and_list_forms(self) -> None:
+        """Populating any paired surface alongside p_surfaces raises."""
+        s = _make_surface()
+        with pytest.raises(ValueError, match=r"cannot mix"):
+            MetricMode(
+                metric_id="revenue_per_visitor",
+                p0_surface=s,
+                p1_surface=None,  # type: ignore[arg-type]
+                p_surfaces=[s, s, s],
+                m_surfaces=[s, s, s],
+                sigma_surfaces=[s, s, s],
+            )
+
+    def test_metric_mode_list_form_conversion_rate_rejects_hurdle_surfaces(self) -> None:
+        """conversion_rate with m_surfaces/sigma_surfaces raises (no hurdle channel)."""
+        s = _make_surface()
+        with pytest.raises(ValueError, match=r"conversion_rate"):
+            MetricMode(
+                metric_id="conversion_rate",
+                p0_surface=None,  # type: ignore[arg-type]
+                p1_surface=None,  # type: ignore[arg-type]
+                p_surfaces=[s, s, s],
+                m_surfaces=[s, s, s],
+            )
+
+    def test_metric_mode_list_form_rejects_length_mismatch(self) -> None:
+        """m_surfaces/sigma_surfaces shorter than p_surfaces raises."""
+        s = _make_surface()
+        with pytest.raises(ValueError, match=r"same\s+length"):
+            MetricMode(
+                metric_id="revenue_per_visitor",
+                p0_surface=None,  # type: ignore[arg-type]
+                p1_surface=None,  # type: ignore[arg-type]
+                p_surfaces=[s, s, s],
+                m_surfaces=[s, s],
+                sigma_surfaces=[s, s, s],
+            )

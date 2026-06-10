@@ -85,6 +85,13 @@ def fit_binary_bcf(
     config : GPUBCFConfig
     """
     start = time.time()
+    K = int(np.asarray(Z).max()) + 1
+    if K >= 3:
+        raise NotImplementedError(
+            "fit_binary_bcf supports only binary treatment (Z in {0, 1}); "
+            f"got K={K} treatment levels. Multi-arm (K>=3) is available for "
+            "the joint hurdle estimator only (fit_joint_hurdle_bcf)."
+        )
     basis = _compute_basis(Z)
 
     X_binned, max_split, _splits = _preprocess_covariates(X, config.num_cuts)

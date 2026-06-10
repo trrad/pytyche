@@ -1,0 +1,11 @@
+{
+  "_note": "Rough multi-arm perf bench (task 11, --rough). NOT the §11.2 production sizes (n=50000, num_mcmc=2000). Wall-clock INCLUDES one-time XLA compile (~20-40s), so K-ratios understate steady-state MV overhead but absolute fit times are representative.",
+  "hardware": "Quadro RTX 5000 (16GB)",
+  "fit_config": "num_burnin=300, num_mcmc=300, num_chains=2, num_trees_mu=50, num_trees_tau=50, num_gfr_sweeps=5, retain_channel_samples=False",
+  "results": [
+    {"K": 2,  "n": 10000, "wall_s": 62.4, "path": "binary fast-path"},
+    {"K": 3,  "n": 9999,  "wall_s": 78.7, "path": "multivariate", "ratio_vs_k2": 1.26},
+    {"K": 10, "n": 5000,  "wall_s": 81.4, "path": "multivariate", "ratio_vs_k2_at_half_n": 1.30}
+  ],
+  "unification_note": "Estimated K=2-via-MV (K-1=1, 1x1 Cholesky) ~= 70s, ~13% over the binary fast-path -- the cost of collapsing the K=2 path onto the multivariate one. Modest; favors deleting the binary path."
+}

@@ -31,6 +31,35 @@ def _preprocess_covariates(
 
 
 def _compute_basis(Z: np.ndarray) -> np.ndarray:
-    """Adaptive coding basis: b0=-0.5 (control), b1=+0.5 (treated)."""
-    b0, b1 = -0.5, 0.5
-    return np.where(Z > 0.5, b1, b0).astype(np.float32)
+    """Compute the treatment-arm basis encoding for BCF.
+
+    Dispatches on K = int(Z.max()) + 1 (the number of arms including control):
+
+    - **K == 2** (binary arm): returns a ``(n,)`` float32 array using adaptive
+      coding — ``+0.5`` where ``Z > 0.5`` (treated), ``-0.5`` otherwise (control).
+    - **K >= 3** (multi-arm): returns a ``(n, K-1)`` float32 matrix using
+      treatment-vs-control reference coding.  Column ``j`` encodes arm ``j+1``
+      against control: ``+0.5`` if ``Z == j+1``, ``-0.5`` if ``Z == 0``
+      (control), and ``0`` for all other arms.
+
+    Raises ``ValueError`` when ``Z`` carries fewer than two treatment levels
+    (a constant-``Z`` causal fit is meaningless and would otherwise propagate
+    a degenerate ``(n, 0)`` basis into shape errors deep in the kernels).
+    """
+    K = int(Z.max()) + 1
+    if K < 2:
+        raise ValueError(
+            "Z must contain at least two treatment levels "
+            f"(control = 0 plus >= 1 treatment); got max(Z) = {K - 1}."
+        )
+    if K == 2:
+        b0, b1 = -0.5, 0.5
+        return np.where(Z > 0.5, b1, b0).astype(np.float32)
+    # K >= 3: (n, K-1) reference-contrast matrix.
+    n = len(Z)
+    basis = np.zeros((n, K - 1), dtype=np.float32)
+    treated_mask = Z > 0
+    treated_arms = Z[treated_mask].astype(int)
+    basis[treated_mask, treated_arms - 1] = 0.5
+    basis[Z == 0, :] = -0.5
+    return basis

@@ -8,7 +8,6 @@ After this change, the BCF public surface SHALL be reachable both via top-level 
 - `fit_binary_bcf` — `pytyche.bcf.binary`
 - `fit_hurdle_bcf` — `pytyche.bcf.hurdle` (the canonical hurdle fit; accepts `pooling: Literal["joint", "independent"] = "joint"` per the new "fit_hurdle_bcf accepts pooling kwarg" requirement below — folds the prior `fit_joint_hurdle_bcf` (joint shared-tree, now `pooling="joint"`) and the prior `fit_hurdle_bcf` (independent two-stage composer, now `pooling="independent"`) under one signature)
 - `fit` — `pytyche.bcf.dispatch` (auto-selecting fit entry point added by this change)
-- `compute_channel_correction` — `pytyche.bcf.hurdle.correction`
 - `compute_num_trees_tau` — `pytyche.bcf.config`
 - `GPUBCFConfig`, `ContinuousBCFResult`, `BinaryBCFResult`, `HurdleBCFResult` — `pytyche.bcf.config` (the three result types drop the `GPU` qualifier — GPU is an implementation detail, not part of the contract; `HurdleBCFResult` is the renamed `JointGPUBCFResult` and carries both pooling modes)
 
@@ -21,8 +20,8 @@ Underscore-prefixed helpers consumed externally SHALL ALSO be reachable at canon
 - `_solve_gamma_prior`, `_log_marginal_leaves`, `_hurdle_sufficient_stats*` — `pytyche.bcf.lml`
 
 #### Scenario: Top-level package imports succeed
-- **WHEN** `from pytyche import fit, fit_continuous_bcf, fit_binary_bcf, fit_hurdle_bcf, compute_channel_correction, compute_num_trees_tau, GPUBCFConfig, ContinuousBCFResult, BinaryBCFResult, HurdleBCFResult` is executed in a fresh interpreter
-- **THEN** all ten names resolve without ImportError
+- **WHEN** `from pytyche import fit, fit_continuous_bcf, fit_binary_bcf, fit_hurdle_bcf, compute_num_trees_tau, GPUBCFConfig, ContinuousBCFResult, BinaryBCFResult, HurdleBCFResult` is executed in a fresh interpreter
+- **THEN** all nine names resolve without ImportError
 - **AND** each callable retains its `inspect.signature` shape (parameter names, kinds, defaults, annotations) per the snapshot captured at change-start in `SIGNATURE_SNAPSHOTS`
 - **AND** `pytyche.__all__` contains every public name
 - **AND** `fit_joint_hurdle_bcf` is NOT importable from `pytyche` (folded into `fit_hurdle_bcf(pooling="joint")`)
@@ -40,7 +39,7 @@ Each result type SHALL carry an `observed: ObservedExperimentData` field added b
 
 Each result type SHALL also carry an `is_calibrated: bool` field added by this change, default `False` on fit-time construction. The new instance returned by `posterior.apply_calibration(calibration)` SHALL carry `is_calibrated = True`. `AnalysisResult.is_calibrated` SHALL be a `@property` that delegates to the underlying posterior's field; `Experiment.analysis.is_calibrated` reads through that property.
 
-The K-arm extensions defined in the `multi-arm-joint-hurdle-bcf` change (per-arm channel samples, contrast samples, precision matrix shape at K ≥ 3) are preserved by this change. The legacy binary-arm field inventories at K = 2 are preserved bit-for-bit.
+The K-arm extensions defined in the `multi-arm-joint-hurdle-bcf` change (per-arm `p_samples`/`sev_samples (n, S_total, K)`, contrast `rpv_cate_samples (n, S_total, K − 1)`, and the **scalar** `tau0_samples (S_total,)` at every K — there is no precision matrix) are preserved by this change. The legacy binary-arm field inventories at K = 2 are preserved bit-for-bit.
 
 #### Scenario: Each result dataclass field inventory matches snapshot (including observed and is_calibrated fields)
 - **WHEN** `dataclasses.fields(cls)` is collected for each of the three result classes
@@ -90,6 +89,8 @@ The observed-stashing semantics are defined in the `l2-result-types` capability 
 
 Both modes SHALL return a `HurdleBCFResult` carrying `rpv_cates`, `rpv_cate_samples`, and channel-specific samples. `HurdleBCFResult` SHALL carry a `pooling: Literal["joint", "independent"]` field reflecting which mode produced it. Downstream analysis methods (`analyze`, `fit_policy_tree`, `thompson_allocation`, `apply_calibration`, `monitoring_recommendation`, `evaluate_against_truth`, `has_credible_segments`, `has_decomposition`) SHALL work identically regardless of `pooling`.
 
+`pooling="independent"` is binary-arm-only: the two-stage composer is built on `fit_binary_bcf` + `fit_continuous_bcf`, which reject multi-arm `Z`. `fit_hurdle_bcf(observed, pooling="independent")` with K ≥ 3 treatment levels SHALL raise `NotImplementedError` pointing at `pooling="joint"` (the multi-arm path).
+
 Internal mechanics: `pytyche.bcf.hurdle._fit_joint_hurdle_bcf` (the prior `fit_joint_hurdle_bcf` body) and `pytyche.bcf.hurdle._fit_independent_hurdle_bcf` (the prior `fit_hurdle_bcf` body in `compose.py`) become private helpers; the public `fit_hurdle_bcf` dispatches on the `pooling` kwarg. The `target/sequential.py` and `scripts/calibration_sweep_v2.py` call sites are migrated to call `fit_hurdle_bcf` (default pooling="joint") instead of `fit_joint_hurdle_bcf`. The regression-fingerprint baselines (`BASELINE_HURDLE` for independent, `BASELINE_JOINT_SINGLE` for joint) are preserved bit-for-bit; the test suite parameterizes hurdle tests over the two pooling modes.
 
 The default `pooling="joint"` reflects pytyche's methodological recommendation — the joint shared-tree borrows strength across the conversion and severity channels and is the v0.2+ canonical fit. Users with channels driven by different feature subsets (where the shared-topology assumption is wrong) opt in to `pooling="independent"`. The choice is documented in [docs/concepts/multi-arm-hurdle-bcf.md](TODO).
@@ -121,6 +122,11 @@ The default `pooling="joint"` reflects pytyche's methodological recommendation �
 - **WHEN** `posterior.analyze(...)` and `posterior.fit_policy_tree(...)` are called on each
 - **THEN** both calls succeed and return the same `type(result)`
 - **AND** any numerical differences are attributable to the pooling difference itself, NOT to method-availability or shape gaps
+
+#### Scenario: pooling="independent" rejects multi-arm Z
+- **GIVEN** an `ObservedExperimentData` whose treatment column carries K = 3 levels
+- **WHEN** `pt.fit_hurdle_bcf(observed, pooling="independent")` is called
+- **THEN** `NotImplementedError` is raised pointing at `pooling="joint"` as the multi-arm path
 
 #### Scenario: fit_joint_hurdle_bcf is not importable (folded into fit_hurdle_bcf)
 - **WHEN** `from pytyche import fit_joint_hurdle_bcf` is executed

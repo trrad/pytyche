@@ -1,7 +1,7 @@
 ---
 title: Glossary
 review-state: drafting
-last-human-review: "2026-06-05"
+last-human-review: "2026-06-09"
 depends-on:
   - src/pytyche/contracts.py
   - src/pytyche/compare/variants.py
@@ -122,19 +122,22 @@ treatment
 
 arm
    The internal-math term for a {term}`treatment` — the integer
-   index that encodes it within BCF kernels. The BCF estimator and
-   `compute_channel_correction` operate on per-arm `(K, S)` arrays.
+   index that encodes it within BCF kernels. The joint hurdle BCF
+   estimator carries a per-arm axis on its sample arrays
+   (`p_samples`/`sev_samples` of shape `(n, S_total, K)`; the
+   `(K − 1)` contrast vector on `rpv_cate_samples`).
 
    ```python
-   arm_conv = D * (Z == z_val)   # bcf/hurdle/correction.py
+   Z = np.array([0, 1, 2, 0])    # control, arm 1, arm 2, control
+   basis = _compute_basis(Z)     # bcf/preprocess.py — (n, K-1) contrast coding
    ```
 
    Pytyche's public API always uses "treatment." "Arm" appears in
    BCF kernel code and per-arm array dimensions.
 
    Defined as integer indices in `Z` arrays. See
-   `src/pytyche/bcf/hurdle/correction.py` for the per-arm
-   conventions.
+   `src/pytyche/bcf/preprocess.py` (`_compute_basis`) for the
+   per-arm contrast coding.
 
 policy
    The routing rule a cell uses to decide which treatment to deliver

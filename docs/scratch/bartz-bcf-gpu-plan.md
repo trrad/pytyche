@@ -9,6 +9,15 @@
 > `step_trees` / `step_error_cov_inv` twice-per-iteration as this plan
 > envisioned. The scalar continuous/binary BCF paths *do* drive bartz that
 > way. Do not treat the body below as current architecture.
+>
+> **K ≥ 3 multi-arm generalization (multi-arm-joint-hurdle-bcf change,
+> 2026-06-09):** The joint hurdle BCF is being generalized to K = 3..10
+> arms. The architecture note above holds without change: all new
+> multivariate work is **pytyche-side `jnp.linalg`** — no bartz
+> multivariate-State dispatch, no bartz step/State primitive is reached.
+> bartz continues to supply only tree-array utilities (heap layout,
+> grow/prune acceptance). Key design points documented in the new section
+> at the bottom of this file: §`K ≥ 3 multi-arm generalization`.
 
 ## Context
 
@@ -204,3 +213,134 @@ All risks are addressable. Phase 0 spike answers #1 and #2 on Day 1.
 ## Parallel Track: Overnight Sweep Analysis
 
 The overnight sweep (PID 1509605) is running 6 configurations. Results go to `runs/sweep_*.pkl`. Analysis scripts and next steps documented in `memory/overnight-sweep-handoff.md`. Analyze tomorrow morning before starting bartz work — the sweep results inform whether multi-chain coverage saturates (diminishing returns from chains) which affects the GPU multi-chain value proposition.
+
+---
+
+## K ≥ 3 Multi-Arm Generalization
+
+> **Added 2026-06-09 (multi-arm-joint-hurdle-bcf change).** This section
+> describes the actual shipped architecture for K ≥ 3 arms. The body above
+> describes the pre-multi-arm binary-arm plan; this section is the
+> authoritative dev-notes for the K ≥ 3 extension.
+
+### bartz is still only tree-array utilities
+
+The K ≥ 3 generalization is entirely **pytyche-side `jnp.linalg`**. There is
+no bartz multivariate-State dispatch: bartz's mixed/multivariate `State`
+primitive, `step_trees`, and `step_error_cov_inv` are not on this path at
+any K. bartz supplies only the heap-array tree representation (struct-of-arrays
+`split_var`/`split_val`/`leaf_values`) and the grow/prune proposal code. The
+joint hurdle MCMC home-rolls its own leaf sampling, sufficient-statistics
+accumulation, log-marginal computation, and precision draws — as documented in
+the preamble above.
+
+### Dispatch: K = 2 stays binary-arm (bit-identical legacy path)
+
+`K = int(Z.max()) + 1`. At `K == 2` the entry point routes to the existing
+binary-arm code path unchanged — the binary-arm fingerprints in the locked
+`bcf-public-api` spec are preserved structurally, not empirically. Only K ≥ 3
+inputs reach any new multivariate code. The two paths share math helpers
+(e.g. `_log_marginal_leaves`, `_hurdle_sufficient_stats*`) but the dispatch
+boundary ensures K = 2 inputs touch zero new code.
+
+### Stage 1b: multivariate Normal-Normal conjugate leaf update (tau forest only)
+
+At K ≥ 3 the **tau (treatment) forest** leaves carry a `(K − 1)` contrast
+vector (one entry per treatment-vs-control contrast). The Stage-1b leaf
+posterior draw becomes a **multivariate Normal-Normal conjugate** over that
+vector, implemented in `step.py` (MCMC) and `gfr.py` (GPU GFR warm-start)
+using `jnp.linalg`. Per leaf, per channel (alpha/conversion and
+beta/severity):
+
+- **First-order sufficient statistic `sum_hr`:** `(K − 1,)` vector,
+  accumulating `basis_visitor · residual_visitor` over visitors in the leaf.
+- **Second-order sufficient statistic `sum_h2`:** `(K − 1, K − 1)` matrix,
+  accumulating `basis_visitor[:, None] @ basis_visitor[None, :]`
+  (outer product) over visitors in the leaf. This is a genuine arm-mix
+  matrix — a control visitor contributes `0.25` to every entry (its basis is
+  `(−0.5, …, −0.5)`), so `sum_h2` cannot be recovered from counts alone.
+  The binary fast path's `count × 0.25` shortcut does **not** survive
+  contrast coding.
+- **Per-leaf posterior precision:** `P = sum_h2 / sigma2 + (1 / tau_chan) · I`,
+  where `sigma2 = 1` for the conversion channel and `sigma2_sev = 1 / tau_0`
+  for the severity channel. The `sigma2_sev` scaling on severity `sum_h2`
+  must be carried — dropping it is a silent bug.
+- **Per-leaf posterior:** `Normal(P⁻¹ @ (sum_hr / sigma2), P⁻¹)`.
+  Cholesky-solve + correlated multivariate-normal draw, computed with
+  `jnp.linalg`, inside the existing `lax.scan` structure.
+- **Prior precision is fixed diagonal** — `(1 / tau_chan) · I` per channel,
+  `tau_chan = 1 / num_trees_tau` computed inline (`model.py:85-86`, not a
+  `GPUBCFConfig` field). No Inverse-Wishart hyperprior on the leaf covariance;
+  the prior covariance is not sampled.
+
+The **mu (prognostic) forest stays scalar at every K** — its basis is
+`ones(n)`, so `basis.ndim == 1` throughout. Only the tau forest's
+`(n, K − 1)` basis (dispatched on `basis.ndim == 2`) triggers the
+multivariate body.
+
+**v0.2 ships the correctness-first in-scan path:** the per-leaf Cholesky
+solve and correlated draw happen inside the `lax.scan`, not in the
+precomputed parallel stage. The binary fast path hoists structure-only
+factorization to the parallel stage using the `count × 0.25` shortcut; that
+shortcut is gone at K ≥ 3 (see above). Hoisting the `sum_h2` matrix
+factorization to the parallel stage is a profile-driven follow-up gated on
+the K = 10 performance characterization (§11 of the tasks). A
+`# perf-follow-up` marker is left at the relevant call site.
+
+### Stage 2: severity precision (`tau_0`) stays scalar at every K
+
+`tau_0` is the precision of the **scalar** per-visitor severity residual
+`sev_combined = y_log − mu_sev − (tau_sev · basis)`. Each visitor is in
+exactly one arm and observes exactly one log-revenue scalar — `tau_sev · basis`
+is a per-visitor dot product `(K − 1) · (K − 1) → scalar`. There is no
+`(K − 1)`-vector of severity residuals per visitor; potential outcomes are not
+jointly observed.
+
+Consequently:
+
+- **Stage 2 is byte-for-byte the existing scalar Normal-Inverse-Gamma /
+  Gamma draw at every K.** No Wishart draw, no matrix `tau0_samples`, no
+  `(K − 1, K − 1)` precision matrix, no positive-definite-matrix invariant.
+- `tau0_samples` stays `(S_total,)` (scalar per draw) at every K.
+- `sigma2_samples` stays the scalar `1 / tau0_samples` property at every K.
+
+An earlier design draft proposed a matrix precision at Stage 2. That was
+wrong — the `(K − 1, K − 1)` coupling lives at Stage 1b (the leaf-vector
+posterior covariance, which is full because control visitors load on every
+contrast column), not at Stage 2. The draft conflated leaf-level covariance
+with a nonexistent residual covariance; that conflation is explicitly dropped
+here.
+
+### GPU GFR warm-start gets the same `(K − 1)`-vector generalization
+
+`fit_joint_hurdle_bcf` runs `num_gfr_sweeps = 5` GFR sweeps before MCMC by
+default (`gfr_backend = "gpu"`). The GPU GFR warm-start is the **production**
+warm-start — it is not optional. The tau-forest GFR leaf draw in `gfr.py`
+(`_gfr_sample_leaves`, `_gfr_sweep_forest`, `_gfr_single_chain_sweep`) is
+generalized to the same multivariate Normal-Normal conjugate as Stage 1b:
+same per-leaf `(K − 1)` / `(K − 1, K − 1)` sufficient stats, same
+Cholesky-solve + correlated draw, dispatched on `basis.ndim`. The mu-forest
+GFR sweep stays scalar.
+
+`cpu_gfr.py` (StochTree CPU GFR, `gfr_backend = "cpu"`) stays K = 2 only.
+K ≥ 3 with `gfr_backend = "cpu"` raises `NotImplementedError` at the
+dispatch site (`model.py:365`, before `_run_cpu_gfr`).
+
+### Summary: what bartz contributes at K ≥ 3
+
+| Component | Contributed by |
+|---|---|
+| Tree heap arrays (split_var / split_val / leaf_values) | bartz |
+| Grow/prune proposal acceptance | bartz |
+| Sufficient-statistics accumulation (scalar + MV) | pytyche (`lml.py`) |
+| Log-marginal computation | pytyche (`lml.py`) |
+| Stage-1b leaf posterior (Cholesky solve + MV draw) | pytyche (`step.py`, `gfr.py`) via `jnp.linalg` |
+| Stage-2 scalar precision draw | pytyche (`model.py`) |
+| Latent-`z` (Albert-Chib probit) draw | pytyche (`model.py`) |
+| Multi-arm result assembly / channel composition | pytyche (`compose.py`, `orchestration.py`) |
+
+There is no call to any bartz `step_*` or `State` primitive in the joint
+hurdle kernel at any K. The "extend bartz, call `step_trees()` twice" plan
+in the body above was the original exploration path; it was retired before
+shipping in favour of the home-rolled kernel that gives pytyche full control
+over the joint conversion+severity leaf draw.

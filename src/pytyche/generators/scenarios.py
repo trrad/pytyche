@@ -1928,10 +1928,297 @@ def _template_clustered(
     return config, metadata
 
 
+def _build_clustered_surfaces_marm(
+    mixture_sampler: MixtureConfig,
+    profiles: tuple[ClusterEffectProfile, ...],
+    driver_info_map: dict[str, DriverInfo],
+    *,
+    baseline_rate: float,
+    effect_scale: float,
+    hte_scale: float,
+    K: int,
+    max_aov_ratio: float = 200.0,
+) -> tuple[
+    list[SurfaceConfig],
+    list[SurfaceConfig] | None,
+    list[SurfaceConfig] | None,
+]:
+    """Build K per-treatment-level potential-outcome surfaces for K-arm clustered_realistic.
+
+    Constructs:
+    - ``p_surfaces[0]``: heterogeneous control conversion (identical to _build_clustered_surfaces p0).
+    - ``p_surfaces[k]`` for k=1..K-1: treatment-k conversion built on top of p0.
+    - ``m_surfaces[0]``: heterogeneous control severity (from per-cluster baselines).
+    - ``m_surfaces[k]`` for k=1..K-1: treatment-k severity built on top of m0.
+    - ``sigma_surfaces[k]``: constant severity_sigma for all k (hardcoded 0.5 by default;
+      the caller passes severity_sigma as part of surface construction).
+
+    Treatment-response scheme:
+        For treatment level t (t = 1..K-1), the per-cluster responses are derived from
+        _CLUSTERED_REALISTIC_PROFILES by:
+        1. Cyclic-shifting the base cluster assignment by s = (t-1) % n_clusters,
+           so treatment t at cluster c uses base profile[(c - s) % n_clusters]'s
+           treatment signals. This gives genuinely independent CATE patterns across
+           treatments.
+        2. Scaling the per-cluster conversion_delta and severity_delta by mag_t =
+           linspace(0.7, 1.3, K-1)[t-1], ensuring treatments differ even when shifts
+           repeat at high K.
+
+    Parameters
+    ----------
+    mixture_sampler:
+        MixtureConfig whose cluster_id column is available in X during surface evaluation.
+    profiles:
+        Base per-cluster profiles (length = n_clusters = 4 for clustered_realistic).
+    driver_info_map:
+        Resolved DriverInfo for all signal drivers.
+    baseline_rate:
+        Global baseline conversion probability.
+    effect_scale:
+        Global CATE magnitude scaling.
+    hte_scale:
+        Within-cluster signal amplitude scaling.
+    K:
+        Number of treatment levels (K >= 3).
+    max_aov_ratio:
+        Clamp ratio for severity log-space.
+
+    Returns
+    -------
+    (p_surfaces, m_surfaces, sigma_surfaces)
+        Each is a list of K SurfaceConfig objects.  For conversion_rate callers,
+        m_surfaces and sigma_surfaces are None — callers should pass severity_sigma
+        to build sigma_surfaces if needed.  Here we always return all three; the
+        caller drops m_surfaces/sigma_surfaces when metric_id == "conversion_rate".
+    """
+    n_clusters = len(profiles)
+    _m0_base = 50.0
+    _log_m0 = float(np.log(_m0_base))
+    _logit_p0 = float(logit(baseline_rate))
+    _log_m0_floor = float(np.log(_m0_base / max_aov_ratio))
+    _log_m0_ceil = float(np.log(_m0_base * max_aov_ratio))
+
+    # Per-treatment magnitude scaling (endpoints are exact, so K=3 yields
+    # exactly [0.7, 1.3]).
+    _mags = np.linspace(0.7, 1.3, K - 1)
+
+    # Derive K-1 treatment-response tuples (one per treatment level t=1..K-1).
+    # Each tuple: (per_cluster_conv_shifts, per_cluster_sev_factors, per_cluster_signals)
+    # per_cluster_conv_shifts[c] = logit shift for cluster c under treatment t.
+    # per_cluster_sev_factors[c] = multiplicative severity factor for cluster c.
+    # per_cluster_conv_signals[c] = tuple of conversion SignalTerms for cluster c.
+    # per_cluster_sev_signals[c] = tuple of severity SignalTerms for cluster c.
+
+    _treatment_responses: list[
+        tuple[list[float], list[float], list[tuple[SignalTerm, ...]], list[tuple[SignalTerm, ...]]]
+    ] = []
+    for t in range(1, K):
+        mag = float(_mags[t - 1])
+        s = (t - 1) % n_clusters
+        conv_shifts: list[float] = []
+        sev_factors: list[float] = []
+        conv_sigs: list[tuple[SignalTerm, ...]] = []
+        sev_sigs: list[tuple[SignalTerm, ...]] = []
+        for c in range(n_clusters):
+            src = (c - s) % n_clusters
+            base_prof = profiles[src]
+            scaled_delta = base_prof.conversion_delta * mag
+            scaled_sev = base_prof.severity_delta * mag
+            conv_shifts.append(
+                _relative_lift_to_logit_shift(scaled_delta, baseline_rate)
+            )
+            sev_factors.append(
+                _severity_multiplicative_factor(
+                    max(scaled_sev, -0.9)  # clamp so factor stays positive
+                )
+            )
+            conv_sigs.append(base_prof.conversion_signals)
+            sev_sigs.append(base_prof.severity_signals)
+        _treatment_responses.append((conv_shifts, sev_factors, conv_sigs, sev_sigs))
+
+    # --- Collect driver cols needed (union across all profiles) ---
+    _driver_cols: set[str] = set()
+    for prof in profiles:
+        for sig in (prof.conversion_signals + prof.severity_signals
+                    + prof.prognostic_conv_signals + prof.prognostic_sev_signals):
+            _driver_cols.update(sig.drivers)
+    _driver_cols.add("cluster_id")
+    _driver_col_list: list[str] = sorted(_driver_cols)
+
+    # --- Inline helpers (replicated from _build_clustered_surfaces, not shared) ---
+    def _eval_all_signals_marm(
+        X: pd.DataFrame,
+        signals: tuple[SignalTerm, ...],
+        _hs: float,
+        _di: dict[str, DriverInfo],
+    ) -> np.ndarray:
+        if not signals or _hs == 0.0:
+            return np.zeros(len(X), dtype=float)
+        total = np.zeros(len(X), dtype=float)
+        for term in signals:
+            total += _evaluate_signal(term, X, _di)
+        return _hs * total
+
+    def _eval_prognostic_signals_marm(
+        X: pd.DataFrame,
+        signals: tuple[SignalTerm, ...],
+        _di: dict[str, DriverInfo],
+    ) -> np.ndarray:
+        if not signals:
+            return np.zeros(len(X), dtype=float)
+        total = np.zeros(len(X), dtype=float)
+        for term in signals:
+            total += _evaluate_signal(term, X, _di)
+        return total
+
+    # --- Control surfaces (k=0): same construction as _build_clustered_surfaces p0/m0 ---
+    def _p0_fn_marm(
+        X: pd.DataFrame,
+        _lp0: float = _logit_p0,
+        _profs: tuple[ClusterEffectProfile, ...] = profiles,
+        _di: dict[str, DriverInfo] = driver_info_map,
+        _cols: list[str] = _driver_col_list,
+    ) -> np.ndarray:
+        X_slim = cast(pd.DataFrame, X[_cols])
+        cid = np.asarray(X_slim["cluster_id"])
+        logit_p0 = np.full(len(X), _lp0, dtype=float)
+        for k, prof in enumerate(_profs):
+            mask = np.asarray(cid == k)
+            if not np.any(mask):
+                continue
+            logit_p0[mask] += prof.prognostic_conv_base
+            logit_p0[mask] += _eval_prognostic_signals_marm(
+                X_slim.loc[mask], prof.prognostic_conv_signals, _di,
+            )
+        return expit(logit_p0)
+
+    p0_surface = SurfaceConfig(fn=_p0_fn_marm)
+
+    def _m0_fn_marm(
+        X: pd.DataFrame,
+        _lm0: float = _log_m0,
+        _profs: tuple[ClusterEffectProfile, ...] = profiles,
+        _di: dict[str, DriverInfo] = driver_info_map,
+        _cols: list[str] = _driver_col_list,
+        _floor: float = _log_m0_floor,
+        _ceil: float = _log_m0_ceil,
+    ) -> np.ndarray:
+        X_slim = cast(pd.DataFrame, X[_cols])
+        cid = np.asarray(X_slim["cluster_id"])
+        log_m0 = np.full(len(X), _lm0, dtype=float)
+        for k, prof in enumerate(_profs):
+            mask = np.asarray(cid == k)
+            if not np.any(mask):
+                continue
+            log_m0[mask] += prof.prognostic_sev_base
+            log_m0[mask] += _eval_prognostic_signals_marm(
+                X_slim.loc[mask], prof.prognostic_sev_signals, _di,
+            )
+        np.clip(log_m0, _floor, _ceil, out=log_m0)
+        return np.exp(log_m0)
+
+    m0_surface = SurfaceConfig(fn=_m0_fn_marm)
+
+    # --- Treatment surfaces (k=1..K-1) ---
+    p_treatment_surfaces: list[SurfaceConfig] = []
+    m_treatment_surfaces: list[SurfaceConfig] = []
+
+    for t in range(1, K):
+        t_conv_shifts, t_sev_factors, t_conv_sigs, t_sev_sigs = _treatment_responses[t - 1]
+
+        def _make_pk_surface(
+            _es: float,
+            _hs: float,
+            _shifts: list[float],
+            _csigs: list[tuple[SignalTerm, ...]],
+            _di: dict[str, DriverInfo],
+            _cols: list[str],
+            _p0_fn: Callable[[pd.DataFrame], np.ndarray],
+            _nc: int,
+        ) -> SurfaceConfig:
+            def _fn(
+                X: pd.DataFrame,
+                _es: float = _es,
+                _hs: float = _hs,
+                _shifts: list[float] = _shifts,
+                _csigs: list[tuple[SignalTerm, ...]] = _csigs,
+                _di: dict[str, DriverInfo] = _di,
+                _cols: list[str] = _cols,
+                _p0_fn: Callable[[pd.DataFrame], np.ndarray] = _p0_fn,
+                _nc: int = _nc,
+            ) -> np.ndarray:
+                p0_vals = _p0_fn(X)
+                logit_pk = logit(p0_vals)
+                X_slim = cast(pd.DataFrame, X[_cols])
+                cid = np.asarray(X_slim["cluster_id"])
+                for c in range(_nc):
+                    mask = np.asarray(cid == c)
+                    if not np.any(mask):
+                        continue
+                    X_c = X_slim.loc[mask]
+                    within = _eval_all_signals_marm(X_c, _csigs[c], _hs, _di)
+                    logit_pk[mask] += _es * (_shifts[c] + within)
+                return expit(logit_pk)
+
+            return SurfaceConfig(fn=_fn)
+
+        p_treatment_surfaces.append(_make_pk_surface(
+            effect_scale, hte_scale, t_conv_shifts, t_conv_sigs,
+            driver_info_map, _driver_col_list, _p0_fn_marm, n_clusters,
+        ))
+
+        def _make_mk_surface(
+            _es: float,
+            _hs: float,
+            _factors: list[float],
+            _ssigs: list[tuple[SignalTerm, ...]],
+            _di: dict[str, DriverInfo],
+            _cols: list[str],
+            _m0_fn: Callable[[pd.DataFrame], np.ndarray],
+            _nc: int,
+        ) -> SurfaceConfig:
+            def _fn(
+                X: pd.DataFrame,
+                _es: float = _es,
+                _hs: float = _hs,
+                _factors: list[float] = _factors,
+                _ssigs: list[tuple[SignalTerm, ...]] = _ssigs,
+                _di: dict[str, DriverInfo] = _di,
+                _cols: list[str] = _cols,
+                _m0_fn: Callable[[pd.DataFrame], np.ndarray] = _m0_fn,
+                _nc: int = _nc,
+            ) -> np.ndarray:
+                m0_vals = _m0_fn(X)
+                X_slim = cast(pd.DataFrame, X[_cols])
+                cid = np.asarray(X_slim["cluster_id"])
+                mk = np.copy(m0_vals)
+                for c in range(_nc):
+                    mask = np.asarray(cid == c)
+                    if not np.any(mask):
+                        continue
+                    X_c = X_slim.loc[mask]
+                    within = _eval_all_signals_marm(X_c, _ssigs[c], _hs, _di)
+                    cluster_delta = _es * ((_factors[c] - 1.0) + within)
+                    mk[mask] = np.maximum(m0_vals[mask] * (1.0 + cluster_delta), 1e-3)
+                return mk
+
+            return SurfaceConfig(fn=_fn)
+
+        m_treatment_surfaces.append(_make_mk_surface(
+            effect_scale, hte_scale, t_sev_factors, t_sev_sigs,
+            driver_info_map, _driver_col_list, _m0_fn_marm, n_clusters,
+        ))
+
+    p_surfaces: list[SurfaceConfig] = [p0_surface] + p_treatment_surfaces
+    m_surfaces_list: list[SurfaceConfig] = [m0_surface] + m_treatment_surfaces
+    return p_surfaces, m_surfaces_list, None  # sigma_surfaces built by caller
+
+
 def _template_clustered_realistic(
     metric_id: str,
     effect_scale: float,
     *,
+    K: int = 2,
     n_visitors: int = 1000,
     n_nuisance: int = 5,
     n_correlated: int = 0,
@@ -1950,11 +2237,22 @@ def _template_clustered_realistic(
 
     Parameters
     ----------
+    K:
+        Number of treatment levels (control + K−1 treatments).  ``K=2`` (default)
+        preserves the existing binary shape (bit-identical to the pre-change
+        implementation).  ``K>=3`` produces a multi-treatment config carrying one
+        potential-outcome surface per treatment level.
     hte_scale:
         Within-cluster signal amplitude scaling.  ``0`` = step function; ``1`` = full gradients.
     n_correlated:
         Number of cluster-correlated nuisance features (default 0).
     """
+    if K < 2:
+        raise ValueError(
+            f"clustered_realistic: K must be >= 2, got K={K}. "
+            "K < 2 is not a valid experiment."
+        )
+
     if sampler is not None:
         raise ValueError(
             "clustered_realistic template uses its own MixtureConfig sampler; "
@@ -1965,34 +2263,104 @@ def _template_clustered_realistic(
     profiles = _CLUSTERED_REALISTIC_PROFILES
     driver_info_map = _collect_driver_info_for_profiles(profiles, mixture_sampler)
 
-    p0_surface, _m0_surf, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
+    if K == 2:
+        # Existing K=2 path — unchanged, bit-identical to pre-change implementation.
+        p0_surface, _m0_surf, p1_surface_fn, m1_surface_fn = _build_clustered_surfaces(
+            mixture_sampler,
+            profiles,
+            driver_info_map,
+            baseline_rate=baseline_rate,
+            effect_scale=effect_scale,
+            hte_scale=hte_scale,
+        )
+
+        config, metadata = _build_scenario(
+            template_name="clustered_realistic",
+            p0_surface=p0_surface,
+            p1_surface_fn=p1_surface_fn,
+            metric_id=metric_id,
+            effect_scale=effect_scale,
+            severity_sigma=severity_sigma,
+            n_visitors=n_visitors,
+            n_nuisance=n_nuisance,
+            treatment_allocation=treatment_allocation,
+            seed=seed,
+            baseline_rate=baseline_rate,
+            sampler=mixture_sampler,
+            m1_surface_fn=m1_surface_fn,
+            driver="session_recency",
+        )
+        metadata["n_clusters"] = len(mixture_sampler.weights)
+        metadata["hte_scale"] = hte_scale
+        metadata["n_correlated"] = n_correlated
+        return config, metadata
+
+    # K >= 3: multi-arm path.
+    p_surfaces, m_surfaces_all, _ = _build_clustered_surfaces_marm(
         mixture_sampler,
         profiles,
         driver_info_map,
         baseline_rate=baseline_rate,
         effect_scale=effect_scale,
         hte_scale=hte_scale,
+        K=K,
     )
 
-    config, metadata = _build_scenario(
-        template_name="clustered_realistic",
-        p0_surface=p0_surface,
-        p1_surface_fn=p1_surface_fn,
-        metric_id=metric_id,
-        effect_scale=effect_scale,
-        severity_sigma=severity_sigma,
+    # Build uniform arm allocation: [1/K, ..., 1/K], last entry normalized to sum to 1.
+    _frac = 1.0 / K
+    arm_alloc_list = [_frac] * (K - 1)
+    arm_alloc_list.append(1.0 - sum(arm_alloc_list))
+    treatment_probabilities = tuple(arm_alloc_list)
+
+    if metric_id == "conversion_rate":
+        metric_mode = MetricMode(
+            metric_id="conversion_rate",
+            p_surfaces=p_surfaces,
+        )
+    elif metric_id == "revenue_per_visitor":
+        sigma_surfaces = [_const_surface(severity_sigma) for _ in range(K)]
+        assert m_surfaces_all is not None
+        metric_mode = MetricMode(
+            metric_id="revenue_per_visitor",
+            p_surfaces=p_surfaces,
+            m_surfaces=m_surfaces_all,
+            sigma_surfaces=sigma_surfaces,
+        )
+    else:
+        raise ValueError(
+            f"clustered_realistic: unsupported metric_id {metric_id!r}. "
+            "Must be 'conversion_rate' or 'revenue_per_visitor'."
+        )
+
+    assignment = AssignmentConfig(treatment_probabilities=treatment_probabilities)
+    config = V2GeneratorConfig(
         n_visitors=n_visitors,
-        n_nuisance=n_nuisance,
-        treatment_allocation=treatment_allocation,
+        feature_sampler=mixture_sampler,
+        metric_mode=metric_mode,
+        assignment=assignment,
         seed=seed,
-        baseline_rate=baseline_rate,
-        sampler=mixture_sampler,
-        m1_surface_fn=m1_surface_fn,
-        driver="session_recency",
+        experiment_id=f"clustered_realistic-es{effect_scale}-seed{seed}-K{K}",
+        revenue_model=None,
     )
-    metadata["n_clusters"] = len(mixture_sampler.weights)
-    metadata["hte_scale"] = hte_scale
-    metadata["n_correlated"] = n_correlated
+    metadata: dict[str, str | int | float] = {
+        "scenario_class": "clustered_realistic",
+        "template": "clustered_realistic",
+        "metric_id": metric_id,
+        "effect_scale": effect_scale,
+        "n_visitors": n_visitors,
+        "seed": seed,
+        "baseline_rate": baseline_rate,
+        "n_nuisance": n_nuisance,
+        "revenue_model": "lognormal",
+        "driver": "session_recency",
+        "n_clusters": len(mixture_sampler.weights),
+        "hte_scale": hte_scale,
+        "n_correlated": n_correlated,
+        "K": K,
+    }
+    # NOTE: no scalar "treatment_allocation" key at K>=3 — the fixed forced
+    # per-treatment assignment lives on config.assignment.treatment_probabilities.
+    # (A sequential experiment routes treatments by cell policy, not this vector.)
     return config, metadata
 
 

@@ -3,7 +3,7 @@
 This change cannot begin implementation until both prerequisite changes archive. Doc-first tasks in §2 can proceed in parallel with upstream implementation work.
 
 - [ ] 1.1 Confirm `bartz-interface-migration` is archived (the enum-based `Bart` / `OutcomeType` / `PredictKind` interface is the consumed API)
-- [ ] 1.2 Confirm `multi-arm-joint-hurdle-bcf` is archived (the K-arm `_compute_basis`, `compute_channel_correction`, multi-arm generators are available; multi-arm-extended `JointGPUBCFResult` is in place — `pytyche-l2-power-user-api` then folds + renames to `HurdleBCFResult`)
+- [ ] 1.2 Confirm `multi-arm-joint-hurdle-bcf` is archived (the K-arm `_compute_basis`, multi-arm generators, and the external `treatment_assignment` hook on `assign_and_observe` are available; multi-arm-extended `JointGPUBCFResult` is in place — `pytyche-l2-power-user-api` then folds + renames to `HurdleBCFResult`. Note: `compute_channel_correction` was REMOVED by that change, not extended — nothing here consumes it)
 - [ ] 1.2a Confirm `pytyche-l2-power-user-api` is archived (the unified `fit_hurdle_bcf(pooling=...)` entry point and `HurdleBCFResult` type are in place; observed stashing and analysis methods on result types are available)
 - [ ] 1.3 Sanity-check the K-arm fit path on a K = 3 toy input from `clustered_realistic(seed=42, K=3)` — verify the per-arm shapes match what this change's recommendation engine consumes
 
@@ -38,7 +38,7 @@ The canonical tutorial at `docs/tutorials/first-adaptive-experiment.md` and the 
 
 - [ ] 4.1 Implement `src/pytyche/experiment/calibration.py:Calibration` entry-class with `from_sweep(name_or_path)` and `skip()` constructors per the design.md resolution-order rules.
 - [ ] 4.2 Implement the calibration loader: parse the JSON artifact shape (per-segment isotonic R(p) curves + scale-family correction parameters), surface as an internal `_CalibrationState` object the recommendation engine consumes.
-- [ ] 4.3 Fit the `clustered_realistic_v1` shipped calibration artifact by running the canonical SBC sweep against `clustered_realistic` at `n = 50k–2M`. Pin the result to `src/pytyche/_data/calibration/clustered_realistic_v1.json`. Document the sweep config used.
+- [ ] 4.3 Fit the `clustered_realistic_v1` shipped calibration artifact by running the canonical SBC sweep against `clustered_realistic` at `n = 50k–2M`. Pin the result to `src/pytyche/_data/calibration/clustered_realistic_v1.json`. Document the sweep config used. **CRITICAL-PATH NOTE (from the multi-arm change):** the canonical tutorial runs K = 3, and the artifact must be fitted at the K it is applied to — which requires the PER-CONTRAST SBC decision/regret machinery that the multi-arm change explicitly deferred (its task 12.4: `calibrate/sbc.py` is K=2-single-effect-only; the K ≥ 3 SBC runs one record per treatment-vs-control contrast). Budget that machinery as part of this task or as an explicit prerequisite task.
 - [ ] 4.4 Wire the calibration application into the BCF post-fit pipeline: when `Calibration.from_sweep(...)` is supplied, the recalibration is applied to the joint posterior before `AnalysisResult` construction. When `Calibration.skip()`, the result is labeled uncalibrated.
 - [ ] 4.5 Implement the `is_calibrated` accessor (or equivalent) on `AnalysisResult` for the uncalibrated-label requirement.
 - [ ] 4.6 Tests per `experiment-recommendation` Calibration scenarios.

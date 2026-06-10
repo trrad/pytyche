@@ -1,7 +1,7 @@
 ---
 title: "Sequential Targeting via Segment-Based Enrichment"
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-09"
 depends-on:
   - src/pytyche/target/sequential.py
 owner: unowned
@@ -182,19 +182,24 @@ The segment framing is how real experimentation teams operate:
 
 ## Core Loop
 
+The per-round estimator is the **multi-arm joint hurdle BCF**
+({doc}`multi-arm-hurdle-bcf`): a single shared prognostic forest plus
+a tau forest whose leaves carry a `(K−1)` contrast vector, yielding a
+joint posterior over all treatment-vs-control contrasts per visitor.
+
 ```
-Round 1: uniform 50/50 across all visitors
-         → fit BCF → τ̂(x) per visitor
-         → fit policy tree on τ̂(x) → initial segments
+Round 1: uniform allocation across all arms
+         → fit multi-arm joint hurdle BCF → τ̂_k(x) per visitor per arm
+         → fit policy tree on argmax(τ̂_k(x)) → initial segment-to-arm mapping
 
-Round k>1: classify new visitors into segments from round k-1
-           → "benefit" segments: 50/50 (active)
-           → "harm" segments: ε exploration (mostly control)
+Round r>1: classify new visitors into segments from round r-1
+           → each segment → assigned to its best arm (or control)
+           → "uncertain" segments: exploration allocation
            → observe outcomes
-           → fit BCF on ALL accumulated data → updated τ̂(x)
-           → refit policy tree → updated segments
+           → fit multi-arm joint hurdle BCF on ALL accumulated data → updated τ̂_k(x)
+           → refit policy tree → updated segment-to-arm mapping
 
-Final:   converged segments with stable treatment rules
+Final:   converged segments with stable per-arm treatment rules
 ```
 
 ### Key design decisions
@@ -269,23 +274,13 @@ The allocation can be understood as three conceptual arms:
 - **Opt** (O%): policy-tree-routed treatment — value capture from
   learned segments
 
-In multi-arm, the Opt arm has full expressive power: different segments
-get different treatments, not just treat/hold. The Explore arm
-randomizes across all treatments for clean estimation.
-
-In the current two-arm implementation, Explore and Opt are **merged**
-into a single treatment arm with per-segment propensities. This is
-mathematically equivalent to the three-arm split (the effective
-per-segment propensity equals C + E + O×policy_decision) but expressed
-as a single Bernoulli draw. The three-arm framing is useful for
-stakeholder communication ("30% of traffic is learning, 50% is
-personalized") and for reasoning about the exploration/exploitation
-ratio, even though the implementation uses the merged form.
-
-Epsilon controls the exploration floor — how close p_treat can get to
-0 or 1. This is equivalent to setting a minimum Explore fraction in
-the three-arm model. Higher epsilon = more exploration = propensities
-closer to 0.5.
+The Opt arm has full expressive power: different segments get different
+treatments (not just treat/hold). The Explore arm randomizes across all
+K arms for clean CATE estimation. Epsilon controls the exploration
+floor — how close per-segment allocation can get to 0 or 1 for any
+arm. Higher epsilon = more exploration = propensities closer to
+uniform-K. This is equivalent to setting a minimum Explore fraction in
+the three-arm model.
 
 ## Metrics
 
@@ -313,30 +308,37 @@ policy tree will make good decisions regardless of individual CATE noise.
 This is why Joint BCF's GATE RMSE superiority (7/8 scenarios in benchmark)
 matters more than Proto's individual ranking advantage.
 
-## Multi-Arm Extension
+## Multi-Arm Targeting
 
-The architecture naturally extends to multiple treatment variants:
+The multi-arm joint hurdle BCF ({doc}`multi-arm-hurdle-bcf`) fits a
+single prognostic forest shared across all arms and a tau forest whose
+leaves carry a `(K−1)` contrast vector — one contrast per treatment vs.
+control. The joint posterior over contrasts is what makes the policy tree's
+per-arm assignment calibrated: the argmax-of-K is computed within each
+correlated posterior draw, so winner's-curse bias is eliminated.
 
-```
-Round 1: uniform allocation across arms (control, arm A, arm B, ...)
-         → fit BCF per arm → τ̂_A(x), τ̂_B(x)
-         → policy tree on argmax(τ̂_arm) → segment-to-arm matching
-
-Round k: each segment → matched to its best arm
-         control fraction decays: 50% → 30% → 10%
-```
-
-This matches real-world experimentation practice: "show high-priced items
-first" vs. "show low-priced items first" — different segments may respond
-to different strategies. The policy tree produces rules like:
+This matches real-world experimentation practice: "free shipping" vs.
+"10% discount" vs. "bundle offer" — different visitor segments may respond
+to different promotions. The policy tree produces rules like:
 
 ```
 IF recency > 30 days:
-  → Arm B ("show deals first")
+  → low_promo ("show discount")
 ELSE IF order_count > 5:
-  → Arm A ("show premium first")
+  → free_ship ("free shipping offer")
 ELSE:
-  → Control (more data needed)
+  → control (more data needed)
+```
+
+```
+Round 1: uniform allocation across arms
+         (control, low_promo, free_ship, ...)
+         → fit multi-arm joint hurdle BCF
+         → τ̂_k(x) per arm per visitor (jointly sampled)
+         → policy tree on argmax(τ̂_k(x)) → segment-to-arm mapping
+
+Round r: each segment → matched to its best arm
+         control fraction decays: 50% → 30% → 10%
 ```
 
 **Progressive control decay**: early rounds keep heavy control allocation
@@ -344,8 +346,6 @@ for discovery. As estimates stabilize (measured by segment stability and
 GATE RMSE convergence), control fraction decreases. Control shifts from
 "discovery" to "monitoring" — a configurable schedule rather than a binary
 switch.
-
-Phase 1 implements binary (one treatment + control). Multi-arm is Phase 2.
 
 ## Scenario Priority
 
@@ -372,9 +372,9 @@ protocol, `BcfEstimator` implementation, `HteDecomposition` contract,
 framework.
 
 This concept doc covers the **core statistical approach**: why segment-based
-enrichment, how the sequential loop works, what metrics matter, and how to
-extend to multi-arm. The v2-hte API wraps this approach into a composable
-interface; this doc explains why the approach works.
+enrichment, how the sequential loop works, and what metrics matter. The
+v2-hte API wraps this approach into a composable interface; this doc
+explains why the approach works.
 
 ## Benchmark Foundation
 
@@ -474,3 +474,12 @@ The principled approach is **cross-validated policy value**: for each
 candidate depth, evaluate held-out expected RPV under that policy. This
 automatically adapts to signal strength rather than just data volume.
 Not yet implemented.
+
+## Related concepts
+
+- {doc}`multi-arm-hurdle-bcf` — the per-round estimator: joint posterior
+  over K−1 treatment-vs-control contrasts, and how result shapes map to
+  per-segment arm probabilities
+- {doc}`overview` — what pytyche does and who it's for
+- {doc}`bcf-calibration-at-scale` — the benchmark results behind GATE RMSE
+  comparisons cited above
