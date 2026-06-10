@@ -41,8 +41,17 @@ def _compute_basis(Z: np.ndarray) -> np.ndarray:
       treatment-vs-control reference coding.  Column ``j`` encodes arm ``j+1``
       against control: ``+0.5`` if ``Z == j+1``, ``-0.5`` if ``Z == 0``
       (control), and ``0`` for all other arms.
+
+    Raises ``ValueError`` when ``Z`` carries fewer than two treatment levels
+    (a constant-``Z`` causal fit is meaningless and would otherwise propagate
+    a degenerate ``(n, 0)`` basis into shape errors deep in the kernels).
     """
     K = int(Z.max()) + 1
+    if K < 2:
+        raise ValueError(
+            "Z must contain at least two treatment levels "
+            f"(control = 0 plus >= 1 treatment); got max(Z) = {K - 1}."
+        )
     if K == 2:
         b0, b1 = -0.5, 0.5
         return np.where(Z > 0.5, b1, b0).astype(np.float32)

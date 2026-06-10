@@ -3680,6 +3680,106 @@ def test_fit_joint_hurdle_bcf_cpu_gfr_raises_at_k3() -> None:
         fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
 
+def _make_tiny_joint_inputs(
+    Z: np.ndarray, seed: int = 20260610_01
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Tiny (X, Y_rev, propensity) for entry-point guard tests.
+
+    The guards under test fire before any GFR/MCMC work, so the data only
+    needs valid shapes/dtypes — never a meaningful fit.
+    """
+    rng = np.random.default_rng(seed)
+    n = len(Z)
+    X = rng.standard_normal((n, 3)).astype(np.float32)
+    Y_rev = rng.exponential(scale=20.0, size=n).astype(np.float32)
+    Y_rev[rng.random(n) < 0.5] = 0.0
+    propensity = np.full(n, 0.5, dtype=np.float32)
+    return X, Y_rev, propensity
+
+
+def test_fit_joint_hurdle_bcf_rejects_missing_treatment_level() -> None:
+    """Z with a gap in its levels (e.g. {0, 2}) must raise ValueError at entry.
+
+    Per bcf-public-api spec scenario "Missing treatment level raises at the
+    joint hurdle entry point": K is inferred as int(Z.max()) + 1, so Z={0, 2}
+    would otherwise fit a phantom arm 1 whose contrast column is informed only
+    by the prior — silently returning numbers for a treatment that has no data.
+    """
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    Z = np.tile(np.array([0, 2], dtype=int), 30)  # level 1 absent; K inferred = 3
+    X, Y_rev, propensity = _make_tiny_joint_inputs(Z)
+    config = GPUBCFConfig(num_burnin=2, num_mcmc=2, num_chains=1, diagnostic_interval=2)
+
+    with pytest.raises(ValueError, match=r"every treatment level"):
+        fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+
+
+def test_fit_joint_hurdle_bcf_rejects_per_leaf_gamma_at_k3() -> None:
+    """per_leaf_gamma=True at K>=3 must raise NotImplementedError at entry.
+
+    Per bcf-public-api spec scenario "per_leaf_gamma is rejected at K >= 3":
+    the NG per-leaf precision body exists only on the scalar (binary-arm) path,
+    and the basis.ndim dispatch fires before the per_leaf_gamma branch — so
+    without the guard a K>=3 NG request silently runs an incoherent hybrid
+    (NG mu forest, NN tau forest).
+    """
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    Z = np.tile(np.array([0, 1, 2], dtype=int), 20)
+    X, Y_rev, propensity = _make_tiny_joint_inputs(Z)
+    config = GPUBCFConfig(
+        num_burnin=2, num_mcmc=2, num_chains=1, diagnostic_interval=2,
+        per_leaf_gamma=True,
+    )
+
+    with pytest.raises(NotImplementedError, match=r"per_leaf_gamma"):
+        fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+
+
+def test_compute_basis_rejects_constant_z() -> None:
+    """Constant Z (a single treatment level) must raise ValueError.
+
+    Per bcf-public-api spec scenario "Constant Z raises in _compute_basis":
+    K = int(Z.max()) + 1 = 1 would otherwise produce a degenerate (n, 0) basis
+    that crashes deep in the kernels with an unguided broadcast error.
+    """
+    from pytyche.bcf.preprocess import _compute_basis
+
+    with pytest.raises(ValueError, match=r"at least two treatment levels"):
+        _compute_basis(np.zeros(50, dtype=int))
+
+
+def test_binary_and_continuous_bcf_reject_multi_arm_z() -> None:
+    """fit_binary_bcf / fit_continuous_bcf with K>=3 Z must raise NotImplementedError.
+
+    Per bcf-public-api spec scenario "Binary and continuous fits reject
+    multi-arm Z": these estimators are binary-treatment-only; without the guard
+    the (n, K-1) basis from the shared _compute_basis propagates into a
+    confusing shape error deep inside the fit.
+    """
+    from pytyche.bcf.binary import fit_binary_bcf
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.continuous import fit_continuous_bcf
+
+    rng = np.random.default_rng(20260610_02)
+    n = 60
+    Z = np.tile(np.array([0, 1, 2], dtype=int), n // 3)
+    X = rng.standard_normal((n, 3)).astype(np.float32)
+    propensity = np.full(n, 0.5, dtype=np.float32)
+    config = GPUBCFConfig(num_burnin=2, num_mcmc=2, num_chains=1, diagnostic_interval=2)
+
+    y_binary = (rng.random(n) < 0.5).astype(np.float32)
+    with pytest.raises(NotImplementedError, match=r"fit_joint_hurdle_bcf"):
+        fit_binary_bcf(X, Z, y_binary, propensity, config)
+
+    y_cont = rng.standard_normal(n).astype(np.float32)
+    with pytest.raises(NotImplementedError, match=r"fit_joint_hurdle_bcf"):
+        fit_continuous_bcf(X, Z, y_cont, propensity, config)
+
+
 # ============== Layer 2: End-to-End Numerical Fingerprints ==============
 # `@pytest.mark.gpu` — skipped at collection time when no CUDA-capable JAX backend
 # is present. Locks aggregate statistics from tiny seeded fits to BASELINE_* within

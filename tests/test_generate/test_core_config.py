@@ -524,3 +524,57 @@ class TestMetricModePerArmSurfaces:
         """n_treatments returns 2 for paired form; len(p_surfaces) for list form."""
         mode = MetricMode(**kwargs)  # type: ignore[arg-type]
         assert mode.n_treatments == expected_n_arms
+
+    def test_metric_mode_list_form_requires_k_at_least_3(self) -> None:
+        """A 2-entry surface list raises: the truth-computation dispatch routes
+        list-form surfaces through the multi-treatment path only at K >= 3, so a
+        list-form K=2 would die later on an internal assert — the constructor
+        must reject it loudly and point at the paired form."""
+        s = _make_surface()
+        with pytest.raises(ValueError, match=r"K >= 3"):
+            MetricMode(
+                metric_id="revenue_per_visitor",
+                p0_surface=None,  # type: ignore[arg-type]
+                p1_surface=None,  # type: ignore[arg-type]
+                p_surfaces=[s, s],
+                m_surfaces=[s, s],
+                sigma_surfaces=[s, s],
+            )
+
+    def test_metric_mode_rejects_mixed_paired_and_list_forms(self) -> None:
+        """Populating any paired surface alongside p_surfaces raises."""
+        s = _make_surface()
+        with pytest.raises(ValueError, match=r"cannot mix"):
+            MetricMode(
+                metric_id="revenue_per_visitor",
+                p0_surface=s,
+                p1_surface=None,  # type: ignore[arg-type]
+                p_surfaces=[s, s, s],
+                m_surfaces=[s, s, s],
+                sigma_surfaces=[s, s, s],
+            )
+
+    def test_metric_mode_list_form_conversion_rate_rejects_hurdle_surfaces(self) -> None:
+        """conversion_rate with m_surfaces/sigma_surfaces raises (no hurdle channel)."""
+        s = _make_surface()
+        with pytest.raises(ValueError, match=r"conversion_rate"):
+            MetricMode(
+                metric_id="conversion_rate",
+                p0_surface=None,  # type: ignore[arg-type]
+                p1_surface=None,  # type: ignore[arg-type]
+                p_surfaces=[s, s, s],
+                m_surfaces=[s, s, s],
+            )
+
+    def test_metric_mode_list_form_rejects_length_mismatch(self) -> None:
+        """m_surfaces/sigma_surfaces shorter than p_surfaces raises."""
+        s = _make_surface()
+        with pytest.raises(ValueError, match=r"same\s+length"):
+            MetricMode(
+                metric_id="revenue_per_visitor",
+                p0_surface=None,  # type: ignore[arg-type]
+                p1_surface=None,  # type: ignore[arg-type]
+                p_surfaces=[s, s, s],
+                m_surfaces=[s, s],
+                sigma_surfaces=[s, s, s],
+            )

@@ -344,10 +344,25 @@ def fit_joint_hurdle_bcf(
     num_chains = config.num_chains
     basis = _compute_basis(Z)
     K = int(Z.max()) + 1
+    observed_levels = np.unique(np.asarray(Z).astype(int))
+    if not np.array_equal(observed_levels, np.arange(K)):
+        raise ValueError(
+            f"Z must contain every treatment level 0..{K - 1} (K is inferred "
+            f"as max(Z) + 1 = {K}); observed levels {observed_levels.tolist()}. "
+            "A missing level would be fit as a phantom arm with prior-only "
+            "contrast estimates — re-index treatment levels to a contiguous "
+            "0-based encoding."
+        )
     if K >= 3 and config.gfr_backend == "cpu":
         raise NotImplementedError(
             "gfr_backend='cpu' (StochTree CPU GFR) supports only K=2 (binary-arm); "
             f"got K={K}. Use the default gfr_backend='gpu' for multi-arm (K>=3) fits."
+        )
+    if K >= 3 and config.per_leaf_gamma:
+        raise NotImplementedError(
+            "per_leaf_gamma=True (NG per-leaf precision modifiers) supports "
+            f"only K=2 (binary-arm); got K={K}. Multi-arm fits run the NN "
+            "(homoscedastic) path — fit with per_leaf_gamma=False."
         )
     converter_mask = (Y_rev > 0)
     Y_log = np.zeros(n, dtype=np.float32)

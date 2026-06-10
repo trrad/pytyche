@@ -259,7 +259,9 @@ class MetricMode:
 
     **Multi-treatment form:** leave all six paired surface fields as ``None`` and
     populate ``p_surfaces`` (length K) and, for hurdle metrics,
-    ``m_surfaces`` and ``sigma_surfaces`` (also length K).  K must be ≥ 2.
+    ``m_surfaces`` and ``sigma_surfaces`` (also length K).  K must be ≥ 3 —
+    the K = 2 case uses the paired form (the truth-computation dispatch routes
+    list-form surfaces through the multi-treatment path only at K ≥ 3).
 
     Every surface is a function of the individual user's attributes ``X``.  A
     ``SurfaceConfig`` carries the potential-outcome surface for ONE treatment
@@ -322,10 +324,11 @@ class MetricMode:
                 raise ValueError(
                     "MetricMode: cannot mix paired and multi-treatment surface forms"
                 )
-            if len(self.p_surfaces) < 2:
+            if len(self.p_surfaces) < 3:
                 raise ValueError(
-                    f"MetricMode: p_surfaces must have at least 2 entries, "
-                    f"got {len(self.p_surfaces)}"
+                    f"MetricMode: the list surface form is for K >= 3 "
+                    f"(got {len(self.p_surfaces)} entries); use the paired "
+                    "p0/p1 surface form for K = 2"
                 )
             if self.metric_id not in _VALID_METRIC_IDS:
                 raise ValueError(

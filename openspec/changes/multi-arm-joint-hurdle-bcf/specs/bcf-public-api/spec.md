@@ -229,3 +229,33 @@ The `pytyche.v2.*` namespace SHALL NOT exist, and the `pytyche.bcf.hurdle.correc
 - **THEN** `ModuleNotFoundError` is raised
 - **AND** no module under `pytyche.v2.*` is importable
 - **AND** `import pytyche.bcf.hurdle.correction` likewise raises `ModuleNotFoundError`
+
+## ADDED Requirements
+
+### Requirement: Multi-arm treatment encodings are validated at the fit entry points
+
+Unsupported treatment encodings SHALL fail loudly at the entry point rather than propagate into kernel shape errors or silently fit a wrong model:
+
+- `_compute_basis(Z)` SHALL raise `ValueError` when `Z` carries fewer than two treatment levels (`int(Z.max()) + 1 < 2`).
+- `fit_joint_hurdle_bcf` SHALL raise `ValueError` when `Z` does not contain every level `0..K-1` (K inferred as `int(Z.max()) + 1`) — a missing level would otherwise be fit as a phantom arm whose contrast estimates are prior-only.
+- `fit_joint_hurdle_bcf` SHALL raise `NotImplementedError` for `per_leaf_gamma=True` at K ≥ 3 — the NG per-leaf precision path is binary-arm-only; the K ≥ 3 path runs the NN (homoscedastic) body. Without the guard, a K ≥ 3 NG request silently runs an incoherent hybrid (NG mu forest, NN tau forest).
+- `fit_binary_bcf` and `fit_continuous_bcf` SHALL raise `NotImplementedError` when `Z` carries K ≥ 3 treatment levels — multi-arm is available for the joint hurdle estimator only.
+
+#### Scenario: Missing treatment level raises at the joint hurdle entry point
+- **GIVEN** `Z` with values in `{0, 2}` only (level 1 absent; K inferred = 3)
+- **WHEN** `fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)` is called
+- **THEN** `ValueError` is raised naming the observed levels and the expected `0..K-1` range
+- **AND** the guard fires before any GFR or MCMC work begins
+
+#### Scenario: per_leaf_gamma is rejected at K >= 3
+- **GIVEN** `Z` of cardinality K = 3 and a `GPUBCFConfig` with `per_leaf_gamma=True`
+- **WHEN** `fit_joint_hurdle_bcf` is called
+- **THEN** `NotImplementedError` is raised before any sampling
+
+#### Scenario: Constant Z raises in _compute_basis
+- **WHEN** `_compute_basis(Z)` is called with `Z` containing only zeros
+- **THEN** `ValueError` is raised (at least two treatment levels required)
+
+#### Scenario: Binary and continuous fits reject multi-arm Z
+- **WHEN** `fit_binary_bcf` or `fit_continuous_bcf` is called with `Z` containing values `{0, 1, 2}`
+- **THEN** `NotImplementedError` is raised referencing the joint hurdle estimator as the only multi-arm surface
