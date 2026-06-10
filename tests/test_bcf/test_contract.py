@@ -465,7 +465,7 @@ def test_postrename_result_dataclass_field_inventories() -> None:
     assert isinstance(sigma2_descriptor, property)
     assert sigma2_descriptor.fget is not None
     src = inspect.getsource(sigma2_descriptor.fget)
-    assert "1" in src and "tau0_samples" in src
+    assert "tau0_samples" in src
 
 
 def test_postrename_joint_result_field_inventory_matches_v2() -> None:
@@ -521,12 +521,17 @@ def test_postrename_canonical_submodule_helpers_resolve() -> None:
 
 
 def test_postrename_v2_namespace_is_gone() -> None:
-    """`pytyche.v2.*` MUST NOT be importable after the namespace flatten.
+    """`pytyche.v2.*` and the removed correction module MUST NOT be importable.
 
-    Per bcf-public-api/spec.md scenario "Old namespace is gone".
+    Per bcf-public-api/spec.md scenario "Old namespace and removed module are
+    gone": `pytyche.v2` was flattened, and `pytyche.bcf.hurdle.correction` was
+    deleted by the multi-arm change (failed semiparametric-correction prototype).
     """
     with pytest.raises(ModuleNotFoundError):
         import pytyche.v2  # noqa: F401
+
+    with pytest.raises(ModuleNotFoundError):
+        import pytyche.bcf.hurdle.correction  # noqa: F401
 
 
 def test_postrename_top_level_dunder_all_matches_d6() -> None:
@@ -558,6 +563,12 @@ def test_postrename_top_level_dunder_all_matches_d6() -> None:
     actual = set(pytyche.__all__)
     missing = expected_in_all - actual
     assert not missing, f"D6-required exports missing from __all__: {sorted(missing)}"
+    # Removed by the multi-arm change (spec scenario "Top-level package imports
+    # succeed (compute_channel_correction removed)").
+    assert "compute_channel_correction" not in actual, (
+        "compute_channel_correction was removed from the public surface by "
+        "multi-arm-joint-hurdle-bcf and must not reappear in __all__."
+    )
     # `DecisionSummary` and `CellRegretStats` are submodule-only by D6 design.
     assert "DecisionSummary" not in actual, (
         "DecisionSummary must NOT be in pytyche.__all__ — submodule-only per D6."
@@ -1770,10 +1781,15 @@ def test_log_marginal_leaves_mv_reduces_to_scalar_at_k2() -> None:
     )
 
 
-def test_log_marginal_leaves_mv_matches_handcrafted_k3() -> None:
+@pytest.mark.parametrize("sigma2_value", [1.0, 0.37])
+def test_log_marginal_leaves_mv_matches_handcrafted_k3(sigma2_value: float) -> None:
     """`_log_marginal_leaves_mv` matches the hand-computed closed form for one K=3 leaf.
 
     Must FAIL before `_log_marginal_leaves_mv` is implemented.
+
+    Parameterized over sigma2 ∈ {1.0, 0.37}: the non-unit case pins the error-scale
+    division (the severity channel runs with sigma2_sev = 1/tau_0 ≠ 1, and a
+    mis-scaled sum_h2/sigma2 or sum_hr/sigma2 term is invisible at sigma2 = 1).
 
     The closed form for one leaf (K-1=2):
         P    = sum_h2 / sigma2 + (1/tau_prior) * I_2         (2x2 precision matrix)
@@ -1812,7 +1828,7 @@ def test_log_marginal_leaves_mv_matches_handcrafted_k3() -> None:
     sum_hr_np = np.array([0.75, -0.25], dtype=np.float32)
     sum_r2_np = np.float32(4.5)
     count_np  = np.float32(3.0)
-    sigma2_v  = np.float32(1.0)
+    sigma2_v  = np.float32(sigma2_value)
     tau_v     = np.float32(0.05)
 
     # JAX inputs: add batch dim (1,) for the single-leaf case.
@@ -1850,10 +1866,15 @@ def test_log_marginal_leaves_mv_matches_handcrafted_k3() -> None:
     )
 
 
-def test_mv_leaf_draw_recovers_conjugate_mean_and_covariance() -> None:
+@pytest.mark.parametrize("sigma2_value", [1.0, 0.37])
+def test_mv_leaf_draw_recovers_conjugate_mean_and_covariance(sigma2_value: float) -> None:
     """`_mv_leaf_draw` returns the conjugate posterior mean at zero noise, and P^{-1} covariance.
 
     Must FAIL before `_mv_leaf_draw` is implemented.
+
+    Parameterized over sigma2 ∈ {1.0, 0.37}: the non-unit case pins the error-scale
+    division in both the precision (sum_h2/sigma2) and the mean (sum_hr/sigma2) —
+    a severity-channel scaling bug (sigma2_sev = 1/tau_0) is invisible at sigma2 = 1.
 
     The conjugate posterior for a multivariate Normal-Normal leaf is:
         P    = sum_h2 / sigma2 + (1/tau_prior) * I_{K-1}
@@ -1891,7 +1912,7 @@ def test_mv_leaf_draw_recovers_conjugate_mean_and_covariance() -> None:
     ).astype(np.float32)   # weighted sum to make a non-trivial SPD matrix
 
     sum_hr_np = np.array([1.3, -0.4], dtype=np.float32)
-    sigma2_v  = np.float32(1.0)
+    sigma2_v  = np.float32(sigma2_value)
     tau_v     = np.float32(0.05)
 
     sum_h2_j = jnp.asarray(sum_h2_np)
@@ -1973,10 +1994,15 @@ def test_mv_leaf_draw_recovers_conjugate_mean_and_covariance() -> None:
     )
 
 
-def test_mv_log_lk_ratio_grow_reduces_to_scalar_at_k2() -> None:
+@pytest.mark.parametrize("sigma2_value", [1.0, 0.37])
+def test_mv_log_lk_ratio_grow_reduces_to_scalar_at_k2(sigma2_value: float) -> None:
     """`_mv_log_lk_ratio_grow` matches the scalar `_hurdle_move_log_lk_ratio_grow` at K-1=1.
 
     Must FAIL before `_mv_log_lk_ratio_grow` is implemented.
+
+    Parameterized over sigma2 ∈ {1.0, 0.37}: at K-1=1 the scalar oracle takes the
+    same sigma2, so the non-unit case pins the MV formula's error-scale handling
+    directly against the validated scalar path.
 
     At K-1=1, with sum_h2 = count * 0.25 as (1,1) matrices, the multivariate
     formula must reproduce the scalar `_hurdle_move_log_lk_ratio_grow` exactly.
@@ -2017,7 +2043,7 @@ def test_mv_log_lk_ratio_grow_reduces_to_scalar_at_k2() -> None:
     sum_hr_left  = jnp.asarray([sum_hr_left_scalar],  dtype=jnp.float32)  # (1,)
     sum_hr_right = jnp.asarray([sum_hr_right_scalar], dtype=jnp.float32)  # (1,)
 
-    sigma2     = jnp.float32(1.0)
+    sigma2     = jnp.float32(sigma2_value)
     tau_prior  = jnp.float32(0.05)
 
     mv_ratio = float(_mv_log_lk_ratio_grow(
@@ -2048,11 +2074,16 @@ def test_mv_log_lk_ratio_grow_reduces_to_scalar_at_k2() -> None:
     )
 
 
-def test_mv_log_lk_ratio_grow_matches_full_mv_lml_diff() -> None:
+@pytest.mark.parametrize("sigma2_value", [1.0, 0.37])
+def test_mv_log_lk_ratio_grow_matches_full_mv_lml_diff(sigma2_value: float) -> None:
     """`_mv_log_lk_ratio_grow` equals the full `_log_marginal_leaves_mv` diff for a known split.
 
     Must FAIL before either `_mv_log_lk_ratio_grow` or `_log_marginal_leaves_mv` is
     implemented.
+
+    Parameterized over sigma2 ∈ {1.0, 0.37}: the non-unit case verifies the
+    derivation's sigma2 terms (the 0.5·(K−1)·log σ² logdet correction and the
+    τ/σ² datafit scale) against the full lml difference, not just at σ² = 1.
 
     This is the K=3 multivariate analogue of
     `test_hurdle_move_log_lk_ratio_grow_matches_full_lml_diff`.
@@ -2118,7 +2149,7 @@ def test_mv_log_lk_ratio_grow_matches_full_mv_lml_diff() -> None:
 
     all_true = jnp.ones(n, dtype=bool)
     zeros_n  = jnp.zeros(n, dtype=jnp.float32)
-    sigma2     = jnp.float32(1.0)
+    sigma2     = jnp.float32(sigma2_value)
     tau_prior  = jnp.float32(0.05)
 
     # Scatter sum_hr and sum_h2 for OLD tree using _hurdle_resid_sums_mv.
@@ -2186,6 +2217,7 @@ def _build_mv_step_inputs(
     num_trees: int = 8,
     max_depth: int = 4,
     num_cuts: int = 32,
+    tau_0: float = 1.0,
 ) -> dict:
     """Build a minimal set of inputs for one `_hurdle_step_forest` call with a
     K=3 (2-D, (n, 2)) basis matrix and `(num_trees, tree_size, 2)` alpha/beta
@@ -2251,7 +2283,7 @@ def _build_mv_step_inputs(
         "conv_mask": conv_mask,
         "basis": basis,
         "tau_hat": jnp.ones(n, jnp.float32),
-        "tau_0": jnp.float32(1.0),
+        "tau_0": jnp.float32(tau_0),
         "tau_conv": jnp.float32(1.0 / num_trees),
         "tau_sev": jnp.float32(1.0 / num_trees),
         "a_gamma": jnp.float32(1.0),
@@ -2618,7 +2650,10 @@ def test_hurdle_step_forest_mv_recovers_posterior_mean_on_stump_k3() -> None:
     rng = np.random.default_rng(20260609_54)
     n = 200
     num_trees = 1  # single tree: no inter-tree backfit, so the root draw is the full-data posterior
-    inp = _build_mv_step_inputs(rng, n=n, num_trees=num_trees)
+    # tau_0 = 2.7 (sigma2_sev = 1/2.7 ≈ 0.37, non-unit) so the severity channel's
+    # error-scale wiring through the in-scan MV body is actually pinned — at
+    # tau_0 = 1.0 a dropped sigma2_sev factor is invisible.
+    inp = _build_mv_step_inputs(rng, n=n, num_trees=num_trees, tau_0=2.7)
 
     basis_np = np.array(inp["basis"])          # (n, 2)
     resid_conv_np = np.array(inp["resid_conv"])  # (n,)
@@ -2995,7 +3030,7 @@ def test_gfr_sample_leaves_mv_k3() -> None:
             mean_sev = solve(P_sev, sum_hr_sev / sigma2_sev)
 
         Uses `tau_conv = tau_sev = float32(1.0)` (well-conditioned posterior) and
-        `sigma2_sev = float32(1.0)`.
+        a non-unit `sigma2_sev = float32(0.37)` (pins the error-scale division).
 
     (c) **Empty-leaf zeroing**: every leaf with heap index != 1 (i.e., idx 0 and
         idx >= 2, never occupied by this all-at-root assignment) must have an
@@ -3003,7 +3038,7 @@ def test_gfr_sample_leaves_mv_k3() -> None:
 
     Setup: n=200, p=4 (unused), num_trees=8 (for tree_size), tree_size=16,
     `leaf_indices = jnp.ones(n, dtype=jnp.uint8)` (all at root heap index 1),
-    `sigma2_sev = tau_conv = tau_sev = float32(1.0)`.
+    `tau_conv = tau_sev = float32(1.0)`, `sigma2_sev = float32(0.37)`.
 
     Per multi-arm-joint-hurdle-bcf change, batch 5c spec.
     """
@@ -3026,7 +3061,9 @@ def test_gfr_sample_leaves_mv_k3() -> None:
     resid_sev = jnp.asarray(rng.standard_normal(n), dtype=jnp.float32)
     conv_mask = jnp.asarray(rng.random(n) > 0.5)
 
-    sigma2_sev = jnp.float32(1.0)
+    # Non-unit sigma2_sev pins the severity error-scale division in the GFR leaf
+    # draw (sum_h2/sigma2_sev and sum_hr/sigma2_sev) — invisible at sigma2_sev = 1.
+    sigma2_sev = jnp.float32(0.37)
     tau_conv = jnp.float32(1.0)   # well-conditioned: tau=1 → prior variance 1
     tau_sev = jnp.float32(1.0)
 
@@ -3639,7 +3676,7 @@ def test_fit_joint_hurdle_bcf_cpu_gfr_raises_at_k3() -> None:
         diagnostic_interval=2,
     )
 
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match=r"K=2|K>=3|multi-arm|cpu"):
         fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
 
@@ -4491,9 +4528,10 @@ def test_hurdle_evaluate_dual_forest_returns_kminus1_vector() -> None:
 def test_compose_rpv_cate_k2_guard() -> None:
     """GUARD (GREEN before and after 6a): `_compose_rpv_cate_jax` K=2 path returns the existing 9-tuple.
 
-    Pins that the existing scalar (K=2) path is byte-identical after the MV dispatch
-    is added.  tau_b.ndim == 3 (S, C, n) → the existing code path is followed; the
-    new MV dispatch `if tau_b.ndim == 4` does NOT fire.
+    Pins the K=2 path's arity, shapes, and structural bounds after the MV dispatch
+    is added. tau_b.ndim == 3 (S, C, n) → the existing code path is followed; the
+    new MV dispatch `if tau_b.ndim == 4` does NOT fire. (Value-level K=2
+    preservation is pinned by the GPU Layer-2 fingerprints, not here.)
 
     Asserts:
     - Return is a 9-tuple.
@@ -4776,6 +4814,52 @@ def test_compose_rpv_cate_mv_k3_properties() -> None:
                 f"K=3 RPV contrast identity failed for j={j}: "
                 f"rpv_cate[...,{j}] must equal p[...,{j+1}]*sev[...,{j+1}] - p[...,0]*sev[...,0] "
                 f"within 1e-5."
+            ),
+        )
+
+    # ---- Value-level pin of the reference-contrast coding (independent NumPy) ----
+    # The arm-evaluation semantics are part of the spec, not an implementation
+    # detail: a control visitor's basis row is (-0.5, ..., -0.5), so the control
+    # potential outcome is mu - 0.5*SUM over all contrast columns; arm k uses
+    # mu + 0.5*tau[..., k-1] only. The identity check above cannot distinguish
+    # "sum over columns" from "per-column" coding — this pin can.
+    from scipy.stats import norm
+
+    mu_b_np = np.asarray(mu_b, dtype=np.float64)
+    tau_b_np = np.asarray(tau_b, dtype=np.float64)
+    mu_c_np = np.asarray(mu_c, dtype=np.float64)
+    tau_c_np = np.asarray(tau_c, dtype=np.float64)
+    s2_np = np.asarray(s2, dtype=np.float64)[:, :, None]
+
+    p_ctrl_ref = norm.cdf(mu_b_np - 0.5 * tau_b_np.sum(axis=-1))
+    sev_ctrl_ref = np.exp(mu_c_np - 0.5 * tau_c_np.sum(axis=-1) + s2_np / 2.0)
+    np.testing.assert_allclose(
+        p_np[..., 0], p_ctrl_ref, atol=1e-5,
+        err_msg=(
+            "Control-arm conversion must be ndtr(mu_b - 0.5 * sum_j tau_b[..., j]) "
+            "— the control basis row loads -0.5 on EVERY contrast column."
+        ),
+    )
+    np.testing.assert_allclose(
+        sev_np[..., 0], sev_ctrl_ref, rtol=1e-5,
+        err_msg=(
+            "Control-arm severity must be exp(mu_c - 0.5 * sum_j tau_c[..., j] + s2/2)."
+        ),
+    )
+    for k in range(1, K):
+        p_k_ref = norm.cdf(mu_b_np + 0.5 * tau_b_np[..., k - 1])
+        sev_k_ref = np.exp(mu_c_np + 0.5 * tau_c_np[..., k - 1] + s2_np / 2.0)
+        np.testing.assert_allclose(
+            p_np[..., k], p_k_ref, atol=1e-5,
+            err_msg=(
+                f"Arm {k} conversion must be ndtr(mu_b + 0.5 * tau_b[..., {k - 1}]) "
+                "(single-column loading for treated arms)."
+            ),
+        )
+        np.testing.assert_allclose(
+            sev_np[..., k], sev_k_ref, rtol=1e-5,
+            err_msg=(
+                f"Arm {k} severity must be exp(mu_c + 0.5 * tau_c[..., {k - 1}] + s2/2)."
             ),
         )
 

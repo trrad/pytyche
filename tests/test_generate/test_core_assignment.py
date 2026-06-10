@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from pytyche.contracts import VariantData
 from pytyche.generators.core import (
     AssignmentConfig,
     CopulaConfig,
@@ -28,7 +29,6 @@ from pytyche.generators.core import (
     compute_potential_outcomes,
     sample_features,
 )
-from pytyche.contracts import VariantData
 from tests.conftest import RECOVERY
 
 # ---------------------------------------------------------------------------
@@ -584,63 +584,85 @@ class TestKTreatmentAssignAndObserve:
         )
 
     def test_assign_and_observe_k3_observation_respects_truth(self) -> None:
-        """Spec scenario: for each treatment level k, the empirical conversion
-        rate among that variant's visitors ≈ mean(p_values[k]) within ~5σ
-        binomial tolerance; empirical mean revenue among converters ≈ the
-        conversion-WEIGHTED severity mean E[m | convert] = Σ(p·m)/Σp.
+        """Spec scenario: per treatment level k, the empirical conversion rate
+        among arm-k visitors matches the arm's truth within 5σ, and the
+        empirical converter revenue matches the conversion-WEIGHTED severity
+        mean E[m | convert] = Σ(p·m)/Σp within 5σ.
 
-        NOTE: converters are NOT a uniform sample of assignees — a visitor enters
-        the converter set with probability p_values[k][i], so the expected mean
-        severity among converters is the p-weighted mean Σ(p·m)/Σp, not the plain
-        mean(m).  In clustered_realistic, p and m correlate (corr≈0.38 on some
+        Assignment is driven through the external `treatment_assignment` hook
+        (deterministic cycling) so arm membership is exact and the empirical
+        rate is compared against the REALIZED arm's truth (p_vals[k][Z==k])
+        with a pure 5σ tolerance derived from the truth itself. Cross-arm
+        conversion deltas in clustered_realistic are small (~0.005-0.015), so
+        the tolerance must stay at sampling-noise scale to catch a variant
+        observing the wrong arm's surfaces.
+
+        NOTE: converters are NOT a uniform sample of assignees — a visitor
+        enters the converter set with probability p_vals[k][i], so the expected
+        converter severity is the p-weighted mean Σ(p·m)/Σp, not plain mean(m).
+        In clustered_realistic, p and m correlate (corr≈0.38 on some
         treatments), so the plain mean is the wrong ground truth here."""
         N = 30000
         config, truth_result, features = _make_k3_config_and_truth(n=N, seed=0)
         assert truth_result.p_values is not None
         assert truth_result.m_values is not None
+        assert truth_result.sigma_values is not None
+
+        # Deterministic cycling assignment via the external hook: exact arm
+        # membership, zero assignment-sampling variance.
+        Z = np.arange(N) % 3
 
         rng = np.random.default_rng(1)
         result = assign_and_observe(
-            features, truth_result, config.assignment, "revenue_per_visitor", rng
+            features,
+            truth_result,
+            config.assignment,
+            "revenue_per_visitor",
+            rng,
+            treatment_assignment=Z,
         )
 
-        p_vals = truth_result.p_values  # list of K arrays, each length N
-        m_vals = truth_result.m_values  # list of K arrays, each length N
-
-        # We need to map visitors back to their original feature rows.
-        # result[k] contains visitors with Z==k; we check empirical rate
-        # against the mean of p_values[k] over ALL visitors (the marginal mean),
-        # which equals the expected conversion rate for that level.
         for k, v in enumerate(result):
-            df = v.visitors
+            in_arm = Z == k
             n_k = v.n_visitors
-            if n_k < 30:
-                continue  # skip tiny strata to avoid unreliable estimates
+            assert n_k == int(in_arm.sum())
 
-            # Conversion rate check: binomial ≈ p_bar_k with 5σ tolerance.
-            p_bar = float(np.mean(p_vals[k]))
-            empirical_rate = df["converted"].mean()
-            binom_std = np.sqrt(p_bar * (1 - p_bar) / n_k)
-            assert abs(empirical_rate - p_bar) < 5 * binom_std + 0.01, (
+            p_k = truth_result.p_values[k][in_arm]
+            m_k = truth_result.m_values[k][in_arm]
+            sigma_k = truth_result.sigma_values[k][in_arm]
+
+            # Conversion: sum of independent Bernoulli(p_i) over the realized
+            # arm — mean and SE computed exactly from truth, pure 5σ bound.
+            p_ref = float(p_k.mean())
+            se_conv = float(np.sqrt(np.sum(p_k * (1.0 - p_k))) / n_k)
+            empirical_rate = float(v.visitors["converted"].mean())
+            assert abs(empirical_rate - p_ref) < 5 * se_conv, (
                 f"Level k={k} empirical conversion rate {empirical_rate:.4f} "
-                f"too far from truth mean {p_bar:.4f} "
-                f"(5σ={5*binom_std:.4f})"
+                f"deviates from the realized arm's truth mean {p_ref:.4f} by "
+                f"more than 5σ (5σ={5 * se_conv:.4f}) — the observation step is "
+                "not sampling from this arm's conversion surface."
             )
 
-            # Revenue check among converters.  The correct ground truth is the
-            # conversion-weighted severity mean E[m | convert] = Σ(p·m)/Σp — NOT
-            # the plain mean(m) — because converters are p-weighted, and p and m
-            # correlate in clustered_realistic.
-            converters = df[df["converted"]]
-            if len(converters) < 20:
-                continue
-            p_k = p_vals[k]
-            m_k = m_vals[k]
-            cond_mean_m = float(np.sum(p_k * m_k) / np.sum(p_k))
-            empirical_mean_rev = converters["revenue"].mean()
-            assert abs(empirical_mean_rev - cond_mean_m) / cond_mean_m < 0.10, (
-                f"Level k={k} empirical mean converter revenue {empirical_mean_rev:.2f} "
-                f"too far from conversion-weighted truth E[m|convert]={cond_mean_m:.2f}"
+            # Converter revenue: converters are p-weighted, so
+            # E[rev | convert] = Σ(p·m)/Σp; the SE comes from the truth second
+            # moment (lognormal severity: E[rev² | convert, i] = m_i²·exp(σ_i²)).
+            converters = v.visitors[v.visitors["converted"]]
+            n_conv = len(converters)
+            assert n_conv >= 50, (
+                f"Level k={k}: only {n_conv} converters at n_k={n_k} — the DGP's "
+                "conversion rate collapsed; revisit this test's sizing."
+            )
+            sum_p = float(np.sum(p_k))
+            cond_mean_m = float(np.sum(p_k * m_k) / sum_p)
+            second_moment = float(np.sum(p_k * (m_k**2) * np.exp(sigma_k**2)) / sum_p)
+            se_rev = float(np.sqrt(max(second_moment - cond_mean_m**2, 0.0) / n_conv))
+            empirical_mean_rev = float(converters["revenue"].mean())
+            assert abs(empirical_mean_rev - cond_mean_m) < 5 * se_rev, (
+                f"Level k={k} empirical mean converter revenue "
+                f"{empirical_mean_rev:.2f} deviates from the conversion-weighted "
+                f"truth E[m|convert]={cond_mean_m:.2f} by more than 5σ "
+                f"(5σ={5 * se_rev:.2f}) — the observation step is not sampling "
+                "from this arm's severity surface."
             )
 
     def test_assign_and_observe_external_assignment_drives_groups(self) -> None:
@@ -662,15 +684,32 @@ class TestKTreatmentAssignAndObserve:
             treatment_assignment=Z,
         )
         for k, v in enumerate(result):
-            expected_count = int((Z == k).sum())
-            assert v.n_visitors == expected_count, (
-                f"Variant k={k}: expected {expected_count} visitors "
+            expected_idx = np.where(Z == k)[0]
+            assert v.n_visitors == len(expected_idx), (
+                f"Variant k={k}: expected {len(expected_idx)} visitors "
                 f"from external assignment, got {v.n_visitors}"
             )
+            # Row-level identity, not just counts: variant k must contain
+            # exactly the feature rows of visitors with Z == k, in order.
+            # A permuted-assignment bug preserves counts; "which visitor got
+            # which treatment" is the entire point of the external
+            # (policy-routed) hook, so membership must be pinned.
+            expected_rows = features.iloc[expected_idx]
+            for col in features.columns:
+                np.testing.assert_array_equal(
+                    v.visitors[col].to_numpy(),
+                    expected_rows[col].to_numpy(),
+                    err_msg=(
+                        f"Variant k={k}: feature column {col!r} does not match "
+                        f"features[Z == {k}] row-for-row — the external "
+                        "assignment must drive exact membership, not just counts."
+                    ),
+                )
 
     def test_assign_and_observe_external_hook_rejects_paired_truth(self) -> None:
-        """Supplying treatment_assignment with K=2 paired truth raises ValueError
-        or NotImplementedError — the external hook requires multi-treatment truth."""
+        """Supplying treatment_assignment with K=2 paired truth raises the
+        documented ValueError — the external hook requires multi-treatment
+        truth (p_values populated)."""
         N = 200
         features = _make_features(n=N)
         metric_mode = _make_hurdle_metric_mode(p0=0.2, p1=0.3, m0=40.0, m1=55.0)
@@ -681,7 +720,7 @@ class TestKTreatmentAssignAndObserve:
         )
         assignment = AssignmentConfig(treatment_allocation=0.5)
         rng = np.random.default_rng(0)
-        with pytest.raises((ValueError, NotImplementedError)):
+        with pytest.raises(ValueError, match="treatment_assignment requires"):
             assign_and_observe(
                 features,
                 paired_truth,

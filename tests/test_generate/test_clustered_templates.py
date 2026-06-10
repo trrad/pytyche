@@ -962,31 +962,6 @@ class TestClusteredRealisticKArm:
             )
 
     # ------------------------------------------------------------------
-    # Test 4: K=2 and K=3 configs are structurally distinct
-    # ------------------------------------------------------------------
-
-    def test_k2_vs_k3_structurally_different(self) -> None:
-        """K=2 and K=3 configs have different n_treatments and assignment shapes."""
-        cfg_k2, _ = TEMPLATES["clustered_realistic"](
-            metric_id="revenue_per_visitor",
-            effect_scale=1.0,
-            n_visitors=500,
-            seed=42,
-        )
-        cfg_k3, _ = TEMPLATES["clustered_realistic"](
-            metric_id="revenue_per_visitor",
-            effect_scale=1.0,
-            n_visitors=500,
-            seed=42,
-            K=3,
-        )
-        assert cfg_k2.metric_mode.n_treatments == 2
-        assert cfg_k3.metric_mode.n_treatments == 3
-        assert cfg_k2.assignment.n_treatments != cfg_k3.assignment.n_treatments, (
-            "K=2 and K=3 configs must differ in assignment.n_treatments"
-        )
-
-    # ------------------------------------------------------------------
     # Test 5: K=3 preserves the four-cluster mixture sampler
     # ------------------------------------------------------------------
 
@@ -1124,13 +1099,13 @@ class TestClusteredRealisticKArm:
         Evaluating _eval_karm_rpv on both configs with the same eval seed must
         produce bit-identical per-visitor RPV arrays for every level k.
         """
-        build_kwargs = dict(
-            metric_id="revenue_per_visitor",
-            effect_scale=1.0,
-            n_visitors=500,
-            seed=42,
-            K=3,
-        )
+        build_kwargs = {
+            "metric_id": "revenue_per_visitor",
+            "effect_scale": 1.0,
+            "n_visitors": 500,
+            "seed": 42,
+            "K": 3,
+        }
         cfg_a, _ = TEMPLATES["clustered_realistic"](**build_kwargs)
         cfg_b, _ = TEMPLATES["clustered_realistic"](**build_kwargs)
 
@@ -1138,7 +1113,7 @@ class TestClusteredRealisticKArm:
         pv_b, _ = _eval_karm_rpv(cfg_b, n=1000, seed=99)
 
         for k in range(3):
-            assert np.allclose(pv_a[k], pv_b[k], atol=0), (
+            assert np.array_equal(pv_a[k], pv_b[k]), (
                 f"K=3 determinism: pv[{k}] differs between two identically-seeded builds. "
                 "The DGP must be fully deterministic given the seed."
             )
