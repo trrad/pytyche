@@ -22,4 +22,6 @@ will land them.
 :maxdepth: 1
 
 apply-shipped-correction
+build-your-own-decision-rule
+single-round-analysis
 ```

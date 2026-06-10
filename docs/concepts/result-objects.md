@@ -62,7 +62,7 @@ other result field in the library is derived from it.
 ```python
 from pytyche import fit_hurdle_bcf
 
-posterior = fit_hurdle_bcf(X, Z, Y, propensity, ...)
+posterior = fit_hurdle_bcf(observed)
 
 # Sample arrays are visitor-major with chains concatenated into the
 # sample axis: S_total = (num_mcmc / thin_factor) * num_chains.
@@ -81,6 +81,9 @@ posterior.rpv_cate_samples   # (n, S_total, K - 1) at K >= 3 — the
 # Precision / variance trace — scalar severity precision, shape-invariant in K
 posterior.tau0_samples       # (S_total,) at every K
 posterior.sigma2_samples     # property: 1 / tau0_samples (scalar) at every K
+
+# Pooling mode that produced this result
+posterior.pooling            # "joint" or "independent"
 ```
 
 The posterior carries the full uncertainty structure from the joint
@@ -97,10 +100,9 @@ deeper_tree = posterior.fit_policy_tree(max_depth=4)
 tight_allocation = posterior.thompson_allocation(segments=..., epsilon=0.01)
 loose_allocation = posterior.thompson_allocation(segments=..., epsilon=0.05)
 
-# A custom decision rule → different graduation candidates,
-# same posterior
-my_rule = MyExpectedValueOfInfoRule(threshold=0.001)
-my_candidates = my_rule.evaluate(posterior, history)
+# Bring your own decision rule — the GraduationRule protocol
+# (shipping with the sequential surface) lets you plug in custom
+# graduation logic; see docs/how-to/build-your-own-decision-rule.md
 ```
 
 This is the "posterior is the root, helpers are derived" story made
@@ -133,26 +135,35 @@ The default semantics are **shallow with read-only views**:
 
 ```python
 posterior = pt.fit_hurdle_bcf(observed)
-posterior.observed.X.flags.writeable
+
+# Each variant's visitors DataFrame is rebuilt over read-only column
+# arrays — the backing numpy buffers are shared but write-protected.
+col = posterior.observed.variants[0].visitors["revenue"].to_numpy(copy=False)
+col.flags.writeable
 # False
-posterior.observed.X[0, 0] = 999
+
+# Mutation attempt through the stashed clone raises:
+posterior.observed.variants[0].visitors.iloc[0, 0] = 999
 # ValueError: assignment destination is read-only
 ```
 
-The wrapper objects on `posterior.observed` are new (shallow dataclass
-clone) but each numpy array is a view over the original buffer with the
-write flag off. This is cheap — no data copy — and catches mutation
-attempts on the posterior side loudly. It does NOT prevent mutation
-through the original `observed` handle; if you mutate `observed.X`
-after fitting, `posterior.observed.X` reads the same modified data.
+The `observed` wrapper on the posterior is a new (shallow dataclass
+clone), but each DataFrame column is rebuilt over the original numpy
+buffer with the write flag off. This is cheap — no data copy — and
+catches mutation attempts on the posterior side loudly. It does NOT
+prevent mutation through the original `observed` handle; if you mutate
+`observed.variants[0].visitors` after fitting, the corresponding cells
+in `posterior.observed.variants[0].visitors` reflect that (shared
+buffer).
 
 For a defensive snapshot independent of the original handle, pass
 `observed_copy="deep"`:
 
 ```python
 posterior = pt.fit_hurdle_bcf(observed, observed_copy="deep")
-observed.X[0, 0] = 999
-# posterior.observed.X[0, 0] unchanged — independent buffer
+observed.variants[0].visitors.iloc[0, 0] = 999
+# posterior.observed.variants[0].visitors.iloc[0, 0] unchanged —
+# independent buffer
 ```
 
 Three modes are available:
@@ -182,13 +193,29 @@ analysis = posterior.analyze(
     hypothesized_segments=['device_type', 'is_returning'],
 )
 
-analysis.comparisons         # list[ComparisonResult] — per-pair effects
+analysis.comparisons         # list[Comparison] — per-pair effects
 analysis.monitoring          # MonitoringRecommendation — SHIP/STOP/CONTINUE
                              # 5-threshold compound rule
 analysis.segments            # list[DiscoveredSegment] — HTE segments
                              # with gate_estimate, gate_ci, stability_score
-analysis.cate_per_visitor    # AlignedVisitorArray — per-visitor CATEs
+analysis.cate_per_visitor    # np.ndarray — (n,) at K=2;
+                             #              (n, K-1) at K>=3
+analysis.is_calibrated       # bool — property delegating to
+                             # posterior.is_calibrated
 ```
+
+Each `DiscoveredSegment` in `analysis.segments` carries:
+
+- `id: int` — leaf id within the parent policy tree
+- `rule: SegmentRule` — predicate describing the segment membership
+- `gate_estimate: float` — posterior mean of the segment-level GATE
+- `gate_ci: tuple[float, float]` — 80% credible interval on the GATE
+- `population_share: float` — fraction of visitors in this segment
+- `stability_score: float` — bootstrap-replicability score in `[0, 1]`
+- `arm_best_probabilities: dict[str, float]` — probability each treatment
+  (or control) is best in this segment under the shared best-arm rule;
+  keyed by ALL variant names including control, and sums to `1.0`.
+  Control wins a draw when no treatment contrast is positive.
 
 `AnalysisResult` is the canonical analysis output. Most operator code
 consumes it directly:
@@ -208,6 +235,22 @@ match analysis.monitoring.decision:
     case Decision.STOP:
         print("Pull the treatment")
 ```
+
+`MonitoringRecommendation` carries the full decision-theoretic snapshot
+for a treatment contrast. Its field set:
+
+- `decision: Decision` — SHIP / CONTINUE / STOP from the 5-threshold compound rule
+- `expected_loss_baseline: float` — expected loss of choosing baseline
+- `expected_loss_comparison: float` — expected loss of choosing the treatment
+- `probability_positive: float` — `P(comparison > baseline)`
+- `probability_better: float` — `P(comparison meaningfully better)`
+- `probability_harmful: float` — `P(comparison meaningfully harmful)`
+- `thresholds: dict[str, float]` — decision thresholds applied
+- `expected_value_of_one_more_round: float` — information-theoretic value
+  of running one additional round at the same per-round n, in
+  expected-loss-reduction units. Near-zero means the experiment has
+  effectively converged and additional data is unlikely to change the
+  decision.
 
 `AnalysisResult` does not carry the raw posterior. The split matches
 `pytyche.contracts`'s existing separation between the analysis output
@@ -288,14 +331,27 @@ Pick by how much machinery you want:
 
 ## Calibration and the result
 
-When calibration is configured via `pt.Calibration.from_sweep(...)`,
-the recalibration is applied to the posterior **before** the
-AnalysisResult is constructed. The `analysis.is_calibrated` field (or
-equivalent indicator — see [the open calibration accessor
-question](#open-questions)) labels whether the result is calibrated.
+`Calibration` is a frozen dataclass at `pytyche.calibrate.Calibration`
+(re-exported as `pt.Calibration`). It wraps the layered R(p)/scale-family
+correction with regime metadata — the metric name, treatment count K, and
+pooling mode it was fitted on. The `applies_to(observed)` method returns
+`True` only when the observed data's regime (metric and K) matches the
+artifact's; `posterior.apply_calibration(calibration)` raises `ValueError`
+naming the mismatched dimension(s) when the check fails.
 
-When `pt.Calibration.skip()` is used, the posterior is left
-uncorrected and the AnalysisResult is labeled uncalibrated explicitly.
+`apply_calibration` is **K = 2 only in v0.2**. Calling it on a K ≥ 3
+posterior raises `NotImplementedError` — per-contrast R(p) recalibration
+requires per-contrast SBC machinery that ships with the sequential-surface
+calibration work.
+
+When a `Calibration` artifact is passed to `fit_hurdle_bcf` (or consumed
+by `posterior.apply_calibration`), the recalibration is applied to the
+posterior **before** the `AnalysisResult` is constructed. The
+`analysis.is_calibrated` property labels whether the result is calibrated.
+
+`Calibration.from_sweep(...)` and `Calibration.skip()` registry
+constructors arrive with the sequential-surface calibration work — any
+mention of them in examples should be read as forward-looking.
 
 ## Tree data model (pending)
 
@@ -326,18 +382,8 @@ This page updates when the tree contract lands.
 
 ## Open questions
 
-A few result-surface questions are still being worked out and aren't
-pinned by spec scenarios yet:
+The following result-surface questions remain open:
 
-- **`is_calibrated` accessor location**: should the calibration label
-  live on `AnalysisResult` directly, on the wrapping `Experiment` only,
-  or both?
-- **Posterior on `AnalysisResult` vs sibling**: in v0.2 the posterior
-  lives as a sibling field on `Experiment`, leaving `AnalysisResult`
-  unchanged. The alternative — extending `AnalysisResult` to carry the
-  posterior directly — was considered and rejected to preserve the
-  existing separation between the analysis output and the raw inference
-  data.
 - **Tree data model**: see [Tree data model (pending)](#tree-data-model-pending)
   above.
 

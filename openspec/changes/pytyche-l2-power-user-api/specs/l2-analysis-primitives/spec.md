@@ -82,7 +82,7 @@ Every posterior result type (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBC
 - `fit_policy_tree(max_depth=3, min_segment_share=0.10, **kwargs) -> PolicyTreeResult`
 - `thompson_allocation(segments, epsilon=0.02) -> dict[int, dict[str, float]]` — `epsilon` is the internal Thompson safety-net floor (`ε/K` per active treatment in the per-leaf allocation). It is NOT the user-facing controls-retention dial; controls retention is `min_control_weight` / `min_explore_weight` at the L1 `pt.sequential_experiment` surface. Documented here for transparency; rarely worth overriding. See `api-design-notes` §11 three-layer reconciliation.
 - `apply_calibration(calibration: Calibration) -> <same result type>` (returns new instance with calibration applied)
-- `monitoring_recommendation(treatment: str, segment: DiscoveredSegment) -> MonitoringRecommendation`
+- `monitoring_recommendation(treatment: str, segment: DiscoveredSegment | None = None) -> MonitoringRecommendation` — `segment=None` computes the global (all-visitors) snapshot for that treatment's contrast; passing a `DiscoveredSegment` restricts the computation to the segment's members
 - `evaluate_against_truth(tree: PolicyTreeResult, truth: CalibrationTruth) -> TruthComparison` (sim-mode only)
 
 These methods SHALL be polymorphic across the three result types — each implementation does the right thing for its posterior shape (continuous, binary, hurdle), returning the same return-type contract.
@@ -129,6 +129,12 @@ The methods SHALL reach into `self.observed` for the inputs they need, through t
 - **GIVEN** a posterior + a treatment name + a `DiscoveredSegment`
 - **WHEN** `posterior.monitoring_recommendation(treatment="low_promo", segment=seg)` is called
 - **THEN** the returned object is a `MonitoringRecommendation` with fields `decision`, `expected_loss_comparison`, `probability_positive`, `probability_better`, `probability_harmful`, `expected_loss_baseline`, `thresholds`
+
+#### Scenario: monitoring_recommendation with segment=None is the global snapshot
+- **GIVEN** a posterior and a treatment name
+- **WHEN** `posterior.monitoring_recommendation(treatment="low_promo")` is called (segment omitted, default `None`)
+- **THEN** the returned `MonitoringRecommendation` is computed over ALL visitors' contrast samples for that treatment (no segment restriction)
+- **AND** for the best challenger (largest global posterior-mean contrast), the result equals `posterior.analyze().monitoring` field-for-field (the `AnalysisResult` global snapshot is this same computation)
 
 #### Scenario: evaluate_against_truth populates sim-mode metrics
 - **GIVEN** a posterior + a `PolicyTreeResult` + a `CalibrationTruth`
@@ -260,3 +266,30 @@ At K = 2 the rule reduces to the existing `δ > 0` decision, so the binary-arm b
 - **WHEN** `posterior.evaluate_against_truth(tree=tree, truth=truth)` is called
 - **THEN** `cate_rmse` equals the root-mean-square error over all `n × 2` (visitor, contrast) entries
 - **AND** `policy_accuracy` equals the fraction of visitors whose predicted best arm matches the truth best arm under the shared rule
+
+### Requirement: Calibration artifact carries the v0.2 minimal contract
+
+`apply_calibration(calibration)` consumes a `Calibration` instance; this change SHALL own the type's v0.2 minimal shape (the `sequential-experiment-api` change adds the `from_sweep(name_or_path)` / `skip()` registry constructors and the shipped artifact on top of it — they are NOT part of this change).
+
+`Calibration` SHALL be a frozen dataclass at canonical home `pytyche.calibrate.Calibration`, re-exported as `pt.Calibration`, carrying:
+
+- `correction: LayeredCalibrationCorrection` — the existing layered R(p) + scale-family correction payload (`pytyche.calibrate.layered`)
+- Regime metadata identifying what the correction was fitted on: `metric: str`, `n_treatments: int` (the K of the fitted sweep), `pooling: Literal["joint", "independent"]`
+- `applies_to(observed: ObservedExperimentData) -> bool` — `True` iff the observed data's regime matches the artifact's metadata (`observed.metric` equals `metric` and `len(observed.variants)` equals `n_treatments`)
+
+`posterior.apply_calibration(calibration)` SHALL raise `ValueError` naming the mismatched dimension(s) when `calibration.applies_to(posterior.observed)` is `False`. The regime check fires before the K ≥ 3 `NotImplementedError` guard is relevant (a K = 2 artifact applied to a K = 3 posterior fails the regime check first).
+
+#### Scenario: Calibration is importable at the canonical path
+- **WHEN** `from pytyche.calibrate import Calibration` and `from pytyche import Calibration` are executed in a fresh interpreter
+- **THEN** both names resolve to the same frozen dataclass
+
+#### Scenario: applies_to rejects a regime mismatch
+- **GIVEN** a `Calibration` fitted at `n_treatments=2` on `metric="revenue_per_visitor"`
+- **WHEN** `calibration.applies_to(observed)` is evaluated against a K = 3 `ObservedExperimentData` with the same metric
+- **THEN** the return value is `False`
+- **AND** against a K = 2 `ObservedExperimentData` with the same metric, the return value is `True`
+
+#### Scenario: apply_calibration raises ValueError on regime mismatch
+- **GIVEN** a K = 2 posterior fit on `metric="conversion_rate"` and a `Calibration` fitted on `metric="revenue_per_visitor"` at `n_treatments=2`
+- **WHEN** `posterior.apply_calibration(calibration)` is called
+- **THEN** `ValueError` is raised naming the mismatched metric

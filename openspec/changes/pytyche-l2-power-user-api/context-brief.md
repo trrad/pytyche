@@ -162,3 +162,36 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
 - [x] **Section 1 COMPLETE (1.1–1.3).** Prereqs confirmed (bartz-interface-migration
   archived 2026-06-06; multi-arm archived 2026-06-10). 1.3 verified pre-rename via
   `test_fit_joint_hurdle_bcf_k3_end_to_end` (68s green): K-arm field inventory intact.
+- [x] **Batch 2 — doc-first audits + fixes (2.1–2.4).** Two Explore audits mapped both
+  forcing docs against the deltas; findings triaged with owner. **DECISIONS (owner,
+  2026-06-10, recorded in design.md §"Calibration type ownership and the tutorial's
+  K = 2 detour"):**
+  - Tutorial §4–5 = K=2 detour (executable; inline-constructed Calibration; K≥3
+    NotImplementedError demoed via try/except with an n_treatments=3 dummy so the
+    regime check passes and the K-guard is what fires). FOLLOW-UP owner-confirmed:
+    restore §4–5 to K=3 when per-contrast calibration ships (recorded in task 12.4).
+  - **L2 owns `pytyche.calibrate.Calibration`** (frozen dataclass: correction =
+    LayeredCalibrationCorrection, metric, n_treatments, pooling, applies_to();
+    ValueError on regime mismatch FIRES BEFORE the K≥3 guard). NEW spec requirement
+    "Calibration artifact carries the v0.2 minimal contract" + NEW task 6.5a.
+    L1 adds from_sweep/skip + registry later.
+  - `monitoring_recommendation(treatment, segment: DiscoveredSegment | None = None)` —
+    None = global snapshot (new spec scenario). Tutorial gained a viz section
+    (plot_segment_intervals + plot_policy_tree).
+  - **Public fit wrappers take FLAT GPUBCFConfig-field kwargs** (num_chains, num_mcmc,
+    num_burnin, ... — verbatim config field names; `seed` maps to random_seed). The
+    tutorial cells are written to this contract; sections 3a/5 implement it.
+  - result-objects.md fixed to spec (observed.variants[j].visitors not .X; pooling /
+    is_calibrated / expected_value_of_one_more_round / arm_best_probabilities /
+    DiscoveredSegment full shape; Calibration K=2-only + regime match; no invented
+    decision-rule API). Tutorial rewritten on the REAL generator surface
+    (`clustered_realistic(metric_id, effect_scale, *, K, n_visitors, seed)` →
+    `generate_v2_core(config)` → `CalibrationBundle`), CI-sized (n=2000, 200/200×2),
+    pt.check_setup/from_sweep removed from cells (L1; prose-only mentions).
+  - 2.3/2.4 stubs landed (docs/how-to/{build-your-own-decision-rule,
+    single-round-analysis}.md), frontmatter-validator clean, toctree-wired.
+  - `openspec validate` clean post-spec-edits.
+- **DEFERRED within section 2:** 2.7/2.8/2.9 (autodoc reference pages, docstring
+  extension, coverage baseline) wait until the code sections land — autodoc pages
+  for not-yet-existing symbols would break sphinx-build. Do after section 7.
+- NEXT: 2.5 (glossary) + 2.6 (sequential-targeting.md), then section 3/3a.
