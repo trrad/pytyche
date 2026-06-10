@@ -1,8 +1,8 @@
 ## 1. Upstream prerequisites
 
-- [ ] 1.1 Confirm `bartz-interface-migration` is archived (BCF kernels consume bartz via the OutcomeType / PredictKind enum interface)
+- [x] 1.1 Confirm `bartz-interface-migration` is archived (BCF kernels consume bartz via the OutcomeType / PredictKind enum interface) [Archived 2026-06-06 to `openspec/changes/archive/2026-06-06-bartz-interface-migration`.]
 - [x] 1.2 Confirm `multi-arm-joint-hurdle-bcf` is archived (K-arm `HurdleBCFResult` shape is in place; the analysis methods operate on this shape) [Archived 2026-06-10 to `openspec/changes/archive/2026-06-10-multi-arm-joint-hurdle-bcf`; standing specs synced.]
-- [ ] 1.3 Sanity-check that `fit_hurdle_bcf(observed, pooling="joint")` produces a posterior with the expected K-arm field inventory before drafting the L2 method implementations
+- [x] 1.3 Sanity-check that `fit_hurdle_bcf(observed, pooling="joint")` produces a posterior with the expected K-arm field inventory before drafting the L2 method implementations [Verified pre-rename via `test_fit_joint_hurdle_bcf_k3_end_to_end` (68s, green): K-arm inventory present — `rpv_cate_samples (n,S,K-1)`, `p_samples`/`sev_samples (n,S,K)`, paired fields None, scalar `tau0_samples`.]
 
 ## 2. Documentation + type stubs (doc-first per `api-design-notes-2026-06-03` §10)
 

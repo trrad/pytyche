@@ -1,0 +1,164 @@
+# Context Brief: pytyche-l2-power-user-api
+
+## Purpose
+
+Publish the L2 power-user analysis surface: the analysis primitives the L1
+sequential engine composes (`sequential-experiment-api`, lands after this)
+become public methods on the posterior result types. Plus: `pt.fit`
+auto-select, hurdle-fit unification under a `pooling` kwarg, result-type
+renames (drop `GPU`), stash-observed-on-posterior, the observed→arrays
+extraction adapter, `pt.viz.*`, and the supporting docs/reference surface.
+Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
+`docs/tutorials/working-with-the-posterior.md`.
+
+## Key Decisions (design.md is the authority; these are the load-bearing ones)
+
+- **D1: Method-canonical, functions delegate.** Methods on result types own the
+  implementations (`posterior.analyze()`, `.fit_policy_tree()`, ...); top-level
+  `pt.*` wrappers are thin delegates. Polymorphism = plain method dispatch, no
+  singledispatch registries. Only `pt.analyze(data)` is polymorphic
+  (ObservedExperimentData → fit+analyze; posterior → delegate). Other wrappers
+  are posterior-only and raise TypeError on observed data (no implicit re-fit).
+- **D2: Hurdle unification.** `fit_hurdle_bcf(observed, *, pooling="joint"|"independent")`
+  folds prior `fit_joint_hurdle_bcf` (→ `_fit_joint_hurdle_bcf`, default) and prior
+  compose.py `fit_hurdle_bcf` (→ `_fit_independent_hurdle_bcf`). `HurdleBCFResult`
+  gains `pooling` field (no default). `pooling="independent"` is K=2-only
+  (NotImplementedError at K≥3). Top-level `fit_joint_hurdle_bcf` removed;
+  `__getattr__` ImportError pointing at `fit_hurdle_bcf(pooling="joint")`.
+  Fingerprints: BASELINE_JOINT_SINGLE validates joint, BASELINE_HURDLE validates
+  independent — both preserved (spec tolerance 1e-3; fold is pure dispatch).
+- **D3: Renames.** `JointGPUBCFResult`→`HurdleBCFResult`, `BinaryGPUBCFResult`→
+  `BinaryBCFResult`, `ContinuousGPUBCFResult`→`ContinuousBCFResult` (GPU is an
+  implementation detail). Aliases + deprecation warnings during the change,
+  DELETED pre-archive (task 3a.10). `RESULT_FIELDS_SNAPSHOTS_V3` is the new
+  snapshot (adds `observed`, `is_calibrated`, `pooling` on hurdle).
+- **D4: Extraction adapter (genuinely new plumbing — nothing exists today).**
+  Single internal adapter (`pytyche/_internal/extraction.py`) is the ONLY
+  observed→arrays path; fit entry points AND analysis methods route through it.
+  Contract pinned in bcf-public-api delta: rows = pd.concat in variant-list
+  order; `Z[i]=j` by variant POSITION (variants[0]=control; no name parsing);
+  outcome by metric registry (`revenue_per_visitor`→revenue,
+  `conversion_rate`→converted, else ValueError); features = columns −
+  VISITOR_SCHEMA − reserved propensity cols, `pd.get_dummies(drop_first=True)` +
+  lexicographic sort (the calibration_sweep_v2.py recipe); propensity =
+  RESERVED column names (`propensity` K=2, `propensity_1..propensity_{K-1}`),
+  excluded from X, forwarded at K=2 else empirical arm share. `control_name`/
+  `treatment_names` as read-only PROPERTIES (no field/CONTRACT_VERSION change).
+- **D5: pt.fit auto-select** (`pytyche.bcf.dispatch`): binary Y→fit_binary_bcf;
+  continuous (float, <30% zeros)→fit_continuous_bcf; zero-inflated (≥30% zeros +
+  positive tail)→fit_hurdle_bcf (any K, pooling="joint"). Edge cases: all-zero Y
+  → ValueError naming both interpretations; mixed int/float → coerce float;
+  multi-arm + binary/continuous Y → NotImplementedError. Threshold is internal
+  `_hurdle_threshold`, not user-facing. kwargs forward verbatim.
+- **D6: Stash-observed.** `observed_copy: Literal["view","deep","ref"]="view"`
+  keyword-only on every fit. `freeze_observed` helper
+  (`pytyche/_internal/observed.py`): view = rebuild visitors DataFrames over
+  read-only numpy column views (np.shares_memory true, writes raise); deep =
+  copy.deepcopy; ref = identity. Derived results propagate `posterior.observed`
+  by IS-identity (no re-clone) — incl. through `apply_calibration`. Independent
+  pooling deep-copies ONCE at the top, shares across both sub-fits.
+- **D7: One best-arm rule at K≥3, shared by every primitive:**
+  `best_arm(δ)=0 if max_j δ_j ≤ 0 else argmax_j δ_j + 1`. Thompson = per-draw
+  best-arm frequencies, CONTROL INCLUDED, then ε-clip + renormalize; tree labels
+  = rule on posterior-MEAN contrasts (multiclass sklearn); control-recommended
+  segments gate on strongest challenger. K=2 degrades to δ>0 (unchanged).
+- **D8: apply_calibration is K=2-ONLY** — NotImplementedError at K≥3 (per-contrast
+  SBC machinery lands with L1's calibration-artifact work, seq-exp-api task 4.3).
+  `Calibration.applies_to(observed)` regime-match enforced at apply time.
+  Returns NEW posterior, `is_calibrated=True`, same observed by identity.
+- **D9: stability_score = bootstrap-replicability** (NOT CI-width — supersedes
+  contracts.py docstring): resample per-visitor CATEs B=50 (`n_bootstrap`),
+  refit TREE only, fraction of bootstrap trees with some leaf Jaccard ≥ 0.5 vs
+  original segment. `n_bootstrap=0` → NaN + UserWarning; deterministic given
+  `bootstrap_seed`. 0.80 = "credible enough to act on" default.
+- **D10: New/migrated contracts** (pytyche.contracts): `DiscoveredSegment` pinned
+  {id, rule, gate_estimate, gate_ci (80%), population_share (renamed from
+  segment_pct; segment_size dropped), stability_score, arm_best_probabilities
+  (keyed by ALL variant names incl. control, sums to 1)}. `MonitoringRecommendation`
+  + `expected_value_of_one_more_round` (loss/visitor units; formula doc:
+  docs/concepts/decision-theoretic-inputs.md). `AnalysisResult` {comparisons,
+  segments, monitoring, cate_per_visitor (n,) or (n,K-1), is_calibrated property}.
+  `Comparison`/`Decomposition`/`ChannelLift` pinned. `PolicyTreeResult` frozen
+  {tree: sklearn DecisionTreeClassifier (v0.2 sklearn-direct), segments,
+  allocation_map (leaf→{variant: weight}, sums 1), stability_scores, observed}.
+  segments[i].id == sorted(allocation_map.keys())[i]. `DiscoveryProvenance`
+  migrates segment_size→population_share.
+- **D11: viz.** Five primitives (`plot_cells`, `plot_policy_tree`,
+  `plot_segment_intervals`, `plot_calibration`, `experiment_evolution_gif`),
+  matplotlib+imageio base deps, LAZY import via viz/__init__ __getattr__
+  (`import pytyche` must not pull matplotlib into sys.modules). All take
+  `ax=None`. GIF returns Path, valid magic bytes.
+- **D12: epsilon (thompson_allocation kwarg, default 0.02) is the internal
+  safety-net floor (ε/K per arm), NOT the operator controls-retention dial —
+  that's L1's min_control_weight/min_explore_weight. Documented as rarely
+  worth overriding.
+
+## Cross-change constraints (READ BEFORE WRITING TESTS)
+
+- **Unification-aware fingerprints (multi-arm archive directive):** phrase
+  pooling-mode fingerprint assertions at the 1e-3 spec tolerance; do NOT add
+  scenarios/tests that lock the binary fast path's EXISTENCE (count-precompute
+  etc.) — the later scalar→MV unification change deletes it.
+- **L1 types don't exist yet** (`Experiment`, `Cell` ship in sequential-experiment-api,
+  which lands AFTER this change). `plot_cells(cells)` and
+  `experiment_evolution_gif(history)` are implemented duck-typed against the
+  L1-proposal-pinned shapes (Cell: id/policy/weight; Experiment carries cells +
+  analysis); tests use lightweight stand-in dataclasses. Section 9 (real GIF
+  asset bake) + task 10.4 (L1 tutorial e2e) are DEFERRED to L1 unless stand-ins
+  suffice — decide at section 8/9 boundary with the user.
+- **Terminology (owner directive from multi-arm):** treatment/cell/policy are
+  canonical; "arm" ONLY for kernel-internal indices (Z, basis, p_samples dims).
+  User-facing docs: what's built + why; NO rejected-options ledgers or
+  dev-history in concept docs (those live in design.md).
+- L2 resolves most of L1's "§9.5 decision-theoretic inputs" pending item
+  (expected_value_of_one_more_round + arm_best_probabilities) — note this in
+  task 12.4 when updating seq-exp-api artifacts.
+- Per-type CATE field names today: hurdle `rpv_cate_samples`; continuous/binary
+  `tau_samples` (src/pytyche/bcf/config.py).
+
+## Verification Gate
+
+- All binary-arm + K-arm fingerprints preserved: BASELINE_CONTINUOUS, BINARY,
+  HURDLE (=independent), JOINT_SINGLE (=joint), JOINT_MULTI, JOINT_K3, JOINT_K10.
+- Full four-layer bcf-public-api contract suite + new tests/test_analysis/ suite.
+- L2 tutorial (`working-with-the-posterior.md`) executes end-to-end (CPU-tier
+  clustered_realistic variant); nb_execution_mode flips off→auto.
+- Lazy-viz invariant; observed-stashing read-only enforcement (Layer 3).
+- `openspec validate` + `/opsx:verify` + standard tier green before archive.
+
+## Tasks (12 sections, 81 tasks — tasks.md is authoritative)
+
+1. Prereqs (1.1 ✓ archived 2026-06-06; 1.2 ✓; 1.3 sanity = run K=3 e2e contract test)
+2. Doc review vs deltas + stubs + glossary + sequential-targeting + reference pages + coverage baseline
+3. Type stubs + dataclass extensions (observed field, observed_copy param, RESULT_FIELDS_SNAPSHOTS_V3)
+3a. Hurdle unification (privatize → public dispatch fn → pooling field → migrate call sites:
+    target/sequential.py:377, scripts/calibration_sweep_v2.py:127, 4 diagnostic scripts →
+    __getattr__ ImportError → renames w/ aliases → test parameterization over pooling → delete aliases)
+3b. Extraction adapter + reserved propensity names + control_name/treatment_names properties + tests
+4. freeze_observed (view/deep/ref) + wiring + Layer 0/3 tests
+5. pt.fit dispatch + edge cases + re-export + tests
+6. Analysis methods (_analyze/_policy_tree/_thompson/_calibrate + monitoring reposition +
+   evaluate_against_truth + capability methods) + tests
+7. Function-form wrappers + polymorphic pt.analyze + re-exports + tests
+8. viz implementation (5 primitives, lazy import, deps) + smoke tests + lazy invariant
+9. L1 tutorial GIF asset (SEE cross-change constraint — likely deferred)
+10. Verification gate (contract suite, test_analysis, L2 tutorial e2e, standard tier)
+11. Docs publishing (sphinx, frontmatter validator, drift detector, review-state bumps)
+12. Pre-archive (validate, verify, doc-impact confirm, seq-exp-api artifact update,
+    vendor pin check, tutorial review-state bump)
+
+## Apply-Base / Status (2026-06-10, session start)
+
+- Branch `pytyche-l2-power-user-api` off main @ 1387774 (clean tree).
+- Code is PRE-rename: `JointGPUBCFResult` etc. in config.py:187-208;
+  `fit_joint_hurdle_bcf` public in model.py; compose.py owns old `fit_hurdle_bcf`;
+  top-level exports at __init__.py:27-32,72-77,135-136.
+- `compare.variants.monitoring_recommendation` at src/pytyche/compare/variants.py:230.
+- GPU present (Quadro RTX 5000) — GPU-tier fingerprint runs are local.
+- openspec validate clean at session start.
+
+## Progress
+
+- [x] **Section 1 COMPLETE (1.1–1.3).** Prereqs confirmed (bartz-interface-migration
+  archived 2026-06-06; multi-arm archived 2026-06-10). 1.3 verified pre-rename via
+  `test_fit_joint_hurdle_bcf_k3_end_to_end` (68s green): K-arm field inventory intact.
