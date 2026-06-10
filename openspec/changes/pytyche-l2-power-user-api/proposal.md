@@ -129,7 +129,7 @@ The change also lands closely related additions that the doc-first drafting surf
 - New `tests/test_analysis/` package with:
   - Layer 0 contract tests: each public method has a signature scenario; each new top-level function has a signature scenario; viz primitives have signature + smoke-render tests
   - Layer 1 pure-math tests: `fit_policy_tree` on a hand-constructed CATE array; `thompson_allocation` ε-clip floor and normalization invariants; `apply_calibration` R(p) inversion
-  - Layer 3 invariant tests: method polymorphism across result types; observed-stashing read-only-view enforcement; `posterior.observed.X.flags.writeable is False`
+  - Layer 3 invariant tests: method polymorphism across result types; observed-stashing read-only-view enforcement (every visitors-DataFrame column's backing array on `posterior.observed` is non-writeable)
   - Polymorphism smoke: `ContinuousBCFResult.analyze`, `BinaryBCFResult.analyze`, `HurdleBCFResult.analyze` each return AnalysisResult of correct shape
 - Tutorial cell tests: `docs/tutorials/working-with-the-posterior.md` runs end-to-end on the standard-tier CI variant of `clustered_realistic`; each tutorial cell maps to at least one spec scenario
 

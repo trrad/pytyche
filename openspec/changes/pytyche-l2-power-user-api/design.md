@@ -41,12 +41,22 @@ Given observed data, runs `pt.fit(observed)` then calls `.analyze()` on the resu
 
 The polymorphic overload exists on `pt.analyze` specifically because it's the headline "give me the analysis" function. The other wrappers (`pt.fit_policy_tree`, `pt.thompson_allocation`, `pt.apply_calibration`, etc.) stay posterior-only — they're about deriving alternatives from an existing fit, and implicit re-fit on every call would be a footgun for the canonical sweep-over-alternatives workflow.
 
+## Observed → arrays extraction (the fit-boundary adapter)
+
+`ObservedExperimentData` is variant-structured (a list of `VariantData`, each carrying a visitors DataFrame); the BCF kernels consume arrays `(X, Z, Y, propensity)`. No adapter between the two exists today — both current consumers build arrays directly (`scripts/calibration_sweep_v2.py` one-hot encodes `sample_features` output and passes `pi = 0.5`; `target/sequential.py` tracks its own round arrays and Thompson propensities). This change introduces the single adapter, and its contract is pinned in the `bcf-public-api` delta ("Observed-data extraction at the fit boundary is deterministic and pinned"). The load-bearing decisions:
+
+- **Z by variant-list position, not name.** `Z[i] = j` for rows from `observed.variants[j]`; the first variant is control (the existing `ObservedExperimentData` docstring convention). Name parsing was rejected — operator data won't follow the generator's `control`/`treatment_k` naming, and positional encoding is already how `AlignedVisitorArray` alignment works (`pd.concat` in variant order).
+- **Outcome by metric registry.** `observed.metric` selects the outcome column (`"revenue_per_visitor"` → `revenue`, `"conversion_rate"` → `converted`); unknown metrics raise. `pt.fit`'s shape dispatch inspects the *extracted* Y.
+- **Features by schema complement, encoded deterministically.** Feature columns = visitors columns − `VISITOR_SCHEMA` columns − reserved propensity columns; `pd.get_dummies(drop_first=True)` + lexicographic column sort (the proven `calibration_sweep_v2.py` recipe). The same adapter serves fit entry points AND analysis methods, so the encoding cannot drift between fit-time X and tree-routing X.
+- **Propensity as reserved optional columns, not a contract field.** Investigation finding: the GPU estimators document `propensity` as reserved/unused (`hurdle/model.py:290`, `continuous.py:79`) — only the stochtree CPU path consumes it. So `ObservedExperimentData` does NOT grow a propensity field (no `CONTRACT_VERSION` bump); instead `propensity` (K = 2, `P(Z=1|x)` — matching the sequential sim's and stochtree's semantics) and `propensity_k` (K ≥ 3) are reserved visitor-column names documented in `pytyche.contracts`. The critical part is exclusion from X (otherwise "additional columns are features" would leak propensity into HTE discovery). Default when absent: empirical arm share (reproduces today's `pi = 0.5` under balanced designs). When a future change wires the Hahn-style propensity adjustment (or IPW diagnostics), the data plumbing is already in place.
+- **Name accessors as properties.** `observed.control_name` / `observed.treatment_names` are derived read-only properties (field inventory unchanged) so analysis surfaces can key results by arm name without re-deriving `variants[...]` everywhere.
+
 ## `pt.fit(observed, ...)` auto-select
 
-Top-level dispatch on data shape. The decision tree:
+Top-level dispatch on data shape. The decision tree (Y is the *extracted* outcome per the adapter above; K = `len(observed.variants)`):
 
 ```
-   observed.Y inspection                        →   selected fit
+   extracted Y inspection                       →   selected fit
    ─────────────────────────────────────────────   ─────────────────────────
    binary Y (dtype + values ∈ {0, 1} only)      →   fit_binary_bcf
    continuous Y (float dtype + nonzero density)  →   fit_continuous_bcf
@@ -55,7 +65,7 @@ Top-level dispatch on data shape. The decision tree:
                                                      pooling defaults to "joint")
 ```
 
-`observed.Z` cardinality is carried through to the dispatched hurdle fit — `fit_hurdle_bcf` handles K=2 and K≥3 uniformly under `pooling="joint"`. The detection logic lives in `pytyche.bcf.dispatch._dispatch_fit` (or similar internal helper). The dispatch is deterministic — same `observed` always selects the same fit. Pass-through kwargs go to the selected fit function. Users who want explicit control call `pt.fit_continuous_bcf` / `pt.fit_binary_bcf` / `pt.fit_hurdle_bcf` directly.
+Treatment cardinality is carried through to the dispatched hurdle fit — `fit_hurdle_bcf` handles K=2 and K≥3 uniformly under `pooling="joint"`. The detection logic lives in `pytyche.bcf.dispatch._dispatch_fit` (or similar internal helper). The dispatch is deterministic — same `observed` always selects the same fit. Pass-through kwargs go to the selected fit function. Users who want explicit control call `pt.fit_continuous_bcf` / `pt.fit_binary_bcf` / `pt.fit_hurdle_bcf` directly.
 
 ## Hurdle-fit unification (`fit_hurdle_bcf` with `pooling` kwarg)
 
@@ -101,7 +111,7 @@ posterior = pt.fit(observed, observed_copy="deep")      # explicit deep copy
 posterior = pt.fit(observed, observed_copy="ref")       # shallow reference
 ```
 
-- **`"view"` (default)**: shallow clone of the `ObservedExperimentData` dataclass with every numpy array converted to a read-only view via `arr.view(); arr.setflags(write=False)`. Zero data-buffer copy; catches `posterior.observed.X[0, 0] = 999` style mutation loudly with `ValueError: assignment destination is read-only`. Does NOT shield from mutation through the original `observed` handle (the buffer is shared); the user can still mutate `observed.X` and `posterior.observed.X` reads the modified data.
+- **`"view"` (default)**: shallow clone of the `ObservedExperimentData` dataclass. The payload is pandas DataFrames (`VariantData.visitors`), not bare arrays, so the clone rebuilds each visitors DataFrame over read-only numpy views of the original columns. Zero data-buffer copy; catches in-place mutation through the stashed clone loudly with `ValueError: assignment destination is read-only`. Does NOT shield from mutation through the original `observed` handle (the buffers are shared); the user can still mutate the original DataFrames and the stashed clone reads the modified data.
 - **`"deep"`**: `copy.deepcopy(observed)` at fit time. Doubles memory for input data. Bit-stable forever — `posterior.observed` is independent of any subsequent mutation to the original handle.
 - **`"ref"`**: `posterior.observed is observed` directly. No view wrappers; no protection. Rarely worth using; here for the power-user case where the user wants the absolute cheapest path and accepts mutation risk on both sides.
 
@@ -120,20 +130,24 @@ def freeze_observed(
         return observed
     if mode == "deep":
         return copy.deepcopy(observed)
-    # mode == "view"
-    fields = {}
-    for field in dataclasses.fields(observed):
-        value = getattr(observed, field.name)
-        if isinstance(value, np.ndarray):
-            view = value.view()
-            view.setflags(write=False)
-            fields[field.name] = view
-        else:
-            fields[field.name] = value
-    return dataclasses.replace(observed, **fields)
+    # mode == "view" — rebuild each visitors DataFrame over read-only
+    # column views; buffers stay shared with the caller's handle
+    frozen_variants = []
+    for variant in observed.variants:
+        cols = {}
+        for name in variant.visitors.columns:
+            arr = variant.visitors[name].to_numpy(copy=False).view()
+            arr.setflags(write=False)
+            cols[name] = arr
+        frozen_variants.append(
+            dataclasses.replace(
+                variant, visitors=pd.DataFrame(cols, copy=False)
+            )
+        )
+    return dataclasses.replace(observed, variants=frozen_variants)
 ```
 
-Called from every fit entry point as the last step before assembling the result dataclass.
+Called from every fit entry point as the last step before assembling the result dataclass. (Caveat the implementer verifies: `to_numpy(copy=False)` is a view for single-dtype blocks; the Layer 0 `np.shares_memory` scenario in `l2-result-types` is the empirical check that the zero-copy property actually holds for the schema's column dtypes.)
 
 ### Propagation through derived results
 
@@ -196,6 +210,28 @@ The L1 `pt.sequential_experiment(...)` surface exposes `min_control_weight` and 
 The earlier `contracts.py` docstring (and the equivalent rule in `target/sequential.py`) described stability as a credible-interval-width derivation; this change supersedes that. The bootstrap-replicability mechanic answers the question users actually ask — "would the tree have found this same boundary on a slightly different sample of visitors?" — which CI-width does not. The formal requirement and scenarios live in `l2-result-types/spec.md` under "stability_score is bootstrap-replicability with documented formula"; this section captures the rationale for the swap. Segments with `stability_score >= 0.80` are considered credible enough to act on by the default `ExpectedLossRule`.
 
 A future change may add `bootstrap_mode="tree" | "full_bcf"` to allow full-BCF refits when GPU budget permits and the user needs joint inference variance to propagate. The v0.2 default is tree-only because it is cheap and the boundary-replicability question is what users actually need.
+
+## K ≥ 3 semantics: one best-arm rule, shared everywhere
+
+At K ≥ 3 the posterior CATE field is per-contrast — `rpv_cate_samples: (n, S_total, K − 1)`, contrast `j` = treatment `j + 1` vs control. Every primitive that turns contrasts into a recommendation uses the SAME reduction (formalized in the `l2-analysis-primitives` delta, "K ≥ 3 analysis primitives share one best-arm rule"):
+
+```
+best_arm(δ) = 0 (control)      if max_j δ_j ≤ 0
+            = argmax_j δ_j + 1  otherwise
+```
+
+This is the rule already documented for Thompson allocation in `docs/concepts/multi-arm-hurdle-bcf.md` — control wins exactly when no challenger's contrast is positive. Pinning it once and reusing it for policy-tree labels (best arm of the posterior-MEAN contrast vector, multiclass sklearn tree), Thompson draws (per-draw best-arm frequencies, control included), `analyze` (per-treatment `Comparison` list, global monitoring on the best challenger), and `evaluate_against_truth` (policy accuracy against the truth best arm under the same rule) means L1's recommendation engine inherits one decision semantics instead of re-deriving per call site. At K = 2 the rule degrades to `δ > 0`, so binary-arm behavior is unchanged everywhere.
+
+Two deliberate consequences:
+
+- `DiscoveredSegment.arm_best_probabilities` is keyed by ALL variant names including control — control is winnable, so probabilities can only sum to 1 over the full arm set.
+- For control-recommended segments, `gate_estimate`/`gate_ci` report the maximum-mean contrast (the strongest challenger, non-positive by construction) rather than a degenerate control-vs-control zero — the gate then reads as "how close did the best challenger come."
+
+**`apply_calibration` is K = 2-only in this change.** Per-segment R(p) recalibration is per-contrast at K ≥ 3, and the per-contrast SBC machinery does not exist yet (deferred from `multi-arm-joint-hurdle-bcf` 12.4; flagged critical-path in `sequential-experiment-api` task 4.3 for the shipped calibration artifact). The method raises `NotImplementedError` at K ≥ 3 — no silent reuse of a K = 2 calibration across contrasts. The per-contrast machinery lands with the L1 calibration-artifact work.
+
+## Hold-for-unification note (binary-arm fingerprints)
+
+The pooling-mode fingerprint scenarios in this change's `bcf-public-api` delta keep the bit-for-bit guarantee — correct here, because the fold is pure dispatch over two unchanged private helpers. The planned scalar→multivariate kernel unification (scoped in the archived `multi-arm-joint-hurdle-bcf` context-brief) will NOT be able to keep K = 2 bit-identical (structurally different PRNG key splits) and will re-baseline via a statistical-parity gate in its own delta. That re-baselining is that change's MODIFIED requirement to write; nothing in this change pre-weakens the fingerprints.
 
 ## Visualization primitives — scope
 

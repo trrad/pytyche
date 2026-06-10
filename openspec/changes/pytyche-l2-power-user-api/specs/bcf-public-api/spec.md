@@ -87,7 +87,7 @@ The observed-stashing semantics are defined in the `l2-result-types` capability 
 
 `fit_hurdle_bcf(observed, *, pooling: Literal["joint", "independent"] = "joint", ...)` SHALL fold the joint shared-tree and the independent two-stage hurdle fits under one signature. `pooling="joint"` (the default) runs the canonical joint shared-tree MCMC — both forests share tree topology, leaf values are per-channel, and grow/prune accept/reject uses the joint hurdle log-marginal. `pooling="independent"` runs the literature-baseline two-stage fit — `fit_binary_bcf` for conversion, `fit_continuous_bcf` for log-severity on converters, posterior-composed RPV CATEs.
 
-Both modes SHALL return a `HurdleBCFResult` carrying `rpv_cates`, `rpv_cate_samples`, and channel-specific samples. `HurdleBCFResult` SHALL carry a `pooling: Literal["joint", "independent"]` field reflecting which mode produced it. Downstream analysis methods (`analyze`, `fit_policy_tree`, `thompson_allocation`, `apply_calibration`, `monitoring_recommendation`, `evaluate_against_truth`, `has_credible_segments`, `has_decomposition`) SHALL work identically regardless of `pooling`.
+Both modes SHALL return a `HurdleBCFResult` carrying `rpv_cate_samples` and the channel-specific sample fields (point estimates are derived downstream — e.g. `AnalysisResult.cate_per_visitor` — not stored on the posterior). `HurdleBCFResult` SHALL carry a `pooling: Literal["joint", "independent"]` field reflecting which mode produced it. Downstream analysis methods (`analyze`, `fit_policy_tree`, `thompson_allocation`, `apply_calibration`, `monitoring_recommendation`, `evaluate_against_truth`, `has_credible_segments`, `has_decomposition`) SHALL work identically regardless of `pooling`.
 
 `pooling="independent"` is binary-arm-only: the two-stage composer is built on `fit_binary_bcf` + `fit_continuous_bcf`, which reject multi-arm `Z`. `fit_hurdle_bcf(observed, pooling="independent")` with K ≥ 3 treatment levels SHALL raise `NotImplementedError` pointing at `pooling="joint"` (the multi-arm path).
 
@@ -227,13 +227,13 @@ The field is added via a MODIFIED delta on the existing locked `MonitoringRecomm
 
 - `comparisons: list[Comparison]` — per-treatment global contrasts vs the reference arm (baseline / Control). Length matches the active treatment count minus 1 (the reference is not a self-comparison).
 - `segments: list[DiscoveredSegment]` — segments discovered by the embedded policy-tree fit (using `analyze`'s `hypothesized_segments` if provided, otherwise the model's discovered splits). Each segment carries the field set pinned in `l2-result-types` `DiscoveredSegment field shape is pinned`.
-- `monitoring: MonitoringRecommendation` — the global decision-theoretic snapshot (the extended shape with `expected_value_of_one_more_round`).
+- `monitoring: MonitoringRecommendation` — the global decision-theoretic snapshot (the extended shape with `expected_value_of_one_more_round`). At K ≥ 3 the global snapshot is computed for the treatment with the largest global posterior-mean contrast (the best challenger); per-treatment snapshots remain available via `posterior.monitoring_recommendation(treatment, segment)`.
 - `cate_per_visitor: np.ndarray` — `(n,)` posterior-mean CATE per visitor; for K ≥ 3 this is `(n, K-1)` carrying per-arm contrasts vs the reference. Computed from `posterior.rpv_cate_samples`.
 - `is_calibrated: bool` — `@property` delegating to `posterior.is_calibrated` (per the `Each result type SHALL also carry an is_calibrated: bool field added by this change` requirement above).
 
 `Comparison` (also frozen, also in `pytyche.contracts`) SHALL carry:
 
-- `treatment: str` — the treatment name being compared (matches a name in `posterior.observed.treatments`).
+- `treatment: str` — the treatment name being compared (matches a name in `posterior.observed.treatment_names`, the derived property pinned in the observed-data extraction requirement below).
 - `probability_positive: float` — `P(lift > 0)` at the global level.
 - `lift_estimate: float` — posterior mean of the CATE for this contrast.
 - `lift_ci: tuple[float, float]` — 80% credible interval on the lift (10th/90th percentile of `rpv_cate_samples` for this contrast).
@@ -271,3 +271,70 @@ These dataclasses are all frozen. The implementer migrates `pytyche.contracts` t
 - **WHEN** `comparison.lift_ci` is compared to the empirical 10th/90th percentiles of those samples
 - **THEN** the bounds match within `1e-6`
 - **AND** the same convention holds for `ChannelLift.ci` against the channel-specific samples
+
+### Requirement: Multi-arm treatment encodings are validated at the fit entry points
+
+Unsupported treatment encodings SHALL fail loudly at the entry point rather than propagate into kernel shape errors or silently fit a wrong model. (This restates the requirement added by `multi-arm-joint-hurdle-bcf` under the entry points as renamed by this change — the guards move with the `fit_joint_hurdle_bcf` → `fit_hurdle_bcf(pooling=)` fold; guard behavior is unchanged.)
+
+- `_compute_basis(Z)` SHALL raise `ValueError` when `Z` carries fewer than two treatment levels (`int(Z.max()) + 1 < 2`).
+- `fit_hurdle_bcf` SHALL raise `ValueError` (at the public entry, before pooling dispatch) when the extracted `Z` does not contain every level `0..K-1` — a missing level would otherwise be fit as a phantom arm whose contrast estimates are prior-only. With variant-order extraction this fires exactly when some `observed.variants[j]` contributes zero rows.
+- `fit_hurdle_bcf(pooling="joint")` SHALL raise `NotImplementedError` for `per_leaf_gamma=True` at K ≥ 3 — the NG per-leaf precision path is binary-arm-only; the K ≥ 3 path runs the NN (homoscedastic) body.
+- `fit_binary_bcf` and `fit_continuous_bcf` SHALL raise `NotImplementedError` when `Z` carries K ≥ 3 treatment levels — multi-arm is available for the hurdle estimator only.
+- (`fit_hurdle_bcf(pooling="independent")` at K ≥ 3 raises `NotImplementedError` per the pooling requirement above, before these guards are relevant.)
+
+#### Scenario: Missing treatment level raises at the hurdle entry point
+- **GIVEN** an `ObservedExperimentData` whose third variant carries zero visitor rows (level 2 absent; K = 3)
+- **WHEN** `pt.fit_hurdle_bcf(observed)` is called
+- **THEN** `ValueError` is raised naming the observed levels and the expected `0..K-1` range
+- **AND** the guard fires before any GFR or MCMC work begins
+
+#### Scenario: per_leaf_gamma is rejected at K >= 3
+- **GIVEN** an `ObservedExperimentData` with K = 3 variants and a config with `per_leaf_gamma=True`
+- **WHEN** `pt.fit_hurdle_bcf(observed, pooling="joint")` is called
+- **THEN** `NotImplementedError` is raised before any sampling
+
+#### Scenario: Constant Z raises in _compute_basis
+- **WHEN** `_compute_basis(Z)` is called with `Z` containing only zeros
+- **THEN** `ValueError` is raised (at least two treatment levels required)
+
+#### Scenario: Binary and continuous fits reject multi-arm Z
+- **WHEN** `fit_binary_bcf` or `fit_continuous_bcf` is called with K = 3 treatment levels
+- **THEN** `NotImplementedError` is raised referencing the hurdle estimator as the only multi-arm surface
+
+## ADDED Requirements
+
+### Requirement: Observed-data extraction at the fit boundary is deterministic and pinned
+
+The fit entry points consume `ObservedExperimentData`; the BCF kernels consume arrays. A single internal adapter SHALL be the only path from one to the other, and every analysis method that needs arrays SHALL reach them through the same adapter (so fit-time and analysis-time encodings cannot drift). The extraction contract:
+
+- **Row order.** Rows are the concatenated variants in variant-list order: `pd.concat([v.visitors for v in observed.variants], ignore_index=True)` — the existing `AlignedVisitorArray` convention. Every per-visitor output (CATE samples, policy-tree routing, analysis arrays) aligns to this order.
+- **Treatment encoding.** `Z[i] = j` for rows contributed by `observed.variants[j]`. The first variant is the control/reference arm (`Z = 0`) per the existing `ObservedExperimentData` convention; variant names are labels only — no name parsing, no reordering. `K = len(observed.variants)`.
+- **Outcome column.** Selected by `observed.metric` through an explicit registry: `"revenue_per_visitor"` → the `revenue` column; `"conversion_rate"` → the `converted` column. An unregistered metric SHALL raise `ValueError` naming the registered metrics. `pt.fit`'s dispatch rules (`l2-analysis-primitives`) operate on this extracted outcome array.
+- **Feature matrix.** Feature columns are the visitors-DataFrame columns minus the `VISITOR_SCHEMA` columns and minus the reserved propensity columns (below). Encoding: categorical/object columns one-hot encoded via `pd.get_dummies(drop_first=True)`; numeric and bool columns cast to float; final column order sorted lexicographically (the deterministic recipe already used by `scripts/calibration_sweep_v2.py`). The same input columns SHALL always produce the same `(X, feature_names)`.
+- **Propensity.** `propensity` (K = 2; semantics `P(Z = 1 | x)`) and `propensity_1` … `propensity_{K−1}` (K ≥ 3; `P(Z = k | x)`) are RESERVED per-visitor column names, documented in `pytyche.contracts` alongside `VISITOR_SCHEMA`. They are excluded from the feature matrix at every K. At K = 2 the adapter forwards the `propensity` column to the fits' `(n,)` propensity parameter when present, else the empirical arm-1 share `n_1 / n` (constant; reproduces the current `pi = 0.5` convention under a balanced design). The GPU estimators currently treat the propensity parameter as reserved/unused (`hurdle/model.py`, `continuous.py` document it as such); this contract pins the data-plumbing shape so adaptively-collected data can carry true propensities without a schema break once an estimator consumes them.
+- **Derived name accessors.** `ObservedExperimentData` SHALL gain read-only properties `control_name: str` (= `variants[0].name`) and `treatment_names: tuple[str, ...]` (= names of `variants[1:]`, in order). Properties, not fields — the `ObservedExperimentData` field inventory and `CONTRACT_VERSION` are unchanged.
+
+#### Scenario: Z follows variant-list order, not variant names
+- **GIVEN** an `ObservedExperimentData` with variants named `["holdout", "aggressive_promo", "baseline_promo"]` in that list order
+- **WHEN** the fit-boundary extraction runs
+- **THEN** rows from `"holdout"` carry `Z = 0`, rows from `"aggressive_promo"` carry `Z = 1`, rows from `"baseline_promo"` carry `Z = 2`
+- **AND** `observed.control_name == "holdout"` and `observed.treatment_names == ("aggressive_promo", "baseline_promo")`
+
+#### Scenario: Feature columns exclude schema and reserved propensity columns
+- **GIVEN** visitors DataFrames carrying the `VISITOR_SCHEMA` columns, two feature columns (`device`, `past_purchases`), and a `propensity` column
+- **WHEN** the extraction runs
+- **THEN** `feature_names` contains only encodings of `device` and `past_purchases` (one-hot `drop_first=True` for `device`, float cast for `past_purchases`), sorted lexicographically
+- **AND** no `VISITOR_SCHEMA` column and no propensity column appears in `feature_names`
+
+#### Scenario: Outcome column follows the metric registry
+- **GIVEN** `observed.metric == "revenue_per_visitor"`
+- **WHEN** the extraction runs
+- **THEN** the outcome array equals the concatenated `revenue` column
+- **AND** for `observed.metric == "conversion_rate"` it equals the concatenated `converted` column cast to float
+- **AND** an unregistered metric string raises `ValueError` naming the registered metrics
+
+#### Scenario: Missing propensity column defaults to the empirical share at K = 2
+- **GIVEN** a K = 2 `ObservedExperimentData` with no `propensity` column and 4,000 of 10,000 visitors in the treatment variant
+- **WHEN** the extraction runs
+- **THEN** the forwarded propensity array is constant `0.4` with shape `(10000,)`
+- **AND** when a `propensity` column IS present, the forwarded array equals that column verbatim

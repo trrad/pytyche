@@ -2,13 +2,13 @@
 
 ### Requirement: pt.fit auto-selects the BCF entry point from data shape
 
-`pt.fit(observed, *, observed_copy="view", calibration=None, seed=0, **kwargs)` SHALL inspect `observed.Y` dtype + value distribution and `observed.Z` cardinality, dispatch to one of three underlying BCF fit functions (`fit_binary_bcf`, `fit_continuous_bcf`, or `fit_hurdle_bcf`), and return the corresponding posterior result type (`BinaryBCFResult`, `ContinuousBCFResult`, or `HurdleBCFResult`). The dispatch SHALL be deterministic: the same `observed` always selects the same fit function.
+`pt.fit(observed, *, observed_copy="view", calibration=None, seed=0, **kwargs)` SHALL inspect the extracted outcome array `Y` (the column selected by `observed.metric` per the `bcf-public-api` observed-data extraction requirement) and the treatment cardinality `K = len(observed.variants)`, dispatch to one of three underlying BCF fit functions (`fit_binary_bcf`, `fit_continuous_bcf`, or `fit_hurdle_bcf`), and return the corresponding posterior result type (`BinaryBCFResult`, `ContinuousBCFResult`, or `HurdleBCFResult`). The dispatch SHALL be deterministic: the same `observed` always selects the same fit function.
 
-Selection rules:
+Selection rules (on the extracted `Y`):
 
-- `observed.Y` consists entirely of values in `{0, 1}` → binary outcome → `fit_binary_bcf`
-- `observed.Y` is continuous (float dtype, fewer than 30% zero entries) → continuous outcome → `fit_continuous_bcf`
-- `observed.Y` is zero-inflated (float dtype, at least 30% zero entries with positive density on the non-zero tail) → hurdle outcome → `fit_hurdle_bcf` (at any K, including K=2; pooling defaults to `"joint"` — the canonical shared-tree fit)
+- `Y` consists entirely of values in `{0, 1}` → binary outcome → `fit_binary_bcf`
+- `Y` is continuous (float dtype, fewer than 30% zero entries) → continuous outcome → `fit_continuous_bcf`
+- `Y` is zero-inflated (float dtype, at least 30% zero entries with positive density on the non-zero tail) → hurdle outcome → `fit_hurdle_bcf` (at any K, including K=2; pooling defaults to `"joint"` — the canonical shared-tree fit)
 
 The hurdle dispatch passes through `pooling="joint"` by default. Users who want the independent two-stage variant call `pt.fit_hurdle_bcf(observed, pooling="independent")` directly, OR pass `pooling="independent"` as a `**kwargs` argument to `pt.fit(observed, pooling="independent")` (the kwarg forwards verbatim per the kwargs-forwarding requirement below). See `bcf-public-api` capability — "fit_hurdle_bcf accepts pooling kwarg with default 'joint'" — for the unified signature and when each mode is appropriate.
 
@@ -87,7 +87,7 @@ Every posterior result type (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBC
 
 These methods SHALL be polymorphic across the three result types — each implementation does the right thing for its posterior shape (continuous, binary, hurdle), returning the same return-type contract.
 
-The methods SHALL reach into `self.observed` for the input arrays they need (X for tree routing, treatments / propensity for IPW where applicable). No method takes `observed` as an explicit argument.
+The methods SHALL reach into `self.observed` for the inputs they need, through the same extraction adapter the fit entry points use (`bcf-public-api`: "Observed-data extraction at the fit boundary is deterministic and pinned") — `X`/`feature_names` for tree routing, variant order for treatment naming, the reserved propensity columns where applicable — so fit-time and analysis-time encodings cannot drift. No method takes `observed` as an explicit argument.
 
 #### Scenario: analyze returns AnalysisResult from any posterior type
 - **GIVEN** a posterior of any of the three result types (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult`)
@@ -223,3 +223,40 @@ The other function-form wrappers (`pt.fit_policy_tree`, `pt.thompson_allocation`
 - **GIVEN** an `ObservedExperimentData` instance
 - **WHEN** `pt.fit_policy_tree(observed, max_depth=3)` is called
 - **THEN** `TypeError` is raised with a message naming the expected posterior result types
+
+### Requirement: K ≥ 3 analysis primitives share one best-arm rule
+
+At K ≥ 3 the posterior CATE field is per-contrast (`rpv_cate_samples: (n, S_total, K − 1)`; contrast `j` is treatment `j + 1` vs control). Every analysis primitive that reduces contrasts to a recommendation SHALL use the same best-arm rule:
+
+> For a contrast vector `δ ∈ R^{K−1}`: `best_arm(δ) = 0` (control) if `max_j δ_j ≤ 0`, else `argmax_j δ_j + 1`.
+
+At K = 2 the rule reduces to the existing `δ > 0` decision, so the binary-arm behavior is unchanged. Per-primitive pins:
+
+- **`thompson_allocation`**: a segment's per-arm allocation is the fraction of posterior draws in which that arm is best under the rule — control included (control wins a draw exactly when every contrast is non-positive) — followed by the ε-clip floor and renormalization. The per-segment dict keys are variant names (control plus all treatments).
+- **`fit_policy_tree`**: tree labels are `best_arm` applied to each visitor's posterior-MEAN contrast vector; the sklearn tree is fit as a multiclass classifier (binary at K = 2 — unchanged). A leaf's recommended arm is its majority label. `DiscoveredSegment.gate_estimate` / `gate_ci` are computed on the in-segment contrast of the segment's recommended arm; for control-recommended segments they are computed on the maximum-mean contrast (the strongest challenger — non-positive by construction), so the gate quantifies how close the best challenger came.
+- **`analyze`**: `comparisons` carries one `Comparison` per treatment (its contrast vs control); `cate_per_visitor` is `(n, K − 1)`; the global `monitoring` snapshot is computed for the best challenger (largest global posterior-mean contrast) per the `bcf-public-api` `AnalysisResult` requirement.
+- **`evaluate_against_truth`**: `cate_rmse` pools squared errors across all `n × (K − 1)` contrast entries against `CalibrationTruth.contrast_cate_per_visitor`; `policy_accuracy` is the fraction of visitors whose predicted best arm equals the truth best arm (the same rule applied to the truth contrast vectors); the oracle-gap metrics evaluate the realized RPV of the predicted policy against the oracle policy under the truth surfaces.
+- **`apply_calibration`**: K = 2 only in this change. At K ≥ 3 it SHALL raise `NotImplementedError` naming the missing piece — per-contrast R(p) recalibration requires the per-contrast SBC machinery, which lands with the `sequential-experiment-api` calibration-artifact work. There is no silent reuse of a K = 2 calibration across contrasts; `Calibration.applies_to` regime-matching additionally rejects cross-regime artifacts.
+
+#### Scenario: thompson_allocation includes control under the best-arm rule
+- **GIVEN** a K = 3 posterior and a segment in which every posterior draw has both contrasts negative
+- **WHEN** `posterior.thompson_allocation(segments=[seg], epsilon=0.0)` is called
+- **THEN** the control arm's allocation is `1.0` and each treatment's is `0.0`
+- **AND** with `epsilon=0.06`, every arm's allocation is ≥ `0.02` and the segment's allocations sum to `1.0` within `1e-6`
+
+#### Scenario: policy-tree labels at K = 3 follow the best-arm rule on mean contrasts
+- **GIVEN** a posterior whose per-visitor posterior-mean contrast vectors are `(-0.3, -0.1)` for group a, `(+0.5, +0.2)` for group b, and `(+0.1, +0.4)` for group c
+- **WHEN** `fit_policy_tree` constructs its training labels
+- **THEN** group a is labeled `0` (control), group b is labeled `1` (arm 1), group c is labeled `2` (arm 2)
+- **AND** at K = 2 the same construction produces the existing binary `δ > 0` labels
+
+#### Scenario: apply_calibration raises at K ≥ 3
+- **GIVEN** a K = 3 `HurdleBCFResult` and any `Calibration` artifact
+- **WHEN** `posterior.apply_calibration(calibration)` is called
+- **THEN** `NotImplementedError` is raised naming per-contrast recalibration as not yet shipped
+
+#### Scenario: evaluate_against_truth pools per-contrast errors at K = 3
+- **GIVEN** a K = 3 posterior, a `PolicyTreeResult`, and a `CalibrationTruth` with `contrast_cate_per_visitor` of length 2
+- **WHEN** `posterior.evaluate_against_truth(tree=tree, truth=truth)` is called
+- **THEN** `cate_rmse` equals the root-mean-square error over all `n × 2` (visitor, contrast) entries
+- **AND** `policy_accuracy` equals the fraction of visitors whose predicted best arm matches the truth best arm under the shared rule
