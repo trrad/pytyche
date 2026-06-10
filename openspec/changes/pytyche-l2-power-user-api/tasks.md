@@ -1,7 +1,7 @@
 ## 1. Upstream prerequisites
 
 - [ ] 1.1 Confirm `bartz-interface-migration` is archived (BCF kernels consume bartz via the OutcomeType / PredictKind enum interface)
-- [ ] 1.2 Confirm `multi-arm-joint-hurdle-bcf` is archived (K-arm `HurdleBCFResult` shape is in place; the analysis methods operate on this shape)
+- [x] 1.2 Confirm `multi-arm-joint-hurdle-bcf` is archived (K-arm `HurdleBCFResult` shape is in place; the analysis methods operate on this shape) [Archived 2026-06-10 to `openspec/changes/archive/2026-06-10-multi-arm-joint-hurdle-bcf`; standing specs synced.]
 - [ ] 1.3 Sanity-check that `fit_hurdle_bcf(observed, pooling="joint")` produces a posterior with the expected K-arm field inventory before drafting the L2 method implementations
 
 ## 2. Documentation + type stubs (doc-first per `api-design-notes-2026-06-03` §10)
@@ -39,9 +39,16 @@ Forcing-function docs are drafted (`docs/concepts/result-objects.md`, `docs/tuto
 - [ ] 3.4 Draft `PolicyTreeResult` frozen dataclass in `src/pytyche/analysis/policy_tree.py` (or similar). Fields per `l2-result-types/spec.md` `PolicyTreeResult carries the documented field inventory` scenario.
 - [ ] 3.5 Pin `DiscoveredSegment` field shape per `l2-result-types/spec.md`. The fields are already in `pytyche.contracts`; verify the existing definition matches the pinned shape, update if drift exists.
 
+## 3b. Observed→arrays extraction adapter
+
+- [ ] 3b.1 Implement the fit-boundary extraction adapter (e.g. `src/pytyche/_internal/extraction.py`) per the `bcf-public-api` delta requirement "Observed-data extraction at the fit boundary is deterministic and pinned": variant-order row concat, `Z` by variant-list position, outcome-column metric registry (`revenue_per_visitor` → `revenue`, `conversion_rate` → `converted`, else `ValueError`), feature columns = schema complement minus reserved propensity columns, `pd.get_dummies(drop_first=True)` + lexicographic sort encoding, propensity column pass-through with empirical-share default at K = 2.
+- [ ] 3b.2 `pytyche.contracts`: document the reserved propensity column names (`propensity`, `propensity_1..propensity_{K-1}`) alongside `VISITOR_SCHEMA` (a module-level reserved-names constant + docstring note that they are NOT feature columns); add `control_name` / `treatment_names` read-only properties to `ObservedExperimentData` (properties, not fields — field inventory and `CONTRACT_VERSION` unchanged).
+- [ ] 3b.3 Wire every fit entry point (`fit`, `fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`) and every analysis method that needs arrays through this single adapter — no second extraction path.
+- [ ] 3b.4 Layer 0/1 tests per the extraction scenarios: Z follows variant-list order (non-alphabetical names), feature exclusion of schema + propensity columns, deterministic `(X, feature_names)` for a fixed column set, metric registry + unknown-metric raise, empirical-share propensity default vs column pass-through, `control_name`/`treatment_names` properties.
+
 ## 4. Observed stashing implementation
 
-- [ ] 4.1 Implement `src/pytyche/_internal/observed.py:freeze_observed(observed, mode)` per design.md §`Stash-observed-on-posterior — Implementation`. Three modes: `"view"`, `"deep"`, `"ref"`.
+- [ ] 4.1 Implement `src/pytyche/_internal/observed.py:freeze_observed(observed, mode)` per design.md §`Stash-observed-on-posterior — Implementation` (DataFrame-aware: rebuilds each `VariantData.visitors` over read-only column views). Three modes: `"view"`, `"deep"`, `"ref"`.
 - [ ] 4.2 Wire the call into every fit entry point as the last step before assembling the result dataclass. The `observed_copy` kwarg flows through.
 - [ ] 4.3 Layer 0 tests per `l2-result-types/spec.md` scenarios: default observed_copy is "view"; view mode raises on mutation; view mode shares buffer with original; deep copy is bit-independent; ref mode is identity; invalid mode raises ValueError.
 - [ ] 4.4 Verify JAX arrays pass through unchanged in all three modes.
@@ -50,7 +57,7 @@ Forcing-function docs are drafted (`docs/concepts/result-objects.md`, `docs/tuto
 ## 5. `pt.fit(observed)` auto-select implementation
 
 - [ ] 5.1 Implement `src/pytyche/bcf/dispatch.py:fit(observed, *, observed_copy="view", calibration=None, seed=0, **kwargs)` per design.md §`pt.fit(observed, ...) auto-select`.
-- [ ] 5.2 Internal helper `_dispatch_fit(observed) -> Callable` inspects `observed.Y` dtype + value distribution and `observed.Z` cardinality, returns the appropriate `fit_*` function reference.
+- [ ] 5.2 Internal helper `_dispatch_fit(observed) -> Callable` inspects the EXTRACTED outcome array (per the 3b adapter and `observed.metric`) and `K = len(observed.variants)`, returns the appropriate `fit_*` function reference.
 - [ ] 5.3 Edge case handling: all-zero Y → `ValueError`; mixed int+float Y → coerce + dispatch; multi-arm Z with binary or continuous Y → `NotImplementedError`.
 - [ ] 5.4 Re-export `pt.fit` from `src/pytyche/__init__.py`.
 - [ ] 5.5 Layer 0 / Layer 1 / Layer 3 tests per `l2-analysis-primitives/spec.md` `pt.fit auto-selects the BCF entry point from data shape` scenarios.
@@ -59,9 +66,9 @@ Forcing-function docs are drafted (`docs/concepts/result-objects.md`, `docs/tuto
 
 - [ ] 6.1 Implement `src/pytyche/analysis/_analyze.py` with the underlying `analyze_joint`, `analyze_continuous`, `analyze_binary` functions. Each takes the posterior + kwargs and returns an `AnalysisResult`.
 - [ ] 6.2 Add `analyze` method to each of `HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult`. Each delegates to its corresponding `analyze_*` function.
-- [ ] 6.3 Implement `src/pytyche/analysis/_policy_tree.py:fit_policy_tree_joint(posterior, **kwargs) -> PolicyTreeResult` and friends. Method on result delegates.
-- [ ] 6.4 Implement `src/pytyche/analysis/_thompson.py:thompson_allocation(posterior, segments, epsilon) -> dict`. Method on result delegates.
-- [ ] 6.5 Implement `src/pytyche/analysis/_calibrate.py:apply_calibration(posterior, calibration) -> <same posterior type>`. Method on result delegates.
+- [ ] 6.3 Implement `src/pytyche/analysis/_policy_tree.py:fit_policy_tree_joint(posterior, **kwargs) -> PolicyTreeResult` and friends. Method on result delegates. K ≥ 3: multiclass labels via the shared best-arm rule on posterior-mean contrasts; control-recommended segments gate on the strongest challenger (per `l2-analysis-primitives` "K ≥ 3 analysis primitives share one best-arm rule").
+- [ ] 6.4 Implement `src/pytyche/analysis/_thompson.py:thompson_allocation(posterior, segments, epsilon) -> dict`. Method on result delegates. Per-draw best-arm frequencies with control included; allocation keys are variant names.
+- [ ] 6.5 Implement `src/pytyche/analysis/_calibrate.py:apply_calibration(posterior, calibration) -> <same posterior type>`. Method on result delegates. K = 2 only: raise `NotImplementedError` at K ≥ 3 (per-contrast R(p) machinery lands with the L1 calibration-artifact work).
 - [ ] 6.6 Reposition `monitoring_recommendation` from `compare.variants` to `posterior.monitoring_recommendation()` method while preserving the existing `compare.variants.monitoring_recommendation` function for backwards compatibility.
 - [ ] 6.7 Implement `evaluate_against_truth` method per `l2-analysis-primitives/spec.md` `evaluate_against_truth populates sim-mode metrics` scenario. Raises `RuntimeError` in real-data mode (truth is None).
 - [ ] 6.8 Implement capability methods: `has_credible_segments(threshold)`, `has_decomposition()`. `has_decomposition` returns `True` for `HurdleBCFResult`, `False` for binary/continuous.

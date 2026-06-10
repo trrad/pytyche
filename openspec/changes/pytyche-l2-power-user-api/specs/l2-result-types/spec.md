@@ -7,7 +7,7 @@
 - `tree: sklearn.tree.DecisionTreeClassifier` — the fitted policy tree partitioning feature space
 - `segments: list[DiscoveredSegment]` — one DiscoveredSegment per leaf, populated with `rule`, `gate_estimate`, `gate_ci`, `stability_score`, `population_share`, `id`
 - `allocation_map: dict[int, dict[str, float]]` — leaf id → per-treatment weight dict; each leaf's dict sums to 1.0 within `1e-6`
-- `stability_scores: dict[int, float]` — leaf id → stability score in `[0, 1]`, derived from posterior credible interval width within the segment
+- `stability_scores: dict[int, float]` — leaf id → bootstrap-replicability stability score in `[0, 1]` (formula pinned in the `stability_score is bootstrap-replicability` requirement below; NOT credible-interval width)
 - `observed: ObservedExperimentData` — reference to the observed data the underlying posterior was fit on
 
 The `tree` field SHALL be a `sklearn.tree.DecisionTreeClassifier` for v0.2. The dataclass is frozen; attempts to assign to its fields SHALL raise `dataclasses.FrozenInstanceError`.
@@ -37,34 +37,34 @@ The `segments` list ordering SHALL correspond to leaf id ordering in `allocation
 
 `HurdleBCFResult`, `ContinuousBCFResult`, and `BinaryBCFResult` SHALL each carry an `observed: ObservedExperimentData` field. The field SHALL hold the observed data the fit consumed, with semantics determined by the `observed_copy` parameter passed to the fit function.
 
-Three modes for `observed_copy`:
+Three modes for `observed_copy`. `ObservedExperimentData` carries pandas DataFrames (each `VariantData.visitors`), not bare numpy arrays, so the view-mode contract is stated in terms of the DataFrames' backing column arrays:
 
-- `"view"` (default): the result's `observed` field SHALL be a shallow clone of the input `ObservedExperimentData`. Every numpy array on the clone SHALL be a read-only view (`np.ndarray.view()` followed by `setflags(write=False)`) over the same underlying buffer as the original. JAX arrays SHALL pass through unchanged.
-- `"deep"`: the result's `observed` field SHALL be a `copy.deepcopy` of the input. All array buffers SHALL be independent copies; mutation of the original input SHALL NOT affect the result's stashed data.
+- `"view"` (default): the result's `observed` field SHALL be a shallow clone of the input `ObservedExperimentData` — new `ObservedExperimentData` and `VariantData` instances whose `visitors` DataFrames are rebuilt over read-only numpy views of the original columns (per-column `view()` + `setflags(write=False)`, assembled with `copy=False`). Zero data-buffer copy; in-place mutation through the stashed clone raises; the buffers remain shared with the caller's original handle. Non-array scalar fields are copied by value.
+- `"deep"`: the result's `observed` field SHALL be a `copy.deepcopy` of the input. All data buffers SHALL be independent copies; mutation of the original input SHALL NOT affect the result's stashed data.
 - `"ref"`: the result's `observed` field SHALL be the input itself (`posterior.observed is observed`). No view wrappers, no copy.
 
 The `observed_copy` parameter SHALL accept exactly these three string values; any other value SHALL raise `ValueError`.
 
 #### Scenario: Default observed_copy is "view"
-- **WHEN** `pt.fit_joint_hurdle_bcf(observed)` is called with no `observed_copy` argument
+- **WHEN** `pt.fit_hurdle_bcf(observed)` is called with no `observed_copy` argument
 - **THEN** `posterior.observed` is a distinct `ObservedExperimentData` instance from `observed`
-- **AND** for every numpy array field on `posterior.observed`, `arr.flags.writeable is False`
-- **AND** the underlying buffer is shared with the original (verified by `np.shares_memory`)
+- **AND** for every variant, every numeric column's backing array on `posterior.observed.variants[j].visitors` has `flags.writeable is False`
+- **AND** the underlying buffers are shared with the original variants' DataFrames (verified by `np.shares_memory` on the column arrays)
 
 #### Scenario: View mode raises on mutation attempt
 - **GIVEN** a posterior fit with default `observed_copy="view"`
-- **WHEN** an assignment to `posterior.observed.X[0, 0] = 999` is attempted
+- **WHEN** an in-place assignment to a cell of `posterior.observed.variants[0].visitors` (e.g. via `.iloc`) is attempted
 - **THEN** `ValueError` is raised with a message about read-only assignment
 
 #### Scenario: View mode shares buffer with original
 - **GIVEN** a posterior fit with default `observed_copy="view"`
-- **WHEN** the caller mutates `original_observed.X[0, 0] = 999` (the original input's array)
-- **THEN** `posterior.observed.X[0, 0] == 999` (shared buffer reflects the mutation)
+- **WHEN** the caller mutates a cell of the ORIGINAL input's `variants[0].visitors` (the caller's handle is not read-only)
+- **THEN** the corresponding cell of `posterior.observed.variants[0].visitors` reflects the mutation (shared buffer)
 
 #### Scenario: Deep copy mode is bit-independent
 - **GIVEN** a posterior fit with `observed_copy="deep"`
-- **WHEN** the caller mutates `original_observed.X[0, 0] = 999`
-- **THEN** `posterior.observed.X[0, 0]` is unchanged (independent buffer)
+- **WHEN** the caller mutates a cell of the original input's `variants[0].visitors`
+- **THEN** the corresponding cell of `posterior.observed.variants[0].visitors` is unchanged (independent buffer)
 
 #### Scenario: Ref mode is identity
 - **GIVEN** a posterior fit with `observed_copy="ref"`
@@ -110,7 +110,7 @@ The propagation is `is`-identity, not deep equality. The chain of derivations SH
 - `gate_ci: tuple[float, float]` — 80% credible interval on the GATE (lower bound, upper bound). Per the contracts.py convention; tighter than 95% to bias toward action.
 - `population_share: float` — fraction of the population assigned to this segment, in `[0, 1]` (renamed from existing `segment_pct`; `segment_size` is dropped because it's recoverable as `population_share × n`)
 - `stability_score: float` — bootstrap-replicability score in `[0, 1]`; formula pinned in the next requirement below
-- `arm_best_probabilities: dict[str, float]` — per-treatment posterior probability that this arm is best in this segment, keyed by treatment name; values sum to `1.0` within `1e-6`. Surfaces the engine's confidence per arm per segment for decision flows that need it (drop-treatment, re-allocate, "what's the engine's confidence in this cell").
+- `arm_best_probabilities: dict[str, float]` — per-arm posterior probability that this arm is best in this segment under the shared best-arm rule (`l2-analysis-primitives`: "K ≥ 3 analysis primitives share one best-arm rule"), keyed by variant name and INCLUDING the control arm (control wins a draw when every contrast is non-positive); values sum to `1.0` within `1e-6`. Surfaces the engine's confidence per arm per segment for decision flows that need it (drop-treatment, re-allocate, "what's the engine's confidence in this cell").
 
 The dataclass is frozen. The `DiscoveryProvenance` type (currently in `contracts.py:243-254`) carries `stability_score`, `gate_estimate`, and `segment_size`; the implementer SHALL migrate `DiscoveryProvenance` to use `population_share` instead of `segment_size` for consistency.
 
@@ -123,7 +123,7 @@ The dataclass is frozen. The `DiscoveryProvenance` type (currently in `contracts
 - **AND** `seg.gate_ci` is a 2-tuple of floats with `seg.gate_ci[0] <= seg.gate_ci[1]`
 - **AND** `seg.population_share` is a float in `[0, 1]`
 - **AND** `seg.stability_score` is a float in `[0, 1]`
-- **AND** `seg.arm_best_probabilities` is a `dict[str, float]` where keys are treatment names from `posterior.observed.treatments` and values sum to `1.0` within `1e-6`
+- **AND** `seg.arm_best_probabilities` is a `dict[str, float]` whose keys are `(posterior.observed.control_name, *posterior.observed.treatment_names)` and whose values sum to `1.0` within `1e-6`
 
 #### Scenario: gate_ci is 80% by convention
 - **GIVEN** a `DiscoveredSegment` returned by `posterior.fit_policy_tree(...)`
@@ -131,11 +131,11 @@ The dataclass is frozen. The `DiscoveryProvenance` type (currently in `contracts
 - **THEN** `gate_ci[0]` matches the 10th percentile and `gate_ci[1]` matches the 90th percentile of the in-segment CATE samples within `1e-6`
 
 #### Scenario: arm_best_probabilities sum to 1 within tolerance
-- **GIVEN** a `DiscoveredSegment` with K active treatments
+- **GIVEN** a `DiscoveredSegment` from a K-arm experiment (K variants including control)
 - **WHEN** `sum(seg.arm_best_probabilities.values())` is computed
 - **THEN** the result is `1.0` within `1e-6`
 - **AND** each value is in `[0.0, 1.0]`
-- **AND** the dict has exactly K entries (one per active treatment in `posterior.observed.treatments`)
+- **AND** the dict has exactly K entries — one per variant, control included
 
 #### Scenario: DiscoveredSegment is frozen
 - **WHEN** an attempt is made to assign to `seg.gate_estimate`
