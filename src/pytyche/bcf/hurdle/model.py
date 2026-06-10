@@ -261,10 +261,13 @@ def fit_joint_hurdle_bcf(
     K = 2 (binary treatment, ``Z in {0, 1}``) routes to the legacy
     binary-arm path, which is bit-identical to the pre-change implementation.
     K >= 3 routes to the multivariate path, which fits one shared prognostic
-    forest (mu) and one treatment forest whose leaves carry a (K-1) contrast
-    vector — one entry per treatment-vs-control comparison.  Every posterior
-    draw produces a *joint* sample over all K-1 contrasts, so the contrasts
-    are correlated within each draw rather than estimated independently.
+    forest (mu) and one treatment forest whose leaves carry a (K-1) vector of
+    contrast-basis coefficients.  (The leaf components are coupled coordinates,
+    not per-treatment effects — the control basis row loads on every column —
+    but the composed ``rpv_cate_samples`` ARE genuine treatment-vs-control
+    contrasts, evaluated per arm and differenced.)  Every posterior draw
+    produces a *joint* sample over all K-1 contrasts, so the contrasts are
+    correlated within each draw rather than estimated independently.
 
     For K >= 3, ``_compute_basis(Z)`` returns an ``(n, K-1)`` matrix with
     treatment-vs-control reference coding: column j is ``+0.5`` if

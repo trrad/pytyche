@@ -1035,6 +1035,7 @@ def compute_potential_outcomes(
     """Compute per-visitor potential outcomes and derive truth arrays.
 
     Dispatches based on ``metric_mode.n_treatments``:
+
     - ``n_treatments == 2`` (paired form): routes to ``_compute_binary_truth``
       or ``_compute_hurdle_truth`` exactly as before.
     - ``n_treatments >= 3`` (multi-treatment form): routes to

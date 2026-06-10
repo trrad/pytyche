@@ -1,7 +1,7 @@
 ---
 title: Multi-arm hurdle BCF
 review-state: drafting
-last-human-review: "2026-06-09"
+last-human-review: "2026-06-10"
 depends-on:
   - src/pytyche/bcf/hurdle/model.py
   - src/pytyche/bcf/hurdle/compose.py
@@ -25,11 +25,12 @@ it does, and what the resulting result shapes look like.
 ## How a multi-arm fit is structured
 
 A K-arm fit uses a **single shared prognostic forest** (the μ forest, common to
-every arm) and **one treatment forest** whose leaves carry a `(K−1)` contrast
-vector — one entry per treatment-vs-control comparison. Every posterior draw
-produces a *joint* sample over all K−1 contrasts for each visitor: the contrasts
-come from a single multivariate leaf draw, so they stay correlated rather than
-being estimated in isolation.
+every arm) and **one treatment forest** whose leaves carry a `(K−1)` vector of
+contrast-basis coefficients. Every posterior draw produces a *joint* sample over
+all K−1 treatment-vs-control contrasts for each visitor: the per-arm outcomes
+are evaluated from a single multivariate leaf draw and differenced against
+control, so the contrasts stay correlated rather than being estimated in
+isolation.
 
 That joint structure is the defining property of the estimator, and it is what
 makes the multi-arm posterior usable for adaptive targeting. Three things follow
@@ -93,14 +94,23 @@ as the binary case:
 - Column j is `−0.5` if `Z = 0` (control).
 - Column j is `0` otherwise.
 
-Control is the baseline. Each of the K−1 tau-forest leaf positions has
-a direct interpretation as "treatment j+1 vs. control GATE" for a
-visitor. The prognostic forest (μ) absorbs the control response and is
-unaffected by the contrast coding — its basis is `ones(n)` at every K.
+Control is the baseline, and it loads on **every** contrast column: a control
+visitor's predicted response is `μ − 0.5·Σ_j τ_j`, while a treatment-j+1
+visitor's is `μ + 0.5·τ_j`. Two consequences worth being precise about:
 
-Reference coding gives each contrast a direct "treatment j+1 vs. control"
-interpretation — exactly what the downstream recommendation engine (Thompson
-allocation, graduation-candidate detection) operates on.
+- The **leaf component** `τ_j` is *not* itself the treatment-j+1-vs-control
+  effect (except at K = 2, where the coding collapses to the binary case).
+  The model-implied contrast is `0.5·τ_j + 0.5·Σ_k τ_k` — the leaf coordinates
+  are coupled.
+- The **composed outputs are genuine contrasts**: the composition kernel
+  evaluates each arm's potential outcome from the same draw (control at
+  `μ − 0.5·Στ`, arm k at `μ + 0.5·τ_{k−1}`) and differences them, so
+  `rpv_cate_samples[:, :, j]` is exactly the treatment-j+1-vs-control RPV
+  CATE — what the downstream recommendation engine (Thompson allocation,
+  graduation-candidate detection) operates on.
+
+The prognostic forest (μ) keeps a scalar `ones(n)` basis at every K; at K ≥ 3
+the tau forest contributes the `−0.5·Στ` term to control predictions.
 
 ## The multivariate Normal-Normal conjugate at Stage 1b
 
@@ -128,10 +138,15 @@ The `σ²_sev` scaling on the severity `sum_h2` matrix must be carried
 through — dropping it (treating both channels as `σ² = 1`) is a silent
 miscalibration bug.
 
-The prior precision is fixed and diagonal — `(1/τ_chan) · I` per channel
-— preserving the binary-arm semantics (each contrast has the same prior
-variance as the binary-arm scalar leaf). It is not sampled; there is no
-Inverse-Wishart hyperprior on the leaf covariance in v0.2.
+The prior precision is fixed and diagonal — `(1/τ_chan) · I` per channel —
+on the leaf **components**. Because the contrasts mix the components (control
+loads on every column), the implied prior on the treatment-vs-control
+contrasts grows with K and is positively correlated across contrasts:
+per-contrast prior variance `0.25·(K+2)·τ_chan` (equal to the binary-arm
+prior at K = 2; 3× it at K = 10) with prior correlation `(K+1)/(K+2)`.
+This is a shared-effect shrinkage structure — contrasts pool toward each
+other a priori — which intensifies at large K. The prior is not sampled;
+there is no Inverse-Wishart hyperprior on the leaf covariance in v0.2.
 
 The **mu (prognostic) forest stays scalar at every K.** Only the tau
 forest's `(n, K−1)` basis triggers the multivariate leaf body. The

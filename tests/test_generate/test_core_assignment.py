@@ -656,7 +656,7 @@ class TestKTreatmentAssignAndObserve:
             cond_mean_m = float(np.sum(p_k * m_k) / sum_p)
             second_moment = float(np.sum(p_k * (m_k**2) * np.exp(sigma_k**2)) / sum_p)
             se_rev = float(np.sqrt(max(second_moment - cond_mean_m**2, 0.0) / n_conv))
-            empirical_mean_rev = float(converters["revenue"].to_numpy().mean())
+            empirical_mean_rev = float(np.asarray(converters["revenue"]).mean())
             assert abs(empirical_mean_rev - cond_mean_m) < 5 * se_rev, (
                 f"Level k={k} empirical mean converter revenue "
                 f"{empirical_mean_rev:.2f} deviates from the conversion-weighted "
