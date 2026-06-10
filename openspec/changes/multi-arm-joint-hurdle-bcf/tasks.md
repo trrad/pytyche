@@ -127,7 +127,7 @@ This is the load-bearing verification gate. The binary-arm fingerprints MUST be 
 ## 14. Pre-archive cleanup
 
 - [x] 14.1 Run `openspec validate multi-arm-joint-hurdle-bcf` — confirm clean.
-- [ ] 14.2 Run `/opsx:verify multi-arm-joint-hurdle-bcf` (or the verify skill manually) — confirm clean. Drift detector pre-vs-post on the polished tier for any change touching `src/pytyche/bcf/**/*.py`.
+- [x] 14.2 Run `/opsx:verify multi-arm-joint-hurdle-bcf` (or the verify skill manually) — confirm clean. Drift detector pre-vs-post on the polished tier for any change touching `src/pytyche/bcf/**/*.py`. [Verified 2026-06-10: validate clean; suites green (109 CPU contract / 14 GPU / 329 generator); frontmatter schema 10/10; polished-tier drift Δ=0 vs merge-base (13 drifted docs at HEAD are all `drafting`-tier — warning only). Contract-test edits this change were quality-strengthening (independent references, non-degenerate params), reviewed in-session.]
 - [x] 14.3 Confirm `docs/concepts/bcf-calibration-at-scale.md` carries the `compute_channel_correction` removal note and no doc still references the removed symbol.
 - [x] 14.4 Confirm the bartz vendor pin is unchanged from the start of this change (no submodule bump, no vendor patch).
-- [ ] 14.5 Confirm the `bcf-public-api` and `generator-core` standing specs reflect the modified requirements post-archive (the spec deltas land in the standing specs — including the `compute_channel_correction` removal from the reachable-symbols requirement).
+- [x] 14.5 Confirm the `bcf-public-api` and `generator-core` standing specs reflect the modified requirements post-archive (the spec deltas land in the standing specs — including the `compute_channel_correction` removal from the reachable-symbols requirement). [Synced 2026-06-10: 5 MODIFIED + 1 ADDED requirement merged into `bcf-public-api`, 3 MODIFIED into `generator-core`; `openspec validate --all` clean (13/13).]
