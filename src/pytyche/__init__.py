@@ -107,10 +107,17 @@ def __getattr__(name: str):
     Caches the result on this module so subsequent accesses are direct.
     Raises AttributeError for unknown names (standard import protocol).
     """
+    import importlib
+
+    if name == "generators":
+        # `pt.generators.<template>(...)` attribute-access sugar: the value of
+        # the attribute is the submodule itself (which resolves template names
+        # via its own module __getattr__). The import system caches it on this
+        # package after the first import.
+        return importlib.import_module("pytyche.generators")
     module_path = _LAZY.get(name)
     if module_path is None:
         raise AttributeError(f"module 'pytyche' has no attribute {name!r}")
-    import importlib
 
     module = importlib.import_module(module_path)
     value = getattr(module, name)
