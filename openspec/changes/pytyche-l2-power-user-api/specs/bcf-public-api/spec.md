@@ -91,7 +91,7 @@ Both modes SHALL return a `HurdleBCFResult` carrying `rpv_cate_samples` and the 
 
 `pooling="independent"` is binary-arm-only: the two-stage composer is built on `fit_binary_bcf` + `fit_continuous_bcf`, which reject multi-arm `Z`. `fit_hurdle_bcf(observed, pooling="independent")` with K ≥ 3 treatment levels SHALL raise `NotImplementedError` pointing at `pooling="joint"` (the multi-arm path).
 
-Internal mechanics: `pytyche.bcf.hurdle._fit_joint_hurdle_bcf` (the prior `fit_joint_hurdle_bcf` body) and `pytyche.bcf.hurdle._fit_independent_hurdle_bcf` (the prior `fit_hurdle_bcf` body in `compose.py`) become private helpers; the public `fit_hurdle_bcf` dispatches on the `pooling` kwarg. The `target/sequential.py` and `scripts/calibration_sweep_v2.py` call sites are migrated to call `fit_hurdle_bcf` (default pooling="joint") instead of `fit_joint_hurdle_bcf`. The regression-fingerprint baselines (`BASELINE_HURDLE` for independent, `BASELINE_JOINT_SINGLE` for joint) are preserved bit-for-bit; the test suite parameterizes hurdle tests over the two pooling modes.
+Internal mechanics: `pytyche.bcf.hurdle._fit_joint_hurdle_bcf` (the prior `fit_joint_hurdle_bcf` body) and `pytyche.bcf.hurdle._fit_independent_hurdle_bcf` (the prior `fit_hurdle_bcf` body in `compose.py`) become private helpers; the public `fit_hurdle_bcf` dispatches on the `pooling` kwarg. The `scripts/calibration_sweep_v2.py` call site is migrated to the public `fit_hurdle_bcf` (it already holds an `ObservedExperimentData`; default pooling="joint"). The `target/sequential.py` research-script loop — which builds raw arrays internally and is deprecated/rebuilt by `sequential-experiment-api` — migrates to the private `_fit_joint_hurdle_bcf` with a comment marking it a pre-L1 internal consumer; the `fit_joint_hurdle_bcf` name disappears everywhere. The regression-fingerprint baselines (`BASELINE_HURDLE` for independent, `BASELINE_JOINT_SINGLE` for joint) are preserved bit-for-bit on the private raw-array helpers, and a wrapper-equivalence test pins that the public `fit_hurdle_bcf(observed)` produces numerically identical posterior arrays to the private helper invoked on `extract_fit_arrays(observed)`'s outputs with the same config — transferring the baseline guarantee to the public surface. The test suite parameterizes hurdle tests over the two pooling modes.
 
 The default `pooling="joint"` reflects pytyche's methodological recommendation — the joint shared-tree borrows strength across the conversion and severity channels and is the v0.2+ canonical fit. Users with channels driven by different feature subsets (where the shared-topology assumption is wrong) opt in to `pooling="independent"`. The choice is documented in [docs/concepts/multi-arm-hurdle-bcf.md](TODO).
 
@@ -133,10 +133,16 @@ The default `pooling="joint"` reflects pytyche's methodological recommendation �
 - **THEN** `ImportError` is raised
 - **AND** the error message points at `fit_hurdle_bcf(pooling="joint")` as the replacement
 
-#### Scenario: target/sequential.py and calibration_sweep_v2.py use fit_hurdle_bcf
-- **WHEN** the imports in `pytyche.target.sequential` and `scripts/calibration_sweep_v2.py` are inspected
-- **THEN** both import `fit_hurdle_bcf` (not the prior `fit_joint_hurdle_bcf`)
-- **AND** the default-kwarg call produces a `HurdleBCFResult` with `pooling="joint"`
+#### Scenario: calibration_sweep_v2.py uses the public fit_hurdle_bcf; sequential.py uses the private helper
+- **WHEN** the imports in `scripts/calibration_sweep_v2.py` and `pytyche.target.sequential` are inspected
+- **THEN** `calibration_sweep_v2.py` imports the public `fit_hurdle_bcf` (not the prior `fit_joint_hurdle_bcf`) and its default-kwarg call produces a `HurdleBCFResult` with `pooling="joint"`
+- **AND** `pytyche.target.sequential` imports `_fit_joint_hurdle_bcf` (the private helper) with a comment marking it a pre-L1 internal consumer slated for the `sequential-experiment-api` rebuild
+- **AND** the name `fit_joint_hurdle_bcf` appears nowhere outside the archive
+
+#### Scenario: Public wrapper is numerically identical to the private helper
+- **GIVEN** an `ObservedExperimentData` and a seed
+- **WHEN** `pt.fit_hurdle_bcf(observed, seed=s, **fit_kwargs)` and `_fit_joint_hurdle_bcf(X, Z, Y, propensity, config)` are called, where `(X, Z, Y, propensity)` come from `extract_fit_arrays(observed)` and `config` carries the same fit kwargs and `random_seed=s`
+- **THEN** the two posteriors' sample arrays are numerically identical (bit-for-bit) — the public wrapper adds plumbing (extraction, stashing, provenance), never numerics
 
 ### Requirement: Pure-math primitives produce deterministic, locked outputs
 

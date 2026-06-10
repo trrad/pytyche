@@ -212,6 +212,22 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
   User comprehension-check on cell/sequential pattern passed before dispatch; found
   + noted stale "CURRENT round's CATEs" text in L1 design step 3 (superseded by its
   own cumulative-CATEs section) → fix at task 12.4.
-- NEXT: section 3a (hurdle unification — privatize fits, public dispatch wrapper,
-  renames) interleaved with section 4 (freeze_observed — needed by 3a.2's
-  observed_copy kwarg). Then 3.2/3.3 dataclass fields, then 3b.3 wiring.
+- [x] **Batch 4 — freeze_observed (4.1/4.3/4.4).** `pytyche/_internal/observed.py`
+  per design sketch; 6 contract tests in tests/test_internal/test_freeze_observed.py
+  (TDD red-first). EMPIRICAL: pandas 3.0.3 `pd.DataFrame({c: readonly_view}, copy=False)`
+  preserves np.shares_memory AND .iloc write raises "assignment destination is
+  read-only" — the CoW concern is moot. 4.4 closed vacuous (owner-approved): no
+  ObservedExperimentData field can carry a JAX array; docstring note records it.
+  4.3 note: helper-level semantics tested; fit-entry GIVEN/WHEN forms assert at
+  4.2 wiring. Pyright line-72 "unreachable" hint = Literal-narrowing artifact
+  (runtime-reachable, fail-loud kept). 4.2 + 4.5 still open (need public wrappers).
+- NEXT: section 3a (hurdle unification) + 3.2/3.3 dataclass fields. KNOWN DESIGN
+  POINTS to resolve at 3a Phase A: (a) new result fields must be kw_only
+  (defaulted fields exist mid-inventory; pooling is no-default-by-spec →
+  dataclasses.field(kw_only=True)); (b) fingerprint strategy — recorded baselines
+  are RAW-ARRAY inputs; public wrapper takes observed → preserve fingerprints on
+  the private helpers + add a wrapper-equals-helper bit-identity bridge test
+  (wrapper adds no numerics), rather than inverting extraction to synthesize
+  observed; (c) is_calibrated field (bcf-public-api delta) folds into 3.2's
+  RESULT_FIELDS_SNAPSHOTS_V3 work; (d) check compose.py independent-composer
+  current return type before drafting (3a.3 "populate channel-specific fields").
