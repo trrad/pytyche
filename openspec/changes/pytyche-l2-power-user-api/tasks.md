@@ -48,10 +48,10 @@ Forcing-function docs are drafted (`docs/concepts/result-objects.md`, `docs/tuto
 
 ## 4. Observed stashing implementation
 
-- [ ] 4.1 Implement `src/pytyche/_internal/observed.py:freeze_observed(observed, mode)` per design.md §`Stash-observed-on-posterior — Implementation` (DataFrame-aware: rebuilds each `VariantData.visitors` over read-only column views). Three modes: `"view"`, `"deep"`, `"ref"`.
+- [x] 4.1 Implement `src/pytyche/_internal/observed.py:freeze_observed(observed, mode)` per design.md §`Stash-observed-on-posterior — Implementation` (DataFrame-aware: rebuilds each `VariantData.visitors` over read-only column views). Three modes: `"view"`, `"deep"`, `"ref"`.
 - [ ] 4.2 Wire the call into every fit entry point as the last step before assembling the result dataclass. The `observed_copy` kwarg flows through.
-- [ ] 4.3 Layer 0 tests per `l2-result-types/spec.md` scenarios: default observed_copy is "view"; view mode raises on mutation; view mode shares buffer with original; deep copy is bit-independent; ref mode is identity; invalid mode raises ValueError.
-- [ ] 4.4 Verify JAX arrays pass through unchanged in all three modes.
+- [x] 4.3 Layer 0 tests per `l2-result-types/spec.md` scenarios: default observed_copy is "view"; view mode raises on mutation; view mode shares buffer with original; deep copy is bit-independent; ref mode is identity; invalid mode raises ValueError. [Helper-level: `tests/test_internal/test_freeze_observed.py` (6 tests). The fit-entry-point GIVEN/WHEN forms are asserted when 4.2 wiring lands (sections 3a/5 tests).]
+- [x] 4.4 Verify JAX arrays pass through unchanged in all three modes. [Closed as vacuous (owner-approved): no `ObservedExperimentData` field can carry a JAX array (pandas DataFrames + scalars only); docstring note in `_internal/observed.py` records the immutability argument.]
 - [ ] 4.5 Confirm `posterior.observed` propagates by `is`-identity through `apply_calibration` and `fit_policy_tree` (Layer 3 invariant tests per `l2-result-types/spec.md` `Observed stashing propagates through derived results` scenarios).
 
 ## 5. `pt.fit(observed)` auto-select implementation
