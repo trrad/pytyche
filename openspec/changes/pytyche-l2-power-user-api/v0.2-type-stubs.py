@@ -406,7 +406,7 @@ class NextRoundPlan:
 # ============================================================================
 
 
-DataSource = Callable[
+Generator = Callable[
     [int, NextRoundPlan],
     tuple[ObservedExperimentData, CalibrationTruth | None],
 ]
@@ -416,8 +416,8 @@ sim mode; real-data users write their own.
 """
 
 
-def from_generator(generator: object) -> DataSource:
-    """Wrap a DGP generator template as a DataSource callable.
+def from_generator(generator: object) -> Generator:
+    """Wrap a DGP generator template as a Generator callable.
 
     OPEN: what's the actual Generator type? Currently
           ``pytyche.generators.scenarios.TEMPLATES[name](...)`` returns
@@ -468,7 +468,7 @@ class SequentialExperiment:
     def __init__(
         self,
         *,
-        data_source: DataSource,
+        data_source: Generator,
         schedule: Schedule,
         treatments: list[str],
         cells: list[Cell] | None = None,         # initial cells; default
@@ -569,7 +569,7 @@ class SequentialExperiment:
 
 def sequential_experiment(
     *,
-    data_source: DataSource,
+    data_source: Generator,
     schedule: Schedule,
     treatments: list[str],
     cells: list[Cell] | None = None,
@@ -602,7 +602,7 @@ def sequential_experiment(
 
 def power(
     *,
-    data_source: DataSource,            # the DGP being planned against
+    data_source: Generator,            # the DGP being planned against
     n: int | None = None,
     effect: float | None = None,
     power: float | None = None,

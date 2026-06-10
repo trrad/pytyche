@@ -110,6 +110,52 @@ VISITOR_SCHEMA: dict[str, str] = {
     "sessions_count": "int64",       # number of sessions observed
 }
 
+#: Reserved per-visitor column name for binary-arm propensity scores.
+#:
+#: At K=2 this column carries ``P(Z=1 | x)`` — the probability of assignment
+#: to the treatment variant given visitor covariates.  At K≥3 the multi-arm
+#: equivalents are ``propensity_1 … propensity_{K-1}`` (``P(Z=k | x)``),
+#: following the ``RESERVED_PROPENSITY_PREFIX`` pattern.
+#:
+#: These columns are NEVER features — the fit-boundary adapter excludes them
+#: from the feature matrix ``X`` at every K.  Use ``is_reserved_propensity_column``
+#: to test any column name against the full reserved set.
+RESERVED_PROPENSITY_COLUMN: str = "propensity"
+
+#: Prefix for multi-arm propensity columns (``propensity_0``, ``propensity_1``, …).
+#:
+#: Any column whose name is exactly ``RESERVED_PROPENSITY_COLUMN`` or matches
+#: ``RESERVED_PROPENSITY_PREFIX + <digits>`` is reserved and excluded from the
+#: feature matrix.  The ``propensity_0`` form is included as a deliberate
+#: fail-safe — it is not a standard K≥3 propensity column, but admitting it
+#: prevents accidental leakage of propensity-like columns into HTE discovery.
+RESERVED_PROPENSITY_PREFIX: str = "propensity_"
+
+
+def is_reserved_propensity_column(name: str) -> bool:
+    """Return True if *name* is a reserved propensity column name.
+
+    Reserved names:
+    - exactly ``"propensity"``  (K=2: ``P(Z=1 | x)``)
+    - ``"propensity_<digits>"`` (K≥3: ``P(Z=k | x)``; also matches
+      ``propensity_0`` as a deliberate fail-safe superset)
+
+    Any column matching this predicate is excluded from the feature matrix
+    by the fit-boundary extraction adapter.
+
+    Args:
+        name: Column name to test.
+
+    Returns:
+        True when the column is reserved; False otherwise.
+    """
+    if name == RESERVED_PROPENSITY_COLUMN:
+        return True
+    if name.startswith(RESERVED_PROPENSITY_PREFIX):
+        suffix = name[len(RESERVED_PROPENSITY_PREFIX):]
+        return suffix.isdigit()
+    return False
+
 
 # ---------------------------------------------------------------------------
 # Segment contracts (cross-cutting axis)
@@ -345,6 +391,11 @@ class ObservedExperimentData:
         metric: Canonical metric name (e.g. ``"revenue_per_visitor"``).
         variants: List of variant data, minimum 2.  The first variant is
             conventionally the control/baseline.
+
+    Derived accessors (read-only properties, not dataclass fields):
+        control_name: Name of the first variant (the control/reference variant).
+        treatment_names: Tuple of names of all non-control variants, in
+            variant-list order.
     """
 
     CONTRACT_VERSION: ClassVar[int] = 1
@@ -364,6 +415,20 @@ class ObservedExperimentData:
             raise ValueError(
                 f"Duplicate variant names: {names}"
             )
+
+    @property
+    def control_name(self) -> str:
+        """Name of the reference/control variant (``variants[0].name``)."""
+        return self.variants[0].name
+
+    @property
+    def treatment_names(self) -> tuple[str, ...]:
+        """Names of the non-control variants in variant-list order.
+
+        Returns a tuple of ``variants[1:].name`` values.  At K=2 this is a
+        single-element tuple; at K≥3 it carries all treatment variant names.
+        """
+        return tuple(v.name for v in self.variants[1:])
 
 
 # ---------------------------------------------------------------------------

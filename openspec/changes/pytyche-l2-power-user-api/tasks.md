@@ -20,7 +20,7 @@ Forcing-function docs are drafted (`docs/concepts/result-objects.md`, `docs/tuto
 
 ## 3. Type stubs and dataclass extensions
 
-- [ ] 3.1 Move `docs/scratch/v0.2-type-stubs.py` into the change folder; rename `DataSource` → `Generator`; remove references to `pt.discover_segments` (superseded by `pt.analyze` polymorphic dispatch).
+- [x] 3.1 Move `docs/scratch/v0.2-type-stubs.py` into the change folder; rename `DataSource` → `Generator`; remove references to `pt.discover_segments` (superseded by `pt.analyze` polymorphic dispatch).
 - [ ] 3.2 Add `observed: ObservedExperimentData` field to `HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult` in `src/pytyche/bcf/config.py`. Update `RESULT_FIELDS_SNAPSHOTS_V3` baseline.
 - [ ] 3.3 Add `observed_copy: Literal["view", "deep", "ref"] = "view"` keyword-only parameter to all four fit functions (`fit`, `fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`).
 
@@ -41,10 +41,10 @@ Forcing-function docs are drafted (`docs/concepts/result-objects.md`, `docs/tuto
 
 ## 3b. Observed→arrays extraction adapter
 
-- [ ] 3b.1 Implement the fit-boundary extraction adapter (e.g. `src/pytyche/_internal/extraction.py`) per the `bcf-public-api` delta requirement "Observed-data extraction at the fit boundary is deterministic and pinned": variant-order row concat, `Z` by variant-list position, outcome-column metric registry (`revenue_per_visitor` → `revenue`, `conversion_rate` → `converted`, else `ValueError`), feature columns = schema complement minus reserved propensity columns, `pd.get_dummies(drop_first=True)` + lexicographic sort encoding, propensity column pass-through with empirical-share default at K = 2.
-- [ ] 3b.2 `pytyche.contracts`: document the reserved propensity column names (`propensity`, `propensity_1..propensity_{K-1}`) alongside `VISITOR_SCHEMA` (a module-level reserved-names constant + docstring note that they are NOT feature columns); add `control_name` / `treatment_names` read-only properties to `ObservedExperimentData` (properties, not fields — field inventory and `CONTRACT_VERSION` unchanged).
+- [x] 3b.1 Implement the fit-boundary extraction adapter (e.g. `src/pytyche/_internal/extraction.py`) per the `bcf-public-api` delta requirement "Observed-data extraction at the fit boundary is deterministic and pinned": variant-order row concat, `Z` by variant-list position, outcome-column metric registry (`revenue_per_visitor` → `revenue`, `conversion_rate` → `converted`, else `ValueError`), feature columns = schema complement minus reserved propensity columns, `pd.get_dummies(drop_first=True)` + lexicographic sort encoding, propensity column pass-through with empirical-share default at K = 2.
+- [x] 3b.2 `pytyche.contracts`: document the reserved propensity column names (`propensity`, `propensity_1..propensity_{K-1}`) alongside `VISITOR_SCHEMA` (a module-level reserved-names constant + docstring note that they are NOT feature columns); add `control_name` / `treatment_names` read-only properties to `ObservedExperimentData` (properties, not fields — field inventory and `CONTRACT_VERSION` unchanged).
 - [ ] 3b.3 Wire every fit entry point (`fit`, `fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`) and every analysis method that needs arrays through this single adapter — no second extraction path.
-- [ ] 3b.4 Layer 0/1 tests per the extraction scenarios: Z follows variant-list order (non-alphabetical names), feature exclusion of schema + propensity columns, deterministic `(X, feature_names)` for a fixed column set, metric registry + unknown-metric raise, empirical-share propensity default vs column pass-through, `control_name`/`treatment_names` properties.
+- [x] 3b.4 Layer 0/1 tests per the extraction scenarios: Z follows variant-list order (non-alphabetical names), feature exclusion of schema + propensity columns, deterministic `(X, feature_names)` for a fixed column set, metric registry + unknown-metric raise, empirical-share propensity default vs column pass-through, `control_name`/`treatment_names` properties.
 
 ## 4. Observed stashing implementation
 

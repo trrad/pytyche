@@ -194,4 +194,24 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
 - **DEFERRED within section 2:** 2.7/2.8/2.9 (autodoc reference pages, docstring
   extension, coverage baseline) wait until the code sections land — autodoc pages
   for not-yet-existing symbols would break sphinx-build. Do after section 7.
-- NEXT: 2.5 (glossary) + 2.6 (sequential-targeting.md), then section 3/3a.
+- [x] **Batch 3 — 2.5/2.6 + 3.1 + extraction adapter (3b.1/3b.2/3b.4).**
+  Glossary gained 8 L2 entries (+ stability-score entry rewritten to
+  bootstrap-replicability); sequential-targeting.md reframed engine internals
+  over public primitives. NOTE: ephemeral openspec change paths must NOT go in
+  doc `depends-on` (vanish at archive — breaks frontmatter validator); fixed once.
+  Type stubs moved into change folder (DataSource→Generator).
+  **Extraction adapter LANDED (TDD: 16 contract tests in
+  tests/test_bcf/test_extraction.py, written red-first, human-approved design):**
+  `pytyche/_internal/extraction.py` (`ExtractedArrays` frozen + `extract_fit_arrays`),
+  contracts.py + RESERVED_PROPENSITY_{COLUMN,PREFIX} + is_reserved_propensity_column
+  (accepts propensity_<digits> incl. _0 fail-safe) + control_name/treatment_names
+  properties (field inventory + CONTRACT_VERSION unchanged). Propensity contract:
+  K=2 column-verbatim else n_1/n; K≥3 constant 1/K placeholder (UNPINNED by spec —
+  tests assert shape/finiteness only). Feature recipe pins exact get_dummies names
+  (device_mobile etc.). 69 tests green (extraction 16 + contracts 53); pyright+ruff 0.
+  User comprehension-check on cell/sequential pattern passed before dispatch; found
+  + noted stale "CURRENT round's CATEs" text in L1 design step 3 (superseded by its
+  own cumulative-CATEs section) → fix at task 12.4.
+- NEXT: section 3a (hurdle unification — privatize fits, public dispatch wrapper,
+  renames) interleaved with section 4 (freeze_observed — needed by 3a.2's
+  observed_copy kwarg). Then 3.2/3.3 dataclass fields, then 3b.3 wiring.
