@@ -581,41 +581,67 @@ class CalibrationTruth:
         analyze(ObservedExperimentData) -> AnalysisResult  # no truth
         calibrate(AnalysisResult, CalibrationTruth) -> CalibrationRecord
 
+    **K=2 dispatch:** the legacy 1-D fields (``cate_per_visitor``,
+    ``conv_cate_per_visitor``, ``aov_cate_per_visitor``,
+    ``p0_per_visitor``, ``p1_per_visitor``, ``m0_per_visitor``,
+    ``m1_per_visitor``) are populated and the three new list fields
+    (``contrast_cate_per_visitor``, ``p_per_visitor``, ``m_per_visitor``)
+    are ``None``.
+
+    **K≥3 dispatch:** ``cate_per_visitor`` is ``None``; the legacy paired
+    fields (``p0/p1/m0/m1_per_visitor``) are ``None``.
+    ``contrast_cate_per_visitor`` (length K−1) carries the per-treatment
+    effects (each treatment level vs. control, the heterogeneous CATEs);
+    ``p_per_visitor`` and ``m_per_visitor`` (each length K) carry the
+    per-visitor potential-outcome truth under each treatment level (index
+    0 = control).
+
     Fields:
         effect: Absolute metric-native treatment effect (e.g. +$0.12 RPV).
         metric_id: Canonical metric name.
         metric_family: Abstract family taxonomy value.
         effect_components: Decomposition by named component
             (e.g. ``{"conv_effect": 0.02, "aov_effect": 0.10}``).
-        cate_per_visitor: Per-visitor true CATEs, aligned with
-            concatenated visitor rows.
+        cate_per_visitor: Per-visitor true CATEs, aligned with concatenated
+            visitor rows.  Populated at K=2; ``None`` at K≥3.
         conv_cate_per_visitor: Per-visitor conversion CATE (p1 - p0) * m0.
-            Hurdle metrics only; ``None`` for binary.
+            Hurdle K=2 only; ``None`` for binary or K≥3.
         aov_cate_per_visitor: Per-visitor AOV CATE p1 * (m1 - m0).
-            Hurdle metrics only; ``None`` for binary.
+            Hurdle K=2 only; ``None`` for binary or K≥3.
         p0_per_visitor: Per-visitor control conversion probabilities.
-            Hurdle metrics only; ``None`` for binary.
+            Hurdle K=2 only; ``None`` for binary or K≥3.
         p1_per_visitor: Per-visitor treatment conversion probabilities.
-            Hurdle metrics only; ``None`` for binary.
+            Hurdle K=2 only; ``None`` for binary or K≥3.
         m0_per_visitor: Per-visitor control severity means.
-            Hurdle metrics only; ``None`` for binary.
+            Hurdle K=2 only; ``None`` for binary or K≥3.
         m1_per_visitor: Per-visitor treatment severity means.
-            Hurdle metrics only; ``None`` for binary.
+            Hurdle K=2 only; ``None`` for binary or K≥3.
+        contrast_cate_per_visitor: Per-treatment-effect per-visitor CATEs (K≥3).
+            Length K−1 list (one entry per treatment level vs. control); each
+            is the heterogeneous treatment effect realized on the visitor rows.
+            ``None`` at K=2.
+        p_per_visitor: Per-visitor conversion potential outcomes under each
+            treatment level (K≥3).  Length K, index 0 = control.  ``None`` at K=2.
+        m_per_visitor: Per-visitor severity potential outcomes under each
+            treatment level (K≥3).  Length K, index 0 = control.  ``None`` at K=2.
     """
 
-    CONTRACT_VERSION: ClassVar[int] = 1
+    CONTRACT_VERSION: ClassVar[int] = 2
 
     effect: float
     metric_id: str
     metric_family: MetricFamily
     effect_components: dict[str, float]
-    cate_per_visitor: AlignedVisitorArray
+    cate_per_visitor: AlignedVisitorArray | None
     conv_cate_per_visitor: AlignedVisitorArray | None = None
     aov_cate_per_visitor: AlignedVisitorArray | None = None
     p0_per_visitor: AlignedVisitorArray | None = None
     p1_per_visitor: AlignedVisitorArray | None = None
     m0_per_visitor: AlignedVisitorArray | None = None
     m1_per_visitor: AlignedVisitorArray | None = None
+    contrast_cate_per_visitor: list[AlignedVisitorArray] | None = dataclasses.field(default=None, kw_only=True)
+    p_per_visitor: list[AlignedVisitorArray] | None = dataclasses.field(default=None, kw_only=True)
+    m_per_visitor: list[AlignedVisitorArray] | None = dataclasses.field(default=None, kw_only=True)
 
 
 class CalibrationBundle(NamedTuple):

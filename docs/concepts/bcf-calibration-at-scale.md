@@ -276,8 +276,20 @@ March 19 targeting sweep: oracle gap doubled (0.46→0.92), TPR dropped
 ### Semiparametric correction (Yiu et al.): incomplete for hurdle RPV
 
 The theory is elegant: one-step EIF correction + Bayesian bootstrap variance
-inflation. Prototyped in four variants (`compute_channel_correction_gpu`,
-gpu_bcf.py:815-1004).
+inflation. Prototyped in four variants (`compute_channel_correction`, formerly
+`pytyche.bcf.hurdle.correction`).
+
+> **Status (2026-06): removed.** The prototype never delivered calibrated
+> composed-RPV intervals and had no live consumers — `target/sequential.py`
+> and the calibration pipeline read `result.rpv_cate_samples` directly. The
+> `compute_channel_correction` symbol was removed from the public API in the
+> `multi-arm-joint-hurdle-bcf` change rather than extended to K arms.
+>
+> **Caveat:** the per-channel analysis in the remainder of this section is
+> *historical* and not current class-A understanding — the
+> severity-vs-binary calibration framing below in particular does not hold
+> up. Treat it as context for why the correction was attempted, not as a
+> current diagnostic. A broader refresh of this doc is owed separately.
 
 **The critical diagnostic** (per-channel coverage at 90% nominal):
 - **Severity: already well-calibrated** — sev0=0.898, sev1=0.934. Not the

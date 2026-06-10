@@ -91,8 +91,13 @@ def _check_observed_truth_boundary(bundle: CalibrationBundle) -> bool:
 
 def _check_cate_alignment(bundle: CalibrationBundle) -> bool:
     """True if cate_per_visitor length equals total observed visitors."""
+    cate = bundle.truth.cate_per_visitor
+    # visual_confidence is K=2-only: the scalar cate_per_visitor is populated
+    # only for binary arms (at K>=3 the heterogeneity lives in the per-contrast
+    # list). Fail loudly rather than degrade if handed a multi-arm bundle.
+    assert cate is not None, "visual_confidence requires a K=2 bundle (cate_per_visitor populated)"
     total_visitors = sum(v.n_visitors for v in bundle.observed.variants)
-    return len(bundle.truth.cate_per_visitor.values) == total_visitors
+    return len(cate.values) == total_visitors
 
 
 def _check_decomposition_identity(bundle: CalibrationBundle, tol: float = 1e-10) -> bool:
@@ -111,7 +116,9 @@ def _check_decomposition_identity(bundle: CalibrationBundle, tol: float = 1e-10)
 
 def _check_effect_equals_mean_cate(bundle: CalibrationBundle, tol: float = 1e-10) -> bool:
     """True if bundle.truth.effect equals mean(cate_per_visitor.values)."""
-    mean_cate = float(np.mean(bundle.truth.cate_per_visitor.values))
+    cate = bundle.truth.cate_per_visitor
+    assert cate is not None, "visual_confidence requires a K=2 bundle (cate_per_visitor populated)"
+    mean_cate = float(np.mean(cate.values))
     return abs(bundle.truth.effect - mean_cate) <= tol
 
 
@@ -146,7 +153,9 @@ def _build_invariants(bundle: CalibrationBundle) -> dict[str, bool]:
 
 def _build_truth_summary(bundle: CalibrationBundle) -> dict[str, object]:
     """Extract population-level truth statistics from bundle.truth."""
-    cate_values = bundle.truth.cate_per_visitor.values
+    cate = bundle.truth.cate_per_visitor
+    assert cate is not None, "visual_confidence requires a K=2 bundle (cate_per_visitor populated)"
+    cate_values = cate.values
     return {
         "effect": bundle.truth.effect,
         "effect_components": bundle.truth.effect_components,

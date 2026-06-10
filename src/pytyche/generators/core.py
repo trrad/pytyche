@@ -183,14 +183,39 @@ class SurfaceConfig:
 
 @dataclasses.dataclass(frozen=True)
 class AssignmentConfig:
-    """Treatment assignment parameters.
+    """Fixed (forced) treatment-assignment policy.
+
+    Configures the FIXED/forced assignment used for simple randomized designs
+    and SBC — every visitor's treatment is drawn from a feature-independent
+    distribution (binary 50/50 or a uniform/fixed per-treatment vector).
+    Policy-routed assignment — where a sequential experiment's cell routes each
+    visitor to a treatment based on their features — is NOT encoded here; it is
+    supplied externally at observation time. This config is just one assignment
+    policy (the forced/randomized one).
+
+    **Binary (paired) form:** set ``treatment_allocation`` (fraction in (0, 1));
+    leave ``treatment_probabilities`` as ``None``.
+
+    **Multi-treatment form:** set ``treatment_probabilities`` to a length-K tuple
+    of positive fractions summing to 1.0 (within 1e-9) — the fixed per-treatment
+    assignment probabilities (uniform = balanced forced exploration).
+    ``treatment_allocation`` is unused in this form but must still be in (0, 1).
 
     Fields:
-        treatment_allocation: Fraction of visitors assigned to treatment.
-            Must be in the open interval (0, 1).  Default 0.5 (balanced).
+        treatment_allocation: Fraction of visitors assigned to treatment in the
+            binary form.  Must be in the open interval (0, 1).  Default 0.5.
+        treatment_probabilities: Fixed per-treatment assignment probabilities for
+            K≥2 (the forced/randomized policy).  ``None`` selects the binary
+            paired form.  Length must be ≥ 2, every entry strictly in (0, 1),
+            and entries must sum to 1.0 (±1e-9).
     """
 
     treatment_allocation: float = 0.5
+    treatment_probabilities: tuple[float, ...] | None = dataclasses.field(default=None, kw_only=True)
+
+    @property
+    def n_treatments(self) -> int:
+        return 2 if self.treatment_probabilities is None else len(self.treatment_probabilities)
 
     def __post_init__(self) -> None:
         if not (0.0 < self.treatment_allocation < 1.0):
@@ -198,6 +223,21 @@ class AssignmentConfig:
                 f"AssignmentConfig: treatment_allocation must be in (0, 1), "
                 f"got {self.treatment_allocation}"
             )
+        if self.treatment_probabilities is not None:
+            if len(self.treatment_probabilities) < 2:
+                raise ValueError(
+                    f"AssignmentConfig: treatment_probabilities must have at least 2 entries, "
+                    f"got {len(self.treatment_probabilities)}"
+                )
+            if not all(0.0 < v < 1.0 for v in self.treatment_probabilities):
+                raise ValueError(
+                    "AssignmentConfig: every entry in treatment_probabilities must be in (0, 1)"
+                )
+            if abs(sum(self.treatment_probabilities) - 1.0) > 1e-9:
+                raise ValueError(
+                    f"AssignmentConfig: treatment_probabilities must sum to 1, "
+                    f"got {sum(self.treatment_probabilities)}"
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -213,60 +253,140 @@ _VALID_METRIC_IDS: frozenset[str] = frozenset(
 class MetricMode:
     """Metric-specific potential outcome surfaces.
 
-    For binary metrics (``"conversion_rate"``): only ``p0_surface`` and
-    ``p1_surface`` are required; ``m0_surface``, ``m1_surface``,
-    ``sigma0_surface``, and ``sigma1_surface`` must be ``None``.
+    **K=2 (paired) form:** populate the six paired surface fields
+    (``p0_surface``, ``p1_surface``, and for hurdle metrics ``m0/m1/sigma0/sigma1``);
+    leave ``p_surfaces``, ``m_surfaces``, and ``sigma_surfaces`` as ``None``.
 
-    For hurdle metrics (``"revenue_per_visitor"``): all six surfaces are
-    required — p0/p1 for conversion, m0/m1 for severity means, and
-    sigma0/sigma1 for LogNormal dispersion.
+    **Multi-treatment form:** leave all six paired surface fields as ``None`` and
+    populate ``p_surfaces`` (length K) and, for hurdle metrics,
+    ``m_surfaces`` and ``sigma_surfaces`` (also length K).  K must be ≥ 3 —
+    the K = 2 case uses the paired form (the truth-computation dispatch routes
+    list-form surfaces through the multi-treatment path only at K ≥ 3).
+
+    Every surface is a function of the individual user's attributes ``X``.  A
+    ``SurfaceConfig`` carries the potential-outcome surface for ONE treatment
+    level: ``p_surfaces[k](X)`` is the conversion potential outcome a user with
+    features ``X`` WOULD show under treatment level ``k`` (level 0 = control,
+    the prognostic baseline; levels 1…K−1 = treated).  The surfaces are not
+    properties of an assignment cohort — assignment (randomization, and in a
+    sequential experiment a cell's policy) merely selects which of a user's K
+    potential outcomes is observed.
+
+    For binary metrics (``"conversion_rate"``): only conversion probability
+    surfaces are needed; severity/sigma surfaces must be ``None``.
+
+    For hurdle metrics (``"revenue_per_visitor"``): conversion, severity, and
+    sigma surfaces are all required.
 
     Fields:
         metric_id: Canonical metric name.  Must be a known metric.
-        p0_surface: Control conversion probability surface.
-        p1_surface: Treatment conversion probability surface.
-        m0_surface: Control severity (AOV) surface.  Hurdle metrics only.
-        m1_surface: Treatment severity (AOV) surface.  Hurdle metrics only.
-        sigma0_surface: Control LogNormal dispersion surface.  Hurdle only.
-        sigma1_surface: Treatment LogNormal dispersion surface.  Hurdle only.
+        p0_surface: Control (level-0) conversion potential-outcome surface (paired form).
+        p1_surface: Treated (level-1) conversion potential-outcome surface (paired form).
+        m0_surface: Control severity (AOV) surface.  Hurdle paired form only.
+        m1_surface: Treated severity (AOV) surface.  Hurdle paired form only.
+        sigma0_surface: Control LogNormal dispersion surface.  Hurdle paired only.
+        sigma1_surface: Treated LogNormal dispersion surface.  Hurdle paired only.
+        p_surfaces: Conversion potential-outcome surfaces, one per treatment
+            level (length K, index 0 = control).  Each is a function of user
+            attributes ``X``.
+        m_surfaces: Severity potential-outcome surfaces, one per treatment
+            level (length K).  Hurdle multi-treatment form.
+        sigma_surfaces: LogNormal dispersion surfaces, one per treatment level
+            (length K).  Hurdle multi-treatment form.
     """
 
     metric_id: str
-    p0_surface: SurfaceConfig
-    p1_surface: SurfaceConfig
+    p0_surface: SurfaceConfig | None = None
+    p1_surface: SurfaceConfig | None = None
     m0_surface: SurfaceConfig | None = None
     m1_surface: SurfaceConfig | None = None
     sigma0_surface: SurfaceConfig | None = None
     sigma1_surface: SurfaceConfig | None = None
+    p_surfaces: list[SurfaceConfig] | None = dataclasses.field(default=None, kw_only=True)
+    m_surfaces: list[SurfaceConfig] | None = dataclasses.field(default=None, kw_only=True)
+    sigma_surfaces: list[SurfaceConfig] | None = dataclasses.field(default=None, kw_only=True)
+
+    @property
+    def n_treatments(self) -> int:
+        return 2 if self.p_surfaces is None else len(self.p_surfaces)
 
     def __post_init__(self) -> None:
-        if self.metric_id not in _VALID_METRIC_IDS:
-            raise ValueError(
-                f"MetricMode: metric_id must be one of "
-                f"{sorted(_VALID_METRIC_IDS)}, got {self.metric_id!r}"
-            )
-        if self.metric_id == "conversion_rate":
-            if self.m0_surface is not None or self.m1_surface is not None:
+        if self.p_surfaces is not None:
+            # multi-treatment (K>=3) list form
+            if (
+                self.p0_surface is not None
+                or self.p1_surface is not None
+                or self.m0_surface is not None
+                or self.m1_surface is not None
+                or self.sigma0_surface is not None
+                or self.sigma1_surface is not None
+            ):
                 raise ValueError(
-                    "MetricMode: conversion_rate must not have hurdle surfaces "
-                    "(m0_surface and m1_surface must be None)"
+                    "MetricMode: cannot mix paired and multi-treatment surface forms"
                 )
-            if self.sigma0_surface is not None or self.sigma1_surface is not None:
+            if len(self.p_surfaces) < 3:
                 raise ValueError(
-                    "MetricMode: conversion_rate must not have sigma surfaces "
-                    "(sigma0_surface and sigma1_surface must be None)"
+                    f"MetricMode: the list surface form is for K >= 3 "
+                    f"(got {len(self.p_surfaces)} entries); use the paired "
+                    "p0/p1 surface form for K = 2"
                 )
-        if self.metric_id == "revenue_per_visitor":
-            if self.m0_surface is None or self.m1_surface is None:
+            if self.metric_id not in _VALID_METRIC_IDS:
                 raise ValueError(
-                    "MetricMode: revenue_per_visitor requires both hurdle surfaces "
-                    "(m0_surface and m1_surface must not be None)"
+                    f"MetricMode: metric_id must be one of "
+                    f"{sorted(_VALID_METRIC_IDS)}, got {self.metric_id!r}"
                 )
-            if self.sigma0_surface is None or self.sigma1_surface is None:
+            if self.metric_id == "conversion_rate":
+                if self.m_surfaces is not None or self.sigma_surfaces is not None:
+                    raise ValueError(
+                        "MetricMode: conversion_rate must not have hurdle surfaces "
+                        "(m_surfaces and sigma_surfaces must be None)"
+                    )
+            if self.metric_id == "revenue_per_visitor":
+                if self.m_surfaces is None or self.sigma_surfaces is None:
+                    raise ValueError(
+                        "MetricMode: revenue_per_visitor requires m_surfaces and sigma_surfaces"
+                    )
+                if (
+                    len(self.m_surfaces) != len(self.p_surfaces)
+                    or len(self.sigma_surfaces) != len(self.p_surfaces)
+                ):
+                    raise ValueError(
+                        "MetricMode: m_surfaces and sigma_surfaces must have the same "
+                        "length as p_surfaces"
+                    )
+        else:
+            # Paired (K=2) form — run existing validation exactly as before
+            if self.p0_surface is None or self.p1_surface is None:
                 raise ValueError(
-                    "MetricMode: revenue_per_visitor requires both sigma surfaces "
-                    "(sigma0_surface and sigma1_surface must not be None)"
+                    "MetricMode: paired form requires p0_surface and p1_surface"
                 )
+            if self.metric_id not in _VALID_METRIC_IDS:
+                raise ValueError(
+                    f"MetricMode: metric_id must be one of "
+                    f"{sorted(_VALID_METRIC_IDS)}, got {self.metric_id!r}"
+                )
+            if self.metric_id == "conversion_rate":
+                if self.m0_surface is not None or self.m1_surface is not None:
+                    raise ValueError(
+                        "MetricMode: conversion_rate must not have hurdle surfaces "
+                        "(m0_surface and m1_surface must be None)"
+                    )
+                if self.sigma0_surface is not None or self.sigma1_surface is not None:
+                    raise ValueError(
+                        "MetricMode: conversion_rate must not have sigma surfaces "
+                        "(sigma0_surface and sigma1_surface must be None)"
+                    )
+            if self.metric_id == "revenue_per_visitor":
+                if self.m0_surface is None or self.m1_surface is None:
+                    raise ValueError(
+                        "MetricMode: revenue_per_visitor requires both hurdle surfaces "
+                        "(m0_surface and m1_surface must not be None)"
+                    )
+                if self.sigma0_surface is None or self.sigma1_surface is None:
+                    raise ValueError(
+                        "MetricMode: revenue_per_visitor requires both sigma surfaces "
+                        "(sigma0_surface and sigma1_surface must not be None)"
+                    )
 
 
 # ---------------------------------------------------------------------------
@@ -500,37 +620,58 @@ class TruthResult:
     assembly into a CalibrationBundle.  This is not part of the public
     contract — build_bundle (task 7.2) constructs CalibrationTruth from this.
 
+    **K-dispatch:**
+
+    K=2 (paired form): populates the legacy paired ``*_values`` fields
+    (``p0_values``, ``p1_values``, and for hurdle ``m0/m1/sigma0/sigma1_values``)
+    plus ``cate_per_visitor``; leaves ``p_values``, ``m_values``,
+    ``sigma_values`` as ``None``.
+
+    K≥3 (multi-treatment form): populates ``p_values`` (length K), and for
+    hurdle ``m_values`` / ``sigma_values`` (also length K); sets
+    ``cate_per_visitor=None`` and leaves all six legacy paired ``*_values``
+    fields as ``None``.
+
     Fields:
         cate_per_visitor: Per-visitor CATE, aligned 1:1 with input rows.
-        effect: Population mean CATE (mean of cate_per_visitor.values).
+            Populated at K=2; ``None`` at K≥3.
+        effect: Population mean CATE (mean of cate_per_visitor.values at K=2;
+            mean of the best-treatment contrast at K≥3 — provisional scalar).
         effect_components: Named decomposition of the population effect.
-            Binary:  ``{"conv_effect": float}``
-            Hurdle:  ``{"conv_effect": float, "aov_effect": float}``
+            Binary K=2:  ``{"conv_effect": float}``
+            Hurdle K=2:  ``{"conv_effect": float, "aov_effect": float}``
+            K≥3:         ``{"treatment_1_effect": float, ..., "treatment_{K-1}_effect": float}``
         conv_per_visitor: Per-visitor conversion component.  Only populated
-            for hurdle metrics; ``None`` for binary.
+            for hurdle K=2 metrics; ``None`` for binary or K≥3.
         aov_per_visitor: Per-visitor AOV component.  Only populated for
-            hurdle metrics; ``None`` for binary.
+            hurdle K=2 metrics; ``None`` for binary or K≥3.
         p0_values: Per-visitor control conversion probabilities.  Populated
-            by both binary and hurdle computations for use in outcome sampling.
-        p1_values: Per-visitor treatment conversion probabilities.
+            by both binary and hurdle K=2 computations for use in outcome sampling.
+        p1_values: Per-visitor treatment conversion probabilities.  K=2 only.
         m0_values: Per-visitor control severity means (raw surface output).
-            Hurdle only; ``None`` for binary.  Used by the sampler to compute
-            severity delta.
+            Hurdle K=2 only; ``None`` for binary or K≥3.
         m1_values: Per-visitor treatment severity means (raw surface output).
-            Hurdle only; ``None`` for binary.
+            Hurdle K=2 only; ``None`` for binary or K≥3.
         m0_effective: Per-visitor control expected revenue conditional on
             conversion.  For lognormal, equals ``m0_values``.  For cart, this
-            is the analytical expected cart revenue.  ``None`` for binary.
+            is the analytical expected cart revenue.  ``None`` for binary or K≥3.
         m1_effective: Per-visitor treatment expected revenue conditional on
             conversion.  For lognormal, equals ``m1_values``.  For cart, this
-            is the analytical expected cart revenue.  ``None`` for binary.
-        sigma0_values: Per-visitor control LogNormal dispersion.  Hurdle only;
-            ``None`` for binary.
-        sigma1_values: Per-visitor treatment LogNormal dispersion.  Hurdle only;
-            ``None`` for binary.
+            is the analytical expected cart revenue.  ``None`` for binary or K≥3.
+        sigma0_values: Per-visitor control LogNormal dispersion.  Hurdle K=2
+            only; ``None`` for binary or K≥3.
+        sigma1_values: Per-visitor treatment LogNormal dispersion.  Hurdle K=2
+            only; ``None`` for binary or K≥3.
+        p_values: Per-visitor conversion potential outcomes, one array per
+            treatment level (length K, index 0 = control).  K≥3 only;
+            ``None`` at K=2.
+        m_values: Per-visitor severity potential outcomes (length K).  K≥3
+            hurdle only; ``None`` for K=2 or conversion_rate.
+        sigma_values: Per-visitor LogNormal dispersion (length K).  K≥3 hurdle
+            only; ``None`` for K=2 or conversion_rate.
     """
 
-    cate_per_visitor: AlignedVisitorArray
+    cate_per_visitor: AlignedVisitorArray | None
     effect: float
     effect_components: dict[str, float]
     conv_per_visitor: AlignedVisitorArray | None = None
@@ -543,6 +684,9 @@ class TruthResult:
     m1_effective: np.ndarray | None = None
     sigma0_values: np.ndarray | None = None
     sigma1_values: np.ndarray | None = None
+    p_values: list[np.ndarray] | None = None
+    m_values: list[np.ndarray] | None = None
+    sigma_values: list[np.ndarray] | None = None
 
 
 def _validate_surface_output(
@@ -606,6 +750,9 @@ def _compute_binary_truth(
     features: pd.DataFrame, metric_mode: MetricMode
 ) -> TruthResult:
     """Compute per-visitor CATE for a binary (conversion_rate) metric."""
+    assert metric_mode.p0_surface is not None and metric_mode.p1_surface is not None, (
+        "_compute_binary_truth called with paired-form MetricMode missing p0/p1 surfaces"
+    )
     n = len(features)
     p0_values = _validate_surface_output(
         metric_mode.p0_surface.fn(features), n, "p0", lower_bound=0.0, upper_bound=1.0
@@ -699,6 +846,9 @@ def _compute_hurdle_truth(
     revenue_model: CartRevenueConfig | None = None,
 ) -> TruthResult:
     """Compute per-visitor CATE and additive decomposition for a hurdle metric."""
+    assert metric_mode.p0_surface is not None and metric_mode.p1_surface is not None, (
+        "_compute_hurdle_truth called with paired-form MetricMode missing p0/p1 surfaces"
+    )
     n = len(features)
     p0 = _validate_surface_output(
         metric_mode.p0_surface.fn(features), n, "p0", lower_bound=0.0, upper_bound=1.0
@@ -773,6 +923,110 @@ def _compute_hurdle_truth(
     )
 
 
+def _compute_truth_multi(
+    features: pd.DataFrame,
+    metric_mode: MetricMode,
+    revenue_model: CartRevenueConfig | None = None,
+) -> TruthResult:
+    """Compute truth for the multi-treatment (K≥3) form.
+
+    Evaluates all K per-treatment-level potential-outcome surfaces and derives
+    K−1 treatment-vs-control contrasts.  Only the lognormal severity model is
+    supported; passing a non-None ``revenue_model`` raises ``NotImplementedError``.
+
+    Parameters
+    ----------
+    features:
+        Feature matrix, one row per visitor.
+    metric_mode:
+        Multi-treatment MetricMode (``p_surfaces`` non-None, length K≥3).
+    revenue_model:
+        Must be ``None``; K≥3 cart revenue is out of scope.
+
+    Returns
+    -------
+    TruthResult
+        K≥3 form: ``p_values`` / ``m_values`` / ``sigma_values`` (length K);
+        ``cate_per_visitor=None``; legacy paired fields all ``None``.
+    """
+    if revenue_model is not None:
+        raise NotImplementedError(
+            "K>=3 cart revenue is out of scope; lognormal only"
+        )
+
+    assert metric_mode.p_surfaces is not None, (
+        "_compute_truth_multi called without p_surfaces"
+    )
+
+    n = len(features)
+    K = metric_mode.n_treatments
+
+    p_values: list[np.ndarray] = [
+        _validate_surface_output(
+            metric_mode.p_surfaces[k].fn(features),
+            n,
+            f"p{k}",
+            lower_bound=0.0,
+            upper_bound=1.0,
+        )
+        for k in range(K)
+    ]
+
+    if metric_mode.metric_id == "revenue_per_visitor":
+        assert metric_mode.m_surfaces is not None and metric_mode.sigma_surfaces is not None
+        m_values: list[np.ndarray] | None = [
+            _validate_surface_output(
+                metric_mode.m_surfaces[k].fn(features),
+                n,
+                f"m{k}",
+                lower_bound=0.0,
+                strict_lower=True,
+            )
+            for k in range(K)
+        ]
+        sigma_values: list[np.ndarray] | None = [
+            _validate_surface_output(
+                metric_mode.sigma_surfaces[k].fn(features),
+                n,
+                f"sigma{k}",
+                lower_bound=0.0,
+                strict_lower=True,
+            )
+            for k in range(K)
+        ]
+        # K−1 per-treatment contrasts: treatment_j vs. control (index 0).
+        effect_components: dict[str, float] = {
+            f"treatment_{j + 1}_effect": float(
+                np.mean(p_values[j + 1] * m_values[j + 1] - p_values[0] * m_values[0])
+            )
+            for j in range(K - 1)
+        }
+    else:
+        # conversion_rate — no severity surfaces.
+        m_values = None
+        sigma_values = None
+        effect_components = {
+            f"treatment_{j + 1}_effect": float(
+                np.mean(p_values[j + 1] - p_values[0])
+            )
+            for j in range(K - 1)
+        }
+
+    # Provisional best-treatment scalar: max over the K−1 contrasts.
+    # This is a provisional decision-relevant summary; the K≥3 SBC operates
+    # per-contrast (Phase 12) rather than collapsing to one scalar.
+    effect = float(max(effect_components.values()))
+
+    return TruthResult(
+        cate_per_visitor=None,
+        effect=effect,
+        effect_components=effect_components,
+        p_values=p_values,
+        m_values=m_values,
+        sigma_values=sigma_values,
+    )
+
+
 def compute_potential_outcomes(
     features: pd.DataFrame,
     metric_mode: MetricMode,
@@ -780,7 +1034,12 @@ def compute_potential_outcomes(
 ) -> TruthResult:
     """Compute per-visitor potential outcomes and derive truth arrays.
 
-    Dispatches to the metric-specific computation based on ``metric_mode.metric_id``.
+    Dispatches based on ``metric_mode.n_treatments``:
+
+    - ``n_treatments == 2`` (paired form): routes to ``_compute_binary_truth``
+      or ``_compute_hurdle_truth`` exactly as before.
+    - ``n_treatments >= 3`` (multi-treatment form): routes to
+      ``_compute_truth_multi``.
 
     Parameters
     ----------
@@ -788,11 +1047,11 @@ def compute_potential_outcomes(
         Feature matrix, one row per visitor.  Produced by ``sample_features``.
     metric_mode:
         Metric and surface definitions.  Determines which computation path
-        to use (binary or hurdle).
+        to use (binary, hurdle, or multi-treatment).
     revenue_model:
         Cart revenue configuration.  When provided, the hurdle decomposition
         uses analytical expected cart revenue instead of the raw severity
-        surface values.  Ignored for binary metrics.
+        surface values.  Ignored for binary metrics.  Not supported for K≥3.
 
     Returns
     -------
@@ -803,7 +1062,11 @@ def compute_potential_outcomes(
     ------
     ValueError
         If ``metric_mode.metric_id`` is not a supported metric.
+    NotImplementedError
+        If ``revenue_model`` is non-None and ``n_treatments >= 3``.
     """
+    if metric_mode.n_treatments >= 3:
+        return _compute_truth_multi(features, metric_mode, revenue_model)
     if metric_mode.metric_id == "conversion_rate":
         return _compute_binary_truth(features, metric_mode)
     elif metric_mode.metric_id == "revenue_per_visitor":
@@ -853,6 +1116,17 @@ def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> Calibrati
     Bridges the internal ``TruthResult`` (pipeline intermediate) to the
     public ``CalibrationTruth`` contract.
 
+    **K-dispatch:**
+
+    K=2 (paired form): populates the legacy 1-D fields (``cate_per_visitor``,
+    ``conv/aov_cate_per_visitor``, ``p0/p1/m0/m1_per_visitor``); leaves the
+    three new list fields (``contrast_cate_per_visitor``, ``p_per_visitor``,
+    ``m_per_visitor``) as ``None``.
+
+    K≥3 (multi-treatment form): populates ``contrast_cate_per_visitor`` (length
+    K−1), ``p_per_visitor`` (length K), and ``m_per_visitor`` (length K, or
+    ``None`` for ``conversion_rate``); leaves all legacy 1-D fields as ``None``.
+
     Parameters
     ----------
     truth_result:
@@ -865,13 +1139,60 @@ def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> Calibrati
     Returns
     -------
     CalibrationTruth
-        Typed, frozen ground truth with aligned ``cate_per_visitor``.
-        For hurdle metrics, also carries per-visitor component arrays
-        (``conv_cate_per_visitor``, ``aov_cate_per_visitor``, and raw
-        surfaces ``p0/p1/m0/m1_per_visitor``).  Binary metrics leave
-        all component fields as ``None``.
+        Typed, frozen ground truth.
     """
     family = _metric_to_family(metric_mode.metric_id)
+
+    # Multi-treatment (K≥3) branch — truth_result.p_values is the signal.
+    if truth_result.p_values is not None:
+        p_vals = truth_result.p_values
+        m_vals = truth_result.m_values
+        K = len(p_vals)
+        n = len(p_vals[0])
+
+        # K−1 per-treatment contrasts vs. control.
+        if m_vals is not None:
+            contrast_cate_per_visitor = [
+                AlignedVisitorArray(
+                    values=p_vals[j + 1] * m_vals[j + 1] - p_vals[0] * m_vals[0],
+                    n_visitors=n,
+                )
+                for j in range(K - 1)
+            ]
+        else:
+            # conversion_rate: contrast is p[j+1] - p[0].
+            contrast_cate_per_visitor = [
+                AlignedVisitorArray(
+                    values=p_vals[j + 1] - p_vals[0],
+                    n_visitors=n,
+                )
+                for j in range(K - 1)
+            ]
+
+        p_per_visitor = [
+            AlignedVisitorArray(values=p_vals[k], n_visitors=n) for k in range(K)
+        ]
+        m_per_visitor: list[AlignedVisitorArray] | None = (
+            [AlignedVisitorArray(values=m_vals[k], n_visitors=n) for k in range(K)]
+            if m_vals is not None
+            else None
+        )
+
+        return CalibrationTruth(
+            effect=truth_result.effect,
+            metric_id=metric_mode.metric_id,
+            metric_family=family,
+            effect_components=truth_result.effect_components,
+            cate_per_visitor=None,
+            contrast_cate_per_visitor=contrast_cate_per_visitor,
+            p_per_visitor=p_per_visitor,
+            m_per_visitor=m_per_visitor,
+        )
+
+    # K=2 (paired) branch — existing behavior unchanged.
+    assert truth_result.cate_per_visitor is not None, (
+        "build_truth: K=2 TruthResult must have cate_per_visitor non-None"
+    )
     n = truth_result.cate_per_visitor.n_visitors
 
     # Wire through raw surface values as AlignedVisitorArrays for hurdle metrics.
@@ -888,16 +1209,16 @@ def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> Calibrati
     # Use effective m values (= analytical cart expected revenue when cart,
     # = raw surface values when lognormal) for CalibrationTruth so downstream
     # calibration compares against the correct ground truth.
-    m0_vals = truth_result.m0_effective if truth_result.m0_effective is not None else truth_result.m0_values
-    m1_vals = truth_result.m1_effective if truth_result.m1_effective is not None else truth_result.m1_values
-    m0_per_visitor = (
-        AlignedVisitorArray(values=m0_vals, n_visitors=n)
-        if m0_vals is not None
+    m0_vals_k2 = truth_result.m0_effective if truth_result.m0_effective is not None else truth_result.m0_values
+    m1_vals_k2 = truth_result.m1_effective if truth_result.m1_effective is not None else truth_result.m1_values
+    m0_per_visitor_k2 = (
+        AlignedVisitorArray(values=m0_vals_k2, n_visitors=n)
+        if m0_vals_k2 is not None
         else None
     )
-    m1_per_visitor = (
-        AlignedVisitorArray(values=m1_vals, n_visitors=n)
-        if m1_vals is not None
+    m1_per_visitor_k2 = (
+        AlignedVisitorArray(values=m1_vals_k2, n_visitors=n)
+        if m1_vals_k2 is not None
         else None
     )
 
@@ -911,8 +1232,8 @@ def build_truth(truth_result: TruthResult, metric_mode: MetricMode) -> Calibrati
         aov_cate_per_visitor=truth_result.aov_per_visitor,
         p0_per_visitor=p0_per_visitor,
         p1_per_visitor=p1_per_visitor,
-        m0_per_visitor=m0_per_visitor,
-        m1_per_visitor=m1_per_visitor,
+        m0_per_visitor=m0_per_visitor_k2,
+        m1_per_visitor=m1_per_visitor_k2,
     )
 
 
@@ -1170,28 +1491,43 @@ def assign_and_observe(
     metric_id: str,
     rng: np.random.Generator,
     revenue_model: CartRevenueConfig | None = None,
-) -> tuple[VariantData, VariantData]:
-    """Assign visitors to arms and sample observed outcomes.
+    treatment_assignment: np.ndarray | None = None,
+) -> list[VariantData]:
+    """Assign visitors to treatment levels and sample observed outcomes.
 
-    Uses the potential outcome probabilities stored in ``truth_result`` (p0/p1
-    for conversion, m0/m1 for severity means, sigma0/sigma1 for LogNormal
-    dispersion) to draw Bernoulli conversion outcomes and revenue for converters.
-    Revenue for non-converters is always zero (hurdle invariant).
+    Dispatches to one of two paths based on the truth structure:
+
+    **Paired/binary path** (``treatment_assignment is None`` AND
+    ``truth_result.p_values is None``): the existing K=2 binary/hurdle
+    sampling unchanged — RNG draws are byte-identical to the original
+    implementation.  Returns a 2-element list ``[control, treatment]``.
+
+    **Multi-treatment path** (``truth_result.p_values is not None``, i.e. K≥3
+    truth): generalised to K treatment levels.  Assignment is either:
+
+    - **Internal randomisation** (``treatment_assignment is None``): uses
+      ``assignment.treatment_probabilities`` to draw per-visitor treatment
+      indices from a categorical distribution.
+    - **External hook** (``treatment_assignment`` supplied): the caller
+      provides a per-visitor array of treatment indices in ``[0, K−1]``
+      (e.g. a sequential-experiment cell's policy routing).
 
     When ``revenue_model`` is a ``CartRevenueConfig``, cart-based revenue
-    sampling is used instead of LogNormal.  The cart sampler fires a Bernoulli
-    per product category (with purchase probability derived from the severity
-    surface shift) and sums the resulting prices.
+    sampling is used (K=2 only).  Supplying a ``revenue_model`` for K≥3
+    raises ``NotImplementedError``.
 
     Parameters
     ----------
     features:
         Feature matrix produced by ``sample_features``, one row per visitor.
     truth_result:
-        Output of ``compute_potential_outcomes`` — must carry ``p0_values``
-        and ``p1_values`` (and ``m0_values``/``m1_values`` for hurdle metrics).
+        Output of ``compute_potential_outcomes``.  K=2: carries ``p0_values``
+        and ``p1_values`` (and hurdle arrays).  K≥3: carries ``p_values``
+        (and ``m_values``/``sigma_values`` for hurdle metrics).
     assignment:
-        Treatment assignment parameters (allocation fraction).
+        Treatment assignment parameters.  Paired path uses
+        ``treatment_allocation``; multi-treatment internal path uses
+        ``treatment_probabilities``.
     metric_id:
         Canonical metric identifier — determines revenue sampling path.
     rng:
@@ -1199,18 +1535,59 @@ def assign_and_observe(
     revenue_model:
         Revenue sampling strategy for hurdle metrics.  ``None`` (default)
         uses LogNormal sampling.  A ``CartRevenueConfig`` activates cart-based
-        sampling.  Ignored for binary metrics.
+        sampling (K=2 only).  Ignored for binary metrics.
+    treatment_assignment:
+        External per-visitor treatment-index array (ints in ``[0, K−1]``).
+        When supplied, bypasses internal randomisation and drives group
+        membership exactly — suitable for the sequential-experiment loop
+        where a cell's policy routes visitors by features.  Requires
+        multi-treatment truth (``truth_result.p_values`` non-None); supplying
+        this with K=2 paired truth raises ``ValueError``.
 
     Returns
     -------
-    tuple[VariantData, VariantData]
-        ``(control, treatment)`` — each a validated VariantData with observed
-        columns and feature columns only (no truth fields).
+    list[VariantData]
+        Length K.  Index 0 = control (``name="control"``); indices 1…K−1 are
+        ``name="treatment_k"`` for K≥3, or ``name="treatment"`` for K=2.
+        All VariantData contain observed columns and feature columns only
+        (no truth fields).
 
     Raises
     ------
     ValueError
-        If ``truth_result`` is missing required potential outcome arrays.
+        If ``truth_result`` is missing required potential outcome arrays, if
+        ``treatment_assignment`` is supplied with K=2 paired truth, or if
+        ``treatment_assignment`` has invalid length or out-of-range indices.
+    NotImplementedError
+        If ``revenue_model`` is non-None and K≥3 truth is present.
+    """
+    if treatment_assignment is None and truth_result.p_values is None:
+        return _assign_and_observe_paired(
+            features, truth_result, assignment, metric_id, rng, revenue_model
+        )
+    return _assign_and_observe_multi(
+        features,
+        truth_result,
+        assignment,
+        metric_id,
+        rng,
+        revenue_model,
+        treatment_assignment,
+    )
+
+
+def _assign_and_observe_paired(
+    features: pd.DataFrame,
+    truth_result: TruthResult,
+    assignment: AssignmentConfig,
+    metric_id: str,
+    rng: np.random.Generator,
+    revenue_model: CartRevenueConfig | None,
+) -> list[VariantData]:
+    """K=2 paired/binary observation path.
+
+    The RNG call sequence is byte-identical to the original inline
+    implementation — the K=2 snapshot baselines depend on this stream.
     """
     if truth_result.p0_values is None or truth_result.p1_values is None:
         raise ValueError(
@@ -1301,9 +1678,6 @@ def assign_and_observe(
     # Step 4: build VariantData for each arm.
     # Use the experiment_id placeholder "sim-v2" — caller provides via config;
     # the bundle assembly step sets the real experiment_id via build_bundle.
-    # We need a placeholder here; the bundle assembly step will produce the
-    # ObservedExperimentData with the real experiment_id.
-    # Per-visitor feature slices (no truth columns).
     ctrl_features = features.iloc[control_indices].reset_index(drop=True)
     treat_features = features.iloc[treatment_indices].reset_index(drop=True)
 
@@ -1322,7 +1696,90 @@ def assign_and_observe(
         revenue=treat_revenue,
     )
 
-    return control, treatment
+    return [control, treatment]
+
+
+def _assign_and_observe_multi(
+    features: pd.DataFrame,
+    truth_result: TruthResult,
+    assignment: AssignmentConfig,
+    metric_id: str,
+    rng: np.random.Generator,
+    revenue_model: CartRevenueConfig | None,
+    treatment_assignment: np.ndarray | None,
+) -> list[VariantData]:
+    """K>=3 (or externally-assigned) multi-treatment observation path."""
+    if treatment_assignment is not None and truth_result.p_values is None:
+        raise ValueError(
+            "assign_and_observe: external treatment_assignment requires "
+            "multi-treatment truth (p_values); the K=2 paired path uses AssignmentConfig"
+        )
+
+    assert truth_result.p_values is not None
+    K = len(truth_result.p_values)
+    n = len(features)
+
+    if revenue_model is not None:
+        raise NotImplementedError(
+            "assign_and_observe: K>=3 cart revenue is out of scope; lognormal only"
+        )
+
+    # Determine per-visitor treatment index Z (length n, int in [0, K−1]).
+    if treatment_assignment is not None:
+        if len(treatment_assignment) != n:
+            raise ValueError(
+                f"assign_and_observe: treatment_assignment length {len(treatment_assignment)} "
+                f"must equal n_visitors={n}"
+            )
+        if not np.all((np.asarray(treatment_assignment) >= 0) & (np.asarray(treatment_assignment) < K)):
+            raise ValueError(
+                f"assign_and_observe: treatment_assignment entries must be in [0, {K - 1}]"
+            )
+        Z = np.asarray(treatment_assignment)
+    else:
+        if assignment.treatment_probabilities is None:
+            raise ValueError(
+                "assign_and_observe: multi-treatment path requires "
+                "assignment.treatment_probabilities (not None)"
+            )
+        Z = rng.choice(K, size=n, p=np.array(assignment.treatment_probabilities))
+
+    # Build one VariantData per treatment level.
+    variants: list[VariantData] = []
+    for k in range(K):
+        idx = np.where(Z == k)[0]
+        n_k = len(idx)
+        p_k = truth_result.p_values[k]
+        conversions = rng.random(n_k) < p_k[idx]
+
+        if metric_id == "revenue_per_visitor":
+            assert truth_result.m_values is not None and truth_result.sigma_values is not None
+            m_k = truth_result.m_values[k]
+            sigma_k = truth_result.sigma_values[k]
+            m_idx = m_k[idx]
+            sigma_idx = sigma_k[idx]
+            mu_idx = np.log(m_idx) - sigma_idx**2 / 2
+            sampled = np.exp(rng.normal(mu_idx, sigma_idx))
+            revenue = np.where(conversions, sampled, 0.0)
+            if not np.all(np.isfinite(revenue)):
+                raise ValueError(
+                    f"assign_and_observe: sampled revenue for level k={k} "
+                    "contains non-finite values (extreme sigma?)"
+                )
+        else:
+            revenue = np.zeros(n_k, dtype=float)
+
+        name = "control" if k == 0 else f"treatment_{k}"
+        variant = _make_variant_from_observed(
+            name=name,
+            experiment_id="sim-v2",
+            features=features.iloc[idx].reset_index(drop=True),
+            converted=conversions,
+            revenue=revenue,
+        )
+        variants.append(variant)
+
+    return variants
 
 
 # ---------------------------------------------------------------------------
@@ -1331,23 +1788,29 @@ def assign_and_observe(
 
 
 def build_bundle(
-    control: VariantData,
-    treatment: VariantData,
+    variants: list[VariantData],
     truth_result: TruthResult,
     metric_mode: MetricMode,
     experiment_id: str,
 ) -> CalibrationBundle:
-    """Assemble a CalibrationBundle from arm data and truth.
+    """Assemble a CalibrationBundle from variant list and truth.
 
-    Runs ``validate_observed_data`` and ``validate_alignment`` before returning.
-    Fail-closed: raises on any validation violation.
+    Accepts a list of K VariantData (K=2 for paired designs, K≥3 for
+    multi-treatment).  Stamps the canonical ``experiment_id`` onto each
+    variant, validates the observed data schema, and performs an alignment
+    check appropriate for the truth form:
+
+    - K=2 (``truth.cate_per_visitor`` non-None): standard CATE alignment.
+    - K≥3 (``truth.cate_per_visitor is None``): aligns ``truth.p_per_visitor[0]``
+      against the total observed visitor count.
+
+    Fail-closed: raises on any validation or alignment violation.
 
     Parameters
     ----------
-    control:
-        VariantData for the control arm.
-    treatment:
-        VariantData for the treatment arm.
+    variants:
+        List of VariantData, one per treatment level.  Index 0 = control,
+        indices 1…K−1 = treated levels.
     truth_result:
         Internal truth intermediate from ``compute_potential_outcomes``.
     metric_mode:
@@ -1365,9 +1828,9 @@ def build_bundle(
     SchemaViolation
         If observed data violates the visitor schema contract.
     AlignmentViolation
-        If CATE array length doesn't match total observed visitors.
+        If the truth array length doesn't match total observed visitors.
     ValueError
-        If CATE alignment check fails at the n_visitors level.
+        If alignment check fails at the n_visitors level.
     """
     # Rebuild VariantData with the real experiment_id stamped on each row.
     def _restamped(variant: VariantData, exp_id: str) -> VariantData:
@@ -1381,20 +1844,30 @@ def build_bundle(
             total_revenue=variant.total_revenue,
         )
 
-    stamped_control = _restamped(control, experiment_id)
-    stamped_treatment = _restamped(treatment, experiment_id)
+    stamped_variants = [_restamped(v, experiment_id) for v in variants]
 
     observed = ObservedExperimentData(
         experiment_id=experiment_id,
         metric=metric_mode.metric_id,
-        variants=[stamped_control, stamped_treatment],
+        variants=stamped_variants,
     )
 
     truth = build_truth(truth_result, metric_mode)
 
     # Fail-closed validation.
     validate_observed_data(observed, strict=True)
-    validate_alignment(truth.cate_per_visitor, observed)
+
+    # Alignment check — dispatch on truth form.
+    if truth.cate_per_visitor is not None:
+        # K=2 paired path: standard CATE alignment.
+        validate_alignment(truth.cate_per_visitor, observed)
+    else:
+        # K≥3 multi-treatment path: p_per_visitor[0] carries the alignment
+        # signal (each array has length = total n_visitors).
+        assert truth.p_per_visitor is not None, (
+            "build_bundle: K>=3 truth must have p_per_visitor non-None"
+        )
+        validate_alignment(truth.p_per_visitor[0], observed)
 
     return CalibrationBundle(observed=observed, truth=truth)
 
@@ -1432,7 +1905,7 @@ def generate_v2_core(config: V2GeneratorConfig) -> CalibrationBundle:
     # Strip cluster_id before output — surfaces used it for per-cluster dispatch,
     # but it must not be visible to estimators (latent structure, not observed).
     features = features.drop(columns=["cluster_id"], errors="ignore")
-    control, treatment = assign_and_observe(
+    variants = assign_and_observe(
         features,
         truth_result,
         config.assignment,
@@ -1441,8 +1914,7 @@ def generate_v2_core(config: V2GeneratorConfig) -> CalibrationBundle:
         revenue_model=config.revenue_model,
     )
     return build_bundle(
-        control=control,
-        treatment=treatment,
+        variants=variants,
         truth_result=truth_result,
         metric_mode=config.metric_mode,
         experiment_id=config.experiment_id,

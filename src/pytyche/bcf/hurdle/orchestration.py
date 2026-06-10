@@ -342,11 +342,14 @@ def _make_chunk_fn(
         tau_c = tau_c[:, keep_idx, :]
         tau0_kept = tau0[:, keep_idx]
 
-        # Transpose to (S_kept, num_chains, n) and (S_kept, num_chains)
-        mu_b = jnp.transpose(mu_b, (1, 0, 2))
-        tau_b = jnp.transpose(tau_b, (1, 0, 2))
-        mu_c = jnp.transpose(mu_c, (1, 0, 2))
-        tau_c = jnp.transpose(tau_c, (1, 0, 2))
+        # Transpose to (S_kept, num_chains, n[, K-1]) and (S_kept, num_chains).
+        # jnp.swapaxes(_, 0, 1) is shape-polymorphic: equivalent to
+        # transpose((1,0,2)) for 3-D mu_b/mu_c and correct transpose((1,0,2,3))
+        # for 4-D tau_b/tau_c at K>=3.
+        mu_b = jnp.swapaxes(mu_b, 0, 1)
+        tau_b = jnp.swapaxes(tau_b, 0, 1)
+        mu_c = jnp.swapaxes(mu_c, 0, 1)
+        tau_c = jnp.swapaxes(tau_c, 0, 1)
         tau0_kept = tau0_kept.T
 
         tau0_trace = tau0.T  # (chunk_length, num_chains) for diagnostics

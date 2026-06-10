@@ -58,7 +58,6 @@ class SetupReport:
     jax_devices: list[str]          # e.g. ['cuda:0 (NVIDIA T4)']
     cuda_available: bool
     bartz_version: str
-    bartz_mv_primitives_available: bool
     calibration_registry: list[str]  # shipped artifact names; [] if none
     recommended_install: str | None  # populated when something's missing
 

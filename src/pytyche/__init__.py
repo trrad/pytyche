@@ -26,7 +26,6 @@ _LAZY: dict[str, str] = {
     "fit_continuous_bcf": "pytyche.bcf.continuous",
     "fit_hurdle_bcf": "pytyche.bcf.hurdle.compose",
     "fit_joint_hurdle_bcf": "pytyche.bcf.hurdle.model",
-    "compute_channel_correction": "pytyche.bcf.hurdle.correction",
     "GPUBCFConfig": "pytyche.bcf.config",
     "ContinuousGPUBCFResult": "pytyche.bcf.config",
     "BinaryGPUBCFResult": "pytyche.bcf.config",
@@ -75,7 +74,6 @@ if TYPE_CHECKING:
     )
     from pytyche.bcf.continuous import fit_continuous_bcf  # noqa: F401
     from pytyche.bcf.hurdle.compose import fit_hurdle_bcf  # noqa: F401
-    from pytyche.bcf.hurdle.correction import compute_channel_correction  # noqa: F401
     from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf  # noqa: F401
     from pytyche.calibrate.sbc import OracleConfig, calibrate  # noqa: F401
     from pytyche.calibrate.scorecard import ScenarioScorecard, compute_scorecard  # noqa: F401
@@ -109,10 +107,17 @@ def __getattr__(name: str):
     Caches the result on this module so subsequent accesses are direct.
     Raises AttributeError for unknown names (standard import protocol).
     """
+    import importlib
+
+    if name == "generators":
+        # `pt.generators.<template>(...)` attribute-access sugar: the value of
+        # the attribute is the submodule itself (which resolves template names
+        # via its own module __getattr__). The import system caches it on this
+        # package after the first import.
+        return importlib.import_module("pytyche.generators")
     module_path = _LAZY.get(name)
     if module_path is None:
         raise AttributeError(f"module 'pytyche' has no attribute {name!r}")
-    import importlib
 
     module = importlib.import_module(module_path)
     value = getattr(module, name)
@@ -129,7 +134,7 @@ __all__ = [
     # FIT
     "fit_continuous_bcf", "fit_binary_bcf", "fit_hurdle_bcf", "fit_joint_hurdle_bcf",
     "GPUBCFConfig", "ContinuousGPUBCFResult", "BinaryGPUBCFResult", "JointGPUBCFResult",
-    "compute_num_trees_tau", "compute_channel_correction",
+    "compute_num_trees_tau",
     # COMPARE
     "compare_variants", "monitoring_recommendation", "MonitoringThresholds",
     # GENERATE

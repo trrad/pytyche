@@ -21,6 +21,7 @@ understand.
 overview
 glossary
 result-objects
+multi-arm-hurdle-bcf
 bcf-calibration-at-scale
 experiment-tracking
 sequential-targeting
