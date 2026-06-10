@@ -12,8 +12,8 @@ Contents:
 
 Import graph (canonical paths, post-Stage I):
 
-- ``pytyche.bcf.config`` → ``GPUBCFConfig``, ``BinaryGPUBCFResult``,
-  ``ContinuousGPUBCFResult``.
+- ``pytyche.bcf.config`` → ``GPUBCFConfig``, ``BinaryBCFResult``,
+  ``ContinuousBCFResult``.
 - ``pytyche.bcf.continuous`` → ``fit_continuous_bcf``.
 - ``pytyche.bcf.binary`` → ``fit_binary_bcf``.
 - ``jax``, ``jax.numpy`` → GPU composition.
@@ -29,14 +29,14 @@ from scipy.stats import norm as sp_norm
 
 from pytyche.bcf.binary import fit_binary_bcf
 from pytyche.bcf.config import (
-    BinaryGPUBCFResult,
-    ContinuousGPUBCFResult,
+    BinaryBCFResult,
+    ContinuousBCFResult,
     GPUBCFConfig,
 )
 from pytyche.bcf.continuous import fit_continuous_bcf
 
 
-def fit_hurdle_bcf(
+def _fit_independent_hurdle_bcf(
     X: np.ndarray,
     Z: np.ndarray,
     Y_rev: np.ndarray,
@@ -45,15 +45,28 @@ def fit_hurdle_bcf(
 ) -> dict:
     """Fit independent hurdle BCF (binary + continuous) on GPU.
 
+    Private raw-array core for the independent-pooling path.
+    Public surface is ``pytyche.bcf.hurdle.fit_hurdle_bcf(pooling='independent')``.
+
     Same decomposition as stochtree_bcf.fit_hurdle_bcf_st:
     1. Binary BCF (probit) for conversion on all visitors.
     2. Continuous BCF (Gaussian) for log-severity on converters only.
     3. Compose RPV CATEs from posterior samples.
 
-    Returns dict matching _fit_bcf interface:
+    Returns dict with keys:
         rpv_cates: (n,) posterior mean
         rpv_cate_samples: (n, S) full posterior
+        p0_samples: (n, S) P(convert|control) per draw
+        p1_samples: (n, S) P(convert|treated) per draw
+        sev0_samples: (n, S) E[sev|control] per draw (converter-specific rows;
+                      non-converter rows use population mean sev0)
+        sev1_samples: (n, S) E[sev|treated] per draw (same convention)
+        wall_clock_seconds: total wall-clock time
+        continuous_result: ContinuousBCFResult for tau0/sigma2 extraction
     """
+    import time
+    t_start = time.time()
+
     n_total = len(X)
     Y_conv = (Y_rev > 0).astype(bool)
     converter_mask = Y_conv
@@ -71,21 +84,35 @@ def fit_hurdle_bcf(
         X_conv, Z_conv, Y_log, prop_conv, config,
     )
 
-    # 3. Compose RPV CATEs from posterior samples
-    return _compose_hurdle_cates(
+    # 3. Compose RPV CATEs from posterior samples (extended with channel arrays)
+    composed = _compose_hurdle_cates(
         binary_result, continuous_result, mask, n_total,
     )
+    composed["wall_clock_seconds"] = time.time() - t_start
+    composed["continuous_result"] = continuous_result
+    return composed
 
 
 def _compose_hurdle_cates(
-    binary_result: BinaryGPUBCFResult,
-    continuous_result: ContinuousGPUBCFResult,
+    binary_result: BinaryBCFResult,
+    continuous_result: ContinuousBCFResult,
     converter_mask: np.ndarray,
     n_total: int,
 ) -> dict:
     """Compose RPV CATEs from independent binary + continuous BCF results.
 
     Matches stochtree_bcf composition logic (lines 452-527).
+
+    Returns a dict with keys:
+        rpv_cates: (n,) posterior mean
+        rpv_cate_samples: (n, S) full posterior (byte-identical to pre-change)
+        p0_samples: (n, S) P(convert|control) per draw — full-n probit CDF
+        p1_samples: (n, S) P(convert|treated) per draw — full-n probit CDF
+        sev0_samples: (n, S) E[sev|control] per draw; converter rows get the
+                      row-specific severity draw; non-converter rows get the
+                      population-mean severity scalar the composition used.
+                      Identity rpv == p1*sev1 - p0*sev0 holds globally/exactly.
+        sev1_samples: (n, S) analogous to sev0_samples for the treated arm.
     """
     b0, b1 = -0.5, 0.5
 
@@ -134,9 +161,27 @@ def _compose_hurdle_cates(
     rpv_cate_samples[converter_mask] = rpv_samples_conv
     rpv_cate_samples[non_mask] = rpv_samples_non
 
+    # Build full-n per-draw channel arrays so the RPV identity holds globally.
+    # Converter rows: row-specific severity draws.
+    # Non-converter rows: the same population-mean scalar the composition used.
+    # This ensures p1_samples * sev1_samples - p0_samples * sev0_samples == rpv_cate_samples exactly.
+    p0_trimmed = p0[:, :n_samples].astype(np.float32)
+    p1_trimmed = p1[:, :n_samples].astype(np.float32)
+
+    sev0_full = np.empty((n_total, n_samples), dtype=np.float32)
+    sev1_full = np.empty((n_total, n_samples), dtype=np.float32)
+    sev0_full[converter_mask] = sev0_s.astype(np.float32)
+    sev0_full[non_mask] = mean_sev0
+    sev1_full[converter_mask] = sev1_s.astype(np.float32)
+    sev1_full[non_mask] = mean_sev1
+
     return {
         "rpv_cates": rpv_cate_samples.mean(axis=1),
         "rpv_cate_samples": rpv_cate_samples,
+        "p0_samples": p0_trimmed,
+        "p1_samples": p1_trimmed,
+        "sev0_samples": sev0_full,
+        "sev1_samples": sev1_full,
     }
 
 

@@ -14,7 +14,7 @@ is the latent-z step.
 
 Public API
 ----------
-``fit_binary_bcf`` — entry point returning ``BinaryGPUBCFResult``.
+``fit_binary_bcf`` — entry point returning ``BinaryBCFResult``.
 
 Internal helpers
 ----------------
@@ -59,7 +59,7 @@ from bartz.mcmcstep import (
 )
 from jax import lax, random
 
-from pytyche.bcf.config import BinaryGPUBCFResult, GPUBCFConfig
+from pytyche.bcf.config import BinaryBCFResult, GPUBCFConfig
 from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
 
 # ---------------------------------------------------------------------------
@@ -73,7 +73,7 @@ def fit_binary_bcf(
     y_binary: np.ndarray,
     propensity: np.ndarray,
     config: GPUBCFConfig,
-) -> BinaryGPUBCFResult:
+) -> BinaryBCFResult:
     """Fit binary BCF (Albert-Chib probit) on GPU via bartz.
 
     Parameters
@@ -89,8 +89,8 @@ def fit_binary_bcf(
     if K >= 3:
         raise NotImplementedError(
             "fit_binary_bcf supports only binary treatment (Z in {0, 1}); "
-            f"got K={K} treatment levels. Multi-arm (K>=3) is available for "
-            "the joint hurdle estimator only (fit_joint_hurdle_bcf)."
+            f"got K={K} treatment levels. Multi-arm (K>=3) is available via "
+            "fit_hurdle_bcf(pooling='joint')."
         )
     basis = _compute_basis(Z)
 
@@ -114,7 +114,7 @@ def fit_binary_bcf(
     )
 
     elapsed = time.time() - start
-    return BinaryGPUBCFResult(
+    return BinaryBCFResult(
         mu_samples=mu_samples,
         tau_samples=tau_samples,
         wall_clock_seconds=elapsed,

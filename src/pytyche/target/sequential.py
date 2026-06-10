@@ -374,7 +374,9 @@ def _fit_bcf_gpu(
 ) -> dict[str, Any]:
     """Fit GPU joint shared-tree hurdle BCF (JAX)."""
     from pytyche.bcf.config import GPUBCFConfig, compute_num_trees_tau
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    # Pre-L1 internal consumer: uses the private raw-array core directly (builds arrays in its round loop).
+    # Rebuilt on the public surface by sequential-experiment-api.
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     # Adaptive tau tree count from coverage formula
     num_tau = config.num_trees_tau
@@ -395,7 +397,7 @@ def _fit_bcf_gpu(
         num_gfr_sweeps=config.num_gfr,
         random_seed=config.seed,
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, pi_train, gpu_config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, pi_train, gpu_config)
 
     # RPV CATEs already composed on GPU
     out: dict[str, Any] = {

@@ -92,7 +92,7 @@ def _fields_to_dict(obj: Any) -> dict:
 
 
 def _result_to_dict(result: Any) -> dict:
-    """Snapshot every array-bearing field of a JointGPUBCFResult.
+    """Snapshot every array-bearing field of a HurdleBCFResult.
 
     Non-deterministic wall-clock fields are excluded so the artifact is a clean
     bit-identity reference for the post-change K = 2 verification (task 10.1).
@@ -108,7 +108,7 @@ def _result_to_dict(result: Any) -> dict:
 def _capture_binary_arm() -> None:
     """Task 1.2 — full pre-change fingerprints for fit_joint_hurdle_bcf."""
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     X, Z, Y_rev, propensity = _generate_hurdle_data()
 
@@ -130,10 +130,10 @@ def _capture_binary_arm() -> None:
         "_dgp": "_generate_hurdle_data(n=200,p=3,seed=2026)",
     }
 
-    single = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, _config(num_chains=1))
+    single = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, _config(num_chains=1))
     snapshot["BASELINE_JOINT_SINGLE"] = _result_to_dict(single)
 
-    multi = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, _config(num_chains=4))
+    multi = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, _config(num_chains=4))
     snapshot["BASELINE_JOINT_MULTI"] = _result_to_dict(multi)
 
     path = _BCF_BASELINES / "multi_arm_pre_binary_arm.json"

@@ -4,7 +4,7 @@ Provides a vmap-friendly per-tree topology hash and helpers for computing
 aggregate metrics (distinct counts, transition rates, run lengths, internal-
 node counts, proposal accept rates) over a retained MCMC trace. The
 companion ``TopologyHistory`` dataclass defines the per-iter retention
-contract that ``fit_joint_hurdle_bcf`` populates when
+contract that the joint hurdle fit (``fit_hurdle_bcf(pooling="joint")``) populates when
 ``GPUBCFConfig.retain_topology_history=True``.
 
 This module is purely additive observability — it has no effect on the

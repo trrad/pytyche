@@ -25,8 +25,8 @@ from pytyche._internal.extraction import ExtractedArrays, extract_fit_arrays
 from pytyche.contracts import (
     RESERVED_PROPENSITY_COLUMN,
     RESERVED_PROPENSITY_PREFIX,
-    ObservedExperimentData,
     VISITOR_SCHEMA,
+    ObservedExperimentData,
     VariantData,
     is_reserved_propensity_column,
 )

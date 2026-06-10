@@ -1,13 +1,13 @@
 """Joint shared-tree hurdle BCF model: public API and single-chain step.
 
 Extracted from ``pytyche.v2.gpu_bcf`` at Stage G of establish-canonical-api.
-Contains ``fit_joint_hurdle_bcf`` (renamed from ``fit_joint_hurdle_bcf_gpu``
+Contains ``_fit_joint_hurdle_bcf`` (the private raw-array core; renamed from ``fit_joint_hurdle_bcf_gpu``
 per design D5) and the single-chain MCMC step ``_single_chain_step``.
 
 Import graph (canonical paths, post-Stage G):
     pytyche.bcf.kernels         → _hurdle_evaluate_dual_forest
     pytyche.bcf.lml             → _solve_gamma_prior
-    pytyche.bcf.config          → GPUBCFConfig, JointGPUBCFResult, _leaf_index_dtype
+    pytyche.bcf.config          → GPUBCFConfig, HurdleBCFResult, _leaf_index_dtype
     pytyche.bcf.preprocess      → _compute_basis, _preprocess_covariates
     pytyche.bcf.cpu_gfr         → _run_cpu_gfr, _assemble_carry_from_cpu_gfr
     pytyche.bcf.gfr             → _gfr_warmstart
@@ -29,7 +29,7 @@ from jax import random
 
 from pytyche.bcf.config import (
     GPUBCFConfig,
-    JointGPUBCFResult,
+    HurdleBCFResult,
     _leaf_index_dtype,
 )
 from pytyche.bcf.cpu_gfr import _assemble_carry_from_cpu_gfr, _run_cpu_gfr
@@ -236,14 +236,16 @@ def _single_chain_step(
             th_q, mu_accept_rate, tau_accept_rate)
 
 
-def fit_joint_hurdle_bcf(
+def _fit_joint_hurdle_bcf(
     X: np.ndarray,
     Z: np.ndarray,
     Y_rev: np.ndarray,
     propensity: np.ndarray,
     config: GPUBCFConfig,
-) -> JointGPUBCFResult:
+) -> HurdleBCFResult:
     """Fit joint shared-tree hurdle BCF on GPU via custom JAX MCMC.
+
+    Private raw-array core. Public surface is ``pytyche.bcf.hurdle.fit_hurdle_bcf``.
 
     Architecture: Two forests (mu, tau) where each tree has shared structure
     but separate leaf values for conversion (alpha) and severity (beta).
@@ -292,7 +294,7 @@ def fit_joint_hurdle_bcf(
 
     Returns
     -------
-    JointGPUBCFResult
+    HurdleBCFResult
         Sample arrays follow the visitor-major, chains-concatenated
         convention.  ``S_total = (num_mcmc / thin_factor) * num_chains``.
 
@@ -912,7 +914,7 @@ def fit_joint_hurdle_bcf(
             num_trees_mu=int(config.num_trees_mu),
         )
 
-    return JointGPUBCFResult(
+    return HurdleBCFResult(
         rpv_cate_samples=rpv_out,
         p0_mean=p0_mean_out,
         p1_mean=p1_mean_out,
@@ -932,4 +934,5 @@ def fit_joint_hurdle_bcf(
         p_samples=p_samples_out,
         sev_samples=sev_samples_out,
         topology_history=topology_history,
+        pooling="joint",
     )

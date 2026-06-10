@@ -304,7 +304,7 @@ def run_fit(
 ) -> dict:
     """Run a single BCF fit and return summary metrics."""
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     config = GPUBCFConfig(
         num_burnin=num_burnin,
@@ -325,7 +325,7 @@ def run_fit(
     console.print(f"  GFR={num_gfr}, burnin={num_burnin}, mcmc={num_mcmc}, chains={num_chains}")
 
     t0 = time.perf_counter()
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, pi, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, pi, config)
     wall = time.perf_counter() - t0
 
     cate_hat = result.rpv_cate_samples.mean(axis=1)

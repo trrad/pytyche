@@ -20,16 +20,23 @@ Contents
 ``_leaf_index_dtype`` — smallest unsigned int dtype for heap node indices at a given tree depth.
 ``GPUBCFConfig`` — frozen dataclass of MCMC and prior hyperparameters for the GPU BCF.
 ``compute_num_trees_tau`` — formula for the minimum tau-forest tree count at a target CI coverage.
-``ContinuousGPUBCFResult`` — result container for ``fit_continuous_bcf_gpu``.
-``BinaryGPUBCFResult`` — result container for ``fit_binary_bcf_gpu``.
-``JointGPUBCFResult`` — result container for ``fit_joint_hurdle_bcf_gpu``.
+``ContinuousBCFResult`` — result container for ``fit_continuous_bcf``.
+``BinaryBCFResult`` — result container for ``fit_binary_bcf``.
+``HurdleBCFResult`` — result container for ``fit_hurdle_bcf``.
+
+Backwards-compat aliases
+------------------------
+The old GPU-qualified names (``ContinuousGPUBCFResult``, ``BinaryGPUBCFResult``,
+``JointGPUBCFResult``) are available via module ``__getattr__`` and emit a
+``DeprecationWarning`` on access naming the replacement.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import math
-from typing import TYPE_CHECKING, Any
+import warnings
+from typing import TYPE_CHECKING, Any, Literal
 
 import jax.numpy as jnp
 import numpy as np
@@ -37,6 +44,7 @@ from scipy.stats import norm as sp_norm
 
 if TYPE_CHECKING:
     from pytyche.bcf.diagnostics.topology import TopologyHistory
+    from pytyche.contracts import ObservedExperimentData
 
 
 # ---------------------------------------------------------------------------
@@ -96,7 +104,7 @@ class GPUBCFConfig:
         Keep every thin_factor-th sample during MCMC (1 = keep all).
     retain_topology_history:
         If True, retain per-iter per-tree topology hashes and move metadata on
-        ``JointGPUBCFResult.topology_history`` for mobility diagnostics. Default
+        ``HurdleBCFResult.topology_history`` for mobility diagnostics. Default
         False (no retention, byte-identical to pre-feature behaviour).
     """
 
@@ -137,7 +145,7 @@ class GPUBCFConfig:
     per_leaf_gamma: bool = False
 
     # Retain per-iter per-tree topology hashes + move metadata across the full
-    # burn-in + MCMC trace. When True, ``JointGPUBCFResult.topology_history`` is
+    # burn-in + MCMC trace. When True, ``HurdleBCFResult.topology_history`` is
     # populated with a ``TopologyHistory`` instance for downstream mobility
     # diagnostics; when False (default), it stays ``None`` and the fit's
     # wall-clock + PRNG behaviour is bitwise-identical to HEAD pre-this-change.
@@ -184,8 +192,31 @@ def compute_num_trees_tau(
 
 
 @dataclasses.dataclass(frozen=True)
-class ContinuousGPUBCFResult:
-    """Result from continuous GPU BCF."""
+class ContinuousBCFResult:
+    """Result from continuous BCF.
+
+    Attributes
+    ----------
+    mu_samples:
+        ``(n, num_mcmc)`` prognostic predictions (standardized).
+    tau_samples:
+        ``(n, num_mcmc)`` treatment effects (standardized).
+    sigma2_samples:
+        ``(num_mcmc,)`` error variance (standardized).
+    y_bar:
+        Mean of the outcome used for standardization.
+    y_std:
+        Standard deviation of the outcome used for standardization.
+    wall_clock_seconds:
+        Wall-clock time for the fit in seconds.
+    observed:
+        The ``ObservedExperimentData`` the fit consumed (stash-on-posterior,
+        per the l2-result-types capability). ``None`` when constructed by
+        private raw-array helpers; populated by the public fit wrappers.
+    is_calibrated:
+        ``True`` only after ``apply_calibration`` has been called on this
+        result. Defaults to ``False``.
+    """
 
     mu_samples: np.ndarray  # (n, num_mcmc) prognostic predictions (standardized)
     tau_samples: np.ndarray  # (n, num_mcmc) treatment effects (standardized)
@@ -193,20 +224,41 @@ class ContinuousGPUBCFResult:
     y_bar: float
     y_std: float
     wall_clock_seconds: float
+    observed: ObservedExperimentData | None = dataclasses.field(default=None, kw_only=True)
+    is_calibrated: bool = dataclasses.field(default=False, kw_only=True)
 
 
 @dataclasses.dataclass(frozen=True)
-class BinaryGPUBCFResult:
-    """Result from binary (probit) GPU BCF."""
+class BinaryBCFResult:
+    """Result from binary (probit) BCF.
+
+    Attributes
+    ----------
+    mu_samples:
+        ``(n, num_mcmc)`` prognostic predictions (probit scale).
+    tau_samples:
+        ``(n, num_mcmc)`` treatment effects (probit scale).
+    wall_clock_seconds:
+        Wall-clock time for the fit in seconds.
+    observed:
+        The ``ObservedExperimentData`` the fit consumed (stash-on-posterior,
+        per the l2-result-types capability). ``None`` when constructed by
+        private raw-array helpers; populated by the public fit wrappers.
+    is_calibrated:
+        ``True`` only after ``apply_calibration`` has been called on this
+        result. Defaults to ``False``.
+    """
 
     mu_samples: np.ndarray  # (n, num_mcmc) prognostic predictions (probit scale)
     tau_samples: np.ndarray  # (n, num_mcmc) treatment effects (probit scale)
     wall_clock_seconds: float
+    observed: ObservedExperimentData | None = dataclasses.field(default=None, kw_only=True)
+    is_calibrated: bool = dataclasses.field(default=False, kw_only=True)
 
 
 @dataclasses.dataclass(frozen=True)
-class JointGPUBCFResult:
-    """Result from joint shared-tree hurdle BCF on GPU.
+class HurdleBCFResult:
+    """Result from joint shared-tree hurdle BCF.
 
     Each tree simultaneously estimates conversion (probit) and severity
     (log-revenue) parameters via shared tree structure. This couples the
@@ -237,6 +289,59 @@ class JointGPUBCFResult:
     set ``GPUBCFConfig.retain_topology_history=True``. When the flag is off
     (default), the field is ``None`` and the fit's wall-clock + PRNG state is
     bitwise-identical to HEAD pre-this-change.
+
+    Attributes
+    ----------
+    rpv_cate_samples:
+        ``(n, S_total)`` float32 — composed on GPU, transferred to CPU.
+    p0_mean:
+        ``(n,)`` float32 — E[Φ(μ_b + b₀·τ_b)]; None at K>=3.
+    p1_mean:
+        ``(n,)`` float32 — E[Φ(μ_b + b₁·τ_b)]; None at K>=3.
+    sev0_mean:
+        ``(n,)`` float32 — E[exp(μ_c + b₀·τ_c + σ²/2)]; None at K>=3.
+    sev1_mean:
+        ``(n,)`` float32 — E[exp(μ_c + b₁·τ_c + σ²/2)]; None at K>=3.
+    tau0_samples:
+        ``(S_total,)`` float32 — global precision.
+    tau_hat_quantiles:
+        ``(S_total, 5)`` [q05,q25,q50,q75,q95] or None.
+    wall_clock_seconds:
+        Wall-clock time for the fit in seconds.
+    num_chains:
+        Number of parallel MCMC chains used.
+    num_gfr_sweeps:
+        Number of GFR warm-start sweeps performed.
+    diagnostics:
+        Dict of diagnostic values (rhat_tau0, per_chain_ess, etc.), or None.
+    phase_timing:
+        Dict of per-phase wall-clock breakdown, or None.
+    p0_samples:
+        jax.Array ``(n, S_total)`` — P(convert|control) per draw; None if not retained.
+    p1_samples:
+        jax.Array ``(n, S_total)`` — P(convert|treated) per draw; None if not retained.
+    sev0_samples:
+        jax.Array ``(n, S_total)`` — E[sev|control,convert] per draw; None if not retained.
+    sev1_samples:
+        jax.Array ``(n, S_total)`` — E[sev|treated,convert] per draw; None if not retained.
+    p_samples:
+        jax.Array ``(n, S_total, K)`` — per-arm P(convert) per draw; None at K=2.
+    sev_samples:
+        jax.Array ``(n, S_total, K)`` — per-arm E[sev|convert] per draw; None at K=2.
+    topology_history:
+        Topology retention trace; populated only when the producing fit set
+        ``GPUBCFConfig.retain_topology_history=True``. ``None`` otherwise.
+    observed:
+        The ``ObservedExperimentData`` the fit consumed (stash-on-posterior,
+        per the l2-result-types capability). ``None`` when constructed by
+        private raw-array helpers; populated by the public fit wrappers.
+    is_calibrated:
+        ``True`` only after ``apply_calibration`` has been called on this
+        result. Defaults to ``False``.
+    pooling:
+        Provenance of the fit: ``"joint"`` = shared-tree canonical fit;
+        ``"independent"`` = two-stage baseline (binary + continuous fitted
+        separately). Required — caller must always populate.
     """
 
     rpv_cate_samples: np.ndarray    # (n, S_total) float32 — composed on GPU, transferred to CPU
@@ -261,6 +366,10 @@ class JointGPUBCFResult:
     # Optional retained topology trace, populated only when the producing fit
     # set ``GPUBCFConfig.retain_topology_history=True``. ``None`` otherwise.
     topology_history: "TopologyHistory | None" = None  # noqa: UP037 — string form pinned by RESULT_FIELDS_SNAPSHOTS contract
+    # New fields (pytyche-l2-power-user-api, tasks 3a.8 + 3.2)
+    observed: ObservedExperimentData | None = dataclasses.field(default=None, kw_only=True)
+    is_calibrated: bool = dataclasses.field(default=False, kw_only=True)
+    pooling: Literal["joint", "independent"] = dataclasses.field(kw_only=True)
 
     @property
     def sigma2_samples(self) -> np.ndarray:
@@ -270,3 +379,37 @@ class JointGPUBCFResult:
         variance parameterisation rather than the precision one.
         """
         return 1.0 / self.tau0_samples
+
+
+# ---------------------------------------------------------------------------
+# Backwards-compat aliases (deprecated names → new names)
+# ---------------------------------------------------------------------------
+
+_DEPRECATED_ALIASES: dict[str, str] = {
+    "ContinuousGPUBCFResult": "ContinuousBCFResult",
+    "BinaryGPUBCFResult": "BinaryBCFResult",
+    "JointGPUBCFResult": "HurdleBCFResult",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Emit DeprecationWarning for the three old GPU-qualified result class names.
+
+    Called by the import machinery when ``name`` is not found in this
+    module's namespace. Returns the new class and emits a ``DeprecationWarning``
+    naming the replacement.
+
+    Deliberately does NOT cache the deprecated names on the module object so
+    that ``__getattr__`` is invoked on every access and the warning fires each
+    time.  (The new canonical names are real module-level names — only the
+    deprecated aliases are routed through here.)
+    """
+    if name in _DEPRECATED_ALIASES:
+        new_name = _DEPRECATED_ALIASES[name]
+        warnings.warn(
+            f"{name!r} is deprecated. Use {new_name!r} instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return globals()[new_name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

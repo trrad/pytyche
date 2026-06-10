@@ -221,13 +221,50 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
   4.3 note: helper-level semantics tested; fit-entry GIVEN/WHEN forms assert at
   4.2 wiring. Pyright line-72 "unreachable" hint = Literal-narrowing artifact
   (runtime-reachable, fail-loud kept). 4.2 + 4.5 still open (need public wrappers).
-- NEXT: section 3a (hurdle unification) + 3.2/3.3 dataclass fields. KNOWN DESIGN
-  POINTS to resolve at 3a Phase A: (a) new result fields must be kw_only
-  (defaulted fields exist mid-inventory; pooling is no-default-by-spec →
-  dataclasses.field(kw_only=True)); (b) fingerprint strategy — recorded baselines
-  are RAW-ARRAY inputs; public wrapper takes observed → preserve fingerprints on
-  the private helpers + add a wrapper-equals-helper bit-identity bridge test
-  (wrapper adds no numerics), rather than inverting extraction to synthesize
-  observed; (c) is_calibrated field (bcf-public-api delta) folds into 3.2's
-  RESULT_FIELDS_SNAPSHOTS_V3 work; (d) check compose.py independent-composer
-  current return type before drafting (3a.3 "populate channel-specific fields").
+- [x] **Batch 5 — HURDLE UNIFICATION (3a.1/3a.2/3a.3/3a.4/3a.6/3a.7/3a.8 + 3.2).**
+  Two sub-batches, one commit, GPU-fingerprint-gated (owner directive: GPU tests
+  are the production-grade regression surface — 14/14 GPU fingerprints green on
+  the final tree, 608s run).
+  - Renames: {Joint,Binary,Continuous}GPUBCFResult → HurdleBCFResult/BinaryBCFResult/
+    ContinuousBCFResult; old names via module __getattr__ DeprecationWarning
+    (warn-every-access, no caching) in bcf/config.py AND top-level __init__.
+    RESULT_FIELDS_SNAPSHOTS_V3. New kw_only fields: observed (Optional, None when
+    constructed by private raw-array helpers — DELIBERATE annotation deviation,
+    populated by public wrappers), is_calibrated=False, pooling NO-DEFAULT
+    (provenance — every construction site must stamp it).
+  - Public `fit_hurdle_bcf(observed, *, pooling, observed_copy, calibration, seed,
+    **kwargs)` at pytyche.bcf.hurdle/__init__: extract_fit_arrays → guards
+    (zero-row variant ValueError pre-MCMC; independent@K≥3 NotImplementedError;
+    invalid pooling ValueError; calibration non-None NotImplementedError until 6.5)
+    → GPUBCFConfig(random_seed=seed, **kwargs) → dispatch → dataclasses.replace
+    attach frozen observed. Privates: model._fit_joint_hurdle_bcf,
+    compose._fit_independent_hurdle_bcf.
+  - INDEPENDENT-PATH ASSEMBLY (owner reviewed the counterfactual question):
+    composer dict now also returns p0/p1/sev0/sev1_samples — sev fields are the
+    COUNTERFACTUAL E[rev|convert] surface; non-converter rows carry the
+    population-mean scalar THE COMPOSITION ITSELF USED (pre-existing baseline
+    approximation, exposed not invented → BASELINE_HURDLE bit-preserved; rpv
+    identity p1·sev1−p0·sev0 holds globally/exactly). tau0_samples on independent
+    path = de-standardized severity error precision 1/(σ²·y_std²) (same estimand
+    as joint tau_0 — honest). Joint is canonical partly BECAUSE the independent
+    sev surface is mean-filled for non-converters.
+  - 13 behavioral contract tests (tests/test_bcf/test_public_fit_hurdle.py,
+    red-first): THE BRIDGE TEST (public wrapper bit-identical to private helper —
+    transfers BASELINE_JOINT_SINGLE to the public surface), pooling modes genuinely
+    differ, channel-content identity, stash view/deep/ref, extraction-drift
+    impossibility, guards, signature, top-level export.
+  - Call sites: sequential.py + 7 scripts → _fit_joint_hurdle_bcf (owner decision
+    extended to diagnostic scripts — raw-array internal consumers);
+    calibration_sweep_v2.py interim private + TODO(3a.5) for the real public
+    migration. fit_joint_hurdle_bcf → pointed ImportError at top level.
+  - LESSON: harness LSP diagnostics during long agent runs are mid-edit
+    SNAPSHOTS — always re-verify with CLI pyright before acting (false alarm on
+    sequential.py:400 / profile_gpu_bcf.py).
+- STILL OPEN in 3a/3: 3a.5 (sweep public migration + pipeline verification),
+  3a.9 (formal pooling parameterization review — per-mode fingerprints exist via
+  privates + behavioral suite covers both modes; close after B2), 3a.10
+  (alias deletion pre-archive), 3.3 (observed_copy on fit_binary/fit_continuous —
+  sub-batch B2: same wrapper move, raw forms privatize), 3.4/3.5 (PolicyTreeResult
+  + DiscoveredSegment — section 6 batch), 3b.3 (complete when B2 + pt.fit land).
+- NEXT: B2 (binary/continuous observed-based wrappers + bridges + guards), then
+  3a.5, then section 5 (pt.fit dispatch).

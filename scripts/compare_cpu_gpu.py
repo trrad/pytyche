@@ -308,7 +308,7 @@ def fit_gpu(
 ) -> BCFDiagnosticData:
     """Fit GPU (bartz/JAX) hurdle BCF."""
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     console.print(f"  [GPU] Fitting: max_depth={max_depth}, "
                   f"trees={num_trees_mu}+{num_trees_tau}, "
@@ -330,7 +330,7 @@ def fit_gpu(
         num_gfr_sweeps=num_gfr,
     )
     t0 = time.perf_counter()
-    gpu_result = fit_joint_hurdle_bcf(
+    gpu_result = _fit_joint_hurdle_bcf(
         data["X"], data["Z"], data["Y_rev"], data["pi"], gpu_config,
     )
     elapsed = time.perf_counter() - t0

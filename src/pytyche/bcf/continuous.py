@@ -11,7 +11,7 @@ Python dispatch between iterations.
 
 Public API
 ----------
-- ``fit_continuous_bcf`` — entry point returning ``ContinuousGPUBCFResult``.
+- ``fit_continuous_bcf`` — entry point returning ``ContinuousBCFResult``.
 
 Internal helpers
 ----------------
@@ -51,7 +51,7 @@ from bartz.mcmcstep import (
 )
 from jax import lax, random
 
-from pytyche.bcf.config import ContinuousGPUBCFResult, GPUBCFConfig
+from pytyche.bcf.config import ContinuousBCFResult, GPUBCFConfig
 from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
 
 # ---------------------------------------------------------------------------
@@ -65,7 +65,7 @@ def fit_continuous_bcf(
     y: np.ndarray,
     propensity: np.ndarray,
     config: GPUBCFConfig,
-) -> ContinuousGPUBCFResult:
+) -> ContinuousBCFResult:
     """Fit continuous-outcome BCF on GPU via bartz.
 
     Two-forest MCMC: mu (prognostic) + tau (treatment effect) with
@@ -84,8 +84,8 @@ def fit_continuous_bcf(
     if K >= 3:
         raise NotImplementedError(
             "fit_continuous_bcf supports only binary treatment (Z in {0, 1}); "
-            f"got K={K} treatment levels. Multi-arm (K>=3) is available for "
-            "the joint hurdle estimator only (fit_joint_hurdle_bcf)."
+            f"got K={K} treatment levels. Multi-arm (K>=3) is available via "
+            "fit_hurdle_bcf(pooling='joint')."
         )
     basis = _compute_basis(Z)
 
@@ -109,7 +109,7 @@ def fit_continuous_bcf(
     )
 
     elapsed = time.time() - start
-    return ContinuousGPUBCFResult(
+    return ContinuousBCFResult(
         mu_samples=mu_samples,
         tau_samples=tau_samples,
         sigma2_samples=sigma2_samples,
