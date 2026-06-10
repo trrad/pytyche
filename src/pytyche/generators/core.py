@@ -1561,122 +1561,154 @@ def assign_and_observe(
     NotImplementedError
         If ``revenue_model`` is non-None and K≥3 truth is present.
     """
-    # -------------------------------------------------------------------
-    # Paired/binary path (K=2, no external assignment).
-    # -------------------------------------------------------------------
     if treatment_assignment is None and truth_result.p_values is None:
-        if truth_result.p0_values is None or truth_result.p1_values is None:
+        return _assign_and_observe_paired(
+            features, truth_result, assignment, metric_id, rng, revenue_model
+        )
+    return _assign_and_observe_multi(
+        features,
+        truth_result,
+        assignment,
+        metric_id,
+        rng,
+        revenue_model,
+        treatment_assignment,
+    )
+
+
+def _assign_and_observe_paired(
+    features: pd.DataFrame,
+    truth_result: TruthResult,
+    assignment: AssignmentConfig,
+    metric_id: str,
+    rng: np.random.Generator,
+    revenue_model: CartRevenueConfig | None,
+) -> list[VariantData]:
+    """K=2 paired/binary observation path.
+
+    The RNG call sequence is byte-identical to the original inline
+    implementation — the K=2 snapshot baselines depend on this stream.
+    """
+    if truth_result.p0_values is None or truth_result.p1_values is None:
+        raise ValueError(
+            "assign_and_observe: truth_result must carry p0_values and p1_values. "
+            "Ensure compute_potential_outcomes populated these fields."
+        )
+
+    n = len(features)
+    p0 = truth_result.p0_values
+    p1 = truth_result.p1_values
+
+    # Step 1: assign each visitor to control (False) or treatment (True).
+    treatment_mask = rng.random(n) < assignment.treatment_allocation
+    control_mask = ~treatment_mask
+
+    control_indices = np.where(control_mask)[0]
+    treatment_indices = np.where(treatment_mask)[0]
+
+    # Step 2: sample observed conversions from per-visitor Bernoulli.
+    ctrl_converted = rng.random(len(control_indices)) < p0[control_indices]
+    treat_converted = rng.random(len(treatment_indices)) < p1[treatment_indices]
+
+    # Step 3: sample revenue — zero for binary, hurdle draw (lognormal or cart).
+    if metric_id == "revenue_per_visitor":
+        if truth_result.m0_values is None or truth_result.m1_values is None:
             raise ValueError(
-                "assign_and_observe: truth_result must carry p0_values and p1_values. "
-                "Ensure compute_potential_outcomes populated these fields."
+                "assign_and_observe: hurdle metric requires m0_values and m1_values "
+                "in truth_result."
             )
+        m0 = truth_result.m0_values
+        m1 = truth_result.m1_values
 
-        n = len(features)
-        p0 = truth_result.p0_values
-        p1 = truth_result.p1_values
-
-        # Step 1: assign each visitor to control (False) or treatment (True).
-        treatment_mask = rng.random(n) < assignment.treatment_allocation
-        control_mask = ~treatment_mask
-
-        control_indices = np.where(control_mask)[0]
-        treatment_indices = np.where(treatment_mask)[0]
-
-        # Step 2: sample observed conversions from per-visitor Bernoulli.
-        ctrl_converted = rng.random(len(control_indices)) < p0[control_indices]
-        treat_converted = rng.random(len(treatment_indices)) < p1[treatment_indices]
-
-        # Step 3: sample revenue — zero for binary, hurdle draw (lognormal or cart).
-        if metric_id == "revenue_per_visitor":
-            if truth_result.m0_values is None or truth_result.m1_values is None:
-                raise ValueError(
-                    "assign_and_observe: hurdle metric requires m0_values and m1_values "
-                    "in truth_result."
-                )
-            m0 = truth_result.m0_values
-            m1 = truth_result.m1_values
-
-            if isinstance(revenue_model, CartRevenueConfig):
-                # Cart-based revenue: distribute severity delta across categories.
-                # Control arm has zero severity delta (baseline purchase probabilities).
-                # Treatment arm delta is (m1 - m0) distributed across categories.
-                ctrl_severity_delta = np.zeros(len(control_indices), dtype=float)
-                treat_severity_delta = m1[treatment_indices] - m0[treatment_indices]
-                ctrl_revenue = _sample_cart_revenue(
-                    cart_config=revenue_model,
-                    severity_delta=ctrl_severity_delta,
-                    converter_mask=ctrl_converted,
-                    rng=rng,
-                )
-                treat_revenue = _sample_cart_revenue(
-                    cart_config=revenue_model,
-                    severity_delta=treat_severity_delta,
-                    converter_mask=treat_converted,
-                    rng=rng,
-                )
-            else:
-                # Default: LogNormal sampling for converters.
-                if truth_result.sigma0_values is None or truth_result.sigma1_values is None:
-                    raise ValueError(
-                        "assign_and_observe: hurdle metric with lognormal requires "
-                        "sigma0_values and sigma1_values in truth_result."
-                    )
-                sigma0 = truth_result.sigma0_values
-                sigma1 = truth_result.sigma1_values
-
-                # Control arm: LogNormal sampling for converters.
-                ctrl_sigma = sigma0[control_indices]
-                ctrl_mu = np.log(m0[control_indices]) - ctrl_sigma**2 / 2
-                ctrl_sampled = np.exp(rng.normal(ctrl_mu, ctrl_sigma))
-                ctrl_revenue = np.where(ctrl_converted, ctrl_sampled, 0.0)
-                if not np.all(np.isfinite(ctrl_revenue)):
-                    raise ValueError(
-                        "Sampled control revenue contains non-finite values (extreme sigma?)"
-                    )
-
-                # Treatment arm: LogNormal sampling for converters.
-                treat_sigma = sigma1[treatment_indices]
-                treat_mu = np.log(m1[treatment_indices]) - treat_sigma**2 / 2
-                treat_sampled = np.exp(rng.normal(treat_mu, treat_sigma))
-                treat_revenue = np.where(treat_converted, treat_sampled, 0.0)
-                if not np.all(np.isfinite(treat_revenue)):
-                    raise ValueError(
-                        "Sampled treatment revenue contains non-finite values (extreme sigma?)"
-                    )
-        elif metric_id == "conversion_rate":
-            ctrl_revenue = np.zeros(len(control_indices), dtype=float)
-            treat_revenue = np.zeros(len(treatment_indices), dtype=float)
+        if isinstance(revenue_model, CartRevenueConfig):
+            # Cart-based revenue: distribute severity delta across categories.
+            # Control arm has zero severity delta (baseline purchase probabilities).
+            # Treatment arm delta is (m1 - m0) distributed across categories.
+            ctrl_severity_delta = np.zeros(len(control_indices), dtype=float)
+            treat_severity_delta = m1[treatment_indices] - m0[treatment_indices]
+            ctrl_revenue = _sample_cart_revenue(
+                cart_config=revenue_model,
+                severity_delta=ctrl_severity_delta,
+                converter_mask=ctrl_converted,
+                rng=rng,
+            )
+            treat_revenue = _sample_cart_revenue(
+                cart_config=revenue_model,
+                severity_delta=treat_severity_delta,
+                converter_mask=treat_converted,
+                rng=rng,
+            )
         else:
-            raise ValueError(
-                f"assign_and_observe: unsupported metric_id {metric_id!r}"
-            )
+            # Default: LogNormal sampling for converters.
+            if truth_result.sigma0_values is None or truth_result.sigma1_values is None:
+                raise ValueError(
+                    "assign_and_observe: hurdle metric with lognormal requires "
+                    "sigma0_values and sigma1_values in truth_result."
+                )
+            sigma0 = truth_result.sigma0_values
+            sigma1 = truth_result.sigma1_values
 
-        # Step 4: build VariantData for each arm.
-        # Use the experiment_id placeholder "sim-v2" — caller provides via config;
-        # the bundle assembly step sets the real experiment_id via build_bundle.
-        ctrl_features = features.iloc[control_indices].reset_index(drop=True)
-        treat_features = features.iloc[treatment_indices].reset_index(drop=True)
+            # Control arm: LogNormal sampling for converters.
+            ctrl_sigma = sigma0[control_indices]
+            ctrl_mu = np.log(m0[control_indices]) - ctrl_sigma**2 / 2
+            ctrl_sampled = np.exp(rng.normal(ctrl_mu, ctrl_sigma))
+            ctrl_revenue = np.where(ctrl_converted, ctrl_sampled, 0.0)
+            if not np.all(np.isfinite(ctrl_revenue)):
+                raise ValueError(
+                    "Sampled control revenue contains non-finite values (extreme sigma?)"
+                )
 
-        control = _make_variant_from_observed(
-            name="control",
-            experiment_id="sim-v2",
-            features=ctrl_features,
-            converted=ctrl_converted,
-            revenue=ctrl_revenue,
+            # Treatment arm: LogNormal sampling for converters.
+            treat_sigma = sigma1[treatment_indices]
+            treat_mu = np.log(m1[treatment_indices]) - treat_sigma**2 / 2
+            treat_sampled = np.exp(rng.normal(treat_mu, treat_sigma))
+            treat_revenue = np.where(treat_converted, treat_sampled, 0.0)
+            if not np.all(np.isfinite(treat_revenue)):
+                raise ValueError(
+                    "Sampled treatment revenue contains non-finite values (extreme sigma?)"
+                )
+    elif metric_id == "conversion_rate":
+        ctrl_revenue = np.zeros(len(control_indices), dtype=float)
+        treat_revenue = np.zeros(len(treatment_indices), dtype=float)
+    else:
+        raise ValueError(
+            f"assign_and_observe: unsupported metric_id {metric_id!r}"
         )
-        treatment = _make_variant_from_observed(
-            name="treatment",
-            experiment_id="sim-v2",
-            features=treat_features,
-            converted=treat_converted,
-            revenue=treat_revenue,
-        )
 
-        return [control, treatment]
+    # Step 4: build VariantData for each arm.
+    # Use the experiment_id placeholder "sim-v2" — caller provides via config;
+    # the bundle assembly step sets the real experiment_id via build_bundle.
+    ctrl_features = features.iloc[control_indices].reset_index(drop=True)
+    treat_features = features.iloc[treatment_indices].reset_index(drop=True)
 
-    # -------------------------------------------------------------------
-    # Multi-treatment path (K≥3 or external assignment).
-    # -------------------------------------------------------------------
+    control = _make_variant_from_observed(
+        name="control",
+        experiment_id="sim-v2",
+        features=ctrl_features,
+        converted=ctrl_converted,
+        revenue=ctrl_revenue,
+    )
+    treatment = _make_variant_from_observed(
+        name="treatment",
+        experiment_id="sim-v2",
+        features=treat_features,
+        converted=treat_converted,
+        revenue=treat_revenue,
+    )
+
+    return [control, treatment]
+
+
+def _assign_and_observe_multi(
+    features: pd.DataFrame,
+    truth_result: TruthResult,
+    assignment: AssignmentConfig,
+    metric_id: str,
+    rng: np.random.Generator,
+    revenue_model: CartRevenueConfig | None,
+    treatment_assignment: np.ndarray | None,
+) -> list[VariantData]:
+    """K>=3 (or externally-assigned) multi-treatment observation path."""
     if treatment_assignment is not None and truth_result.p_values is None:
         raise ValueError(
             "assign_and_observe: external treatment_assignment requires "

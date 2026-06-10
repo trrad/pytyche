@@ -1998,11 +1998,9 @@ def _build_clustered_surfaces_marm(
     _log_m0_floor = float(np.log(_m0_base / max_aov_ratio))
     _log_m0_ceil = float(np.log(_m0_base * max_aov_ratio))
 
-    # Per-treatment magnitude scaling: linspace(0.7, 1.3, K-1)
-    if K == 3:
-        _mags = np.array([0.7, 1.3])
-    else:
-        _mags = np.linspace(0.7, 1.3, K - 1)
+    # Per-treatment magnitude scaling (endpoints are exact, so K=3 yields
+    # exactly [0.7, 1.3]).
+    _mags = np.linspace(0.7, 1.3, K - 1)
 
     # Derive K-1 treatment-response tuples (one per treatment level t=1..K-1).
     # Each tuple: (per_cluster_conv_shifts, per_cluster_sev_factors, per_cluster_signals)
