@@ -5151,6 +5151,71 @@ def test_fit_joint_hurdle_bcf_k3_end_to_end() -> None:
         )
 
 
+def test_fit_joint_hurdle_bcf_k3_default_retain_channel_samples() -> None:
+    """K=3 with the DEFAULT retain_channel_samples=False runs and dispatches fields.
+
+    The most common user invocation (default config) takes a distinct result-
+    assembly branch at K>=3 (per-arm channel sample lists stay None while
+    rpv_cate_samples is still produced); the K=3 end-to-end test above runs
+    with retain_channel_samples=True, so this branch needs its own coverage.
+
+    Contract: rpv_cate_samples (n, S_total, K-1) populated and finite;
+    p_samples/sev_samples None; legacy paired samples/means None;
+    tau0_samples (S_total,) strictly positive.
+    """
+    import numpy as np
+
+    from pytyche.bcf.config import GPUBCFConfig
+    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+
+    rng = np.random.default_rng(20260609_61)
+    n, p = 90, 3
+    X = rng.standard_normal((n, p)).astype(np.float32)
+    Z = np.tile(np.array([0, 1, 2]), n // 3).astype(np.int32)
+    convert = rng.random(n) < 0.5
+    Y_rev = np.where(
+        convert,
+        np.exp(rng.standard_normal(n)).astype(np.float32),
+        0.0,
+    ).astype(np.float32)
+    propensity = np.full(n, 1.0 / 3.0, dtype=np.float32)
+    config = GPUBCFConfig(
+        num_burnin=10,
+        num_mcmc=10,
+        num_trees_mu=10,
+        num_trees_tau=5,
+        num_gfr_sweeps=2,
+        random_seed=42,
+        diagnostic_interval=10,
+        # retain_channel_samples deliberately left at its default (False).
+    )
+    S_total = (config.num_mcmc // config.thin_factor) * config.num_chains
+    K = 3
+
+    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+
+    rpv = np.asarray(result.rpv_cate_samples)
+    assert rpv.shape == (n, S_total, K - 1), (
+        f"default-retain K=3 rpv_cate_samples must be ({n}, {S_total}, {K - 1}); "
+        f"got {rpv.shape!r}"
+    )
+    assert np.all(np.isfinite(rpv)), "rpv_cate_samples must be finite"
+
+    assert result.p_samples is None and result.sev_samples is None, (
+        "per-arm channel samples must be None when retain_channel_samples=False"
+    )
+    for field in ("p0_samples", "p1_samples", "sev0_samples", "sev1_samples",
+                  "p0_mean", "p1_mean", "sev0_mean", "sev1_mean"):
+        assert getattr(result, field) is None, (
+            f"legacy paired field {field} must be None at K>=3"
+        )
+
+    tau0 = np.asarray(result.tau0_samples)
+    assert tau0.shape == (S_total,) and np.all(tau0 > 0), (
+        "tau0_samples must stay scalar (S_total,) and strictly positive"
+    )
+
+
 def test_fit_joint_hurdle_bcf_k2_integration_regression() -> None:
     """GUARD (GREEN before and after 6b): K=2 fit_joint_hurdle_bcf contract is unchanged.
 

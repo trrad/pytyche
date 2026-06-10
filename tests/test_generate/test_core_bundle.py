@@ -467,3 +467,38 @@ class TestBuildBundleKTreatment:
         # _make_k3_bundle() must not raise; asserting its return type is sufficient.
         bundle = _make_k3_bundle(n=400, seed=7)
         assert isinstance(bundle, CalibrationBundle)
+
+    def test_build_bundle_k3_misaligned_truth_raises(self) -> None:
+        """K=3 truth computed over more visitors than the observed variants
+        carry trips the p_per_visitor[0] alignment check."""
+        from pytyche.generators.scenarios import TEMPLATES
+        from pytyche.validation import AlignmentViolation
+
+        n_truth, n_observed = 400, 300
+        config, _meta = TEMPLATES["clustered_realistic"](
+            metric_id="revenue_per_visitor",
+            effect_scale=1.0,
+            n_visitors=n_truth,
+            seed=11,
+            K=3,
+        )
+        rng = np.random.default_rng(11)
+        features_raw = sample_features(config.feature_sampler, rng, n_truth)
+        truth_result = compute_potential_outcomes(features_raw, config.metric_mode)
+        features = features_raw.drop(columns=["cluster_id"], errors="ignore")
+        rng2 = np.random.default_rng(12)
+        # Observe only a 300-row prefix: variant totals no longer match truth n.
+        variants = assign_and_observe(
+            features.head(n_observed),
+            truth_result,
+            config.assignment,
+            "revenue_per_visitor",
+            rng2,
+        )
+        with pytest.raises(AlignmentViolation, match=r"total visitors"):
+            build_bundle(
+                variants,
+                truth_result=truth_result,
+                metric_mode=config.metric_mode,
+                experiment_id="exp-k3-misaligned",
+            )

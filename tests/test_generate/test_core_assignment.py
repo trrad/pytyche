@@ -450,6 +450,11 @@ class TestAssignmentConfigKCategorical:
         with pytest.raises(ValueError):
             AssignmentConfig(treatment_probabilities=(0.0, 0.5, 0.5))
 
+    def test_assignment_config_treatment_probabilities_min_length(self) -> None:
+        """A single-entry treatment_probabilities raises ValueError (need >= 2 levels)."""
+        with pytest.raises(ValueError, match=r"at least 2"):
+            AssignmentConfig(treatment_probabilities=(1.0,))
+
 
 # --- Phase 9.7: K-treatment assignment + observation ---
 
@@ -728,4 +733,78 @@ class TestKTreatmentAssignAndObserve:
                 "revenue_per_visitor",
                 rng,
                 treatment_assignment=np.zeros(N, dtype=int),
+            )
+
+    def test_assign_and_observe_external_hook_rejects_wrong_length(self) -> None:
+        """treatment_assignment shorter than n_visitors raises ValueError."""
+        N = 300
+        config, truth_result, features = _make_k3_config_and_truth(n=N)
+        rng = np.random.default_rng(3)
+        with pytest.raises(ValueError, match=r"length"):
+            assign_and_observe(
+                features,
+                truth_result,
+                config.assignment,
+                "revenue_per_visitor",
+                rng,
+                treatment_assignment=np.zeros(N - 1, dtype=int),
+            )
+
+    def test_assign_and_observe_external_hook_rejects_out_of_range(self) -> None:
+        """treatment_assignment entries outside [0, K-1] raise ValueError."""
+        N = 300
+        config, truth_result, features = _make_k3_config_and_truth(n=N)
+        rng = np.random.default_rng(3)
+        Z = np.zeros(N, dtype=int)
+        Z[0] = 3  # K=3 → valid levels are {0, 1, 2}
+        with pytest.raises(ValueError, match=r"must be in"):
+            assign_and_observe(
+                features,
+                truth_result,
+                config.assignment,
+                "revenue_per_visitor",
+                rng,
+                treatment_assignment=Z,
+            )
+
+    def test_assign_and_observe_k3_requires_treatment_probabilities(self) -> None:
+        """K>=3 truth with an AssignmentConfig lacking treatment_probabilities
+        raises ValueError — this is the only guard against an assignment/truth
+        K-mismatch on the internal-draw path."""
+        N = 300
+        _config, truth_result, features = _make_k3_config_and_truth(n=N)
+        paired_only = AssignmentConfig(treatment_allocation=0.5)
+        rng = np.random.default_rng(3)
+        with pytest.raises(ValueError, match=r"treatment_probabilities"):
+            assign_and_observe(
+                features, truth_result, paired_only, "revenue_per_visitor", rng
+            )
+
+    def test_assign_and_observe_k3_cart_revenue_raises(self) -> None:
+        """K>=3 with a non-None revenue_model raises NotImplementedError
+        (cart revenue exists only on the paired path; lognormal only at K>=3)."""
+        from pytyche.contracts import ProductCategory
+        from pytyche.generators.core import CartRevenueConfig
+
+        N = 300
+        config, truth_result, features = _make_k3_config_and_truth(n=N)
+        cart_cfg = CartRevenueConfig(
+            categories=[
+                ProductCategory(
+                    name="widget",
+                    base_price=20.0,
+                    price_std=1.0,
+                    base_purchase_prob=0.3,
+                ),
+            ]
+        )
+        rng = np.random.default_rng(3)
+        with pytest.raises(NotImplementedError, match=r"cart"):
+            assign_and_observe(
+                features,
+                truth_result,
+                config.assignment,
+                "revenue_per_visitor",
+                rng,
+                revenue_model=cart_cfg,
             )

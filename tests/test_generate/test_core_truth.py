@@ -1652,3 +1652,48 @@ class TestBuildTruthK3ContractVersionAndFamily:
             f"metric_id expected 'revenue_per_visitor', "
             f"got {k3_calibration_truth.metric_id!r}"
         )
+
+class TestBuildTruthK3ConversionRate:
+    """build_truth K>=3 conversion_rate branch: contrasts are p-differences and
+    there is no severity channel (m_per_visitor is None)."""
+
+    def test_build_truth_k3_conversion_rate_contrasts_and_no_severity(self) -> None:
+        n = 200
+        rng = np.random.default_rng(20260610_03)
+        X = pd.DataFrame({"x": rng.standard_normal(n)})
+
+        p_levels = (0.10, 0.14, 0.18)
+        mm = MetricMode(
+            metric_id="conversion_rate",
+            p0_surface=None,  # type: ignore[arg-type]
+            p1_surface=None,  # type: ignore[arg-type]
+            p_surfaces=[
+                SurfaceConfig(fn=lambda X, p=p: np.full(len(X), p))
+                for p in p_levels
+            ],
+        )
+
+        truth_result = compute_potential_outcomes(X, mm)
+        assert truth_result.p_values is not None
+        assert truth_result.m_values is None, (
+            "conversion_rate has no severity channel: m_values must be None"
+        )
+
+        truth = build_truth(truth_result, mm)
+        assert truth.m_per_visitor is None, (
+            "conversion_rate K>=3 truth must not carry m_per_visitor"
+        )
+        assert truth.p_per_visitor is not None
+        assert len(truth.p_per_visitor) == 3
+        assert truth.contrast_cate_per_visitor is not None
+        assert len(truth.contrast_cate_per_visitor) == 2
+        for j in range(2):
+            np.testing.assert_allclose(
+                truth.contrast_cate_per_visitor[j].values,
+                np.full(n, p_levels[j + 1] - p_levels[0]),
+                atol=1e-12,
+                err_msg=(
+                    f"conversion_rate contrast {j} must be "
+                    f"p[{j + 1}] - p[0] per visitor"
+                ),
+            )
