@@ -7,6 +7,7 @@ depends-on:
   - src/pytyche/compare/variants.py
   - src/pytyche/target/sequential.py
   - src/pytyche/bcf
+  - src/pytyche/calibrate
 owner: tradcliffe
 quadrant: concept
 ---
@@ -273,6 +274,10 @@ segment
    The same segment may appear across multiple Optimized cells'
    trees with different policies attached.
 
+   The collection of all discovered segments for one posterior is
+   returned as part of a {term}`PolicyTreeResult` (one
+   `DiscoveredSegment` per leaf, ordered by leaf id).
+
    Defined as `contracts.DiscoveredSegment` for the discovered
    surface and `contracts.SegmentRule` (a discriminated union of
    `EqRule`, `InRule`, `ComparisonRule`, `BetweenRule`) for the
@@ -293,16 +298,28 @@ cluster
    Available in sim-mode `RoundData` as `cluster_ids: np.ndarray`.
 
 stability score
-   A measure of how reliably a discovered segment's treatment-effect
-   estimate would survive perturbation of the data. Used as a
-   credibility threshold: segments with `stability_score >= 0.80`
-   are considered credible enough to act on. Lower-scoring segments
-   are flagged in result objects and excluded from
-   {term}`graduation candidate` consideration by default.
+   Bootstrap-replicability score for a discovered segment: the
+   fraction of bootstrap policy trees (B = 50 by default) in which
+   some leaf has Jaccard overlap ≥ 0.5 with the original segment's
+   member set. The bootstrap resamples per-visitor CATEs (not the
+   BCF posterior itself), refits the same-depth tree on each
+   resample, and reports the overlap fraction. Range `[0, 1]`;
+   segments with `stability_score >= 0.80` are considered credible
+   enough to act on.
 
-   For BCF-discovered segments, derived from the posterior credible
-   interval width of `τ(x)` within the segment. Lives on
-   `DiscoveredSegment.stability_score`.
+   Answers the boundary-replicability question: "would this tree
+   boundary have appeared on a slightly different sample?" Credible
+   interval width does NOT answer this question — a tight CI says
+   the *effect estimate* is stable given the tree, not that the
+   *tree boundaries* themselves would survive resampling.
+
+   Controlled via `posterior.fit_policy_tree(n_bootstrap=50,
+   bootstrap_seed=...)`. Calling `n_bootstrap=0` suppresses
+   computation and sets scores to `float("nan")`. Carried on
+   both `DiscoveredSegment.stability_score` and
+   {term}`PolicyTreeResult`'s `stability_scores` dict keyed by
+   leaf id. Threshold-checked by {term}`capability methods`
+   (`has_credible_segments(threshold=0.80)`).
 
 HTE
    Heterogeneous Treatment Effect: the phenomenon that the causal
@@ -382,7 +399,9 @@ policy tree
    (`pt.sequential_experiment(max_segment_depth=3)`) or `max_depth`
    at the L2 method (`posterior.fit_policy_tree(max_depth=3)`).
    Minimum segment size controlled by `min_segment_share` (default
-   0.10).
+   0.10). The result is a {term}`PolicyTreeResult` — a frozen
+   dataclass carrying the tree, segments, allocation map, and
+   bootstrap stability scores.
 
 BCF
    Bayesian Causal Forests. The class of model pytyche builds on
@@ -417,7 +436,9 @@ joint hurdle BCF
    power on max-of-K selection).
 
    Defined as `pytyche.bcf.fit_hurdle_bcf` (called by
-   `pt.sequential_experiment` and `pt.analyze`).
+   `pt.sequential_experiment` and `pt.analyze`). The {term}`pooling`
+   kwarg selects between the canonical shared-tree fit and the
+   independent two-stage literature baseline.
 
 hurdle outcomes
    Outcomes with two distinct components: a binary "did anything
@@ -430,6 +451,37 @@ hurdle outcomes
    changes conversion probability" with "treatment changes basket
    size." Hurdle BCF models the two channels separately, then
    combines them for the per-visitor revenue effect.
+
+pooling
+   The mode in which `fit_hurdle_bcf` (and {term}`pt.fit` when it
+   dispatches to the hurdle path) couples the two channels of the
+   {term}`joint hurdle BCF`. Two values:
+
+   * `"joint"` (default) — canonical shared-tree fit. Conversion
+     (probit) and severity (log-normal) share tree topology, so the
+     per-visitor CATE decomposes cleanly and the model borrows
+     strength across the two channels. This is the v0.2+
+     recommended path for typical e-commerce revenue data.
+   * `"independent"` — independent two-stage fit. Runs
+     `fit_binary_bcf` for conversion, then `fit_continuous_bcf` for
+     log-severity on converters, and composes the posteriors. Opt
+     in when the two channels are driven by different feature
+     subsets, when one channel has dominant HTE and shared topology
+     distorts the other, or when a researcher wants per-channel HTE
+     structure without the regularization-induced coupling.
+
+   Exposed as `fit_hurdle_bcf(..., pooling="joint")` at the fit
+   boundary and carried on `HurdleBCFResult.pooling`. Passed
+   through verbatim when calling `pt.fit(observed,
+   pooling="independent")`. Stored on `Calibration` regime
+   metadata — a calibration artifact fitted on joint-pooling data
+   is not applied to an independent-pooling posterior.
+
+   Defined as a `Literal["joint", "independent"]` kwarg on
+   `pytyche.bcf.fit_hurdle_bcf`. Private dispatch helpers
+   `_fit_joint_hurdle_bcf` (in `pytyche.bcf.hurdle.model`) and
+   `_fit_independent_hurdle_bcf` (in `pytyche.bcf.hurdle.compose`)
+   implement the two paths.
 
 joint posterior
    The Bayesian posterior distribution over all model parameters
@@ -451,6 +503,39 @@ joint posterior
 ## Results, monitoring, graduation
 
 :::{glossary}
+PolicyTreeResult
+   The frozen dataclass returned by `posterior.fit_policy_tree(...)`.
+   Bundles the policy tree and all downstream-usable derived data:
+
+   * `tree` — the fitted `sklearn.tree.DecisionTreeClassifier`
+     partitioning feature space into {term}`segment`s
+   * `segments` — one `DiscoveredSegment` per leaf, ordered by leaf
+     id; carries `rule`, `gate_estimate`, `gate_ci`,
+     `stability_score`, `population_share`, `id`, and
+     `arm_best_probabilities`
+   * `allocation_map` — `dict[leaf_id, dict[treatment_name, weight]]`;
+     each leaf's weight dict sums to 1.0; produced by
+     {term}`Thompson allocation` under the shared best-arm rule
+   * `stability_scores` — `dict[leaf_id, float]` in `[0, 1]`;
+     bootstrap-replicability scores computed by resampling visitor
+     CATEs and Jaccard-overlap matching (see {term}`stability score`)
+   * `observed` — reference to the `ObservedExperimentData` the
+     underlying posterior was fit on; shared by identity from the
+     posterior (no re-clone; see {term}`observed data stashing`)
+
+   The dataclass is frozen; assignment to any field raises
+   `dataclasses.FrozenInstanceError`. `tree` is a
+   `sklearn.tree.DecisionTreeClassifier` for v0.2; a future change
+   may introduce a pytyche wrapper with the same predict / decision
+   path methods.
+
+   `PolicyTreeResult` is NOT the {term}`BART forest`. The BART
+   forest estimates the CATE surface inside the MCMC; the policy
+   tree in `PolicyTreeResult` partitions that surface for
+   downstream allocation and operator interpretability.
+
+   Defined as `pytyche.contracts.PolicyTreeResult`.
+
 decision
    The monitoring engine's ship-or-continue-or-stop recommendation
    for a treatment versus baseline. A 3-value enum: `SHIP`,
@@ -483,7 +568,11 @@ graduation candidate
    recommended SHIP for ≥ `sustained_rounds` consecutive rounds.
    The default rule fires when `expected_loss < tolerance` AND
    `p_positive > 0.95` AND `p_better > 0.80`, sustained over at
-   least 2 rounds.
+   least 2 rounds. Segments with `stability_score < 0.80` are
+   excluded from graduation-candidate consideration by default
+   (see {term}`stability score`). The {term}`capability methods`
+   `has_credible_segments(threshold=0.80)` provides a quick check
+   before running the full analysis.
 
    Pytyche surfaces graduation candidates as structured data. The
    operator (or an agentic caller) decides whether to promote one
@@ -512,6 +601,161 @@ next round plan
    Defined as `pytyche.experiment.NextRoundPlan`.
 :::
 
+## L2 analysis surface
+
+:::{glossary}
+pt.fit
+   The auto-selecting fit entry point at the top-level `pytyche`
+   namespace. Inspects the extracted outcome array `Y` and treatment
+   cardinality `K = len(observed.variants)`, then dispatches
+   deterministically to one of three underlying fit functions:
+
+   * `Y` all `{0, 1}` → `fit_binary_bcf` → returns `BinaryBCFResult`
+   * `Y` float dtype, < 30% zero entries → `fit_continuous_bcf` →
+     returns `ContinuousBCFResult`
+   * `Y` float dtype, ≥ 30% zero entries with a positive non-zero
+     tail → `fit_hurdle_bcf(..., pooling="joint")` → returns
+     `HurdleBCFResult` (at any K, including K ≥ 3)
+
+   ```python
+   posterior = pt.fit(observed)               # auto-selects fit
+   posterior = pt.fit(observed,
+       pooling="independent")                 # kwarg forwarded verbatim
+   ```
+
+   The same `observed` always selects the same fit function
+   (deterministic). `**kwargs` forward verbatim to the dispatched
+   fit. Users who need explicit control call `pt.fit_binary_bcf`,
+   `pt.fit_continuous_bcf`, or `pt.fit_hurdle_bcf` directly.
+
+   Edge cases: all-zero `Y` raises `ValueError` naming both binary
+   and hurdle interpretations; multi-arm `Z` with binary or
+   continuous `Y` raises `NotImplementedError` (multi-arm binary /
+   continuous BCF is not yet shipped).
+
+   The 30% zero-density threshold is a semi-empirical starting
+   point for e-commerce revenue distributions — generous enough to
+   catch typical revenue data, conservative enough to keep
+   non-hurdle continuous data on the continuous path.
+
+   Defined at `pytyche.fit`. Internal dispatch helper at
+   `pytyche.bcf.dispatch._dispatch_fit` (or similar).
+
+observed data stashing
+   The contract that every posterior result type
+   (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult`)
+   carries the `ObservedExperimentData` it was fit on. Analysis
+   methods reach their inputs through `posterior.observed`, not
+   through a separately-passed handle, so fit-time and
+   analysis-time data encodings cannot drift.
+
+   ```python
+   posterior = pt.fit(observed)
+   # downstream methods reach the data through the posterior
+   tree = posterior.fit_policy_tree()
+   # derived results share the same observed by identity
+   assert tree.observed is posterior.observed
+   ```
+
+   Derived results (`PolicyTreeResult`, calibrated posteriors) hold
+   the same reference by identity — the cost of stashing is paid
+   once at fit time, not per-derivation. The {term}`observed_copy parameter`
+   controls what kind of stash is created.
+
+   Follows the sklearn idiom (`.X_train_` and similar) — downstream
+   operations on a fitted result reach into the input data through
+   the result.
+
+observed_copy parameter
+   The kwarg on every fit entry point (`pt.fit`, `pt.fit_hurdle_bcf`,
+   etc.) that controls how the input `ObservedExperimentData` is
+   stashed on the resulting posterior. Three modes:
+
+   * `"view"` (default) — shallow clone of the dataclass with each
+     visitors DataFrame rebuilt over read-only numpy views of the
+     original columns. Zero data-buffer copy; in-place mutation
+     through the stash raises `ValueError` ("assignment destination
+     is read-only"). Buffers are still shared with the caller's
+     original handle, so mutation through the original is
+     reflected in the stash.
+   * `"deep"` — `copy.deepcopy(observed)` at fit time. Doubles
+     memory for input data; provides a bit-stable stash
+     independent of any subsequent mutation to the original handle.
+   * `"ref"` — `posterior.observed is observed` directly. No view
+     wrappers; no protection. For the power-user case that wants
+     the cheapest possible path and accepts mutation risk on both
+     sides.
+
+   Any other value raises `ValueError` naming the three valid
+   modes. See {term}`observed data stashing` for the propagation
+   contract through derived results.
+
+capability methods
+   A pair of pure getters on every posterior result type that
+   enable conditional downstream logic without triggering
+   heavyweight computation:
+
+   * `has_credible_segments(threshold=0.80) -> bool` — `True` iff
+     at least one segment in `posterior.analyze().segments` has
+     `stability_score >= threshold`. The default threshold matches
+     the `ExpectedLossRule` SHIP-gate stability floor.
+   * `has_decomposition() -> bool` — `True` for `HurdleBCFResult`
+     (the two-channel hurdle decomposition into conversion +
+     severity); `False` for `ContinuousBCFResult` and
+     `BinaryBCFResult`.
+
+   Both are pure: no state mutation, no side effects, deterministic
+   given the posterior. The canonical branch pattern:
+
+   ```python
+   if posterior.has_credible_segments():
+       tree = posterior.fit_policy_tree()
+       # ship tree-based policy
+   elif posterior.has_decomposition():
+       # hurdle posterior with no credible segments yet — inspect
+       # channel decomposition to diagnose
+       ...
+   ```
+
+   Defined on each result type in `pytyche.bcf`. The threshold
+   default (0.80) is shared with {term}`stability score`'s
+   credibility cutoff.
+
+pt.viz namespace
+   The `pytyche.viz` submodule exposing five matplotlib-backed
+   visualization primitives:
+
+   * `pt.viz.plot_cells(cells, ax=None)` — horizontal bar chart of
+     cell weights for one round
+   * `pt.viz.plot_policy_tree(tree_policy, ax=None)` — tree diagram
+     from a {term}`PolicyTreeResult`
+   * `pt.viz.plot_segment_intervals(segments, ax=None)` — forest
+     plot of per-segment gate estimates + 80% credible intervals
+   * `pt.viz.plot_calibration(calibrated_posterior, reference=None,
+     ax=None)` — R(p) calibration curve, optionally overlaid with
+     a reference (uncalibrated) curve
+   * `pt.viz.experiment_evolution_gif(history, output_path, fps=1)`
+     — animated GIF rendering round-by-round cell structure and
+     policy tree evolution
+
+   Each static primitive accepts an `ax` parameter for matplotlib
+   subplot composition. When `ax=None`, a new figure and axes are
+   created and returned. The GIF helper renders to disk and returns
+   the path.
+
+   `matplotlib` is imported lazily — `import pytyche` does NOT
+   trigger the matplotlib import. The cost is paid only when a
+   `pt.viz.*` function is first called. `matplotlib >= 3.7` and
+   either `imageio >= 2.31` or `Pillow >= 10.0` are base
+   dependencies in `pyproject.toml`.
+
+   Importable as `import pytyche.viz as ptviz` or
+   `from pytyche import viz`. The five names are also importable
+   directly: `from pytyche.viz import plot_cells, ...`.
+
+   Defined in `pytyche.viz`.
+:::
+
 ## Calibration, truth, sim mode
 
 :::{glossary}
@@ -530,8 +774,30 @@ calibration
    explicitly labeled in result objects and the library emits a
    warning on first fit.
 
-   Defined as `pytyche.experiment.Calibration`. Calibration
-   machinery lives in `src/pytyche/calibrate/`.
+   A `Calibration` instance is a frozen dataclass carrying:
+
+   * `correction` — the `LayeredCalibrationCorrection` (layered R(p)
+     + scale-family correction payload)
+   * Regime metadata: `metric` (the outcome metric the sweep was
+     fitted on, e.g. `"revenue_per_visitor"`), `n_treatments` (the
+     K of the fitted sweep), `pooling` (the {term}`pooling` mode
+     of the sweep — `"joint"` or `"independent"`)
+   * `applies_to(observed: ObservedExperimentData) -> bool` — `True`
+     iff `observed.metric`, `len(observed.variants)`, and the
+     {term}`pooling` mode all match the artifact's regime metadata.
+     `posterior.apply_calibration(calibration)` raises `ValueError`
+     naming the mismatched dimension(s) when `applies_to` returns
+     `False`. This prevents silently applying a K=2 revenue
+     correction to a K=3 conversion-rate posterior.
+
+   `from_sweep` / `skip` constructors and the shipped artifact
+   registry land with `sequential-experiment-api`. The type's
+   minimal contract (frozen dataclass + regime metadata +
+   `applies_to`) is owned by this L2 surface.
+
+   Canonical home: `pytyche.calibrate.Calibration`, re-exported as
+   `pt.Calibration`. Calibration machinery lives in
+   `src/pytyche/calibrate/`.
 
 calibration truth
    Ground truth for a single calibration or simulation run:
@@ -598,6 +864,9 @@ The contract types this glossary references and where they live:
 | Monitoring recommendation (function) | `monitoring_recommendation()` | `compare.variants` |
 | Monitoring thresholds | `MonitoringThresholds` | `compare.variants` |
 | Analysis result | `AnalysisResult` | `contracts` |
+| Policy tree result | `PolicyTreeResult` | `contracts` |
+| Calibration | `Calibration` | `calibrate` |
+| Layered calibration correction | `LayeredCalibrationCorrection` | `calibrate.layered` |
 | Calibration truth | `CalibrationTruth` | `contracts` |
 | Calibration bundle | `CalibrationBundle` | `contracts` |
 | Calibration record | `CalibrationRecord` | `contracts` |

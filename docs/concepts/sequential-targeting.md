@@ -186,21 +186,73 @@ The per-round estimator is the **multi-arm joint hurdle BCF**
 ({doc}`multi-arm-hurdle-bcf`): a single shared prognostic forest plus
 a tau forest whose leaves carry a `(K−1)` contrast vector, yielding a
 joint posterior over all treatment-vs-control contrasts per visitor.
+The sequential engine calls the same public analysis primitives that
+power users call directly — there is no private variant. For the type
+hierarchy see {doc}`result-objects`; for a hands-on walkthrough of each
+primitive see
+[Working with the posterior](../tutorials/working-with-the-posterior.md).
 
 ```
 Round 1: uniform allocation across all arms
-         → fit multi-arm joint hurdle BCF → τ̂_k(x) per visitor per arm
-         → fit policy tree on argmax(τ̂_k(x)) → initial segment-to-arm mapping
+         → pt.fit(observed, pooling="joint")
+             returns HurdleBCFResult (per-visitor rpv_cate_samples)
+         → posterior.fit_policy_tree(...)
+             fits policy tree on cumulative per-visitor CATEs
+             → initial segment-to-arm mapping
 
 Round r>1: classify new visitors into segments from round r-1
            → each segment → assigned to its best arm (or control)
            → "uncertain" segments: exploration allocation
            → observe outcomes
-           → fit multi-arm joint hurdle BCF on ALL accumulated data → updated τ̂_k(x)
-           → refit policy tree → updated segment-to-arm mapping
+           → pt.fit(accumulated_observed, pooling="joint")
+               fits on ALL accumulated data → updated HurdleBCFResult
+           → posterior.fit_policy_tree(...)
+               refit policy tree → updated segment-to-arm mapping
 
 Final:   converged segments with stable per-arm treatment rules
 ```
+
+Per-round primitives in order:
+
+1. **Estimator fit** — `pt.fit(observed, pooling="joint")` (equivalently
+   `fit_hurdle_bcf(observed, pooling="joint")`) takes an
+   `ObservedExperimentData` and returns a `HurdleBCFResult`. The engine
+   accumulates all data across rounds before each fit; the result carries
+   `rpv_cate_samples: (n, S_total, K−1)` — one contrast column per
+   treatment vs control.
+
+2. **Segmentation** — `posterior.fit_policy_tree(max_depth=...,
+   min_segment_share=...)` fits a policy tree on the per-visitor
+   posterior-mean CATE vectors, returning a `PolicyTreeResult` with
+   `segments: list[DiscoveredSegment]`. Each segment carries
+   `stability_score` (bootstrap replicability), `gate_estimate`, and
+   `arm_best_probabilities` keyed by all variant names including control.
+
+3. **Allocation** — `posterior.thompson_allocation(segments, epsilon=...)`.
+   Per-leaf allocation is computed from the fraction of posterior draws in
+   which each arm is best under the **shared best-arm rule**:
+   `best_arm(δ) = 0` (control) if `max_j δ_j ≤ 0`, else `argmax_j δ_j + 1`.
+   Control is a first-class winner — it takes a draw exactly when every
+   contrast is non-positive. The `epsilon` kwarg is the internal
+   Thompson safety-net floor (`ε/K` per active treatment). It is NOT
+   the operator-facing controls-retention dial; controls retention at the
+   L1 surface is `min_control_weight` / `min_explore_weight` on
+   `pt.sequential_experiment(...)`.
+
+4. **Calibration application** — `posterior.apply_calibration(calibration)`
+   returns a new posterior of the same type with the R(p) + scale-family
+   correction applied. K=2 only in v0.2; K≥3 per-contrast calibration
+   raises `NotImplementedError` until the per-contrast SBC machinery
+   ships with the sequential-surface calibration work.
+
+5. **Ship / stop / continue** — `posterior.monitoring_recommendation(
+   treatment, segment)` returns a `MonitoringRecommendation` with
+   `decision`, `expected_loss_comparison`, `probability_positive`,
+   `probability_better`, `probability_harmful`, and
+   `expected_value_of_one_more_round`. `expected_value_of_one_more_round`
+   is the information-theoretic value of running one additional round at
+   the same per-round n. Near-zero means the experiment has converged and
+   additional data is unlikely to change the decision.
 
 ### Key design decisions
 
@@ -220,6 +272,9 @@ generation code.
 fraction treated. This allows detecting if the treatment effect changed
 (e.g., the population shifted, or a product change made the treatment
 beneficial for a previously-harmed group). ε=0.10 as default, sweepable.
+This is the ε passed to `posterior.thompson_allocation(epsilon=...)` —
+the within-Thompson safety net. The cell-level controls-retention floor
+(the L1 operator dial) is separate.
 
 ### Segment discovery vs. bandit optimization
 
@@ -314,7 +369,7 @@ The multi-arm joint hurdle BCF ({doc}`multi-arm-hurdle-bcf`) fits a
 single prognostic forest shared across all arms and a tau forest whose
 leaves carry a `(K−1)` contrast vector — one contrast per treatment vs.
 control. The joint posterior over contrasts is what makes the policy tree's
-per-arm assignment calibrated: the argmax-of-K is computed within each
+per-arm assignment calibrated: the best-arm rule is applied within each
 correlated posterior draw, so winner's-curse bias is eliminated.
 
 This matches real-world experimentation practice: "free shipping" vs.
@@ -330,15 +385,24 @@ ELSE:
   → control (more data needed)
 ```
 
-```
-Round 1: uniform allocation across arms
-         (control, low_promo, free_ship, ...)
-         → fit multi-arm joint hurdle BCF
-         → τ̂_k(x) per arm per visitor (jointly sampled)
-         → policy tree on argmax(τ̂_k(x)) → segment-to-arm mapping
+The per-round composition using the public L2 primitives:
 
-Round r: each segment → matched to its best arm
-         control fraction decays: 50% → 30% → 10%
+```python
+# Round 1: uniform allocation across arms
+# (control, low_promo, free_ship, ...)
+
+posterior = pt.fit(observed, pooling="joint")
+# HurdleBCFResult; rpv_cate_samples: (n, S_total, K-1)
+
+tree = posterior.fit_policy_tree(max_depth=3)
+# PolicyTreeResult; tree.segments is the segment-to-arm mapping
+
+allocation = posterior.thompson_allocation(segments=tree.segments)
+# dict[leaf_id, dict[treatment_name, weight]]
+# best_arm(δ) = 0 if max_j δ_j ≤ 0 else argmax_j δ_j + 1
+
+# Round r: each segment → matched to its best arm
+#          control fraction decays: 50% → 30% → 10%
 ```
 
 **Progressive control decay**: early rounds keep heavy control allocation
@@ -346,6 +410,15 @@ for discovery. As estimates stabilize (measured by segment stability and
 GATE RMSE convergence), control fraction decreases. Control shifts from
 "discovery" to "monitoring" — a configurable schedule rather than a binary
 switch.
+
+The policy tree labels at K≥3 are computed by applying the shared best-arm
+rule to each visitor's posterior-mean contrast vector; the sklearn tree is
+then a multiclass classifier routing future visitors to arms. `arm_best_probabilities`
+on each `DiscoveredSegment` carries the per-draw frequencies that drove
+the Thompson allocation — useful for spotting ambivalent segments (near-tied
+leaders) vs. decisive ones. See
+[Working with the posterior §2–3](../tutorials/working-with-the-posterior.md)
+for a worked example of both.
 
 ## Scenario Priority
 
@@ -480,6 +553,14 @@ Not yet implemented.
 - {doc}`multi-arm-hurdle-bcf` — the per-round estimator: joint posterior
   over K−1 treatment-vs-control contrasts, and how result shapes map to
   per-segment arm probabilities
+- {doc}`result-objects` — the type hierarchy: `HurdleBCFResult`,
+  `AnalysisResult`, and `Experiment`; the observed-stashing contract that
+  lets analysis primitives reach the input data without it being passed
+  again
+- [Working with the posterior](../tutorials/working-with-the-posterior.md)
+  — hands-on walkthrough of each analysis primitive the sequential engine
+  composes: `fit_policy_tree`, `thompson_allocation`, `apply_calibration`,
+  `monitoring_recommendation`
 - {doc}`overview` — what pytyche does and who it's for
 - {doc}`bcf-calibration-at-scale` — the benchmark results behind GATE RMSE
   comparisons cited above
