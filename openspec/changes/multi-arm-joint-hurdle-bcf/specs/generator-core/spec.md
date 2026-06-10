@@ -82,7 +82,7 @@ The `clustered_realistic` template SHALL accept a `K` keyword argument (default 
 
 ### Requirement: 50/50 random assignment is the default observation policy
 
-`assign_and_observe(config, truth_result, rng)` SHALL implement 50/50 random assignment by default for K = 2 (each visitor independently assigned to arm 0 or 1 with probability 0.5). For K ≥ 3, the default is K-arm uniform assignment (`p_assign = [1/K, ..., 1/K]`). The default is overridden by the config's `AssignmentConfig` when explicit per-arm probabilities are supplied. Observed outcomes per arm are sampled from the appropriate distribution: Bernoulli for binary, lognormal mixture for hurdle revenue.
+`assign_and_observe(config, truth_result, rng)` SHALL implement 50/50 random assignment by default for K = 2 (each visitor independently assigned to arm 0 or 1 with probability 0.5). For K ≥ 3, assignment probabilities are explicit: `AssignmentConfig.treatment_probabilities` MUST be supplied (`assign_and_observe` raises `ValueError` when it is `None` on the multi-treatment path — the only guard against an assignment/truth K-mismatch), and the `clustered_realistic` template constructs the uniform `[1/K, ..., 1/K]` vector as its default. An externally supplied per-visitor `treatment_assignment` (the sequential-loop hook) bypasses the probability draw entirely. Observed outcomes per arm are sampled from the appropriate distribution: Bernoulli for binary, lognormal mixture for hurdle revenue.
 
 #### Scenario: Default K = 2 assignment is balanced 50/50
 - **GIVEN** a K = 2 config with the default `AssignmentConfig`
@@ -90,7 +90,7 @@ The `clustered_realistic` template SHALL accept a `K` keyword argument (default 
 - **THEN** the empirical assignment fraction `(Z == 1).mean()` is in `[0.49, 0.51]` (sampling tolerance)
 
 #### Scenario: Default K = 3 assignment is balanced uniform
-- **GIVEN** a K = 3 config with the default `AssignmentConfig` (uniform `[1/3, 1/3, 1/3]`)
+- **GIVEN** a K = 3 config with the template-constructed `AssignmentConfig` (uniform `treatment_probabilities = [1/3, 1/3, 1/3]`)
 - **WHEN** `assign_and_observe` runs over `n_visitors >= 10000`
 - **THEN** the empirical per-arm fractions `(Z == k).mean()` for `k ∈ {0, 1, 2}` are each in `[0.32, 0.35]` (sampling tolerance)
 

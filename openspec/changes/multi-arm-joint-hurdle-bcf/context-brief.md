@@ -506,3 +506,39 @@ step/State primitive is reached, vendor pin unchanged.
   the unified MV code is acceptable; an entirely parallel binary mechanism is not. Deleting outright is also fine.**
   Re-baseline: §10.1 bit-exact gate → statistical-parity gate vs the same §1.2/§1.4 binary references. SEQUENCING (user):
   this unification is taken up AFTER the API follow-ups (l2-power-user-api / sequential-experiment-api), in a later session.
+- **UNIFICATION SCOPING FINDINGS (2026-06-10 implementation review — read these before drafting the change):**
+  - **The scalar path is ALSO the mu-forest path at every K** (dispatch is `basis.ndim==2`; the mu basis is 1-D `ones(n)`,
+    `model.py:89,108` / `gfr.py:1020,1036`) — a K=10 fit runs its prognostic forest through the scalar NN body + count-precompute
+    + scalar GFR today. So "delete the parallel mechanism" forks: **Scope A** (tau-only: K=2 tau via MV; scalar kernels stay
+    alive for mu; ~−1,000 LOC, the count-precompute CANNOT be deleted) vs **Scope B** (mu via MV too; ~−1,800 LOC; the scalar
+    twins in step/gfr/lml go dead). The user's "eliminate the count-precompute" decision ⇒ Scope B. Scope B is UNPRICED by the
+    bench (the ~13% estimate covers tau-via-MV only; mu is the BIGGER forest — num_trees_mu=200 vs tau=50 at prod defaults) and
+    invalidates the K3/K10 fingerprints (mu PRNG stream changes). Sanctioned shape for the inline fast path: a STATIC-shape
+    branch inside the unified MV kernels (`if basis.shape[-1] == 1:` → scalar arithmetic instead of 1×1 cholesky/solve, resolved
+    at trace time — one mechanism, degenerate-rank specialization). Bench mu-via-MV before committing.
+  - **NG (`per_leaf_gamma`) blocks full deletion**: the NG body exists only scalar (`step.py:395-502` + `lml.py` NG blocks
+    ~300 LOC) with pinned NG baselines. A K≥3 guard now raises (added in this review). Recommended disposition: deprecate/remove
+    NG in the unification change (config default False, "rarely needed"; lit-grounded successor = variance forest,
+    api-design-notes §9.12 v0.3).
+  - **Per-draw equivalence is IMPOSSIBLE — the PRNG streams diverge structurally** (scalar splits the noise key 3-way incl.
+    gamma_keys `step.py:337`; MV splits 2-way `step.py:114`; draw shapes differ; GFR likewise). The ~1e-3 gate works ONLY at the
+    kernel layer (the K−1=1 reduction tests, now sharpened with non-unit sigma2). Fit-level gate = STATISTICAL: posterior-mean
+    correlation ≥ ~0.99 + max-abs-diff ≤ k·MC-SE (sd/√ESS — 1e-3 is ~3 orders unattainable at the tiny-fixture S=30), pooled-draw
+    KS, tau0 summaries; plus K=2 planted-effects recovery via MV; plus the 100-seed cheap SBC vs prior K=2 R(p) curves.
+    **The gate test MUST land while both paths coexist in-tree (before the deletion commit).** Afterwards re-capture
+    BASELINE_JOINT_SINGLE/MULTI + multi_arm_pre_binary_arm.json (+ K3/K10 under Scope B). Do NOT delete
+    multi_arm_pre_binary_arm.json before the gate runs — it is the parity reference.
+  - **Result surface: keep the K=2 paired fields via a thin assembly adapter** (squeeze rpv `(n,S,1)`; slice `p_samples[...,0/1]`
+    → `p0/p1_samples`; sums → paired means) — ~20 consumers read the paired/(n,S) shapes (`target/sequential.py:402`,
+    `calibrate/layered.py:226+`, `bcf/diagnostics/`, ~13 scripts, docs). The adapter also preserves PPC for free (PPC is K=2-only
+    today, `ppc={}` at K≥3); alternatively generalize `_compute_ppc_summary` per-arm (~30 lines, closes the K≥3 PPC gap too).
+    Migrating consumers to K-general fields is L2's decision, not the unification's.
+  - **Keep the GENERATOR paired/list unification OUT** (separate change or never): collapsing the paired path changes the K=2
+    RNG stream (paired uses `rng.random(n) < alloc`, multi uses `rng.choice`) → invalidates `clustered_realistic_pre.json` and
+    every K=2 SBC reference; cart revenue + the conv/aov decomposition exist ONLY on the paired path; `_build_scenario` is shared
+    by ~9 templates. The BCF unification does not require touching generators.
+  - **Ask for the L2 change (lands first): write its delta unification-aware** — phrase the pooling="joint" fingerprint scenarios
+    at statistical-parity tolerance (not "bit-identical"), and don't add scenarios that lock the binary fast path's existence,
+    or the unification has to re-modify a freshly-synced spec.
+  - GFR-vs-MCMC beta-zeroing divergence (SEV- vs CONV-occupancy) is mirrored faithfully in BOTH scalar and MV twins —
+    unification does NOT force resolving it.
