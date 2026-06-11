@@ -679,6 +679,25 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     line to run on your GPU"). _repr_html_ stays in handoff (f).
     416 tests green; pyright 0; ruff clean; full notebook re-execution
     running at batch close.
-- NEXT: confirm re-executed build green + commit batch 18; then
-  OWNER hand-review (11.4/12.6) on the served docs (thorium:8082),
-  then /opsx:verify (12.2) → sync → final validate (12.1) → archive.
+  - **Owner hand-review landed (2026-06-11, on the served build) —
+    batch 19 folds the outcomes:** (1) nuisance-column claim was a
+    CONTRACT violation in prose — "core vs nuisance" is truth-side
+    knowledge; §2 rewritten observed-side (frame carries 5 e-commerce
+    + 5 noise columns, indistinguishable to the fit), and the
+    "hypothesized features are considered as splits" sentence (an L1
+    concept; L2 fits on every column) deleted. (2) capability-
+    detection f-string block → two bare-expression cells (other
+    f-string loops explicitly OK'd). (3) calibration section REMOVED
+    from the tutorial entirely (K=2 detour gone, ~5 min off the
+    build); the walkthrough is authored fresh in calibrate-then-trust.md
+    once K≥3 calibration ships e2e — stub admonition updated, handoff
+    (a) amended in both tasks.md 12.4 and seq-exp-api design.md.
+    Decision-support section rewired onto the K=3 posterior.
+    (4) viz needs polish (policy-tree rendering especially) → new
+    handoff (h). (5) result-objects content approved. (6) DOCS HOLD AT
+    `drafting` (owner decision) — 12.6 resolved as hold-at-drafting,
+    11.4 done (last-human-review → 2026-06-11 ×3). 12.5 done (bartz
+    pin a3b70c5 unchanged).
+- NEXT: confirm rebuilt docs green (calibration section gone, new §2
+  cells) + commit batch 19; then /opsx:verify (12.2) → sync → final
+  validate (12.1) → archive (owner decides).

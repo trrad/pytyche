@@ -7,7 +7,7 @@ Power users — data scientists doing post-hoc analysis on a finished experiment
 Two forcing-function docs anchor the design:
 
 - `docs/concepts/result-objects.md` — the three result types (`HurdleBCFResult` raw posterior, `AnalysisResult` derived analysis, `Experiment` sequential-round wrapper), their access patterns, and the stash-observed-on-posterior semantics
-- `docs/tutorials/working-with-the-posterior.md` — a scenario-driven walkthrough where a data scientist re-derives segmentation, allocation, calibration, and decision-rule outputs from a finished experiment's posterior fit
+- `docs/tutorials/working-with-the-posterior.md` — a scenario-driven walkthrough where a data scientist re-derives segmentation, allocation, and decision-rule outputs from a finished experiment's posterior fit (calibration cut at owner review 2026-06-11 — its walkthrough lives in `calibrate-then-trust.md` once K≥3 calibration ships e2e)
 
 The change also lands closely related additions that the doc-first drafting surfaced:
 

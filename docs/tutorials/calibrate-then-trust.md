@@ -12,11 +12,12 @@ quadrant: tutorial
 *Context: see [overview](../concepts/overview.md) for the
 design-target framing every tutorial inherits.*
 
-:::{admonition} Coming with `pytyche-calibration-architecture` (wave-1)
+:::{admonition} Coming soon
 :class: warning
 
-This tutorial slot is reserved. The wave-1 calibration-architecture
-change authors the full content. Until then, here is what to expect:
+This tutorial slot is reserved. The full content lands once
+per-contrast (K≥3) calibration ships end-to-end. Until then, here is
+what to expect:
 
 - What a posterior credible interval *claims* vs. what it actually
   delivers under the empirical DGP family pytyche targets.

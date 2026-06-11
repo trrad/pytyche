@@ -1,7 +1,7 @@
 ---
 title: Glossary
 review-state: drafting
-last-human-review: "2026-06-09"
+last-human-review: "2026-06-11"
 depends-on:
   - src/pytyche/contracts.py
   - src/pytyche/compare/variants.py

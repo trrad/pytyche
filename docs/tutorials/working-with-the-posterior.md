@@ -9,7 +9,6 @@ depends-on:
   - src/pytyche/compare/variants.py
   - src/pytyche/generators/scenarios.py
   - src/pytyche/generators/core.py
-  - src/pytyche/calibrate/layered.py
 owner: tradcliffe
 quadrant: tutorial
 jupytext:
@@ -31,7 +30,7 @@ An executable version of this tutorial is hosted on Colab
 :::
 
 A topic-organized walk through the L2 posterior surface — fitting,
-inspecting, allocating, calibrating, deciding, verifying. The narrative
+inspecting, allocating, deciding, verifying. The narrative
 "day in the life" of a data scientist running a real adaptive
 experiment lives in [first adaptive experiment](first-adaptive-experiment.md);
 this doc is the reference companion you reach for when you know what
@@ -136,10 +135,13 @@ per-treatment contrasts plus a fitted policy-tree segmentation. This is
 the single call that answers "what does the data say about this
 experiment?"
 
-The `clustered_realistic` generator produces visitor DataFrames with
-five core feature columns: `session_recency`, `browse_depth`,
-`device_type`, `is_returning`, and `channel` — the feature space the
-embedded policy tree discovers splits over:
+The fit sees every feature column in the observed frame. For this
+dataset that is five e-commerce features (`session_recency`,
+`browse_depth`, `device_type`, `is_returning`, `channel`) plus five
+noise columns (`z0`–`z4`) the generator added. Which columns carry
+signal is truth-side knowledge the analysis path never receives —
+the policy tree has to discover it from the CATEs alone, with the
+no-signal columns competing for every split:
 
 ```{code-cell} ipython3
 analysis = posterior.analyze()
@@ -203,22 +205,25 @@ Each segment carries:
   arm is best in this segment, see below
 
 The segmentation came from a {term}`policy` tree fitted on per-visitor
-CATEs. Hypothesized features are considered as splits; the model is
-free to discover additional splits beyond them.
+CATEs over every feature column in the observed frame.
 
 ### Capability detection
 
 ```{code-cell} ipython3
-print(f"has_decomposition:      {posterior.has_decomposition()}")
-print(f"has_credible_segments:  {posterior.has_credible_segments()}")
-print(f"  (threshold=0.80, default)")
-print(f"  (threshold=0.90): {posterior.has_credible_segments(threshold=0.90)}")
+posterior.has_decomposition()
 ```
 
 `has_decomposition()` is `True` for hurdle posteriors — the fit
 produces both a conversion channel and a severity channel, so a
-decomposition exists. `has_credible_segments(threshold)` checks
-whether any discovered segment has `stability_score >= threshold`.
+decomposition exists.
+
+```{code-cell} ipython3
+posterior.has_credible_segments(threshold=0.90)
+```
+
+`has_credible_segments(threshold)` checks whether any discovered
+segment has `stability_score >= threshold`; the default threshold
+is `0.80`.
 
 ### Stability score
 
@@ -313,124 +318,7 @@ wrappers that delegate to the method forms. The two produce identical results:
 tree_via_fn = pt.fit_policy_tree(posterior, max_depth=3)
 ```
 
-## §4 — Calibration
-
-Per-segment R(p) recalibration is fitted per-contrast using SBC
-sweeps and applied through `posterior.apply_calibration(calibration)`.
-The v0.2 surface ships K=2 calibration; per-contrast K≥3 calibration
-arrives with the sequential-surface work (it requires per-contrast SBC
-machinery not yet shipped).
-
-To see what happens when you call `apply_calibration` on the K=3
-posterior from §1:
-
-```{code-cell} ipython3
-# K=3 apply_calibration raises NotImplementedError — per-contrast
-# recalibration isn't shipped yet. Wrap in try/except so the cell
-# doesn't fail the docs build.
-from pytyche.calibrate import Calibration
-from pytyche.calibrate.layered import (
-    CoverageCorrection,
-    LayeredCalibrationCorrection,
-    ScaleFamilyCorrection,
-)
-
-try:
-    _dummy_correction = LayeredCalibrationCorrection(
-        mode="r_of_p_only",
-        coverage_correction=CoverageCorrection(
-            x_thresholds=(0.0, 0.5, 0.8, 0.9, 1.0),
-            y_values=(0.0, 0.52, 0.81, 0.90, 1.0),
-        ),
-        scale_family=None,
-    )
-    _dummy_cal = Calibration(
-        correction=_dummy_correction,
-        metric="revenue_per_visitor",
-        n_treatments=3,
-        pooling="joint",
-    )
-    _ = posterior.apply_calibration(_dummy_cal)
-except NotImplementedError as e:
-    print(f"NotImplementedError: {e}")
-```
-
-Now fit a small K=2 posterior to demonstrate the full calibration
-workflow. The correction numbers below are mild (near-identity R(p))
-to keep the example honest — real artifacts come from SBC sweeps
-over hundreds of seeds:
-
-```{code-cell} ipython3
-config_k2, _meta_k2 = pt.generators.clustered_realistic(
-    "revenue_per_visitor", 1.0, K=2, n_visitors=1_000, seed=99
-)
-bundle_k2 = generate_v2_core(config_k2)
-observed_k2, _ = bundle_k2
-
-posterior_k2 = pt.fit(
-    observed_k2,
-    num_chains=2,
-    num_mcmc=200,
-    num_burnin=200,
-    seed=42,
-)
-```
-
-Construct the `Calibration` inline. `Calibration` is a frozen dataclass
-in `pytyche.calibrate` carrying a `LayeredCalibrationCorrection` plus
-regime metadata:
-
-```{code-cell} ipython3
-# A mild near-identity R(p) correction — illustrates the shape,
-# not a real SBC-fitted artifact.
-coverage_corr = CoverageCorrection(
-    x_thresholds=(0.0, 0.50, 0.80, 0.90, 0.95, 1.0),
-    y_values=(0.0, 0.51, 0.80, 0.89, 0.94, 1.0),
-)
-correction = LayeredCalibrationCorrection(
-    mode="r_of_p_only",
-    coverage_correction=coverage_corr,
-    scale_family=None,
-)
-calibration = Calibration(
-    correction=correction,
-    metric="revenue_per_visitor",
-    n_treatments=2,
-    pooling="joint",
-)
-```
-
-`apply_calibration` returns a new posterior — no mutation. The
-`is_calibrated` flag flips from `False` to `True`:
-
-```{code-cell} ipython3
-calibrated = posterior_k2.apply_calibration(calibration)
-
-print(f"posterior_k2.is_calibrated:  {posterior_k2.is_calibrated}")
-print(f"calibrated.is_calibrated:    {calibrated.is_calibrated}")
-print(f"calibrated.observed is posterior_k2.observed: "
-      f"{calibrated.observed is posterior_k2.observed}")
-```
-
-The observed-stashing identity carries through derivations — no
-re-cloning. `AnalysisResult.is_calibrated` is a `@property` that reads
-through to the underlying posterior:
-
-```{code-cell} ipython3
-analysis_pre  = posterior_k2.analyze()
-analysis_post = calibrated.analyze()
-
-print(f"analysis_pre.is_calibrated:  {analysis_pre.is_calibrated}")
-print(f"analysis_post.is_calibrated: {analysis_post.is_calibrated}")
-```
-
-The `Calibration.from_sweep("...")` registry constructor (which loads
-an artifact by name from the shipped sweep registry) arrives with the
-sequential-surface work. In production you'll call
-`calibration = pt.Calibration.from_sweep("clustered_realistic_v1")`
-rather than constructing the correction inline as above.
-
-## §5 — Decision support
+## §4 — Decision support
 
 `posterior.recommendation_summary(treatment, segment)` returns the
 decision-theoretic snapshot — the inputs you compose into a graduation
@@ -438,15 +326,9 @@ rule. `segment=None` (the default) computes the global snapshot over
 all visitors for that treatment's contrast:
 
 ```{code-cell} ipython3
-# Use the calibrated K=2 posterior for the decision-support example.
-treatment_name = calibrated.observed.treatment_names[0]
+treatment_name = posterior.observed.treatment_names[0]
 
-summary = calibrated.recommendation_summary(
-    treatment=treatment_name,
-    segment=None,  # global contrast
-)
-
-summary
+posterior.recommendation_summary(treatment_name)
 ```
 
 `expected_value_of_one_more_round` is the v0.2 addition: the
@@ -470,24 +352,14 @@ challenger (the treatment with the largest global posterior-mean
 contrast). Per-segment snapshots pass a `DiscoveredSegment`:
 
 ```{code-cell} ipython3
-# Per-segment summary recommendation.
-analysis_cal = calibrated.analyze()
-if analysis_cal.segments:
-    seg = analysis_cal.segments[0]
-    seg_summary = calibrated.recommendation_summary(
-        treatment=treatment_name,
-        segment=seg,
-    )
-    print(seg_summary)
-else:
-    print("(no segments discovered at min_segment_share=0.10 threshold)")
+posterior.recommendation_summary(treatment_name, segment=analysis.segments[0])
 ```
 
 The library doesn't have an opinion on your thresholds. See
 [decision-theoretic inputs](../concepts/decision-theoretic-inputs.md)
 for the formulas, when to trust them, and an example custom rule.
 
-## §6 — Visualization
+## §5 — Visualization
 
 ```{code-cell} ipython3
 import pytyche.viz as ptviz
@@ -518,7 +390,7 @@ The `pt.viz.experiment_evolution_gif(history, ...)` animated GIF
 primitive (which renders multi-round experiment history) requires the
 sequential surface's `Experiment` type and arrives with that work.
 
-## §7 — Hurdle decomposition
+## §6 — Hurdle decomposition
 
 For hurdle outcomes — zero-inflated metrics like revenue-per-visitor
 — the per-visitor effect decomposes into a change in conversion
@@ -537,7 +409,7 @@ a single channel; nothing to decompose). Continuous and binary
 posteriors expose every other method on this page — only the hurdle
 decomposition is hurdle-specific.
 
-## §8 — Truth comparison {#truth-comparison}
+## §7 — Truth comparison {#truth-comparison}
 
 `posterior.evaluate_against_truth(tree, truth)` is the sim-only
 diagnostic. It exists when (and only when) the observed data came
@@ -563,7 +435,9 @@ posterior.evaluate_against_truth(tree=tree, truth=truth)
   theoretical maximum.
 
 This is the same comparison the SBC calibration sweep does at scale
-to fit the corrections in §4. Running it on individual analyses is
+to fit the R(p) calibration corrections (see
+[calibrate, then trust your intervals](calibrate-then-trust.md)).
+Running it on individual analyses is
 useful when prototyping a new generator template, validating that the
 calibration regime matches your domain, or onboarding a new analyst
 to the library.
@@ -576,9 +450,10 @@ to the library.
 - [Result objects](../concepts/result-objects.md) — the type
   hierarchy and observed-stashing semantics referenced throughout.
 - [Decision-theoretic inputs](../concepts/decision-theoretic-inputs.md)
-  — the formulas behind §5.
+  — the formulas behind §4.
 - [Sequential targeting](../concepts/sequential-targeting.md) — why
   §3's allocation is structured the way it is.
-- [Calibration at scale](../concepts/bcf-calibration-at-scale.md) —
-  what the §4 corrections are correcting.
+- [Calibrate, then trust your intervals](calibrate-then-trust.md) —
+  the calibration workflow (`apply_calibration` and the R(p)
+  corrections) has its own tutorial.
 - [Glossary](../concepts/glossary.md) — term definitions.

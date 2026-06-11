@@ -405,11 +405,11 @@ the standing specs (`bcf-public-api`, `l2-analysis-primitives`,
 `l2-result-types`, `l2-visualization`, `calibration-dashboard`) at
 archive. Items deferred or discovered there that land here:
 
-- **(a) K=3 tutorial calibration restore.** The L2 tutorial's §4–5
-  calibration/decision sections run a K=2 detour (apply_calibration is
-  K=2-only in v0.2). When this change's per-contrast SBC machinery
-  ships, restore those sections to the tutorial's main K=3 posterior
-  (owner-confirmed follow-up).
+- **(a) Calibration tutorial.** The L2 tutorial carries no calibration
+  content (owner decision 2026-06-11: the K=2 detour it briefly ran was
+  cut at review). When this change's per-contrast SBC machinery ships
+  e2e, author the calibration walkthrough fresh in the reserved
+  `docs/tutorials/calibrate-then-trust.md` slot.
 - **(b) Decision-theoretic inputs.** `expected_value_of_one_more_round`
   and `arm_best_probabilities` ship on the L2 types (see the resolved
   §9.5 item above). `Calibration.from_sweep` / `Calibration.skip`
@@ -433,10 +433,10 @@ archive. Items deferred or discovered there that land here:
   committing the L1 tutorial's GIF (L2 section 9) moved here, alongside
   the L1 tutorial's executable surface (the L2 conf.py
   execution-excludes `first-adaptive-experiment.md` until then).
-- **(f) Interactive-UX bundle.** tqdm-style MCMC progress reporting +
-  rich reprs (`_repr_html_` / tidy `__repr__`) on `AnalysisResult` /
-  `RecommendationSummary` / `Comparison`, so notebook cells can end
-  with bare expressions instead of print blocks. Related cleanup: the
+- **(f) Interactive-UX bundle.** Plain-text `__repr__` on the summary
+  surface shipped in L2 (tutorial cells already end with bare
+  expressions); remaining here: `_repr_html_` notebook rendering +
+  tqdm-style MCMC progress reporting. Related cleanup: the
   GFR per-sweep timing prints measure async dispatch only (execution
   time leaks into the next blocking print) — fold honest phase timing
   into the same progress-reporting work.
@@ -445,3 +445,8 @@ archive. Items deferred or discovered there that land here:
   real GPU scale (hundreds of thousands of visitors). Docs builds keep
   the CPU-pinned n=2k executed version; a GPU CI runner may later take
   over executed builds.
+- **(h) Viz polish pass.** Owner review of the L2 docs (2026-06-11)
+  flagged the viz primitives as needing polish — the policy-tree
+  rendering especially. The L2 tutorial + concept docs are held at
+  `drafting` partly on this; a natural rider on (e)'s GIF/tutorial viz
+  work.
