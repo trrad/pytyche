@@ -109,9 +109,11 @@ The recommendation engine produces the `NextRoundPlan` consumed by the next roun
    3. Build AnalysisResult (the existing public type from
       pt.analyze): cate_per_visitor, segments, posterior.
         - Segments are discovered by fitting a sklearn
-          DecisionTreeClassifier on the CURRENT round's CATEs only
-          (validated mechanic from sequential.py line 100-104; see
-          api-design-notes §1).
+          DecisionTreeClassifier on the cumulative-fit CATEs (the
+          step-1 posterior is fit on cumulative data, so the tree
+          sees every round's visitors — per this doc's
+          cumulative-data section; supersedes the original
+          current-round-only sketch from sequential.py).
         - Tree depth bounded by max_segment_depth (default 3).
         - Min-segment-size bounded by min_samples_leaf computed from
           min_segment_share (default 0.10) * n_round.
@@ -415,7 +417,13 @@ archive. Items deferred or discovered there that land here:
   §9.5 item above). `Calibration.from_sweep` / `Calibration.skip`
   build on the shipped `pytyche.calibrate.Calibration` artifact type
   (regime metadata + `applies_to`; constructors are this change's
-  scope).
+  scope). The v0.2 correction scope is INTERVALS ONLY — the artifact
+  carries the coverage isotonic + scale family and `apply_calibration`
+  remaps 80% CIs; probabilities and expected losses are computed from
+  raw draws. The ptau isotonic (probability-curve calibration) is a
+  separate sweep artifact deliberately excluded from the v0.2 type —
+  this change's calibration-artifact work extends `Calibration` with
+  the p-curve so `probability_*` / expected-loss fields calibrate too.
 - **(c) RecommendationSummary rename.** `MonitoringRecommendation` →
   `RecommendationSummary` propagated into this change's
   experiment-recommendation delta (type only). OPEN QUESTION for this
