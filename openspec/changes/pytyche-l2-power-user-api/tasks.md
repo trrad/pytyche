@@ -113,9 +113,9 @@ DEFERRED TO `sequential-experiment-api` (owner-approved 2026-06-11): all three t
 
 ## 11. Documentation publishing
 
-- [ ] 11.1 Run `sphinx-build` locally on `docs/`. Confirm new reference pages render cleanly with no broken cross-references.
-- [ ] 11.2 Run the docs frontmatter validator on every modified / created doc; confirm clean.
-- [ ] 11.3 Run the docs drift detector against the polished tier; confirm no regressions.
+- [x] 11.1 Run `sphinx-build` locally on `docs/`. Confirm new reference pages render cleanly with no broken cross-references. [0 warnings/errors with notebook execution ON (2026-06-11, post-10.3): all new reference pages render; 8 docstring cross-refs fixed + matplotlib added to the external-type nitpick regex in the 2.7 batch; 2 docutils errors fixed in the 10.3 batch.]
+- [x] 11.2 Run the docs frontmatter validator on every modified / created doc; confirm clean. [`python -m tools.docs.doc_frontmatter --docs-root docs` exit 0 (all docs, superset of modified); test_frontmatter_schema green in the full docs suite.]
+- [x] 11.3 Run the docs drift detector against the polished tier; confirm no regressions. [`python -m tools.docs.doc_drift --docs-root docs` exit 0 — every flagged doc is drafting-tier (warn-only by policy); zero polished-tier drift.]
 - [ ] 11.4 Bump `last-human-review` on `docs/concepts/result-objects.md`, `docs/tutorials/working-with-the-posterior.md`, and `docs/concepts/glossary.md` once content is hand-reviewed.
 
 ## 12. Pre-archive cleanup
