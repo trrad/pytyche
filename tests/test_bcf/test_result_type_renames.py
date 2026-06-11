@@ -4,7 +4,7 @@ Tasks 3a.8 + 3.2 + 3a.3:
   - ContinuousGPUBCFResult → ContinuousBCFResult
   - BinaryGPUBCFResult     → BinaryBCFResult
   - JointGPUBCFResult      → HurdleBCFResult
-  - Backwards-compat aliases via module __getattr__ (DeprecationWarning on access)
+  - GPU-qualified aliases DELETED pre-archive (task 3a.10) — gone-assertions below
   - New kw_only fields: observed, is_calibrated (all three); pooling (HurdleBCFResult only, required)
 
 TDD: written BEFORE implementation — all tests in this file must fail RED
@@ -59,87 +59,34 @@ def test_new_names_are_dataclasses() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Old alias names fire DeprecationWarning
+# 2. The GPU-qualified aliases are GONE (deleted pre-archive, task 3a.10)
 # ---------------------------------------------------------------------------
 
+OLD_GPU_QUALIFIED_NAMES = (
+    "ContinuousGPUBCFResult",
+    "BinaryGPUBCFResult",
+    "JointGPUBCFResult",
+)
 
-def test_old_config_module_alias_continuous_warns() -> None:
-    """Accessing pytyche.bcf.config.ContinuousGPUBCFResult fires DeprecationWarning and returns ContinuousBCFResult."""
+
+@pytest.mark.parametrize("old_name", OLD_GPU_QUALIFIED_NAMES)
+def test_old_config_module_alias_is_gone(old_name: str) -> None:
+    """The GPU-qualified names no longer resolve from pytyche.bcf.config."""
     import pytyche.bcf.config as config_mod
-    from pytyche.bcf.config import ContinuousBCFResult
 
-    with pytest.warns(DeprecationWarning, match="ContinuousBCFResult"):
-        alias = config_mod.ContinuousGPUBCFResult
-    assert alias is ContinuousBCFResult
+    with pytest.raises(AttributeError):
+        getattr(config_mod, old_name)
 
 
-def test_old_config_module_alias_binary_warns() -> None:
-    """Accessing pytyche.bcf.config.BinaryGPUBCFResult fires DeprecationWarning and returns BinaryBCFResult."""
-    import pytyche.bcf.config as config_mod
-    from pytyche.bcf.config import BinaryBCFResult
-
-    with pytest.warns(DeprecationWarning, match="BinaryBCFResult"):
-        alias = config_mod.BinaryGPUBCFResult
-    assert alias is BinaryBCFResult
-
-
-def test_old_config_module_alias_joint_warns() -> None:
-    """Accessing pytyche.bcf.config.JointGPUBCFResult fires DeprecationWarning and returns HurdleBCFResult."""
-    import pytyche.bcf.config as config_mod
-    from pytyche.bcf.config import HurdleBCFResult
-
-    with pytest.warns(DeprecationWarning, match="HurdleBCFResult"):
-        alias = config_mod.JointGPUBCFResult
-    assert alias is HurdleBCFResult
-
-
-def test_import_old_continuous_name_warns() -> None:
-    """from pytyche.bcf.config import ContinuousGPUBCFResult fires DeprecationWarning."""
-    # The module __getattr__ is invoked during `from ... import X` too.
-    with pytest.warns(DeprecationWarning):
-        from pytyche.bcf.config import ContinuousGPUBCFResult  # noqa: F401
-
-
-def test_import_old_binary_name_warns() -> None:
-    """from pytyche.bcf.config import BinaryGPUBCFResult fires DeprecationWarning."""
-    with pytest.warns(DeprecationWarning):
-        from pytyche.bcf.config import BinaryGPUBCFResult  # noqa: F401
-
-
-def test_import_old_joint_name_warns() -> None:
-    """from pytyche.bcf.config import JointGPUBCFResult fires DeprecationWarning."""
-    with pytest.warns(DeprecationWarning):
-        from pytyche.bcf.config import JointGPUBCFResult  # noqa: F401
-
-
-def test_old_top_level_joint_alias_warns() -> None:
-    """Accessing pytyche.JointGPUBCFResult fires DeprecationWarning and returns HurdleBCFResult."""
+@pytest.mark.parametrize("old_name", OLD_GPU_QUALIFIED_NAMES)
+def test_old_top_level_alias_is_gone(old_name: str) -> None:
+    """The GPU-qualified names no longer resolve from top-level pytyche
+    and are absent from ``__all__``."""
     import pytyche
-    from pytyche.bcf.config import HurdleBCFResult
 
-    with pytest.warns(DeprecationWarning, match="HurdleBCFResult"):
-        alias = pytyche.JointGPUBCFResult
-    assert alias is HurdleBCFResult
-
-
-def test_old_top_level_continuous_alias_warns() -> None:
-    """Accessing pytyche.ContinuousGPUBCFResult fires DeprecationWarning and returns ContinuousBCFResult."""
-    import pytyche
-    from pytyche.bcf.config import ContinuousBCFResult
-
-    with pytest.warns(DeprecationWarning, match="ContinuousBCFResult"):
-        alias = pytyche.ContinuousGPUBCFResult
-    assert alias is ContinuousBCFResult
-
-
-def test_old_top_level_binary_alias_warns() -> None:
-    """Accessing pytyche.BinaryGPUBCFResult fires DeprecationWarning and returns BinaryBCFResult."""
-    import pytyche
-    from pytyche.bcf.config import BinaryBCFResult
-
-    with pytest.warns(DeprecationWarning, match="BinaryBCFResult"):
-        alias = pytyche.BinaryGPUBCFResult
-    assert alias is BinaryBCFResult
+    with pytest.raises(AttributeError):
+        getattr(pytyche, old_name)
+    assert old_name not in pytyche.__all__
 
 
 # ---------------------------------------------------------------------------

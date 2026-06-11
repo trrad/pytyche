@@ -24,18 +24,12 @@ Contents
 ``BinaryBCFResult`` — result container for ``fit_binary_bcf``.
 ``HurdleBCFResult`` — result container for ``fit_hurdle_bcf``.
 
-Backwards-compat aliases
-------------------------
-The old GPU-qualified names (``ContinuousGPUBCFResult``, ``BinaryGPUBCFResult``,
-``JointGPUBCFResult``) are available via module ``__getattr__`` and emit a
-``DeprecationWarning`` on access naming the replacement.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import math
-import warnings
 from typing import TYPE_CHECKING, Any, Literal
 
 import jax.numpy as jnp
@@ -1159,36 +1153,3 @@ class HurdleBCFResult:
         """
         return True
 
-
-# ---------------------------------------------------------------------------
-# Backwards-compat aliases (deprecated names → new names)
-# ---------------------------------------------------------------------------
-
-_DEPRECATED_ALIASES: dict[str, str] = {
-    "ContinuousGPUBCFResult": "ContinuousBCFResult",
-    "BinaryGPUBCFResult": "BinaryBCFResult",
-    "JointGPUBCFResult": "HurdleBCFResult",
-}
-
-
-def __getattr__(name: str) -> Any:
-    """Emit DeprecationWarning for the three old GPU-qualified result class names.
-
-    Called by the import machinery when ``name`` is not found in this
-    module's namespace. Returns the new class and emits a ``DeprecationWarning``
-    naming the replacement.
-
-    Deliberately does NOT cache the deprecated names on the module object so
-    that ``__getattr__`` is invoked on every access and the warning fires each
-    time.  (The new canonical names are real module-level names — only the
-    deprecated aliases are routed through here.)
-    """
-    if name in _DEPRECATED_ALIASES:
-        new_name = _DEPRECATED_ALIASES[name]
-        warnings.warn(
-            f"{name!r} is deprecated. Use {new_name!r} instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return globals()[new_name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -630,8 +630,25 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     (interactive-UX bundle); (g) Colab companion notebook for
     real-scale GPU tutorial runs (owner's long-term executable plan;
     GPU CI runner later).
-- NEXT: section 11 docs publishing (11.1 sphinx — already 0-warning
-  with execution on; 11.2 frontmatter validator; 11.3 drift detector;
-  11.4 last-human-review bumps NEED OWNER HAND-REVIEW of
-  result-objects.md / working-with-the-posterior.md / glossary.md),
-  then 12 pre-archive (3a.10 alias deletion, 12.1-12.6).
+- [x] **Batch 17 — 11.1-11.3 mechanical publishing gates + 3a.10 alias
+  deletion (MAIN-THREAD).**
+  - 11.1 executed sphinx build 0 warnings; 11.2 frontmatter validator
+    exit 0; 11.3 drift detector exit 0 (all flagged docs drafting-tier,
+    warn-only; zero polished drift). openspec validate clean.
+  - **3a.10**: GPU-qualified result aliases DELETED (config.py
+    _DEPRECATED_ALIASES + module __getattr__ + warnings import;
+    top-level _DEPRECATED_TOP_LEVEL + branch + lazy rows + __all__ +
+    TYPE_CHECKING). Renames suite: 9 warning tests → 6 gone-assertions
+    (red-first). DEAD CODE swept with it: unconsumed legacy-keyed
+    RESULT_FIELDS_SNAPSHOTS/_V2 + never-consumed
+    _POSTRENAME_PUBLIC_SYMBOLS in test_contract.py (V4 is the live
+    inventory pin). fit_joint_hurdle_bcf ImportError tombstone (3a.7)
+    unaffected. Pure name-surface change: CPU contract 56/56 green
+    post-deletion; GPU fingerprints not re-run (not numerics-adjacent).
+- NEXT: 12.2 /opsx:verify, 12.3 doc-impact confirm, 12.4 seq-exp-api
+  handoff edits (notes a-g), 12.1 final validate. OWNER-BLOCKED: 11.4 +
+  12.6 hand-review bumps (result-objects.md, working-with-the-posterior.md
+  — now with REAL embedded outputs for the print-style judgment —,
+  glossary.md), then archive decision. OWNER-REQUESTED post-gates
+  review: (a) L1-readiness (b) simplification opportunities (c)
+  accumulated follow-ups/cleanup (d) further simplification.

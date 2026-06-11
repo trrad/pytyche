@@ -17,7 +17,7 @@ Each test maps to a scenario under one of the spec requirements:
 - "hard boundary switch with no smoothing"
 
 Pure-function / filesystem tests: no MCMC, no JAX, no GPU. The deployment
-tests use a tiny ``SimpleNamespace`` stand-in for ``JointGPUBCFResult`` —
+tests use a tiny ``SimpleNamespace`` stand-in for ``HurdleBCFResult`` —
 ``apply_layered_calibration`` only reads ``result.rpv_cate_samples`` per
 the spec contract, so this is sufficient.
 """

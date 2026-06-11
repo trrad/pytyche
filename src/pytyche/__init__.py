@@ -28,16 +28,9 @@ _LAZY: dict[str, str] = {
     "fit_continuous_bcf": "pytyche.bcf.continuous",
     "fit_hurdle_bcf": "pytyche.bcf.hurdle",
     "GPUBCFConfig": "pytyche.bcf.config",
-    # New canonical result names
     "ContinuousBCFResult": "pytyche.bcf.config",
     "BinaryBCFResult": "pytyche.bcf.config",
     "HurdleBCFResult": "pytyche.bcf.config",
-    # Legacy GPU-qualified names (kept for __all__ and lazy resolution;
-    # DeprecationWarning is emitted by pytyche.bcf.config.__getattr__,
-    # and also by the top-level __getattr__ below for the old names).
-    "ContinuousGPUBCFResult": "pytyche.bcf.config",
-    "BinaryGPUBCFResult": "pytyche.bcf.config",
-    "JointGPUBCFResult": "pytyche.bcf.config",
     "compute_num_trees_tau": "pytyche.bcf.config",
     # ANALYSIS — function forms of the posterior analysis methods.
     # `analyze` is the polymorphic form. NOTE: compare.variants also
@@ -84,13 +77,6 @@ _LAZY: dict[str, str] = {
     "TargetingSimConfig": "pytyche.target.sequential",
 }
 
-# Old GPU-qualified names that should emit DeprecationWarning at the top-level too.
-_DEPRECATED_TOP_LEVEL: dict[str, str] = {
-    "ContinuousGPUBCFResult": "ContinuousBCFResult",
-    "BinaryGPUBCFResult": "BinaryBCFResult",
-    "JointGPUBCFResult": "HurdleBCFResult",
-}
-
 if TYPE_CHECKING:
     # Eager imports under TYPE_CHECKING so static analyzers (pyright, mypy)
     # see the public surface. Not executed at runtime — __getattr__ resolves
@@ -107,12 +93,9 @@ if TYPE_CHECKING:
     from pytyche.bcf.binary import fit_binary_bcf  # noqa: F401
     from pytyche.bcf.config import (  # noqa: F401
         BinaryBCFResult,
-        BinaryGPUBCFResult,
         ContinuousBCFResult,
-        ContinuousGPUBCFResult,
         GPUBCFConfig,
         HurdleBCFResult,
-        JointGPUBCFResult,
         compute_num_trees_tau,
     )
     from pytyche.bcf.continuous import fit_continuous_bcf  # noqa: F401
@@ -150,14 +133,10 @@ if TYPE_CHECKING:
 def __getattr__(name: str):
     """Resolve a public-API name by importing its host submodule on demand.
 
-    For the three deprecated GPU-qualified result class names, also emits a
-    DeprecationWarning before returning the replacement class.
-
     Caches the result on this module so subsequent accesses are direct.
     Raises AttributeError for unknown names (standard import protocol).
     """
     import importlib
-    import warnings
 
     if name == "fit_joint_hurdle_bcf":
         raise ImportError(
@@ -174,19 +153,6 @@ def __getattr__(name: str):
         # __getattr__). The import system caches it on this package after
         # the first import.
         return importlib.import_module(f"pytyche.{name}")
-
-    # Deprecated GPU-qualified names: emit warning, then return new class.
-    # Deliberately does NOT cache the deprecated name in globals() so that
-    # __getattr__ is invoked on every access and the warning fires each time.
-    if name in _DEPRECATED_TOP_LEVEL:
-        new_name = _DEPRECATED_TOP_LEVEL[name]
-        warnings.warn(
-            f"pytyche.{name!r} is deprecated. Use pytyche.{new_name!r} instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        # Resolve the new canonical name via the lazy mechanism (caches it).
-        return __getattr__(new_name)
 
     module_path = _LAZY.get(name)
     if module_path is None:
@@ -208,10 +174,7 @@ __all__ = [
     "fit",
     "fit_continuous_bcf", "fit_binary_bcf", "fit_hurdle_bcf",
     "GPUBCFConfig",
-    # New canonical result names
     "ContinuousBCFResult", "BinaryBCFResult", "HurdleBCFResult",
-    # Legacy names kept in __all__ for backward compat (emit DeprecationWarning on access)
-    "ContinuousGPUBCFResult", "BinaryGPUBCFResult", "JointGPUBCFResult",
     "compute_num_trees_tau",
     # COMPARE
     "compare_variants", "DecisionThresholds",

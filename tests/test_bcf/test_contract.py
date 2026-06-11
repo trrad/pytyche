@@ -145,53 +145,6 @@ CONFIG_FIELDS_SNAPSHOT: list[tuple[str, str, str]] = [
 # `dataclasses.fields()` returns them. Convention: fields without a default get
 # the literal string `"<no_default>"` (cleaner than `repr(dataclasses.MISSING)`,
 # whose representation includes a process-specific memory address).
-RESULT_FIELDS_SNAPSHOTS: dict[str, list[tuple[str, str, str]]] = {
-    "ContinuousGPUBCFResult": [
-        ("mu_samples", "np.ndarray", "<no_default>"),
-        ("tau_samples", "np.ndarray", "<no_default>"),
-        ("sigma2_samples", "np.ndarray", "<no_default>"),
-        ("y_bar", "float", "<no_default>"),
-        ("y_std", "float", "<no_default>"),
-        ("wall_clock_seconds", "float", "<no_default>"),
-    ],
-    "BinaryGPUBCFResult": [
-        ("mu_samples", "np.ndarray", "<no_default>"),
-        ("tau_samples", "np.ndarray", "<no_default>"),
-        ("wall_clock_seconds", "float", "<no_default>"),
-    ],
-}
-
-
-# JointGPUBCFResult's field inventory grew for the multi-arm change (per-arm
-# ``p_samples``/``sev_samples`` added; the paired means retyped Optional). It is
-# pinned in a SEPARATE V2 snapshot so the Continuous/Binary loop above asserts only
-# the unchanged original inventories, while the Joint inventory is checked against
-# this updated entry (per the bcf-public-api spec: two distinct scenarios).
-RESULT_FIELDS_SNAPSHOTS_V2: dict[str, list[tuple[str, str, str]]] = {
-    "JointGPUBCFResult": [
-        ("rpv_cate_samples", "np.ndarray", "<no_default>"),
-        ("p0_mean", "np.ndarray | None", "<no_default>"),
-        ("p1_mean", "np.ndarray | None", "<no_default>"),
-        ("sev0_mean", "np.ndarray | None", "<no_default>"),
-        ("sev1_mean", "np.ndarray | None", "<no_default>"),
-        ("tau0_samples", "np.ndarray", "<no_default>"),
-        ("tau_hat_quantiles", "np.ndarray | None", "<no_default>"),
-        ("wall_clock_seconds", "float", "<no_default>"),
-        ("num_chains", "int", "1"),
-        ("num_gfr_sweeps", "int", "0"),
-        ("diagnostics", "dict | None", "None"),
-        ("phase_timing", "dict | None", "None"),
-        ("p0_samples", "Any | None", "None"),
-        ("p1_samples", "Any | None", "None"),
-        ("sev0_samples", "Any | None", "None"),
-        ("sev1_samples", "Any | None", "None"),
-        ("p_samples", "Any | None", "None"),
-        ("sev_samples", "Any | None", "None"),
-        ("topology_history", "'TopologyHistory | None'", "None"),
-    ],
-}
-
-
 # V4 snapshot: all three result classes with their canonical names and the
 # fields added by pytyche-l2-power-user-api (tasks 3a.8 + 3.2 + 6.5).
 # ``observed``, ``is_calibrated``, and ``calibration`` are kw_only on all
@@ -310,25 +263,6 @@ LOG_MARGINAL_LEAVES_SNAPSHOT: float = -5.236022472381592
 # Imports MUST live inside the test bodies (not at module top) so collection
 # isn't blocked by the missing post-rename shape — xfail catches the ImportError
 # at run time, marking the test as expected-to-fail (i.e., suite-passing).
-
-# Suffix-stripped public-symbol set (per D5 + l2-power-user-api rename).
-# Includes new canonical result names and legacy aliases (both in __all__).
-_POSTRENAME_PUBLIC_SYMBOLS: tuple[str, ...] = (
-    # Configuration and result dataclasses — new canonical names (l2-power-user-api)
-    "GPUBCFConfig",
-    "ContinuousBCFResult",
-    "BinaryBCFResult",
-    "HurdleBCFResult",
-    # Legacy GPU-qualified aliases (deprecated, still in __all__ for compat)
-    "ContinuousGPUBCFResult",
-    "BinaryGPUBCFResult",
-    "JointGPUBCFResult",
-    # Public callables (suffix-stripped per D5)
-    "compute_num_trees_tau",
-    "fit_continuous_bcf",
-    "fit_binary_bcf",
-    "fit_hurdle_bcf",
-)
 
 # Signature snapshots keyed by suffix-stripped callable names. Updated for
 # l2-power-user-api (task 3.3): fit_continuous_bcf and fit_binary_bcf are now
@@ -588,7 +522,8 @@ def test_postrename_top_level_dunder_all_matches_d6() -> None:
     Every name in `__all__` MUST also be a real attribute on the `pytyche`
     module (no orphan entries pointing nowhere). Per design D6 + tasks 13.1/13.2.
     Updated for l2-power-user-api: new canonical result names required in __all__;
-    legacy GPU-qualified names must also remain (backward compat).
+    the GPU-qualified aliases were deleted pre-archive (task 3a.10) and must
+    NOT reappear.
     """
     import pytyche
 
@@ -596,10 +531,8 @@ def test_postrename_top_level_dunder_all_matches_d6() -> None:
         # FIT
         "fit_continuous_bcf", "fit_binary_bcf", "fit_hurdle_bcf",
         "GPUBCFConfig",
-        # New canonical result class names (l2-power-user-api)
+        # Canonical result class names (l2-power-user-api)
         "ContinuousBCFResult", "BinaryBCFResult", "HurdleBCFResult",
-        # Legacy GPU-qualified aliases (deprecated, backward compat)
-        "ContinuousGPUBCFResult", "BinaryGPUBCFResult", "JointGPUBCFResult",
         "compute_num_trees_tau",
         # COMPARE
         "compare_variants", "recommendation_summary", "DecisionThresholds",
@@ -3990,7 +3923,7 @@ def test_hurdle_bcf_composed_fingerprint() -> None:
 
     `fit_hurdle_bcf_gpu` returns a `dict` (the composed Phase-3 path, distinct
     from the joint-tree Phase-4 `fit_joint_hurdle_bcf_gpu` which returns a
-    `JointGPUBCFResult` dataclass), so we access `result["rpv_cate_samples"]`
+    `HurdleBCFResult` dataclass), so we access `result["rpv_cate_samples"]`
     via dict subscript rather than attribute access.
     """
     if not BASELINE_HURDLE:
@@ -4389,7 +4322,7 @@ def test_chunk_function_cache_hits_on_identical_config() -> None:
 def _joint_hurdle_with_channels():  # pyright: ignore  # pytest fixture discovered by name
     """One joint-hurdle fit shared across Layer 3 invariant tests 5.2/5.3/5.4.
 
-    Returns a `JointGPUBCFResult` with `retain_channel_samples=True` so callers
+    Returns a `HurdleBCFResult` with `retain_channel_samples=True` so callers
     can assert on `p0_samples`, `p1_samples`, `sev0_samples`, `sev1_samples` in
     addition to `rpv_cate_samples` and `tau0_samples`.
     """
@@ -4532,9 +4465,10 @@ def test_variance_traces_strictly_positive(_joint_hurdle_with_channels) -> None:
 # --- Phase 6a: per-arm composition kernel ---
 # Sub-batch 6a covers THREE deliverables:
 #
-# (A) JointGPUBCFResult dataclass scaffold — `p_samples`, `sev_samples` fields added
+# (A) Joint result dataclass scaffold (now HurdleBCFResult) — `p_samples`, `sev_samples` fields added
 #     AFTER `sev1_samples`, and the four paired-mean fields typed as
-#     `np.ndarray | None`.  The inventory snapshot update above (RESULT_FIELDS_SNAPSHOTS)
+#     `np.ndarray | None`.  The inventory snapshot update (since superseded by
+#     RESULT_FIELDS_SNAPSHOTS_V4)
 #     makes `test_postrename_result_dataclass_field_inventories` go RED until the
 #     dataclass is changed.
 #
