@@ -3,7 +3,7 @@ title: Overview
 review-state: drafting
 last-human-review: 2026-06-04
 depends-on:
-  - src/pytyche/target/sequential.py
+  - src/pytyche/experiment
   - src/pytyche/bcf/hurdle/compose.py
   - src/pytyche/calibrate
   - src/pytyche/contracts.py
@@ -39,12 +39,16 @@ becomes safe enough to actually deploy.
 
 ## The loop
 
-Each round, the loop takes **observed round data — plus optional
-ground truth when it's available** (from a simulated source: built-in
-templates, your own DGP, anything that returns both halves). Same
-loop in both cases. The ground-truth half only kicks in when you ask
-for truth-comparison diagnostics (CATE RMSE vs truth, oracle policy
-quality, SBC sweeps for calibrating the posteriors).
+The operator surface for the loop is `pt.sequential_experiment(...)` —
+a stateful experiment you iterate round by round (walked end-to-end in
+the [first adaptive experiment
+tutorial](../tutorials/first-adaptive-experiment.md)). Each round, the
+loop takes **observed round data — plus optional ground truth when
+it's available** (from a simulated source: built-in templates, your
+own DGP, anything that returns both halves). Same loop in both cases.
+The ground-truth half only kicks in when you ask for truth-comparison
+diagnostics (CATE RMSE vs truth, oracle policy quality, SBC sweeps for
+calibrating the posteriors).
 
 The mechanics, round by round:
 
@@ -60,16 +64,19 @@ The mechanics, round by round:
    policy tree doubles as a stakeholder-facing interpretability
    surface: an auditable handle on the model's segment-level
    decisions.
-3. **Recalibrate** the posterior credible intervals and the per-segment
-   `P(τ>0)` using the change's SBC calibration tables. This is the
+3. **Recalibrate** the posterior credible intervals using an
+   SBC-fitted calibration artifact when one is attached. This is the
    load-bearing honesty step — without it, BART's regularization prior
    produces credible intervals that are systematically too narrow at
-   scale.
-4. **Allocate next round** by Thompson sampling per segment from the
-   recalibrated posterior, clipped to `[ε/2, 1-ε/2]` so no segment
-   goes pure-treat or pure-control. The clip is the **structural
-   mechanism that lets you detect when you were wrong**: every segment
-   keeps a small fraction of the opposite assignment as a drift-detection
+   scale. Runs without an artifact carry an explicit uncalibrated
+   label.
+4. **Allocate next round** as a set of weighted cells: a Control cell
+   (baseline) and an Explore cell (uniform-random) that never fall
+   below their configured weight floors, plus an Optimized cell that
+   routes visitors through the policy tree by Thompson sampling from
+   the posterior. The floors are the **structural mechanism that lets
+   you detect when you were wrong**: every round keeps baseline
+   measurement and every-treatment sampling alive as a drift-detection
    surface. If a segment's response shifts (population changed,
    seasonality, upstream UX change), the controls retention is what
    surfaces it — without it, a confidently-wrong allocation is
@@ -103,9 +110,11 @@ re-checking — is the whole reason the loop exists.
   pytyche's SBC machinery recalibrates so the claimed coverage is real.
 - **A next-round allocation rule** that exploits what you've learned
   without breaking what you'll need to learn next.
-- **Power simulation** built on the same DGP machinery that drives
-  calibration, so the power story and the calibration story are
-  consistent by construction.
+- **Sim-mode dress rehearsals** — the same loop runs against the DGP
+  machinery that drives calibration, so you can rehearse a design
+  (rounds, sizes, schedules) against a planted ground truth before
+  spending real traffic, and the rehearsal story and the calibration
+  story are consistent by construction.
 - **Honest-uncertainty contracts** (`pytyche.contracts.ClaimLevel`)
   that prevent analysis code from accidentally peeking at ground
   truth in simulation contexts, and graduate-to-rollout signals that
@@ -132,3 +141,43 @@ segment granularity, matching how real online experiments are run and
 matching the operational reality of cross-channel decisions. Not a
 frequentist tool — every output is a posterior, and "we're 90%
 confident" means what it says.
+
+## Scope and assumptions
+
+Pytyche draws its boundaries explicitly. Out of scope, with no
+roadmap intent:
+
+- **Cross-visitor interference (SUTVA violations).** Pytyche assumes
+  one visitor's treatment doesn't affect another's outcome.
+  Marketplaces — ride-share, food delivery, two-sided rentals — break
+  this; use a marketplace-aware causal stack.
+- **Heavily-regulated decision contexts.** Pytyche's honesty
+  machinery is informational, not preregistration- or FDA-grade (see
+  [statistical honesty](statistical-honesty.md) for what it does
+  provide). Clinical trials, regulated finance, and content-moderation
+  rulings need regulator-aware infrastructure.
+- **Very-large-catalog recommenders.** Pytyche estimates
+  per-treatment effects for a handful of treatments, not per-item
+  effects across thousands of items.
+- **Real-time adaptive systems** (bidding, trading, feed ranking).
+  Round-based scheduling assumes a pause between rounds; there is no
+  online streaming surface.
+- **Heavy-tailed revenue with extreme outliers.** Domains where
+  99th-percentile revenue runs hundreds of times the median may not
+  fit the log-normal severity model; re-check the calibration story
+  for your distribution
+  ([calibration at scale](bcf-calibration-at-scale.md)).
+- **Calibration-scale mismatch.** SBC corrections fitted at one scale
+  applied at a very different one may themselves be miscalibrated —
+  match your sweep's scale to your experiment's scale.
+
+One boundary is paradigm, not roadmap: pytyche is a
+**designed-experiment library**. Assignment rules are explicit and
+propensities are recorded exactly. Heavily-confounded observational
+inference is a different problem — reach for econml or DoubleML there.
+
+One known limitation is a plausible future direction: **drift /
+non-stationarity**. Fitting on cumulative data assumes a stationary
+response surface; pytyche has no change-point detection today. The
+controls-retention floors are what surface a shifted segment in the
+meantime.

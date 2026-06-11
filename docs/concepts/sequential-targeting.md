@@ -3,16 +3,21 @@ title: "Sequential Targeting via Segment-Based Enrichment"
 review-state: drafting
 last-human-review: "2026-06-09"
 depends-on:
-  - src/pytyche/target/sequential.py
+  - src/pytyche/experiment
+  - src/pytyche/analysis
 owner: unowned
 quadrant: concept
 ---
 
 # Sequential Targeting via Segment-Based Enrichment
 
-Design rationale for the sequential targeting simulation: proving that the
+Design rationale for pytyche's sequential surface: why the
 HTE estimation → segment discovery → targeted allocation → re-estimation
-flywheel compounds value over batched e-commerce experiments.
+flywheel compounds value over batched e-commerce experiments. The
+operator surface for this loop is `pt.sequential_experiment(...)` — the
+[first adaptive experiment](../tutorials/first-adaptive-experiment.md)
+tutorial walks it end-to-end; this doc explains why it's shaped the way
+it is.
 
 ## Problem Statement
 
@@ -73,8 +78,8 @@ evaluation of arbitrary targeting policies from a single RCT. Related to
 the above but addresses *how* to evaluate policy trees, not the
 empirical 99.5% finding.
 
-**Adaptive enrichment (clinical trials):**
-BATTLE, I-SPY 2, and related designs progressively narrow trial
+**Adaptive enrichment (clinical-trial designs):**
+Adaptive-enrichment trial designs progressively narrow trial
 populations to responsive subgroups. Closest to our loop conceptually:
 estimate → select → re-estimate. But: very different statistical setting
 (survival/binary outcomes, small samples, phase II/III drugs).
@@ -144,8 +149,8 @@ Segment allocation:
 maximum statistical power per observation and avoids propensity correction.
 The "targeting" is in segment *selection*, not assignment *biasing*.
 
-This is essentially **adaptive enrichment** — the design pattern from
-oncology (BATTLE, I-SPY 2) adapted to e-commerce.
+This is essentially **adaptive enrichment** — the clinical-trial design
+pattern adapted to e-commerce.
 
 ### The information bottleneck
 
@@ -262,11 +267,13 @@ tracking per-visitor propensities (which vary by round and segment
 membership). Within active segments, propensity = 0.5. Within dropped
 segments, propensity = ε/2.
 
-**Bypass assign_and_observe**: `generate_v2_core` decomposes into
-`sample_features → compute_potential_outcomes → assign_and_observe →
-build_bundle`. The simulator calls stages 1-2 directly, replaces stage 3
-with segment-based assignment, then calls stage 4. No changes to existing
-generation code.
+**Assignment through the generator's own hook**: `generate_v2_core`
+decomposes into `sample_features → compute_potential_outcomes →
+assign_and_observe → build_bundle`. The sim-mode adapter computes
+policy-routed assignments from the round plan's cells and drives
+`assign_and_observe` through its external `treatment_assignment` hook —
+one generation path, with the realized per-visitor assignment
+propensities recorded alongside the data.
 
 **Epsilon exploration floor**: "dropped" segments still get a small ε
 fraction treated. This allows detecting if the treatment effect changed
@@ -317,25 +324,31 @@ p_treat values (0.6-0.8) because the segment is internally mixed.
 Segment-mean pushes these to near 0 or 1, matching the binary
 treat/hold decision the system is designed to make.
 
-The individual-fraction approach is retained as a baseline for
-comparison (`--allocation-basis individual`).
+The individual-fraction approach was retained as a research baseline
+during validation; segment-mean is what ships.
 
-### Three-arm conceptual model
+### The cell model
 
-The allocation can be understood as three conceptual arms:
+At the operator surface this three-way split is first-class: each round
+ships a list of `Cell` objects (weight + assignment `Policy`):
 
-- **Control** (C%): no treatment — clean counterfactual baseline
-- **Explore** (E%): randomized treatment — clean RCT for HTE discovery
-- **Opt** (O%): policy-tree-routed treatment — value capture from
-  learned segments
+- **Control cell** (`BaselinePolicy`): no treatment — clean
+  counterfactual baseline. Never falls below `min_control_weight`.
+- **Explore cell** (`UniformPolicy`): randomized across treatments —
+  clean RCT signal for HTE discovery. Never falls below
+  `min_explore_weight`.
+- **Optimized cell** (`TreePolicy`): policy-tree-routed treatment —
+  value capture from learned segments.
 
-The Opt arm has full expressive power: different segments get different
-treatments (not just treat/hold). The Explore arm randomizes across all
-K arms for clean CATE estimation. Epsilon controls the exploration
-floor — how close per-segment allocation can get to 0 or 1 for any
-arm. Higher epsilon = more exploration = propensities closer to
-uniform-K. This is equivalent to setting a minimum Explore fraction in
-the three-arm model.
+The Optimized cell has full expressive power: different segments get
+different treatments (not just treat/hold). Inside it, the Thompson
+`epsilon` controls how close per-segment allocation can get to 0 or 1
+for any arm — higher epsilon means propensities closer to uniform-K.
+The cell weights are the operator-facing dial; epsilon is the
+within-cell safety net. Operators can add their own hypothesis cells
+alongside these three (see the
+[injecting your own treatment hypotheses](../tutorials/injecting-your-own-treatment-hypotheses.md)
+tutorial).
 
 ## Metrics
 
@@ -437,18 +450,6 @@ From the 8 validated templates, these best showcase sequential targeting:
 4. **constant** — homogeneous treatment effect. Targeting should NOT help.
    Sanity check: cumulative regret ≈ 0, no spurious segment discovery.
 
-## Connection to v2-hte
-
-The `v2-hte` change (OpenSpec) defines the **public API**: `HteEstimator`
-protocol, `BcfEstimator` implementation, `HteDecomposition` contract,
-`run_hte()` pipeline, and HTE calibration metrics in the simulation
-framework.
-
-This concept doc covers the **core statistical approach**: why segment-based
-enrichment, how the sequential loop works, and what metrics matter. The
-v2-hte API wraps this approach into a composable interface; this doc
-explains why the approach works.
-
 ## Benchmark Foundation
 
 Results from the 8-scenario calibration run (March 2026, n=50k, Joint
@@ -472,9 +473,12 @@ For sequential targeting, GATE RMSE is the relevant metric — it measures
 how accurately the estimator identifies group-level effects, which directly
 determines policy tree quality.
 
-## Phase 1 Empirical Findings
+## Pre-release Empirical Findings
 
-Implementation: `sequential_targeting.py` (simulator), `run_sequential_targeting.py` (runner).
+These findings come from the pre-release research loop that validated
+the approach (since superseded by `pt.sequential_experiment` as the one
+public surface). The evidence stands; the tooling it names is
+historical.
 
 ### Effect scale regime
 
@@ -530,11 +534,12 @@ few rounds are theoretically necessary. In e-commerce, doubling visitors
 means doubling round duration — feasible for optimization programs
 spanning months.
 
-The simulator supports `--geometric` scheduling (round k gets
-`n_base × 2^k` visitors). The geometric schedule's theoretical advantage
-requires the base batch to be large enough for the BCF to produce
-informative posteriors. At 3% baseline conversion, `n_base < 5000` yields
-too few events (~30 treated conversions) for reliable CATE estimation.
+Geometric scheduling (round k gets `n_base × 2^k` visitors) is
+first-class at the public surface (`GeometricSchedule`). Its
+theoretical advantage requires the base batch to be large enough for
+the BCF to produce informative posteriors. At 3% baseline conversion,
+`n_base < 5000` yields too few events (~30 treated conversions) for
+reliable CATE estimation.
 
 ### Adaptive tree depth (open question)
 

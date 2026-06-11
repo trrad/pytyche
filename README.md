@@ -72,6 +72,10 @@ result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, GPUBCFConfig(
 
 Full walk-through (data unpacking, posterior interpretation at segment level, ground-truth comparison) in the **[first-fit tutorial](https://tradcliffe2.gitlab.io/tyche/tutorials/first-hurdle-bcf-fit.html)**.
 
+## What pytyche is and isn't
+
+Pytyche is a **designed-experiment library** for round-based online experiments with a handful of treatments: assignment rules are explicit, propensities are recorded exactly, and the loop pauses between rounds. Out of scope: marketplaces and anything else with cross-visitor interference (SUTVA violations), regulated decision contexts needing preregistration-grade governance, large-catalog per-item recommendation, real-time/streaming adaptation, and heavily-confounded observational inference (use econml / DoubleML). Extremely heavy-tailed revenue and calibration applied far from the scale it was fitted at both warrant a domain-specific re-check. The full enumeration lives in the [overview's scope section](https://tradcliffe2.gitlab.io/tyche/concepts/overview.html).
+
 ## Documentation
 
 The published site follows the [Diátaxis](https://diataxis.fr/) information architecture:

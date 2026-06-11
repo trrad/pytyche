@@ -101,8 +101,8 @@ pytyche.experiment.schedule
 
 Round-size schedules — how many visitors each round of a sequential
 experiment gets. ``GeometricSchedule`` (doubling batches) is the
-default; ``FixedSchedule`` and ``ExplicitSchedule`` cover flat and
-fully custom plans, and anything implementing the two-member
+first-class choice; ``FixedSchedule`` and ``ExplicitSchedule`` cover
+flat and fully custom plans, and anything implementing the two-member
 ``Schedule`` protocol works. All re-exported at the top level.
 
 .. autosummary::

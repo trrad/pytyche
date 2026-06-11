@@ -134,9 +134,31 @@ main-thread after return (index.md was the dispatch's file while
 running). Combined-state evidence: sphinx -W exit 0; docs tests 70
 passed.
 
-NEXT: 2.6/2.7 concept updates (sequential-targeting.md rewrite to the
-L1 surface, overview.md language alignment) + 2.12
-scope-and-assumptions (README + overview sites now; docstring site
-lands with §7). Then §4 calibration wiring (skip sentinel 4.1,
-fit-kwarg sugar 4.2 removing the NotImplementedError guards, engine
-wiring 4.3, K=2 tests 4.4).
+## Batch 4b-iii (2026-06-11) — §2 concept docs + scope [tasks 2.6, 2.7, 2.12]
+
+sequential-targeting.md: L1 surface canonical up top (+tutorial
+cross-ref); three-arm model → cell model; assign_and_observe hook
+correction; script flags retired; v2-hte section cut; findings
+reframed pre-release (numbers carried VERBATIM from f2070db-ported
+content — owner challenged one paragraph mid-batch; verified
+pre-existing via git show/log -S; the one genuinely-new word 'default'
+was wrong and fixed to 'first-class' here AND in the dispatched
+public.rst prose — schedule= is a required param, no API default).
+overview.md: loop names pt.sequential_experiment; ε-clip step → cell
+floors as drift-detection; sim-mode dress-rehearsal bullet (power API
+v0.3+); + 'Scope and assumptions' subsection (2.12 site c). README:
+'What pytyche is and isn't' (~100 words, site b). 2.12 site (a) =
+sequential_experiment docstring → §7. Evidence: sphinx -W exit 0; docs
+tests 70 passed.
+
+§2 now closed except gated remainders (2.1 executable rewrite → §9;
+2.4 sections for §6/§7 types; 2.12a docstring → §7).
+
+NEXT: §4 calibration wiring — 4.1 Calibration.skip() sentinel
+(l2-analysis-primitives delta: module-level singleton;
+apply_calibration(sentinel) raises TypeError), 4.2 fit-kwarg sugar
+(remove the three NotImplementedError guards; kwarg delegates to
+apply_calibration; equivalence test pins bit-identical sample arrays —
+that test IS the numerics guarantee, no GPU fingerprint), 4.3 engine
+on-path wiring deferred to §6/§7 (engine doesn't exist yet) — 4.4 K=2
+artifact tests via LayeredCalibrationCorrection.from_directory.
