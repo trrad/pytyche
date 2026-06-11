@@ -15,16 +15,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import numpy as np
-import pandas as pd
 
 from pytyche.analysis._contrasts import (
     AnyBCFResult,
     best_arms,
+    concat_visitors,
     contrast_samples,
     require_observed,
+    segment_member_mask,
 )
 from pytyche.contracts import DiscoveredSegment
-from pytyche.summarize import apply_rule
 
 
 def thompson_allocation(
@@ -63,10 +63,12 @@ def thompson_allocation(
         order (control first), control included, summing to 1.
 
     Raises:
-        ValueError: When ``posterior.observed`` is ``None``, or when
+        ValueError: When ``posterior.observed`` is ``None``; when
             *epsilon* is outside ``[0, 1]`` (the floor-clip is only
             well-defined on that range — ``epsilon > 1`` would demand
-            per-arm floors that cannot sum to 1).
+            per-arm floors that cannot sum to 1); or when a segment's
+            rule matches zero visitors (an empty mean over members would
+            silently produce NaN weights).
         TypeError: When *posterior* is not an accepted result type.
     """
     if not 0.0 <= epsilon <= 1.0:
@@ -79,13 +81,11 @@ def thompson_allocation(
     k = len(variant_names)
 
     # The pinned extraction row order: variant-list concat.
-    visitors = pd.concat(
-        [v.visitors for v in observed.variants], ignore_index=True
-    )
+    visitors = concat_visitors(observed)
 
     allocation: dict[int, dict[str, float]] = {}
     for seg in segments:
-        members = apply_rule(visitors, seg.rule).to_numpy()
+        members = segment_member_mask(visitors, seg)
         mean_contrasts = contrasts[members].mean(axis=0)  # (S, K-1)
         raw = arm_win_frequencies(mean_contrasts, k)
         weights = iterative_floor_clip(raw, epsilon)

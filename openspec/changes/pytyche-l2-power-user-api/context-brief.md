@@ -401,8 +401,53 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     batch; (b) delegate-method bodies on config.py now ~duplicated ×6 — mixin
     when remaining methods land (three-uses bar); (c) pt.* function wrappers =
     section 7.
-- NEXT: section 6 sub-batch 6-III (apply_calibration K=2-only w/ regime check
-  before K-guard + recommendation_summary method reposition + THE EVOMR
-  FORMULA DECISION — design to owner first; doc stub leaves approximation
-  open). Then 6-IV (analyze composition + evaluate_against_truth + capability
-  methods). Also pending: 3a.5, 3a.9, 4.2/4.5 review at section-6 end, 3b.3.
+- [x] **Batch 10 — 6-III: apply_calibration + recommendation_summary (6.5, 6.6).**
+  Design presented to owner first (the apply_calibration-semantics question +
+  EVOMR formula); recorded in design.md §"apply_calibration semantics: the
+  artifact rides on the posterior".
+  - **apply_calibration = ATTACH, not transform** (corrections are query-time
+    remappings): new `calibration: Calibration | None` kw-only repr=False
+    field on all three result types (RESULT_FIELDS_SNAPSHOTS_V3 → V4, delta
+    amended); guard cascade observed → regime (metric/n_treatments, BOTH
+    named when both differ) → POOLING (hurdle-only; orchestrator-added after
+    Impl-1 flagged the artifact docstring promised it — no silent
+    cross-regime reuse; fires before K-guard, pinned) → K≥3
+    NotImplementedError ("per-contrast"); success = dataclasses.replace —
+    every sample array same object (is-identity pinned).
+  - **v0.2 correction scope = INTERVALS ONLY** (LayeredCalibrationCorrection
+    carries coverage isotonic + scale family; the ptau isotonic is a separate
+    sweep artifact NOT in the v0.2 Calibration type): corrected 80% CIs land
+    where intervals are built (analyze + fit_policy_tree gate, 6-IV batch);
+    probabilities/expected losses RAW (pinned: calibrated vs uncalibrated
+    recommendation_summary identical). L1 extends Calibration w/ p-curve →
+    12.4 note.
+  - **recommendation_summary** (analysis/_recommendation.py): scope draws =
+    per-draw mean contrast over all visitors (segment=None) or apply_rule
+    members (shared `segment_member_mask` helper in _contrasts — zero-member
+    → ValueError, ALSO wired into thompson_allocation, closing the 6-II
+    carry-forward); five quantities + decision rule mirroring compare.variants
+    EXACTLY (same gates/inequalities/thresholds keys; min_practical_effect
+    0.02 + DecisionThresholds dials); legacy compare.variants fn untouched.
+  - **EVOMR FORMULA (owner-approved): closed-form preposterior EVSI** —
+    s = σ/√2 (one round doubles data), EVOMR = s·(φ(z) − z·Φ(−z)), z=|μ|/s;
+    σ=0 or S<2 → exactly 0.0 warning-free. Documented in
+    docs/concepts/decision-theoretic-inputs.md (both PENDING markers
+    resolved; frontmatter bumped).
+  - Reviewer: CONFORMANT, 2 LOW (stale V3 text; S=1 RuntimeWarning leak) —
+    both fixed pre-commit + pooling-before-K3 ordering pinned w/ new test.
+    352 tests green across analysis/contracts/calibrate/compare; V4
+    postrename 8/8; pyright 0; ruff clean.
+  - NOTED for section 7: `pt.recommendation_summary` top-level lazy-map still
+    points at the legacy compare.variants producer — the function-form
+    wrapper must repoint it to the posterior method (reviewer observation;
+    also: probability_better/harmful semantics differ legacy (relative
+    effect) vs new (absolute metric-native) — documented contract tension,
+    new semantics is the pinned one).
+- NEXT (owner-directed): 6-IV IMPLEMENTED IN MAIN THREAD (no dispatches) —
+  analyze composition (6.1/6.2: comparisons via contrast accessor +
+  CALIBRATED lift_ci/ChannelLift.ci/gate_ci via apply_layered_calibration
+  when posterior.calibration is not None; embedded fit_policy_tree segments;
+  global recommendation for best challenger; AnalysisResult assembly),
+  evaluate_against_truth (6.7), capability methods (6.8), 6.9 tests; then
+  PROGRESS REVIEW with owner to decide continuation (section 7 wrappers,
+  section 8 viz, 3a.5, 2.7-2.9, verification gate).

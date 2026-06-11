@@ -1,18 +1,21 @@
-"""Shared analysis-primitive helpers: contrasts, observed guard, best-arm rule.
+"""Shared analysis-primitive helpers: contrasts, guards, best-arm, membership.
 
 Every L2 analysis method reduces a posterior to per-visitor treatment
 contrasts before doing anything else.  This module owns that reduction —
 :func:`contrast_samples` maps each of the three posterior result types to one
-canonical metric-native contrast tensor — plus the two helpers every analysis
-method shares: :func:`require_observed` (the observed-data guard) and the
+canonical metric-native contrast tensor — plus the helpers every analysis
+method shares: :func:`require_observed` (the observed-data guard), the
 single best-arm rule (:func:`best_arm` / :func:`best_arms`) pinned by the
 ``l2-analysis-primitives`` spec ("K >= 3 analysis primitives share one
-best-arm rule").
+best-arm rule"), and segment-membership resolution
+(:func:`concat_visitors` / :func:`segment_member_mask` — the one code path
+behind both ``thompson_allocation`` and ``recommendation_summary``).
 """
 
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 from scipy.stats import norm
 
 from pytyche.bcf.config import (
@@ -20,7 +23,8 @@ from pytyche.bcf.config import (
     ContinuousBCFResult,
     HurdleBCFResult,
 )
-from pytyche.contracts import ObservedExperimentData
+from pytyche.contracts import DiscoveredSegment, ObservedExperimentData
+from pytyche.summarize import apply_rule
 
 #: The three posterior result types the analysis primitives accept.
 AnyBCFResult = HurdleBCFResult | ContinuousBCFResult | BinaryBCFResult
@@ -96,6 +100,56 @@ def require_observed(posterior: AnyBCFResult) -> ObservedExperimentData:
             "point, which stashes the ObservedExperimentData on the result."
         )
     return observed
+
+
+def concat_visitors(observed: ObservedExperimentData) -> pd.DataFrame:
+    """Concatenated visitor rows in variant-list order.
+
+    The pinned extraction-adapter row order: ``variants[0]`` rows first,
+    then ``variants[1]``, and so on — the order every per-visitor sample
+    array is aligned to.
+
+    Args:
+        observed: Observed experiment data carrying the variant frames.
+
+    Returns:
+        One DataFrame of all visitor rows, index reset.
+    """
+    return pd.concat(
+        [v.visitors for v in observed.variants], ignore_index=True
+    )
+
+
+def segment_member_mask(
+    visitors: pd.DataFrame, segment: DiscoveredSegment
+) -> np.ndarray:
+    """Boolean membership mask of *segment* over the *visitors* rows.
+
+    Membership is ``apply_rule`` over the concatenated visitor rows
+    (:func:`concat_visitors`).  A rule matching zero visitors raises
+    instead of returning an all-``False`` mask: every consumer reduces
+    samples by a mean over members, and an empty scope would silently
+    produce NaN quantities.
+
+    Args:
+        visitors: Concatenated visitor rows from :func:`concat_visitors`.
+        segment: Segment whose rule defines membership (only ``id`` and
+            ``rule`` are consumed).
+
+    Returns:
+        Boolean array of shape ``(len(visitors),)`` with at least one
+        ``True`` entry.
+
+    Raises:
+        ValueError: When the segment's rule matches zero visitors.
+    """
+    members = apply_rule(visitors, segment.rule).to_numpy()
+    if not members.any():
+        raise ValueError(
+            f"segment {segment.id} ({segment.rule.description!r}) matches "
+            "zero visitors; cannot compute over an empty scope"
+        )
+    return members
 
 
 def best_arm(delta: np.ndarray) -> int:

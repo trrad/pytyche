@@ -31,9 +31,10 @@ class Calibration:
             ``"revenue_per_visitor"``).
         n_treatments: The K of the fitted sweep — variant count INCLUDING
             control.
-        pooling: Pooling mode of the fitted sweep.  Regime metadata only —
-            NOT checked by :meth:`applies_to` (observed data carries no
-            pooling; ``apply_calibration`` checks it against the posterior).
+        pooling: Pooling mode of the fitted sweep.  NOT checked by
+            :meth:`applies_to` (observed data carries no pooling);
+            ``apply_calibration`` checks it against hurdle posteriors'
+            ``pooling`` field (binary/continuous have no pooling concept).
     """
 
     correction: LayeredCalibrationCorrection

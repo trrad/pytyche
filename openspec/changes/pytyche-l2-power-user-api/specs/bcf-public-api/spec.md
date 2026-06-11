@@ -37,13 +37,13 @@ The three result dataclasses (`ContinuousBCFResult`, `BinaryBCFResult`, `HurdleB
 
 Each result type SHALL carry an `observed: ObservedExperimentData` field added by this change, holding the input data the fit consumed per the `observed_copy` parameter semantics defined in the `l2-result-types` capability.
 
-Each result type SHALL also carry an `is_calibrated: bool` field added by this change, default `False` on fit-time construction. The new instance returned by `posterior.apply_calibration(calibration)` SHALL carry `is_calibrated = True`. `AnalysisResult.is_calibrated` SHALL be a `@property` that delegates to the underlying posterior's field; `Experiment.analysis.is_calibrated` reads through that property.
+Each result type SHALL also carry an `is_calibrated: bool` field added by this change, default `False` on fit-time construction, AND a `calibration: Calibration | None` field (kw-only, `repr=False`, default `None`) holding the calibration artifact when one has been applied. The corrections are query-time remappings, so `apply_calibration` attaches the artifact rather than transforming sample arrays: the new instance returned by `posterior.apply_calibration(calibration)` SHALL carry `is_calibrated = True` and `calibration` set to the artifact, with every sample array the SAME object as the original's (bit-identical — fingerprints unaffected). Interval-producing summaries consult the attached artifact (the v0.2 correction scope is intervals only — see the design doc "apply_calibration semantics" section); probabilities and expected losses are computed from raw draws in v0.2. `AnalysisResult.is_calibrated` SHALL be a `@property` that delegates to the underlying posterior's field; `Experiment.analysis.is_calibrated` reads through that property.
 
 The K-arm extensions defined in the `multi-arm-joint-hurdle-bcf` change (per-arm `p_samples`/`sev_samples (n, S_total, K)`, contrast `rpv_cate_samples (n, S_total, K − 1)`, and the **scalar** `tau0_samples (S_total,)` at every K — there is no precision matrix) are preserved by this change. The legacy binary-arm field inventories at K = 2 are preserved bit-for-bit.
 
-#### Scenario: Each result dataclass field inventory matches snapshot (including observed and is_calibrated fields)
+#### Scenario: Each result dataclass field inventory matches snapshot (including observed, is_calibrated, and calibration fields)
 - **WHEN** `dataclasses.fields(cls)` is collected for each of the three result classes
-- **THEN** the resulting list matches the entry in `RESULT_FIELDS_SNAPSHOTS_V3` — the updated snapshot includes the new `observed: ObservedExperimentData` field AND the new `is_calibrated: bool` field on each result class
+- **THEN** the resulting list matches the entry in `RESULT_FIELDS_SNAPSHOTS_V4` — the updated snapshot includes the new `observed: ObservedExperimentData` field, the new `is_calibrated: bool` field, AND the new `calibration: Calibration | None` field on each result class
 - **AND** each class's `__dataclass_params__.frozen` is `True`
 
 #### Scenario: is_calibrated defaults to False on a fresh fit

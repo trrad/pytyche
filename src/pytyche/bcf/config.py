@@ -47,7 +47,13 @@ if TYPE_CHECKING:
 
     from pytyche.analysis._policy_tree import PolicyTreeResult
     from pytyche.bcf.diagnostics.topology import TopologyHistory
-    from pytyche.contracts import DiscoveredSegment, ObservedExperimentData
+    from pytyche.calibrate.artifact import Calibration
+    from pytyche.compare.variants import DecisionThresholds
+    from pytyche.contracts import (
+        DiscoveredSegment,
+        ObservedExperimentData,
+        RecommendationSummary,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +225,11 @@ class ContinuousBCFResult:
     is_calibrated:
         ``True`` only after ``apply_calibration`` has been called on this
         result. Defaults to ``False``.
+    calibration:
+        The ``Calibration`` artifact attached by ``apply_calibration``;
+        ``None`` on fresh fits. The v0.2 artifact scope is interval
+        corrections only — it is consumed where interval summaries are
+        built, never to transform sample arrays.
     """
 
     mu_samples: np.ndarray  # (n, num_mcmc) prognostic predictions (standardized)
@@ -229,6 +240,7 @@ class ContinuousBCFResult:
     wall_clock_seconds: float
     observed: ObservedExperimentData | None = dataclasses.field(default=None, kw_only=True)
     is_calibrated: bool = dataclasses.field(default=False, kw_only=True)
+    calibration: Calibration | None = dataclasses.field(default=None, kw_only=True, repr=False)
 
     def thompson_allocation(
         self,
@@ -306,6 +318,84 @@ class ContinuousBCFResult:
             bootstrap_seed=bootstrap_seed,
         )
 
+    def apply_calibration(self, calibration: Calibration) -> ContinuousBCFResult:
+        """Return a new posterior with *calibration* attached.
+
+        Attach, don't transform: the artifact is stashed on the returned
+        copy (``is_calibrated=True``); every sample array is shared with
+        this posterior by identity. v0.2 corrects intervals only —
+        probabilities and expected losses stay raw; corrected CIs land
+        where interval summaries are built. K = 2 only (per-contrast
+        recalibration ships with the sequential-experiment-api work).
+
+        Args:
+            calibration: SBC-fitted ``Calibration`` whose regime (metric,
+                n_treatments) must match ``self.observed``.
+
+        Returns:
+            New ``ContinuousBCFResult`` carrying the artifact; the
+            original is untouched.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``, or on a
+                regime mismatch (message names the mismatched dimensions).
+            NotImplementedError: At K >= 3.
+        """
+        from pytyche.analysis._calibrate import apply_calibration as _impl
+
+        return _impl(self, calibration)
+
+    def recommendation_summary(
+        self,
+        treatment: str,
+        segment: DiscoveredSegment | None = None,
+        *,
+        thresholds: DecisionThresholds | None = None,
+        min_practical_effect: float = 0.02,
+    ) -> RecommendationSummary:
+        """Act-now SHIP / CONTINUE / STOP recommendation for one treatment.
+
+        The treatment's metric-native contrast draws are scoped
+        (``segment=None`` is the global all-visitors snapshot; a segment
+        restricts to its rule's members), reduced to per-draw mean lift,
+        and summarized under the legacy ``compare.variants`` decision
+        rule. v0.2 raw scope: probabilities and expected losses come from
+        the raw draws even on a calibrated posterior — interval
+        corrections land where intervals are built.
+
+        Args:
+            treatment: Treatment variant name (vs control).
+            segment: ``None`` for the global snapshot; a
+                ``DiscoveredSegment`` restricts the computation to its
+                members.
+            thresholds: Decision thresholds; ``DecisionThresholds()``
+                defaults when ``None``.
+            min_practical_effect: Minimum meaningful lift for
+                ``probability_better`` / ``probability_harmful``.
+
+        Returns:
+            ``RecommendationSummary`` with the decision, its evidence,
+            and ``expected_value_of_one_more_round`` always populated
+            (closed-form preposterior EVSI; formula in
+            ``docs/concepts/decision-theoretic-inputs.md``).
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``, when
+                *treatment* is not a treatment name, or when the
+                segment's rule matches zero visitors.
+        """
+        from pytyche.analysis._recommendation import (
+            recommendation_summary as _impl,
+        )
+
+        return _impl(
+            self,
+            treatment,
+            segment=segment,
+            thresholds=thresholds,
+            min_practical_effect=min_practical_effect,
+        )
+
 
 @dataclasses.dataclass(frozen=True)
 class BinaryBCFResult:
@@ -326,6 +416,11 @@ class BinaryBCFResult:
     is_calibrated:
         ``True`` only after ``apply_calibration`` has been called on this
         result. Defaults to ``False``.
+    calibration:
+        The ``Calibration`` artifact attached by ``apply_calibration``;
+        ``None`` on fresh fits. The v0.2 artifact scope is interval
+        corrections only — it is consumed where interval summaries are
+        built, never to transform sample arrays.
     """
 
     mu_samples: np.ndarray  # (n, num_mcmc) prognostic predictions (probit scale)
@@ -333,6 +428,7 @@ class BinaryBCFResult:
     wall_clock_seconds: float
     observed: ObservedExperimentData | None = dataclasses.field(default=None, kw_only=True)
     is_calibrated: bool = dataclasses.field(default=False, kw_only=True)
+    calibration: Calibration | None = dataclasses.field(default=None, kw_only=True, repr=False)
 
     def thompson_allocation(
         self,
@@ -408,6 +504,84 @@ class BinaryBCFResult:
             min_segment_share=min_segment_share,
             n_bootstrap=n_bootstrap,
             bootstrap_seed=bootstrap_seed,
+        )
+
+    def apply_calibration(self, calibration: Calibration) -> BinaryBCFResult:
+        """Return a new posterior with *calibration* attached.
+
+        Attach, don't transform: the artifact is stashed on the returned
+        copy (``is_calibrated=True``); every sample array is shared with
+        this posterior by identity. v0.2 corrects intervals only —
+        probabilities and expected losses stay raw; corrected CIs land
+        where interval summaries are built. K = 2 only (per-contrast
+        recalibration ships with the sequential-experiment-api work).
+
+        Args:
+            calibration: SBC-fitted ``Calibration`` whose regime (metric,
+                n_treatments) must match ``self.observed``.
+
+        Returns:
+            New ``BinaryBCFResult`` carrying the artifact; the original
+            is untouched.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``, or on a
+                regime mismatch (message names the mismatched dimensions).
+            NotImplementedError: At K >= 3.
+        """
+        from pytyche.analysis._calibrate import apply_calibration as _impl
+
+        return _impl(self, calibration)
+
+    def recommendation_summary(
+        self,
+        treatment: str,
+        segment: DiscoveredSegment | None = None,
+        *,
+        thresholds: DecisionThresholds | None = None,
+        min_practical_effect: float = 0.02,
+    ) -> RecommendationSummary:
+        """Act-now SHIP / CONTINUE / STOP recommendation for one treatment.
+
+        The treatment's metric-native contrast draws are scoped
+        (``segment=None`` is the global all-visitors snapshot; a segment
+        restricts to its rule's members), reduced to per-draw mean lift,
+        and summarized under the legacy ``compare.variants`` decision
+        rule. v0.2 raw scope: probabilities and expected losses come from
+        the raw draws even on a calibrated posterior — interval
+        corrections land where intervals are built.
+
+        Args:
+            treatment: Treatment variant name (vs control).
+            segment: ``None`` for the global snapshot; a
+                ``DiscoveredSegment`` restricts the computation to its
+                members.
+            thresholds: Decision thresholds; ``DecisionThresholds()``
+                defaults when ``None``.
+            min_practical_effect: Minimum meaningful lift for
+                ``probability_better`` / ``probability_harmful``.
+
+        Returns:
+            ``RecommendationSummary`` with the decision, its evidence,
+            and ``expected_value_of_one_more_round`` always populated
+            (closed-form preposterior EVSI; formula in
+            ``docs/concepts/decision-theoretic-inputs.md``).
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``, when
+                *treatment* is not a treatment name, or when the
+                segment's rule matches zero visitors.
+        """
+        from pytyche.analysis._recommendation import (
+            recommendation_summary as _impl,
+        )
+
+        return _impl(
+            self,
+            treatment,
+            segment=segment,
+            thresholds=thresholds,
+            min_practical_effect=min_practical_effect,
         )
 
 
@@ -493,6 +667,11 @@ class HurdleBCFResult:
     is_calibrated:
         ``True`` only after ``apply_calibration`` has been called on this
         result. Defaults to ``False``.
+    calibration:
+        The ``Calibration`` artifact attached by ``apply_calibration``;
+        ``None`` on fresh fits. The v0.2 artifact scope is interval
+        corrections only — it is consumed where interval summaries are
+        built, never to transform sample arrays.
     pooling:
         Provenance of the fit: ``"joint"`` = shared-tree canonical fit;
         ``"independent"`` = two-stage baseline (binary + continuous fitted
@@ -524,6 +703,7 @@ class HurdleBCFResult:
     # New fields (pytyche-l2-power-user-api, tasks 3a.8 + 3.2)
     observed: ObservedExperimentData | None = dataclasses.field(default=None, kw_only=True)
     is_calibrated: bool = dataclasses.field(default=False, kw_only=True)
+    calibration: Calibration | None = dataclasses.field(default=None, kw_only=True, repr=False)
     pooling: Literal["joint", "independent"] = dataclasses.field(kw_only=True)
 
     @property
@@ -609,6 +789,84 @@ class HurdleBCFResult:
             min_segment_share=min_segment_share,
             n_bootstrap=n_bootstrap,
             bootstrap_seed=bootstrap_seed,
+        )
+
+    def apply_calibration(self, calibration: Calibration) -> HurdleBCFResult:
+        """Return a new posterior with *calibration* attached.
+
+        Attach, don't transform: the artifact is stashed on the returned
+        copy (``is_calibrated=True``); every sample array is shared with
+        this posterior by identity. v0.2 corrects intervals only —
+        probabilities and expected losses stay raw; corrected CIs land
+        where interval summaries are built. K = 2 only (per-contrast
+        recalibration ships with the sequential-experiment-api work).
+
+        Args:
+            calibration: SBC-fitted ``Calibration`` whose regime (metric,
+                n_treatments) must match ``self.observed``.
+
+        Returns:
+            New ``HurdleBCFResult`` carrying the artifact; the original
+            is untouched.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``, or on a
+                regime mismatch (message names the mismatched dimensions).
+            NotImplementedError: At K >= 3.
+        """
+        from pytyche.analysis._calibrate import apply_calibration as _impl
+
+        return _impl(self, calibration)
+
+    def recommendation_summary(
+        self,
+        treatment: str,
+        segment: DiscoveredSegment | None = None,
+        *,
+        thresholds: DecisionThresholds | None = None,
+        min_practical_effect: float = 0.02,
+    ) -> RecommendationSummary:
+        """Act-now SHIP / CONTINUE / STOP recommendation for one treatment.
+
+        The treatment's metric-native contrast draws are scoped
+        (``segment=None`` is the global all-visitors snapshot; a segment
+        restricts to its rule's members), reduced to per-draw mean lift,
+        and summarized under the legacy ``compare.variants`` decision
+        rule. v0.2 raw scope: probabilities and expected losses come from
+        the raw draws even on a calibrated posterior — interval
+        corrections land where intervals are built.
+
+        Args:
+            treatment: Treatment variant name (vs control).
+            segment: ``None`` for the global snapshot; a
+                ``DiscoveredSegment`` restricts the computation to its
+                members.
+            thresholds: Decision thresholds; ``DecisionThresholds()``
+                defaults when ``None``.
+            min_practical_effect: Minimum meaningful lift for
+                ``probability_better`` / ``probability_harmful``.
+
+        Returns:
+            ``RecommendationSummary`` with the decision, its evidence,
+            and ``expected_value_of_one_more_round`` always populated
+            (closed-form preposterior EVSI; formula in
+            ``docs/concepts/decision-theoretic-inputs.md``).
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``, when
+                *treatment* is not a treatment name, or when the
+                segment's rule matches zero visitors.
+        """
+        from pytyche.analysis._recommendation import (
+            recommendation_summary as _impl,
+        )
+
+        return _impl(
+            self,
+            treatment,
+            segment=segment,
+            thresholds=thresholds,
+            min_practical_effect=min_practical_effect,
         )
 
 

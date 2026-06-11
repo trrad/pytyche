@@ -192,11 +192,12 @@ RESULT_FIELDS_SNAPSHOTS_V2: dict[str, list[tuple[str, str, str]]] = {
 }
 
 
-# V3 snapshot: all three result classes with their new canonical names and the
-# three new fields added by pytyche-l2-power-user-api (tasks 3a.8 + 3.2).
-# ``observed`` and ``is_calibrated`` are kw_only on all three; ``pooling`` is
-# kw_only with NO default on HurdleBCFResult only.
-RESULT_FIELDS_SNAPSHOTS_V3: dict[str, list[tuple[str, str, str]]] = {
+# V4 snapshot: all three result classes with their canonical names and the
+# fields added by pytyche-l2-power-user-api (tasks 3a.8 + 3.2 + 6.5).
+# ``observed``, ``is_calibrated``, and ``calibration`` are kw_only on all
+# three (``calibration`` also repr=False — the apply_calibration artifact
+# attach); ``pooling`` is kw_only with NO default on HurdleBCFResult only.
+RESULT_FIELDS_SNAPSHOTS_V4: dict[str, list[tuple[str, str, str]]] = {
     "ContinuousBCFResult": [
         ("mu_samples", "np.ndarray", "<no_default>"),
         ("tau_samples", "np.ndarray", "<no_default>"),
@@ -206,6 +207,7 @@ RESULT_FIELDS_SNAPSHOTS_V3: dict[str, list[tuple[str, str, str]]] = {
         ("wall_clock_seconds", "float", "<no_default>"),
         ("observed", "ObservedExperimentData | None", "None"),
         ("is_calibrated", "bool", "False"),
+        ("calibration", "Calibration | None", "None"),
     ],
     "BinaryBCFResult": [
         ("mu_samples", "np.ndarray", "<no_default>"),
@@ -213,6 +215,7 @@ RESULT_FIELDS_SNAPSHOTS_V3: dict[str, list[tuple[str, str, str]]] = {
         ("wall_clock_seconds", "float", "<no_default>"),
         ("observed", "ObservedExperimentData | None", "None"),
         ("is_calibrated", "bool", "False"),
+        ("calibration", "Calibration | None", "None"),
     ],
     "HurdleBCFResult": [
         ("rpv_cate_samples", "np.ndarray", "<no_default>"),
@@ -236,6 +239,7 @@ RESULT_FIELDS_SNAPSHOTS_V3: dict[str, list[tuple[str, str, str]]] = {
         ("topology_history", "'TopologyHistory | None'", "None"),
         ("observed", "ObservedExperimentData | None", "None"),
         ("is_calibrated", "bool", "False"),
+        ("calibration", "Calibration | None", "None"),
         ("pooling", "Literal['joint', 'independent']", "<no_default>"),
     ],
 }
@@ -473,11 +477,11 @@ def test_per_leaf_gamma_default_and_construction() -> None:
 
 
 def test_postrename_result_dataclass_field_inventories() -> None:
-    """All three result dataclasses match the V3 field inventory snapshots.
+    """All three result dataclasses match the V4 field inventory snapshots.
 
     Updated for l2-power-user-api (tasks 3a.8 + 3.2): checks the new canonical
-    names (ContinuousBCFResult, BinaryBCFResult, HurdleBCFResult) with the three
-    new fields (observed, is_calibrated; pooling on HurdleBCFResult).
+    names (ContinuousBCFResult, BinaryBCFResult, HurdleBCFResult) with the
+    new fields (observed, is_calibrated, calibration; pooling on HurdleBCFResult).
 
     The ``sigma2_samples`` property check stays here (Layer-0: it must remain a
     ``property`` computing the scalar inverse; the Layer-3 ``1/tau0`` identity is
@@ -485,11 +489,11 @@ def test_postrename_result_dataclass_field_inventories() -> None:
     """
     import pytyche
 
-    assert set(RESULT_FIELDS_SNAPSHOTS_V3) == {
+    assert set(RESULT_FIELDS_SNAPSHOTS_V4) == {
         "ContinuousBCFResult", "BinaryBCFResult", "HurdleBCFResult",
-    }, "V3 snapshot must cover exactly the three renamed result classes."
+    }, "V4 snapshot must cover exactly the three renamed result classes."
 
-    for cls_name, expected_fields in RESULT_FIELDS_SNAPSHOTS_V3.items():
+    for cls_name, expected_fields in RESULT_FIELDS_SNAPSHOTS_V4.items():
         cls = getattr(pytyche, cls_name)
         dc_params = cls.__dataclass_params__
         assert dc_params.frozen is True, f"{cls_name} must remain frozen=True."
@@ -503,7 +507,7 @@ def test_postrename_result_dataclass_field_inventories() -> None:
             for f in dataclasses.fields(cls)
         ]
         assert actual == expected_fields, (
-            f"{cls_name} field inventory drifted from the V3 snapshot."
+            f"{cls_name} field inventory drifted from the V4 snapshot."
         )
 
     sigma2_descriptor = inspect.getattr_static(
@@ -515,12 +519,12 @@ def test_postrename_result_dataclass_field_inventories() -> None:
     assert "tau0_samples" in src
 
 
-def test_postrename_hurdle_result_field_inventory_matches_v3() -> None:
-    """HurdleBCFResult field inventory matches the updated V3 snapshot.
+def test_postrename_hurdle_result_field_inventory_matches_v4() -> None:
+    """HurdleBCFResult field inventory matches the updated V4 snapshot.
 
     Per pytyche-l2-power-user-api spec: the hurdle dataclass carries the legacy
     fields AND the new per-arm fields AND the three new kw_only fields
-    (observed, is_calibrated, pooling). Pinned against ``RESULT_FIELDS_SNAPSHOTS_V3``.
+    (observed, is_calibrated, calibration, pooling). Pinned against ``RESULT_FIELDS_SNAPSHOTS_V4``.
     """
     import pytyche
 
@@ -537,8 +541,8 @@ def test_postrename_hurdle_result_field_inventory_matches_v3() -> None:
         )
         for f in dataclasses.fields(cls)
     ]
-    assert actual == RESULT_FIELDS_SNAPSHOTS_V3["HurdleBCFResult"], (
-        "HurdleBCFResult field inventory drifted from the updated V3 snapshot."
+    assert actual == RESULT_FIELDS_SNAPSHOTS_V4["HurdleBCFResult"], (
+        "HurdleBCFResult field inventory drifted from the updated V4 snapshot."
     )
 
 

@@ -279,3 +279,16 @@ class TestPolymorphismAndGuards:
         seg = _all_devices_segment(0, K2_VARIANT_NAMES)
         with pytest.raises(ValueError, match="epsilon"):
             posterior.thompson_allocation(segments=[seg], epsilon=epsilon)
+
+    def test_zero_member_segment_raises(self):
+        """A segment whose rule matches no visitors raises ValueError —
+        NaN weights from an empty mean must never reach a caller (the
+        6-II carry-forward, closed by the 6-III recommendation batch)."""
+        posterior = make_k2_device_posterior()
+        seg = make_segment(
+            7,
+            SegmentRule("nobody", (EqRule("device", "tv"),)),
+            K2_VARIANT_NAMES,
+        )
+        with pytest.raises(ValueError, match="segment"):
+            posterior.thompson_allocation(segments=[seg], epsilon=0.02)
