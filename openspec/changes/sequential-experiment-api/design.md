@@ -400,6 +400,16 @@ Both upstream changes have validated openspec drafts. This change's implementati
 
 For the calibration registry: the shipped `clustered_realistic_v1.json` is produced by running the SBC sweep harness against `clustered_realistic` at canonical n-scale; the result is pinned and committed. The sweep is run as part of this change's task list, not as a prerequisite.
 
+## Cross-audit pending (2026-06-11, post-L2 sync)
+
+This change's artifacts predate the L2 surface they consume. A detailed
+staleness ledger — Calibration type collision, shipped TruthComparison,
+rename residue, tutorial execution mechanics, generator/propensity
+plumbing, CI-level drift, and the owner decision queue — lives in
+`docs/scratch/l1-kickoff-2026-06-11.md`. Apply that ledger as a refresh
+pass on proposal/design/specs/tasks BEFORE implementation begins; do not
+trust signatures or type homes in this doc until then.
+
 ## Handoff from pytyche-l2-power-user-api (recorded at its pre-archive, 2026-06-11)
 
 The L2 surface this change consumes is implemented; its deltas sync into

@@ -58,6 +58,16 @@ explicitly follow-up beyond even that change.
   do NOT lock that path's existence. The `bcf/hurdle` module-layout
   consolidation (compose.py/model.py now host only private cores) and the
   K≥3 `per_leaf_gamma` NG-path question should ride that change.
+  The mu-vs-tau record lives in the archived multi-arm design
+  (`openspec/changes/archive/2026-06-10-multi-arm-joint-hurdle-bcf/design.md`):
+  the **mu forest is scalar at every K** (basis `ones(n)`; dispatch on
+  `basis.ndim`) so unification is a TAU-forest-only question; the
+  count-precompute dies under contrast coding because per-leaf `sum_h2`
+  depends on the leaf's arm mix, not its count; the structure-only
+  `sum_h2` hoist is a profile-driven follow-up gated on the K=10
+  characterization; Stage-2 severity precision stays scalar (NIW draw
+  considered and dropped); the NG successor is a separate variance
+  forest (api-design-notes §9.12).
 - **Result-type method-delegate duplication** (~6 lazy delegates × 3
   classes in `bcf/config.py`): mixin when it clears the three-uses bar.
   Splitting `config.py` (~1,100 lines: config + three result types +
