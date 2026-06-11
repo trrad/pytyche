@@ -25,7 +25,7 @@ from pytyche.analysis._contrasts import (
     contrast_samples,
     require_observed,
 )
-from pytyche.analysis._intervals import credible_interval_80
+from pytyche.analysis._intervals import credible_interval
 from pytyche.analysis._policy_tree import fit_policy_tree
 from pytyche.analysis._recommendation import recommendation_summary
 from pytyche.bcf.config import HurdleBCFResult
@@ -123,13 +123,13 @@ def analyze(
             decomposition = Decomposition(
                 conversion_lift=ChannelLift(
                     point_estimate=float(conversion.mean()),
-                    ci=credible_interval_80(
+                    ci=credible_interval(
                         conversion, posterior.calibration
                     ),
                 ),
                 severity_lift=ChannelLift(
                     point_estimate=float(severity.mean()),
-                    ci=credible_interval_80(severity, posterior.calibration),
+                    ci=credible_interval(severity, posterior.calibration),
                 ),
             )
         comparisons.append(
@@ -137,7 +137,7 @@ def analyze(
                 treatment=name,
                 probability_positive=float((draws > 0).mean()),
                 lift_estimate=float(draws.mean()),
-                lift_ci=credible_interval_80(draws, posterior.calibration),
+                lift_ci=credible_interval(draws, posterior.calibration),
                 decomposition=decomposition,
             )
         )

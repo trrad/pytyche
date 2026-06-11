@@ -4,7 +4,7 @@
 
 After each round, the library SHALL emit a `NextRoundPlan` carrying the recommendation engine's proposal for the next round. The plan is a frozen dataclass with:
 
-- `n_visitors: int` — `schedule.next_round_size(rounds_completed)`
+- `n_visitors: int | None` — `schedule.next_round_size(rounds_completed)`; `None` when the schedule is exhausted (the final round's plan has no next round to size)
 - `cells: list[Cell]` — the recommended cell structure
 - `treatments: list[str]` — treatments active going into the next round
 - `dropped_treatments: list[str]` — treatments dropped between this round and the next

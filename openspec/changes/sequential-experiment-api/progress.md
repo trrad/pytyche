@@ -139,12 +139,56 @@ reverted; deltas/design/proposal/tutorial/stub amended pre-sync
   through the engine via from_directory artifact, regime propagation)
   are §6/§7-gated — 4.4 marked PARTIAL.
 
-NEXT: §6 recommendation engine — first genuine three-phase dispatch
-candidate (Phase-A contract-test design with the owner in chat first;
-worktree implementer + merge gate + reviewer). Engine = thin
-compositions of shipped L2 primitives (fit_policy_tree,
-thompson_allocation, recommendation_summary) per the
-experiment-recommendation delta; consumes §5 cells/schedules; produces
-NextRoundPlan/GraduationCandidate/ExpectedLossRule. Then §7 state
-machine (wire _warn_if_no_cuda into _fit_round; engine calibration
-tests 4.3/4.4 close there).
+## Batch 6 (2026-06-11) — §6 recommendation engine [6.1–6.5, 6.7–6.11; 6.6→§7]
+
+Phase-A approved (owner: "(1) is fine"; rule evidence = RECOMPUTE from
+stored posteriors). 24 contract tests written main-thread red-first
+(tests/test_experiment/test_recommendation.py; red = ModuleNotFoundError,
+verified) — all fast-tier via tests/test_analysis/_builders hand-built
+posteriors. Key design points pinned in the tests: engine CONSUMES
+fit_policy_tree's allocation_map (no parallel Thompson; equality pin);
+GraduationRule history view = prior rounds + provisional current
+Experiment LAST (next_recommendation: NextRoundPlan | None — None only
+on the provisional; §7 finalizes via dataclasses.replace);
+n_visitors: int | None (None at schedule exhaustion — delta amended
+pre-sync); rounds_completed = len(history)+1; seed → bootstrap_seed;
+6.5 CIs corrected 90→80% (D6, delta wins; task text fixed);
+CellObservation conditioning pinned only at the constant-draw
+degenerate point + structural conventions. 6.6 (truth wire) → §7.
+
+Three-phase dispatch ran end-to-end: worktree implementer (merge gate
+clean — footprint = allowlist, contract test byte-identical; NOTE: my
+shell cwd drifted into the worktree mid-gate and briefly faked a
+violation — re-ran from real main, isolation held) + skeptical
+reviewer. Reviewer findings, ALL fixed main-thread same session:
+- HIGH-1 compute_cell_observations only ran on synthetic 2-D level
+  draws violating the HurdleBCFResult contract → now REALIZED-ARM
+  selection (K=2: p0/p1×sev0/sev1 channel by extraction Z; K>=3:
+  (n,S,K) take_along_axis at the row's arm); contract-test fixture
+  reworked to the real K=2 channel shape (pins p_samples stays None).
+- HIGH-2 control was droppable → excluded (permanent lift reference).
+- HIGH-3 Explore UniformPolicy lacked treatments= universe →
+  index-misassignment after any drop; fixed.
+- M4 GraduationCandidate.sustained_rounds now the ACTUAL
+  consecutive-held count (ExpectedLossRule.consecutive_held +
+  _SupportsConsecutiveHeld runtime protocol; fired-streak fallback).
+- M5 cell CIs route through the calibration-aware interval path.
+- M6 prose keyed on confidence AND decision (SHIP/CONTINUE/STOP
+  fragments). LOWs: graduation enumerates active (no candidate∩dropped
+  overlap); docstring wording.
+- OWNER (mid-batch): credible_interval_80's digits-in-name design
+  challenged → renamed credible_interval(draws, calibration, *,
+  coverage=0.80) — convention as defaulted parameter; all L2 call
+  sites updated (private module, no public-surface change).
+Gates: experiment+analysis 255/5s; fast tier 1097/21s; pyright 0;
+ruff clean (+2 cache-masked pre-existing findings fixed). Not
+numerics-adjacent: no GPU fingerprint re-run.
+
+NEXT: §7 state machine — SequentialExperiment + advance() per-round
+pipeline (fit → calibration choice → analyze → cell observations →
+recommend → Experiment assembly via dataclasses.replace finalization);
+wire _warn_if_no_cuda into _fit_round; 6.6 truth wire
+(evaluate_against_truth call); engine calibration scenarios 4.3/4.4
+close there; 2.12a sequential_experiment docstring scope paragraph
+(observational boundary wording per owner note). Phase A with owner
+first. §8 sim adapter follows (dispatch candidate).

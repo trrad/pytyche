@@ -31,7 +31,7 @@ from pytyche.analysis._contrasts import (
     contrast_samples,
     require_observed,
 )
-from pytyche.analysis._intervals import credible_interval_80
+from pytyche.analysis._intervals import credible_interval
 from pytyche.analysis._thompson import arm_win_frequencies, iterative_floor_clip
 from pytyche.contracts import (
     VISITOR_SCHEMA,
@@ -262,7 +262,7 @@ def fit_policy_tree(
                 id=leaf_id,
                 rule=rules[leaf_id],
                 gate_estimate=float(gate_draws.mean()),
-                gate_ci=credible_interval_80(
+                gate_ci=credible_interval(
                     gate_draws, posterior.calibration
                 ),
                 population_share=float(members.sum() / n),
