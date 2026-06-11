@@ -18,42 +18,25 @@ Bayesian causal inference library for zero-inflated outcomes — GPU-accelerated
 - **Use battle-tested libraries.** Prefer JAX/NumPy/SciPy idioms. Build on bartz for BART/BCF kernels rather than reimplementing.
 - **Read the docs first.** Before using a library, framework, or API — check the actual documentation. Don't guess at API shapes, CLI flags, or behavior.
 - **Write maintainable software.** Readable code, minimum-needed abstraction, good docstrings on public symbols.
-- **Estimate first, THEN scale.** Software estimation works the way real engineers do it: break the work into parts, give a rough sizing for each part (the *raw* gut estimate — what you actually believe each part will take, no padding for known bias), THEN multiply by a scale factor that absorbs your systematic mis-estimation. The order matters: if you adjust during sizing because you "know" you mis-estimate, the scale factor gets applied to an already-adjusted number and the calibration breaks. Raw estimates must stay raw — that's what the factor calibrates against. The scale factor is the durable signal — if part A came in at 0.5× the raw estimate (i.e. half the time), part B is also likely 0.5× the raw estimate, because the *consistency* of complexity-misjudgment is more reliable than any individual gut number. **Log raw-predicted vs actual** to `docs/scratch/claude-estimate-calibration.md` (log the raw number, not the scaled one — otherwise the factor drifts toward 1 over time as you absorb your own correction).
-  - **Direction matters.** Real human engineers typically under-estimate, so their scale factor sits >1 (they need to inflate). Claude in this project has consistently OVER-estimated dev work — predicted durations have come in substantially longer than reality — so the scale factor sits <1 (deflate). Don't default to a >1 factor "just in case"; use the latest factor from the calibration log. If the log is empty / insufficient, label the estimate as **uncalibrated** and don't apply a default factor at all.
-  - **Scope: dev effort only.** This rule applies to human-Claude collaborative engineering work (time to implement a feature, debug something, refactor scope). It does NOT apply to GPU wallclock, sweep duration, disk usage, or other quantities that are measurable / calculable from known unit costs × n_units. Those go in concrete bench artifacts or are derived inline ("4 min/fit × 50 fits = ~3.3 GPU-hr"), not the calibration log.
-  - Don't volunteer dev-effort estimates as load-bearing framing — opening a response with "this is a quarter of work" or "~3 weeks" before the user asked biases their planning toward whatever number you pulled out of your ass.
-  - When the user asks: give the decomposed raw estimate, then apply the scale factor explicitly, then hand them a range. "Each part is raw ~1 day × 5 parts = 5 days raw × 0.5× scale (per log entries) = ~2.5 days, ±1 day." The two numbers stay separately visible so the calibration loop has something to land on next time.
-- **Refer to work descriptively, not by opaque IDs.** Bare "C.7", "B.6", "Z.13", "D.2", "Q11" require the reader to cross-reference tasks.md / design.md and produce no signal on hover. Say "write the pilot result doc (tasks.md 4.7)" instead — the descriptive phrase carries meaning, the parenthetical lets the reader locate the source if they want. Same for spec scenarios, design decisions, open questions, and section-roman-numeral references inside any artifact.
-- **`uv sync --extra X` removes packages from extras you don't list.** This is uv's documented behavior, not a bug, but it's a footgun in this repo because the project has editable `[tool.uv.sources]` for bartz + stochtree (and several heavy optional groups like `gpu` / `cpu-bcf` / `tracking`). Running `uv sync --extra dev` will silently remove the editable forks and GPU deps. **Always use `uv sync --all-extras`** for environment work in this repo, OR explicitly name every extra you need. For ad-hoc editable installs, prefer `uv pip install -e <path>` over `uv sync` so the rest of the env is left alone.
+- **Comments read in the context of the code, not the development effort.** No "pre-migration" / "renamed from" / "stays" narration, no restating what the adjacent line visibly does. State only constraints the code can't show; the change story lives in commit messages and task notes.
+- **Dev-effort estimates go through the `estimate` skill** (decompose → raw sizing → empirical scale factor → range; logs to `docs/scratch/claude-estimate-calibration.md`). Standing rule: don't volunteer estimates as load-bearing framing — estimate when asked.
+- **Refer to work descriptively, not by opaque IDs.** Bare "C.7", "B.6", "Q11" require the reader to cross-reference tasks.md / design.md and produce no signal on hover. Say "write the pilot result doc (tasks.md 4.7)" — the descriptive phrase carries meaning, the parenthetical locates the source. Same for spec scenarios, design decisions, and open questions in any artifact.
+- **`uv sync --extra X` removes packages from extras you don't list.** Documented uv behavior, but a footgun here: the project has editable `[tool.uv.sources]` for bartz + stochtree and heavy optional groups (`gpu` / `cpu-bcf` / `tracking`). `uv sync --extra dev` silently removes the editable forks and GPU deps. **Always `uv sync --all-extras`**, or name every extra you need. For ad-hoc editable installs prefer `uv pip install -e <path>` so the rest of the env is left alone.
 
 ## Documentation
 
-Documentation is a first-class output of the development process, not an afterthought. Pytyche is open-source — its docs are part of its product surface. **Documentation is a first-class SDLC artifact: code changes surface their doc impact at proposal time; doc updates ship in the same change as the code they describe.**
+Pytyche is open-source — docs are product surface, and a first-class SDLC artifact: code changes surface their doc impact at proposal time, and doc updates ship in the same change as the code they describe.
 
-- **Concepts entry point:** [`docs/concepts/overview.md`](docs/concepts/overview.md) is the first concept doc — short PM-readable framing of what pytyche does, who it's for, and the design lineage. Linked from the landing page; other concept docs cross-reference it where the content actually demands it, not by mandate.
 - **Diátaxis framework:** Separate tutorials, how-to guides, reference, and explanation. Don't mix.
-- **Reference (auto-generated):** Sphinx + sphinx-autodoc + myst-parser from docstrings on every public symbol.
-- **Concept docs (`docs/concepts/`):** Why BCF for hurdle outcomes, what SBC is, the contracts.py honest-uncertainty system, the GPU/CPU backend split rationale.
-- **Tutorials & how-to guides — written alongside use, not upfront.** "How to run an SBC sweep" gets written WHILE we design and run the first sweep. Captures what actually worked, not what was planned.
-- **Specs vs concepts:** If it has testable scenarios → OpenSpec spec. If it explains *why* and *how things relate* → concept doc.
-- **Runnable examples:** Code samples in docs should just work. If an example can be tested, it should be.
+- **Concepts** (`docs/concepts/`, entry point `overview.md`): the *why* — BCF for hurdle outcomes, SBC, the contracts.py honest-uncertainty system, backend split rationale.
+- **Reference:** auto-generated (Sphinx autodoc/autosummary) from docstrings; the curated public surface lives in `docs/reference/public.rst` and is mirrored by the coverage test's module list.
+- **Tutorials & how-to guides are written alongside use, not upfront** — capture what actually worked.
+- **Specs vs concepts:** testable scenarios → OpenSpec spec; why-and-how-things-relate → concept doc.
+- **Runnable examples:** code samples in docs must work. `{testcode}` blocks are executed by the docs test suite; tutorial `{code-cell}` notebooks execute at build time (`nb_execution_mode = "cache"` — re-runs only when cells change).
 
-### Documentation as SDLC artifact
+Every doc under `docs/` (except generated reference, `_build/`, `meta/health.md`) carries YAML frontmatter per `docs/_schemas/frontmatter.schema.json` (`title`, `review-state`, `last-human-review`, `depends-on`, `owner` required). Review states: `drafting` → `reviewed` (technical accuracy confirmed; drift warns) → `polished` (prose + examples confirmed; drift **fails CI**). The drift detector (`tools/docs/doc_drift.py`) flags any doc whose `depends-on` paths have commits newer than `last-human-review`; `tools/docs/doc_polish.py` feeds the doc-health dashboard. Doc coverage tests (`tests/test_docs/`) gate every MR touching `docs/` or `src/`: docstring coverage vs `docs/coverage-baseline.json` (stable-or-increasing), executable blocks, cross-references, frontmatter schema. NOTE: doc `depends-on` must reference durable paths — never `openspec/changes/...` (those vanish at archive and break the validator).
 
-Every doc under `docs/` (except auto-generated reference, `_build/`, and `meta/health.md`) carries YAML frontmatter conforming to `docs/_schemas/frontmatter.schema.json`. Required fields: `title`, `review-state`, `last-human-review`, `depends-on`, `owner`. Optional: `quadrant`, `tags`, `sources`.
-
-- **Three review states:** `drafting` (initial state for migrated and new docs), `reviewed` (second human has confirmed technical accuracy; drift here warns but doesn't fail CI), `polished` (third pass has confirmed prose quality and example correctness; drift here fails CI).
-- **Drift detector** (`tools/docs/doc_drift.py`) compares each doc's `last-human-review` against `git log` of its `depends-on` paths. A doc is "drifted" when any depended-on source has commits dated after `last-human-review`. Polished-tier drift is a CI failure; lower tiers are reported on the doc-health dashboard but don't block.
-- **Polish-score reporter** (`tools/docs/doc_polish.py`) aggregates `review-state` counts plus the count of `owner: unowned` docs. Output feeds the doc-health dashboard.
-- **Doc coverage tests** (`tests/test_docs/`) run on every MR touching `docs/` or `src/`: public-symbol docstring coverage stable-or-increasing vs `docs/coverage-baseline.json`; executable `{testcode}` blocks run cleanly; intra-site `:doc:`/`:ref:` cross-references resolve; orphan concept docs flagged; frontmatter schema valid on every doc.
-
-### opsx integration
-
-Documentation is wired into the change workflow itself:
-
-- **`opsx:new`** — the proposal template includes a `## Documentation Impact` section. The validator refuses proposals that lack a populated section when `## What Changes` mentions paths under the documented public surface (the eight modules curated in `Reference > Public API`). Changes touching only internal helpers, `pytyche.research.*`, `pytyche.bcf.cpu_gfr`, `vendor/`, `tools/`, or `tests/` do not trigger the requirement at proposal time.
-- **`opsx:apply`** — reads the proposal's `## Documentation Impact` section and dispatches a doc-update task per bullet alongside the code tasks in the same batch. Doc-update tasks update body content and bump `last-human-review` to today's date.
-- **`opsx:verify`** — runs the frontmatter validator against any doc the change modified, and runs the drift detector pre-vs-post on the polished tier for any change that touches `src/` (regardless of whether the proposal-time validator fired — this is the empirical backstop).
+The opsx workflow enforces the doc loop: proposals touching the curated public surface require a populated `## Documentation Impact` section (`opsx:new`), apply dispatches a doc task per bullet alongside code (`opsx:apply`), and verify re-runs the frontmatter + drift checks as the empirical backstop (`opsx:verify`). Details live in the skills themselves.
 
 ## OpenSpec
 
@@ -61,7 +44,7 @@ Spec-driven changes to library behavior go through OpenSpec.
 
 - **Standing specs** (`openspec/specs/`): Source of truth for what the library does.
 - **Changes** (`openspec/changes/`): Proposal → specs → design → tasks → apply → verify → sync → archive.
-- **When to use:** New capabilities (a new generator template, a new MCMC proposal type), behavior changes, public API additions, anything needing design decisions.
+- **When to use:** New capabilities, behavior changes, public API additions, anything needing design decisions.
 - **When to skip:** Trivial fixes, internal refactors, doc tweaks, performance work without behavior change.
 - **Commands:** `/opsx:new <name>`, `/opsx:ff <name>`, `/opsx:apply <name>`, `/opsx:verify <name>`, `/opsx:sync <name>`, `/opsx:archive <name>`.
 
@@ -74,6 +57,7 @@ Spec-driven changes to library behavior go through OpenSpec.
 - Never archive without verifying.
 - Never sync without validating.
 - If `openspec validate` fails, fix it before proceeding.
+- Every `MODIFIED` requirement in a delta needs a standing-spec counterpart — if none exists, it's `ADDED` (a mismatch validates locally but fails at sync).
 
 ### Spec format
 
@@ -86,31 +70,34 @@ Spec-driven changes to library behavior go through OpenSpec.
 
 ```
 src/pytyche/
-├── bcf/                  # Hurdle BCF inference
+├── bcf/                  # BCF inference
+│   ├── dispatch.py       # pt.fit — auto-selects the entry point from observed data
+│   ├── config.py         # GPUBCFConfig + the three result dataclasses (+ analysis methods)
 │   ├── kernels.py        # GPU primitives (fused scatter-add, dual-forest evaluation)
 │   ├── lml.py            # Sufficient statistics, log-marginals, gamma prior
-│   ├── config.py         # GPUBCFConfig + result dataclasses
 │   ├── preprocess.py     # Covariate quantilization, basis encoding
 │   ├── diagnostics.py    # BCF-specific (between-chunk, tau quantiles)
-│   ├── continuous.py     # Phase 1 — continuous BCF
-│   ├── binary.py         # Phase 2 — binary/probit BCF
+│   ├── continuous.py     # Continuous BCF (observed-based wrapper + private core)
+│   ├── binary.py         # Binary/probit BCF (observed-based wrapper + private core)
 │   ├── cpu_gfr.py        # StochTree CPU GFR fallback
 │   ├── gfr.py            # GPU GFR warm-start
-│   └── hurdle/           # Joint hurdle BCF (Phase 4)
-│       ├── compose.py        # fit_hurdle_bcf, _compose_hurdle_cates
-│       ├── correction.py     # compute_channel_correction
-│       ├── model.py          # fit_joint_hurdle_bcf, single-chain step
+│   └── hurdle/           # Joint hurdle BCF; public fit_hurdle_bcf(pooling=...) in __init__.py
+│       ├── compose.py        # _fit_independent_hurdle_bcf (private two-stage core)
+│       ├── model.py          # _fit_joint_hurdle_bcf (private joint core)
 │       ├── orchestration.py  # Chunk machinery, multi-chain dispatch
 │       ├── proposals.py      # Hurdle grow/prune, init_hurdle_forest
 │       └── step.py           # _hurdle_step_forest
-├── generate/             # Programmatic DGP generators
-├── calibrate/            # SBC + isotonic R(p) recalibration
-├── target/               # Sequential targeting (Thompson allocation)
-├── compare/              # Variant comparison + monitoring
-├── diagnostics/          # General convergence diagnostics (R-hat, ESS)
-│   └── run_monitor.py    # Operational resource monitoring (RunLog, HWMonitor, ResourceSummary)
-├── research/             # Alternative implementations kept for comparison/diagnostic value (not public API)
-├── contracts.py          # ClaimLevel + observed-vs-truth types
+├── analysis/             # L2 analysis surface: analyze, fit_policy_tree, thompson_allocation,
+│                         #   apply_calibration, recommendation_summary, evaluate_against_truth
+├── viz/                  # Static matplotlib primitives (PEP 562 lazy import)
+├── generators/           # Programmatic DGP generators
+├── calibrate/            # SBC + layered R(p) recalibration + Calibration artifact
+├── target/               # Pre-L1 sequential research loop (superseded by sequential-experiment-api)
+├── compare/              # Legacy comparison path (DecisionThresholds; pre-analysis-surface)
+├── diagnostics/          # Convergence diagnostics (R-hat, ESS) + run_monitor.py (RunLog, HWMonitor)
+├── research/             # Alternative implementations kept for comparison value (not public API)
+├── _internal/            # Fit-boundary extraction adapter, observed-stash freeze
+├── contracts.py          # ClaimLevel + observed-vs-truth contract types
 └── ...
 ```
 
@@ -132,13 +119,10 @@ dvc repro evaluate_layered    # apply correction to test sweep, score
 
 `dvc repro` wires up the manifest writer + dvclive metrics in
 `scripts/calibration_sweep_v2.py` and runs with `params.yaml`-driven sweep
-IDs so the output paths are stable. Direct `python scripts/calibration_sweep_v2.py`
-invocations still work (the script reads `--output-dir` + `--master-seed`
-etc.) but skip the canonical pipeline shape and may produce un-tracked
-sweep dirs. Use direct invocation only for one-off exploratory runs
-(e.g., `--n-configs 3 --dry-run` for argparse smoke), not for pilot or
-production sweeps. See `docs/concepts/experiment-tracking.md` for the
-manifest schema + dvclive integration rationale.
+IDs so the output paths are stable. Use direct invocation only for one-off
+exploratory runs (e.g., `--n-configs 3 --dry-run` for argparse smoke), not
+for pilot or production sweeps. See `docs/concepts/experiment-tracking.md`
+for the manifest schema + dvclive rationale.
 
 ## Testing
 
@@ -147,7 +131,7 @@ manifest schema + dvclive integration rationale.
 - **GPU tier:** Layer 2/3 contract tests + end-to-end (requires CUDA-capable JAX). `@pytest.mark.gpu`.
 - **Calibration tier:** SBC sweep regression checks. On-demand.
 
-Entry point: `./scripts/run-tests.sh [tier]`. GPU tier wraps `podman run` against the pytyche-gpu container.
+Entry point: `./scripts/run-tests.sh [tier]`. GPU tier wraps `podman run` against the pytyche-gpu container. **Never run GPU-tier tests (or any GPU fit) concurrently with other JAX processes** — fingerprints and wall-clock both degrade.
 
 ### Running tests during development — DON'T run the full suite per small change
 

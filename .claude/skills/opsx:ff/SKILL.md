@@ -154,6 +154,14 @@ When creating delta specs, check if a standing spec already exists for the capab
 - Use `## MODIFIED Requirements` to extend existing requirements with new scenarios
 - Use `## ADDED Requirements` only for genuinely new requirements
 - This prevents "ADDED" requirements that already exist in standing specs
+- **The inverse error is worse and validates silently**: a `MODIFIED`
+  requirement with NO standing-spec counterpart passes `openspec validate`
+  but fails at sync time. For every MODIFIED requirement, confirm the
+  EXACT requirement heading exists in the standing spec — if not, it's
+  ADDED. (Hit twice during pytyche-l2-power-user-api.)
+- **Doc frontmatter `depends-on` must never reference `openspec/changes/...`
+  paths** — they vanish at archive and break the frontmatter validator.
+  Depend on the durable source paths instead.
 
 **Tasks Artifact — TDD-Phase Grouping**
 
@@ -161,7 +169,7 @@ When creating `tasks.md`, follow the `rules` from project config (`openspec/conf
 
 - **Behavior-oriented tasks**: Name tasks after behaviors (from spec requirements), not files. Each task is a testable behavior, not "Create X.ts".
 - **Test → Implementation phasing**: Group tasks into alternating "Tests" and "Implementation" sections per module. Test-phase tasks write failing tests (RED). Implementation-phase tasks make tests pass (GREEN). This enforces TDD structurally.
-- **Phase exceptions**: Setup, integration/wiring, pure config, dbt, and verification tasks don't need test/implementation splitting — group them standalone.
+- **Phase exceptions**: Setup, integration/wiring, pure config, docs, and verification tasks don't need test/implementation splitting — group them standalone.
 - Read the `rules` field from `openspec instructions tasks --json` for the full format specification with examples.
 
 **Guardrails**

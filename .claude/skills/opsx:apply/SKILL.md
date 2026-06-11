@@ -75,7 +75,14 @@ Implement tasks from an OpenSpec change.
 
 6. **Implement tasks (loop until done or blocked)**
 
-   **Implementation mode:** Three-phase dispatch per task — test writing, implementation, review. The orchestrator collaborates with the human on contract test design, dispatches subagents for mechanical work, and reviews results.
+   **Implementation mode:** Three-phase flow per task — test design, implementation, review. The orchestrator collaborates with the human on contract test design; mechanical work is dispatched to subagents OR done main-thread depending on batch size.
+
+   **Main-thread vs dispatch.** Dispatch earns its overhead on large or
+   parallelizable batches. For a small batch (~≤150 production LOC, low
+   ambiguity, single module), run it MAIN-THREAD with the same discipline:
+   tests written red-first, implementation, focused gates, batch commit.
+   Three subagents around a hundred lines is process for its own sake
+   (owner-established during pytyche-l2-power-user-api).
 
    **Dispatch sizing — one task at a time by default.**
    - Batch test + implementation pairs for the SAME module only (e.g., test + impl = 2 tasks)
@@ -89,8 +96,8 @@ Implement tasks from an OpenSpec change.
 
    **Without worktree isolation (default):**
    - Different files, no shared state → parallel OK
-   - Different subsystems (dbt vs storefront) → parallel OK
-   - Same schema.yml or same model → sequential
+   - Different subsystems (e.g. generators vs viz) → parallel OK
+   - Same module or same contract-test file → sequential
    - One depends on the other's output → sequential
    - Shared test infrastructure or fixtures → sequential
 
@@ -110,7 +117,7 @@ Implement tasks from an OpenSpec change.
    shape:
 
    ```
-   Task (implementer, model: glm-4.5-flash):
+   Agent (general-purpose, model: haiku):
      description: "Doc-update: <doc path> (<action>)"
      prompt: |
        You are updating a documentation file as part of an OpenSpec change.
@@ -163,6 +170,12 @@ Implement tasks from an OpenSpec change.
        - Identify which spec scenarios map to test cases for this task
        - **Identify the type contracts** — what interfaces/types must be defined for the tests to compile? The test design implicitly defines interfaces; make this explicit. "Requirement X implies interface Y with these input/output types." When the types are locked down, the implementer can't smuggle in architectural decisions.
        - Determine what the tests should assert (observable behavior, not implementation)
+       - **Assert the smallest sufficient set.** When a scenario is true by
+         construction (a re-export, a delegate to the same function object),
+         pin it by IDENTITY plus one behavioral smoke — not N output-equality
+         suites comparing a function's result with itself. Spec scenarios are
+         discharged by the strongest cheap assertion, not by one heavyweight
+         test per scenario (owner-established during pytyche-l2-power-user-api).
        - Present the test design to the human for review:
          - Which scenarios become contract tests
          - Type contracts the tests will define (interface signatures, input/output shapes)
@@ -170,9 +183,9 @@ Implement tasks from an OpenSpec change.
          - Expected failure modes
        - Human reviews and refines the test design
 
-   b. **Dispatch test-writer subagent** — Use Task tool (model: glm-4.5-flash or equivalent):
+   b. **Dispatch test-writer subagent** — Use the Agent tool (model: haiku for mechanical work; inherit/default for anything needing judgment):
       ```
-      Task (implementer, model: glm-4.5-flash):
+      Agent (general-purpose, model: haiku):
         description: "Write contract tests for Task N: <task name>"
         prompt: |
           You are writing contract tests for a task. These tests define "done" —
@@ -209,24 +222,24 @@ Implement tasks from an OpenSpec change.
    c. **Review contract tests with human** —
       - Read the test files the subagent wrote
       - Show the human: test names, assertions, any concerns
-      - Run the tests via `run_tests` to confirm they fail for the right reasons
+      - Run the tests (focused `pytest path/to/test_file.py`) to confirm they fail for the right reasons
       - Human approves or requests changes
       - If changes needed, make them directly or dispatch another test-writer round
 
    ### Phase B: Implementation (implementer subagent)
 
-   d. **Dispatch implementer subagent** — Use Task tool (model: glm-4.5-flash or equivalent):
+   d. **Dispatch implementer subagent** — Use the Agent tool (model: haiku for mechanical work; inherit/default for anything needing judgment):
       ```
-      Task (implementer, model: glm-4.5-flash):
+      Agent (general-purpose, model: haiku):
         description: "Implement Task N: <task name>"
         prompt: |
-          You are implementing a task for the Stoa Stack project.
+          You are implementing a task for the pytyche project.
 
           Read CLAUDE-AGENT.md first: /path/to/CLAUDE-AGENT.md
           It contains your development principles, TDD methodology, and reporting requirements.
           Follow it exactly.
 
-          Run tests with: run_tests tool (structured results)
+          Run tests with pytest (focused files; tier scripts in scripts/run-tests.sh)
 
           ## Contract Tests (READ-ONLY)
           The following test files define "done" — make them pass.
@@ -282,12 +295,12 @@ Implement tasks from an OpenSpec change.
           2. Read the spec and design files for full context
           3. Write production code to make contract tests pass
           4. You may write additional tests for internal helpers or edge cases
-          5. Run tests via run_tests tool for structured feedback
+          5. Run focused pytest for feedback (never the full suite per edit — see CLAUDE.md testing section)
           6. Self-review using the checklist in CLAUDE-AGENT.md
           7. Report back with:
              - Summary of changes
              - Files modified (with paths)
-             - Test results from run_tests (structured output)
+             - Test results (pytest output)
              - Any concerns or open questions
       ```
 
@@ -311,7 +324,7 @@ Implement tasks from an OpenSpec change.
         prompt: |
           You are reviewing whether an implementation matches its specification.
 
-          Read your agent instructions first: ~/.config/opencode/agents/reviewer.md
+          You are a skeptical implementation reviewer. Read CLAUDE-AGENT.md for project conventions first.
 
           ## What Was Requested
           [FULL TEXT of task requirements]
@@ -329,7 +342,7 @@ Implement tasks from an OpenSpec change.
           You MUST:
           1. Read the actual code. Do NOT take their word for what they implemented.
           2. Check that contract test files are UNMODIFIED (compare against git diff).
-          3. Run tests via run_tests tool to verify all pass.
+          3. Run the contract test files via pytest to verify all pass.
           4. Compare code to requirements line by line.
 
           Check for:
@@ -340,7 +353,7 @@ Implement tasks from an OpenSpec change.
           - Test quality (behavioral assertions, not mock interactions)
           - Type safety (LSP diagnostics should be clean)
 
-          Report using the structured format from reviewer.md.
+          Report findings with severity (CRITICAL/HIGH/MEDIUM/LOW), each with file:line evidence.
       ```
 
    g. **If reviewer finds issues** — Assess severity:
@@ -353,14 +366,12 @@ Implement tasks from an OpenSpec change.
    **pytyche task guidance:**
    - Tolerance is the design contract for statistical tests — the tolerance constant (e.g., `RECOVERY = 0.1`) defines how close results must be
    - MCMC-fitting tasks dispatch sequentially, not parallel — shared module-scope fixtures and process overhead make parallel MCMC unreliable
-   - Use `run_tests` tool with `area: "pytyche"`, `tier: "fast"` for TDD iterations, `tier: "standard"` before reporting done
+   - Focused pytest for TDD iterations; `./scripts/run-tests.sh standard` before reporting a section done
    - Direct subagent to read `pytyche/CLAUDE.md` for tolerance hierarchy, sampling conventions, and marker meanings
 
-   **dbt task guidance:**
-   - Batch tightly coupled dbt tasks (test YAML + model SQL) into a single subagent — dbt tests can't run independently of their models
-   - All three test layers are mandatory: unit tests (mock inputs), schema tests (structural), custom data tests (integration)
-   - dbt TDD cycle: write unit test YAML → schema.yml entries → custom data tests → model SQL → run + test
-   - Direct subagent to read `dbt/CLAUDE.md` for execution commands and gotchas
+   **Gate cadence (pytyche):**
+   - GPU fingerprint gate (`pytest tests/test_bcf/test_contract.py -m gpu`) at numerics-adjacent section boundaries only — never per-batch, never concurrent with other JAX processes. Pure name-surface / docs / wiring changes don't need it; say so in the task tick.
+   - CPU contract + focused suites per batch; standard tier at section boundaries.
 
    **Constraints:**
    - Contract tests must be written and human-approved before implementation
@@ -376,8 +387,12 @@ Implement tasks from an OpenSpec change.
 
    **After each batch (every 2-3 task completions), update context-brief.md:**
    - Mark completed tasks
-   - Record any decisions made during implementation
+   - Record any decisions made during implementation — OWNER decisions
+     especially, with their rationale in the owner's terms (these are the
+     hardest thing to reconstruct after a context compaction)
    - Note any issues encountered or deferred
+   - End with a `NEXT:` line naming the immediate next action — the resumed
+     session starts there instead of re-deriving it
    - This ensures that if the session hits a plan-mode-clear boundary, the next session picks up from an accurate brief
 
    **After updating the context-brief, commit the batch:**
@@ -391,7 +406,7 @@ Implement tasks from an OpenSpec change.
    Display:
    - Tasks completed this session (with review outcomes)
    - Overall progress: "N/M tasks complete"
-   - If all done: run full test suite via `run_tests`, then suggest verify + archive
+   - If all done: run the standard-tier suite (./scripts/run-tests.sh standard), then suggest verify + archive
    - If paused: explain why and wait for guidance
 
 **Output During Implementation**
