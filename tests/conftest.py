@@ -17,6 +17,11 @@ import os
 
 import pytest
 
+# Suppress the no-CUDA fit warning (pytyche.setup) suite-wide so fit-running
+# tests stay warning-clean on CPU-only hosts and CI. The dedicated tests in
+# tests/test_setup.py un-suppress it explicitly via monkeypatch.
+os.environ.setdefault("PYTYCHE_SUPPRESS_GPU_WARNING", "1")
+
 # ---------------------------------------------------------------------------
 # Tolerance constants
 # ---------------------------------------------------------------------------

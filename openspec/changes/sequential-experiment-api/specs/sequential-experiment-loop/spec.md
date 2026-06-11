@@ -168,7 +168,7 @@ The `SetupReport` carries:
 #### Scenario: SetupReport returns the documented fields
 - **WHEN** `pt.check_setup()` is called
 - **THEN** the returned object is a `SetupReport` instance with non-None values for `pytyche_version`, `jax_devices`, `cuda_available`, `bartz_version`, `calibration_registry`
-- **AND** `recommended_install` is `None` when the CUDA wheel is installed and JAX reports a CUDA device; otherwise the field is a non-empty string containing the literal `'uv add'`
+- **AND** `recommended_install` is `None` when the CUDA wheel is installed and JAX reports a CUDA device; otherwise the field is a non-empty string (its wording is presentation, not contract — content-not-format)
 
 #### Scenario: SetupReport is frozen
 - **WHEN** an attempt is made to assign to `report.cuda_available`
@@ -186,15 +186,14 @@ The `SetupReport` carries:
 
 ### Requirement: Auto-warn-once on no-CUDA at first fit
 
-On the first call to any public fit entry (`fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`, or the internal fit path through `pt.sequential_experiment`'s round advancement) in a process where `jax.devices()` returns no CUDA device, the library SHALL emit `UserWarning` with `stacklevel=2`. The warning message SHALL name the install command (`uv add 'pytyche[gpu]'`) and reference the suppression env var (`PYTYCHE_SUPPRESS_GPU_WARNING=1`). The warning fires once per process; subsequent fit calls SHALL NOT re-warn.
+On the first call to any public fit entry (`fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`, or the internal fit path through `pt.sequential_experiment`'s round advancement) in a process where `jax.devices()` returns no CUDA device, the library SHALL emit `UserWarning` pointing at the user's fit call site. The warning message directs the user to the GPU install path (`uv add 'pytyche[gpu]'`) and the suppression env var (`PYTYCHE_SUPPRESS_GPU_WARNING=1`); its wording is presentation, not contract — tests pin the category, the once-per-process semantics, and the suppression switching, never message substrings (content-not-format). The warning fires once per process; subsequent fit calls SHALL NOT re-warn.
 
 The warning is suppressible via `PYTYCHE_SUPPRESS_GPU_WARNING=1` or standard `warnings.filterwarnings(...)` rules.
 
 #### Scenario: First fit on no-CUDA emits the warning
 - **GIVEN** a process where `jax.devices()` returns a list with no CUDA device
 - **WHEN** `fit_continuous_bcf(...)` is called for the first time
-- **THEN** a `UserWarning` is emitted
-- **AND** the warning message contains the literal `'uv add'` and the literal `'PYTYCHE_SUPPRESS_GPU_WARNING'`
+- **THEN** exactly one `UserWarning` is emitted
 
 #### Scenario: Subsequent fits do not re-warn
 - **GIVEN** a process where the first fit has already emitted the no-CUDA warning

@@ -3768,8 +3768,11 @@ source = { editable = "." }
 dependencies = [
     { name = "arviz", version = "0.23.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "arviz", version = "1.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "bartz" },
+    { name = "jax" },
     { name = "matplotlib" },
     { name = "numpy" },
+    { name = "numpyro" },
     { name = "pandas" },
     { name = "pillow" },
     { name = "pyyaml" },
@@ -3805,9 +3808,7 @@ docs = [
     { name = "sphinx-sitemap" },
 ]
 gpu = [
-    { name = "bartz" },
     { name = "jax", extra = ["cuda12"] },
-    { name = "numpyro" },
 ]
 tracking = [
     { name = "dvc" },
@@ -3819,10 +3820,11 @@ tracking = [
 [package.metadata]
 requires-dist = [
     { name = "arviz" },
-    { name = "bartz", marker = "extra == 'gpu'", editable = "vendor/bartz" },
+    { name = "bartz", editable = "vendor/bartz" },
     { name = "dvc", marker = "extra == 'tracking'", specifier = ">=3.0" },
     { name = "dvclive", marker = "extra == 'tracking'", specifier = ">=3.0" },
     { name = "furo", marker = "extra == 'docs'", specifier = ">=2024.5" },
+    { name = "jax" },
     { name = "jax", extras = ["cuda12"], marker = "extra == 'gpu'" },
     { name = "jsonschema", marker = "extra == 'docs'", specifier = ">=4.0" },
     { name = "jupytext", marker = "extra == 'docs'", specifier = ">=1.16" },
@@ -3832,7 +3834,7 @@ requires-dist = [
     { name = "myst-nb", marker = "extra == 'docs'", specifier = ">=1.1" },
     { name = "myst-parser", marker = "extra == 'docs'", specifier = ">=3.0" },
     { name = "numpy" },
-    { name = "numpyro", marker = "extra == 'gpu'" },
+    { name = "numpyro" },
     { name = "pandas" },
     { name = "pillow", specifier = ">=10.0" },
     { name = "plotext", marker = "extra == 'tracking'", specifier = ">=5" },

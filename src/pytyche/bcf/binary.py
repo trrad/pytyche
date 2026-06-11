@@ -68,6 +68,7 @@ from pytyche._internal.extraction import extract_fit_arrays, require_feature_col
 from pytyche._internal.observed import freeze_observed
 from pytyche.bcf.config import BinaryBCFResult, GPUBCFConfig
 from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
+from pytyche.setup import _warn_if_no_cuda
 
 if TYPE_CHECKING:
     from pytyche.contracts import ObservedExperimentData
@@ -120,6 +121,8 @@ def fit_binary_bcf(
         TypeError: If ``**kwargs`` contains unknown
             :class:`~pytyche.bcf.config.GPUBCFConfig` field names.
     """
+    _warn_if_no_cuda()
+
     # --- Calibration guard ---
     if calibration is not None:
         raise NotImplementedError(

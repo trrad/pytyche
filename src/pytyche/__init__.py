@@ -44,6 +44,9 @@ _LAZY: dict[str, str] = {
     "apply_calibration": "pytyche.analysis",
     "recommendation_summary": "pytyche.analysis",
     "evaluate_against_truth": "pytyche.analysis",
+    # SETUP
+    "check_setup": "pytyche.setup",
+    "SetupReport": "pytyche.setup",
     # CALIBRATE
     "calibrate": "pytyche.calibrate.sbc",
     # NOTE: `Calibration` (class) is distinct from `calibrate` (function above).
@@ -141,6 +144,7 @@ if TYPE_CHECKING:
     )
     from pytyche.generators.api import generate  # noqa: F401
     from pytyche.generators.scenarios import PROFILES, TEMPLATES, build_catalog  # noqa: F401
+    from pytyche.setup import SetupReport, check_setup  # noqa: F401
     from pytyche.target.sequential import (  # noqa: F401
         TargetingSimConfig,
         run_sequential_targeting,
@@ -202,6 +206,8 @@ __all__ = [
     "analyze", "fit_policy_tree", "thompson_allocation",
     "apply_calibration", "recommendation_summary",
     "evaluate_against_truth",
+    # SETUP
+    "check_setup", "SetupReport",
     # CALIBRATE
     "calibrate", "Calibration", "OracleConfig", "ScenarioScorecard",
     "compute_scorecard",

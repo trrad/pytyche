@@ -44,13 +44,18 @@ dependencies = [
     "arviz",
     "matplotlib>=3.7",
     "pillow>=10.0",
+    # Base install = fully functional CPU library (jax resolves to the CPU
+    # wheel); never broken out of the box. The canonical install in docs is
+    # `uv add 'pytyche[gpu]'` — the [gpu] extra upgrades the wheel to CUDA12,
+    # which can't live in base (Linux-only). CPU fits warn once per process.
+    "jax",
+    "bartz>=0.8.0",
+    "numpyro",
 ]
 
 [project.optional-dependencies]
 gpu = [
     "jax[cuda12]",
-    "numpyro",
-    "bartz>=0.8.0",
 ]
 cpu-bcf = [
     "stochtree",
@@ -115,6 +120,15 @@ stochtree = { path = "../stochtree-src", editable = true }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# Bundled calibration artifacts (pytyche/_data/calibration/) ship in the
+# wheel. The directory is empty until a calibration-track release places
+# artifacts there; the registry (pytyche.setup) lists whatever is present.
+[tool.setuptools.package-data]
+pytyche = [
+    "_data/calibration/*.json",
+    "_data/calibration/**/*.json",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

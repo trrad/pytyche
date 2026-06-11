@@ -87,6 +87,19 @@ loop is DELETED, not migrated.
   (reserved columns; estimators ignore them) so the remedy path is
   cheap if the sweep ever shows degradation — see the
   adaptive-assignment statistics review in the kickoff doc.
+- **D14 — GPU install pattern re-confirmed: [gpu] extra (2026-06-11,
+  mid-Batch-3).** Owner questioned the extra twice ("thought GPU was the
+  default path"; "PyMC etc. don't have this weird [gpu] path"). Resolved
+  after a pattern discussion: install-time hardware detection isn't
+  expressible in pip/uv metadata (PEP 508 has no GPU marker); PyMC-style
+  "no GPU metadata" just delegates the same `jax[cuda12]` command to
+  backend docs; PyTorch-style CUDA-default-on-Linux
+  (`jax[cuda12]; sys_platform=='linux'`) costs ~2-3 GB nvidia wheels on
+  every Linux install/CI. Owner picked "Keep [gpu] extra (locked
+  decision)" — GPU is the default *documented path* (`uv add
+  'pytyche[gpu]'` leads everywhere), CPU is the *packaging floor*;
+  runtime steering via check_setup + warn-once. Do not re-litigate at
+  doc-writing time.
 
 ## Cross-change constraints
 
@@ -117,6 +130,13 @@ loop is DELETED, not migrated.
 - **Tutorial review flow.** Owner reviews via tailscale-served built
   HTML; `last-human-review` + review-state transitions are the OWNER's;
   hold-at-drafting is valid.
+- **Fit tests run with `PYTYCHE_SUPPRESS_GPU_WARNING=1`** (set
+  suite-wide in tests/conftest.py since Batch 3). Tests of the warn
+  behavior itself un-suppress via `monkeypatch.delenv` + reset
+  `pytyche.setup._warned`; the hook consumes its one device probe on
+  first call regardless of outcome. The warning class is
+  `NoCudaWarning(UserWarning)` — pin category/once-semantics, never
+  message text. §7's `_fit_round` still needs the hook wired in.
 
 ## Open items deliberately left open
 

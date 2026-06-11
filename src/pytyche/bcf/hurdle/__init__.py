@@ -21,6 +21,7 @@ from pytyche._internal.observed import freeze_observed
 from pytyche.bcf.config import GPUBCFConfig, HurdleBCFResult
 from pytyche.bcf.hurdle.compose import _fit_independent_hurdle_bcf
 from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
+from pytyche.setup import _warn_if_no_cuda
 
 if TYPE_CHECKING:
     from pytyche.contracts import ObservedExperimentData
@@ -74,6 +75,8 @@ def fit_hurdle_bcf(
         TypeError: If ``**kwargs`` contains unknown :class:`~pytyche.bcf.config.GPUBCFConfig`
             field names.
     """
+    _warn_if_no_cuda()
+
     # --- Validate pooling ---
     if pooling not in ("joint", "independent"):
         raise ValueError(
