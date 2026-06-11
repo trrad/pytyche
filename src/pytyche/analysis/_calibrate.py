@@ -56,6 +56,11 @@ def apply_calibration(
         and ``calibration`` attached by identity.
 
     Raises:
+        TypeError: When *calibration* is ``None`` — an artifact is
+            required; an uncalibrated posterior is one you never applied
+            a calibration to.  (The fit entry points' ``calibration=``
+            kwarg only delegates here when non-None, so the default fit
+            path never produces this error.)
         ValueError: When ``posterior.observed`` is ``None`` (no regime to
             check against), when ``calibration.applies_to(observed)``
             is ``False`` (the message names each mismatched dimension),
@@ -66,6 +71,12 @@ def apply_calibration(
             K >= 3 variants — per-contrast recalibration is not yet
             shipped.
     """
+    if calibration is None:
+        raise TypeError(
+            "apply_calibration requires a Calibration artifact, got None. "
+            "To leave a posterior uncalibrated, don't apply a calibration "
+            "at all."
+        )
     observed = require_observed(posterior)
     if not calibration.applies_to(observed):
         mismatches = []

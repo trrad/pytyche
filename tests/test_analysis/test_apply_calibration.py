@@ -189,6 +189,16 @@ class TestGuards:
         with pytest.raises(ValueError, match="pooling"):
             posterior.apply_calibration(artifact)
 
+    def test_none_raises_type_error(self):
+        """The no-calibration choice is spelled None at the consumers
+        that accept one (sequential-experiment-api delta); here an
+        artifact is required — an uncalibrated posterior is one you never
+        applied a calibration to. Statically invalid on purpose: the test
+        pins the runtime rejection for dynamic callers."""
+        posterior = make_k2_device_posterior()
+        with pytest.raises(TypeError):
+            posterior.apply_calibration(None)  # type: ignore[arg-type]
+
 
 # ---------------------------------------------------------------------------
 # Success path (K = 2, regime match)

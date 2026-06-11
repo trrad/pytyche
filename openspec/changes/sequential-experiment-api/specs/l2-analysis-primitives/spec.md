@@ -2,7 +2,7 @@
 
 ### Requirement: Calibration artifact carries the v0.2 minimal contract
 
-`apply_calibration(calibration)` consumes a `Calibration` instance; this capability SHALL own the type's v0.2 minimal shape. (Constructor split per owner decision 2026-06-11: the `sequential-experiment-api` change adds only the `skip()` sentinel constructor below; the `from_sweep(name_or_path)` registry constructor, the artifact JSON schema, and the shipped artifact are owned by the parallel calibration-track change.)
+`apply_calibration(calibration)` consumes a `Calibration` instance; this capability SHALL own the type's v0.2 minimal shape. (Constructor split per owner decisions 2026-06-11: this change adds NO constructor — the no-calibration choice is spelled `None` everywhere (a drafted `Calibration.skip()` sentinel was dropped by a second owner ruling the same day); the `from_sweep(name_or_path)` registry constructor, the artifact JSON schema, and the shipped artifact are owned by the parallel calibration-track change.)
 
 `Calibration` SHALL be a frozen dataclass at canonical home `pytyche.calibrate.Calibration`, re-exported as `pt.Calibration`, carrying:
 
@@ -12,7 +12,7 @@
 
 `posterior.apply_calibration(calibration)` SHALL raise `ValueError` naming the mismatched dimension(s) when `calibration.applies_to(posterior.observed)` is `False`. The regime check fires before the K ≥ 3 `NotImplementedError` guard is relevant (a K = 2 artifact applied to a K = 3 posterior fails the regime check first).
 
-`Calibration.skip()` SHALL be a classmethod returning the module-level skip sentinel — a singleton signifying "no calibration on-path," consumed by the L1 `pt.sequential_experiment(calibration=...)` parameter (see the `experiment-recommendation` capability for the engine semantics: warn-once + `is_calibrated == False` labeling). The sentinel is NOT a calibration artifact: it carries no correction payload and no regime metadata, and `posterior.apply_calibration(<sentinel>)` SHALL raise `TypeError` stating that skip is a calibration choice, not an artifact. One enforcement point — the fit entry points' `calibration=` kwarg delegates to `apply_calibration`, so the same `TypeError` propagates there.
+The no-calibration choice SHALL be spelled `None`: the L1 `pt.sequential_experiment(calibration=...)` parameter defaults to `None` (see the `experiment-recommendation` capability for the engine semantics: warn-once + `is_calibrated == False` labeling), matching the fit entry points' `calibration: Calibration | None = None` keyword. `Calibration` SHALL NOT grow a skip constructor. `posterior.apply_calibration(None)` SHALL raise `TypeError` — `None` is the absence of a calibration choice, not an artifact; an uncalibrated posterior is one you never applied a calibration to. One enforcement point — the fit entry points' kwarg only delegates when non-None, so it never produces this error on the default path.
 
 #### Scenario: Calibration is importable at the canonical path
 - **WHEN** `from pytyche.calibrate import Calibration` and `from pytyche import Calibration` are executed in a fresh interpreter
@@ -29,15 +29,10 @@
 - **WHEN** `posterior.apply_calibration(calibration)` is called
 - **THEN** `ValueError` is raised naming the mismatched metric
 
-#### Scenario: skip returns the singleton sentinel
-- **WHEN** `a = pt.Calibration.skip()` and `b = pt.Calibration.skip()` are evaluated
-- **THEN** `a is b` (one module-level sentinel, stable across calls)
-- **AND** the sentinel carries no `correction` payload and no regime metadata
-
-#### Scenario: apply_calibration rejects the skip sentinel
+#### Scenario: apply_calibration rejects None
 - **GIVEN** any posterior result type
-- **WHEN** `posterior.apply_calibration(pt.Calibration.skip())` is called
-- **THEN** `TypeError` is raised stating that skip is a calibration choice, not an artifact
+- **WHEN** `posterior.apply_calibration(None)` is called
+- **THEN** `TypeError` is raised (an artifact is required; an uncalibrated posterior is one you never applied a calibration to)
 
 ### Requirement: Posterior result types expose canonical analysis methods
 

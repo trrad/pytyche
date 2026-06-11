@@ -24,6 +24,7 @@ from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 from pytyche.setup import _warn_if_no_cuda
 
 if TYPE_CHECKING:
+    from pytyche.calibrate.artifact import Calibration
     from pytyche.contracts import ObservedExperimentData
 
 _VALID_COPY_MODES: tuple[str, ...] = ("view", "deep", "ref")
@@ -34,7 +35,7 @@ def fit_hurdle_bcf(
     *,
     pooling: Literal["joint", "independent"] = "joint",
     observed_copy: Literal["view", "deep", "ref"] = "view",
-    calibration: object = None,
+    calibration: Calibration | None = None,
     seed: int = 0,
     **kwargs,
 ) -> HurdleBCFResult:
@@ -52,9 +53,10 @@ def fit_hurdle_bcf(
         observed_copy: Copy mode for stashing the observed data on the result.
             ``'view'`` (default) — zero-copy read-only view; ``'deep'`` —
             independent deep copy; ``'ref'`` — identity (no copy).
-        calibration: Reserved for ``apply_calibration``.  Must be ``None``
-            until that capability lands — raises ``NotImplementedError``
-            if non-None.
+        calibration: Optional SBC-fitted artifact applied post-fit —
+            sugar for ``.apply_calibration(calibration)`` on the returned
+            result (one application path; the kwarg adds no numerics).
+            ``None`` (default) returns the raw posterior.
         seed: Random seed forwarded to :class:`~pytyche.bcf.config.GPUBCFConfig`
             as ``random_seed``.
         **kwargs: Additional keyword arguments forwarded to
@@ -62,14 +64,16 @@ def fit_hurdle_bcf(
             ``TypeError`` (frozen dataclass with no extra fields).
 
     Returns:
-        :class:`~pytyche.bcf.config.HurdleBCFResult` with ``pooling``,
-        ``is_calibrated=False``, and ``observed`` set to the stashed snapshot.
+        :class:`~pytyche.bcf.config.HurdleBCFResult` with ``pooling`` and
+        ``observed`` set to the stashed snapshot; calibrated iff
+        ``calibration`` was supplied.
 
     Raises:
-        ValueError: If ``pooling`` is not ``'joint'`` or ``'independent'``.
-        ValueError: If any variant contributes zero rows (missing treatment
-            level).
-        NotImplementedError: If ``calibration`` is not ``None``.
+        ValueError: If ``pooling`` is not ``'joint'`` or ``'independent'``,
+            if any variant contributes zero rows (missing treatment
+            level), or — propagated from ``apply_calibration`` — if a
+            supplied ``calibration``'s fitted regime (metric,
+            n_treatments, pooling) does not match this fit.
         NotImplementedError: If ``pooling='independent'`` and K >= 3 (use
             ``pooling='joint'`` for multi-arm experiments).
         TypeError: If ``**kwargs`` contains unknown :class:`~pytyche.bcf.config.GPUBCFConfig`
@@ -81,13 +85,6 @@ def fit_hurdle_bcf(
     if pooling not in ("joint", "independent"):
         raise ValueError(
             f"pooling must be 'joint' or 'independent'; got {pooling!r}."
-        )
-
-    # --- Calibration guard (apply_calibration lands in a later task) ---
-    if calibration is not None:
-        raise NotImplementedError(
-            "calibration is not yet supported at the fit boundary. "
-            "Pass the result to apply_calibration() after fitting."
         )
 
     # --- Extract arrays from observed ---
@@ -137,7 +134,10 @@ def fit_hurdle_bcf(
             extract.X, extract.Z, extract.Y, extract.propensity, config,
         )
         # Joint core already stamps pooling='joint'; stash observed on top.
-        return dataclasses.replace(result, observed=frozen)
+        result = dataclasses.replace(result, observed=frozen)
+        if calibration is not None:
+            result = result.apply_calibration(calibration)
+        return result
 
     # pooling == "independent"
     d = _fit_independent_hurdle_bcf(
@@ -165,7 +165,7 @@ def fit_hurdle_bcf(
     sev0_mean = sev0_samples.mean(axis=1)
     sev1_mean = sev1_samples.mean(axis=1)
 
-    return HurdleBCFResult(
+    result = HurdleBCFResult(
         rpv_cate_samples=np.asarray(d["rpv_cate_samples"], dtype=np.float32),
         p0_mean=p0_mean,
         p1_mean=p1_mean,
@@ -189,3 +189,6 @@ def fit_hurdle_bcf(
         is_calibrated=False,
         pooling="independent",
     )
+    if calibration is not None:
+        result = result.apply_calibration(calibration)
+    return result

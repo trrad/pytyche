@@ -85,21 +85,13 @@ class Calibration:
     """Calibration source for a sequential experiment.
 
     This is the SHIPPED ``pytyche.calibrate.Calibration``
-    (calibrate/artifact.py) — the change does not redefine it; it adds
-    the ``skip()`` sentinel (`l2-analysis-primitives` delta).
+    (calibrate/artifact.py) — the change does not redefine it and adds
+    NO constructor (D15: the no-calibration choice is spelled ``None``;
+    ``apply_calibration(None)`` raises TypeError).
 
     ``from_sweep(name_or_path)`` + registry resolution are the parallel
     calibration-track change's deliverables (D3) — not stubbed here.
     """
-
-    @classmethod
-    def skip(cls) -> "Calibration":
-        """Return the module-level skip SENTINEL (singleton). The engine
-        passes posteriors through uncorrected, warns once, and labels
-        results uncalibrated. ``apply_calibration(sentinel)`` raises
-        TypeError — the sentinel is engine-only.
-        """
-        ...
 
 
 # ============================================================================
@@ -477,7 +469,7 @@ class SequentialExperiment:
         min_explore_weight: float = 0.05,        # Explore cell never below 5%
         max_segment_depth: int = 3,
         min_segment_share: float = 0.10,
-        calibration: Calibration = Calibration.skip(),
+        calibration: Calibration | None = None,
         graduation_rule: GraduationRule | None = None,
         seed: int = 0,
     ):
@@ -577,7 +569,7 @@ def sequential_experiment(
     min_explore_weight: float = 0.05,
     max_segment_depth: int = 3,
     min_segment_share: float = 0.10,
-    calibration: Calibration = Calibration.skip(),
+    calibration: Calibration | None = None,
     graduation_rule: GraduationRule | None = None,
     seed: int = 0,
 ) -> SequentialExperiment:

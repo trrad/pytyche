@@ -44,6 +44,7 @@ from pytyche.bcf.hurdle import fit_hurdle_bcf
 
 if TYPE_CHECKING:
     from pytyche.bcf.config import BinaryBCFResult, ContinuousBCFResult, HurdleBCFResult
+    from pytyche.calibrate.artifact import Calibration
     from pytyche.contracts import ObservedExperimentData
 
 # Internal tunable — not user-facing.  The 30% threshold matches e-commerce
@@ -146,7 +147,7 @@ def fit(
     observed: ObservedExperimentData,
     *,
     observed_copy: Literal["view", "deep", "ref"] = "view",
-    calibration: object = None,
+    calibration: Calibration | None = None,
     seed: int = 0,
     **kwargs: Any,
 ) -> BinaryBCFResult | ContinuousBCFResult | HurdleBCFResult:
@@ -178,8 +179,9 @@ def fit(
         observed_copy: Copy mode for stashing the observed data on the result.
             ``'view'`` (default) — zero-copy read-only view; ``'deep'`` —
             independent deep copy; ``'ref'`` — identity (no copy).
-        calibration: Reserved for ``apply_calibration``.  Must be ``None``
-            until that capability lands.
+        calibration: Optional SBC-fitted artifact applied post-fit by the
+            selected entry point — sugar for ``.apply_calibration(...)``
+            on the result.  ``None`` (default) returns the raw posterior.
         seed: Random seed forwarded to :class:`~pytyche.bcf.config.GPUBCFConfig`.
         **kwargs: Additional keyword arguments forwarded verbatim to the
             selected fit function (e.g., ``num_mcmc``, ``num_burnin``,
@@ -192,9 +194,10 @@ def fit(
         selected fit function returns.
 
     Raises:
-        ValueError: Unknown metric or all-zero Y (ambiguous dispatch).
-        NotImplementedError: K≥3 with binary or continuous Y; or
-            ``calibration`` is non-None (propagated from the selected fit).
+        ValueError: Unknown metric or all-zero Y (ambiguous dispatch); or,
+            propagated from the selected fit, a supplied ``calibration``
+            whose fitted regime does not match the observed data.
+        NotImplementedError: K≥3 with binary or continuous Y.
         TypeError: If ``**kwargs`` contains unknown
             :class:`~pytyche.bcf.config.GPUBCFConfig` field names, or if
             a kwarg collides with an explicit parameter of this function

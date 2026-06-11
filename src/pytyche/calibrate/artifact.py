@@ -2,9 +2,11 @@
 
 Consumed by ``posterior.apply_calibration(calibration)``.  This module owns
 only the minimal frozen shape: the layered correction payload plus the
-regime metadata it was fitted on.  The ``from_sweep(name_or_path)`` /
-``skip()`` registry constructors and the shipped artifact are
-``sequential-experiment-api`` scope, NOT part of this module.
+regime metadata it was fitted on.  The ``from_sweep(name_or_path)``
+registry constructor and the shipped artifacts are the calibration
+track's scope, NOT part of this module.  There is no "skip" constructor:
+the no-calibration choice is spelled ``None`` wherever a calibration is
+accepted.
 """
 
 from __future__ import annotations

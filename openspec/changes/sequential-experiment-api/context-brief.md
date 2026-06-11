@@ -37,11 +37,12 @@ loop is DELETED, not migrated.
   `clustered_realistic_v1` artifact (fresh post-migration fit), the
   K ≥ 3 `apply_calibration` lift, the ptau p-curve extension, the
   adaptive-regime SBC-through-the-loop sweep, and
-  `calibrate-then-trust.md`. This change ships `Calibration.skip()`,
-  the engine's on-path application, empty registry plumbing, and the
+  `calibrate-then-trust.md`. This change ships the engine's
+  on-path application, empty registry plumbing, and the
   `SetupReport.calibration_registry` listing. Engine calibration is
   tested at K = 2 with a locally constructed artifact; the K = 3
-  tutorial runs skip() until the track delivers.
+  tutorial runs uncalibrated until the track delivers. (The drafted
+  skip() sentinel was dropped — see D15.)
 - **D4 — Tutorial execution mirrors L2.** Build-time execution under
   global `nb_execution_mode="cache"` (remove from
   `nb_execution_excludepatterns` — the drafted off→auto flip is
@@ -87,6 +88,17 @@ loop is DELETED, not migrated.
   (reserved columns; estimators ignore them) so the remedy path is
   cheap if the sweep ever shows degradation — see the
   adaptive-assignment statistics review in the kickoff doc.
+- **D15 — No skip sentinel: the no-calibration choice is `None`
+  (owner, 2026-06-11, mid-§4).** Owner challenged the drafted
+  `Calibration.skip()` design ("is it not just settable to None?").
+  Ruling: `calibration: Calibration | None = None` at BOTH the fit
+  boundary and the L1 constructor; engine warn-once + uncalibrated
+  label attach to None; `apply_calibration(None)` raises a clean
+  TypeError (one enforcement point). The sentinel's
+  forward-compatibility argument dissolves because a future
+  auto-default flips to a NEW value while explicit None keeps meaning
+  uncalibrated. Deltas/design/proposal/tutorial/stub amended pre-sync
+  same day.
 - **D14 — GPU install pattern re-confirmed: [gpu] extra (2026-06-11,
   mid-Batch-3).** Owner questioned the extra twice ("thought GPU was the
   default path"; "PyMC etc. don't have this weird [gpu] path"). Resolved
@@ -137,6 +149,17 @@ loop is DELETED, not migrated.
   first call regardless of outcome. The warning class is
   `NoCudaWarning(UserWarning)` — pin category/once-semantics, never
   message text. §7's `_fit_round` still needs the hook wired in.
+
+## Owner notes (non-blocking, shape future wording)
+
+- **Observational-inference boundary is current-API, not paradigm
+  (owner, 2026-06-11).** The shipped 2.12 scope notes ("use
+  econml/DoubleML") are accurate for now and stay as written, but the
+  library is set up to support observational settings long-term — just
+  not via the sequential-experiment API today. The §7
+  `pt.sequential_experiment` docstring (2.12 site a) and future doc
+  passes should scope the boundary to this API ("this surface assumes
+  designed assignment"), not assert a permanent paradigm boundary.
 
 ## Open items deliberately left open
 

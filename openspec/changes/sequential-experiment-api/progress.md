@@ -28,68 +28,28 @@ Tier regression — RESOLVED (owner-flagged; commits 517b2fe + c7f960f):
 CI pytest-fast gating job; guidance synced (CLAUDE.md, CLAUDE-AGENT.md,
 testing-philosophy, opsx templates, run-tests skill).
 
-## Batch 3 (2026-06-11) — §3 install/runtime [tasks 3.1–3.7]
+## Batch 3 (2026-06-11) — §3 install/runtime [3.1–3.7] — compressed
 
-Main-thread, Phase-A approved pre-compaction with owner amendment
-(content-not-format: no warning-message substring asserts). What landed:
-- Loop-delta amendments FIRST: the two literal-pinning scenarios
-  (SetupReport `recommended_install` 'uv add' literal; warn-message
-  literals) reworded to pin category/once-semantics/None↔non-empty
-  switching; `openspec validate` green.
-- 3.1 pyproject reshape: jax (CPU wheel) + bartz>=0.8.0 + numpyro → base
-  deps; `[gpu]` = `jax[cuda12]` only. `uv sync --all-extras` clean (CUDA
-  jax + editable bartz fork intact), uv.lock committed. **Owner
-  re-confirmed the [gpu]-extra pattern mid-batch** after a pattern
-  discussion (PyMC delegates GPU installs to backend docs; JAX/spaCy/TF
-  use extras; PyTorch defaults CUDA on Linux at ~2-3 GB; install-time
-  hardware detection isn't expressible in pip/uv metadata) — recorded as
-  D14 in context-brief.
-- 3.2 `src/pytyche/_data/calibration/` (empty, .gitkeep) + setuptools
-  package-data globs; registry lists json stems.
-- 3.3–3.6 `src/pytyche/setup.py`: frozen SetupReport + check_setup()
-  (prints summary, returns report, idempotent, never triggers the fit
-  warning); `_warn_if_no_cuda()` warn-once hook emitting
-  `NoCudaWarning(UserWarning)`, wired into fit_continuous_bcf /
-  fit_binary_bcf / fit_hurdle_bcf; env-var + filterwarnings suppression;
-  top-level re-exports. jax imports stay function-local (`import
-  pytyche` stays heavy-dep-free).
-- 3.7 tests/test_setup.py: 12 tests red-first→green (11 fast + 1
-  statistical tiny-fit wiring test, clustered_realistic n=200 through
-  fit_continuous_bcf). conftest now sets PYTYCHE_SUPPRESS_GPU_WARNING=1
-  suite-wide (owner-approved); warn tests un-suppress via monkeypatch.
-- Evidence: fast tier 1057 passed / 21s; docs gates 68 passed; CLI
-  pyright 0 on touched files; ruff clean. Not numerics-adjacent (wiring
-  is pre-MCMC, warn-only): no GPU fingerprint re-run.
+pyproject reshape (jax/bartz/numpyro → base; [gpu]=cuda12 only; owner
+re-confirmed the extra pattern = D14); empty _data/calibration
+package-data; pytyche.setup (SetupReport + check_setup + NoCudaWarning
+warn-once wired into the three public fits; §7 still owes _fit_round);
+12 tests; conftest sets PYTYCHE_SUPPRESS_GPU_WARNING=1 suite-wide.
+Loop-delta literal-pinning scenarios amended (content-not-format).
 
-Carry-forwards:
-- §7 must wire `_warn_if_no_cuda()` into the L1 internal `_fit_round`
-  (task 3.5's fourth entry point; the three public entries are done).
-- Install copy tasks 2.10 (install.md) / 2.11 (README) pair with this
-  batch's surface — first up in §2.
+## Batch 4a (2026-06-11) — §2 install copy [2.10, 2.11] — compressed
 
-## Batch 4a (2026-06-11) — §2 install copy [tasks 2.10, 2.11]
+installation.md GPU-first + warn-once + check_setup verify +
+not-on-PyPI admonition; README install aligned. Carry-forward: README
+Quick start still shows fit_joint_hurdle_bcf + unpack placeholder (2.1
+re-audit scope).
 
-Main-thread (small, encodes the just-settled D14). installation.md:
-GPU-recommended lead (`uv add 'pytyche[gpu]'`), CPU-only section with
-warn-once + suppression, check_setup() verify section, not-on-PyPI-yet
-admonition, frontmatter depends-on += src/pytyche/setup.py. README:
-uv-led GPU-first install block + check_setup verify line. Docs gates 68
-passed. Carry-forward: README Quick start still shows folded-away
-fit_joint_hurdle_bcf + non-runnable unpack placeholder — fix with the
-2.1 tutorial/quickstart re-audit.
+## Batch 4b-i (2026-06-11) — §2 stubs rebase [2.2, 2.3] — compressed
 
-## Batch 4b-i (2026-06-11) — §2 stubs rebase [tasks 2.2, 2.3]
-
-Stub copied from the ARCHIVED L2 folder (docs/scratch source path was
-stale) into the change folder; owner downgraded its status from
-"binding" to NON-BINDING convenience digest (deltas are the contract;
-stub = single-file implementer view; dies at archive). Reconciled to
-the refreshed deltas: param `data_source=` → `generator=` (alias was
-already `Generator`), + `min_segment_share=0.10`, Calibration =
-shipped class + skip() sentinel only (from_sweep → calibration track),
-SetupReport/check_setup mirror shipped code, CIs 80% (D6), Experiment
-posterior-identity property, from_generator contract pinned (§8),
-power marked deferred-v0.3+.
+Stub copied from the archived L2 folder; owner downgraded to
+NON-BINDING digest (deltas win; dies at archive). Reconciled:
+generator= rename, min_segment_share, Calibration trimmed, 80% CIs,
+posterior-identity, sim-adapter contract, power deferred.
 
 ## Batch 4b-ii (2026-06-11, in flight) — §2: tutorial audit + doc dispatch
 
@@ -154,11 +114,37 @@ tests 70 passed.
 §2 now closed except gated remainders (2.1 executable rewrite → §9;
 2.4 sections for §6/§7 types; 2.12a docstring → §7).
 
-NEXT: §4 calibration wiring — 4.1 Calibration.skip() sentinel
-(l2-analysis-primitives delta: module-level singleton;
-apply_calibration(sentinel) raises TypeError), 4.2 fit-kwarg sugar
-(remove the three NotImplementedError guards; kwarg delegates to
-apply_calibration; equivalence test pins bit-identical sample arrays —
-that test IS the numerics guarantee, no GPU fingerprint), 4.3 engine
-on-path wiring deferred to §6/§7 (engine doesn't exist yet) — 4.4 K=2
-artifact tests via LayeredCalibrationCorrection.from_directory.
+## Batch 5 (2026-06-11) — §4 calibration wiring [4.1, 4.2; 4.4 partial]
+
+Main-thread, Phase-A owner-approved — then **owner REVERSED the skip
+sentinel mid-batch (D15)**: "is it not just settable to None?" → the
+no-calibration choice is `None` at every surface; no skip constructor.
+A red-first CalibrationSkip implementation was built and fully
+reverted; deltas/design/proposal/tutorial/stub amended pre-sync
+(openspec validate green). What landed:
+- apply_calibration(None) → clean TypeError at the single enforcement
+  point (analysis/_calibrate.py); guards test added (22 passed).
+- 4.2 fit-kwarg sugar: NotImplementedError guards removed from
+  fit_continuous/binary/hurdle (+pt.fit doc/type); post-fit delegation
+  `result.apply_calibration(calibration)` when non-None; hurdle's two
+  pooling branches share one application; signatures retyped
+  `Calibration | None`; test_contract.py signature snapshot updated to
+  the delta-pinned type.
+- Evidence: test_fit_calibration_kwarg.py 3 passed on dev GPU —
+  equivalence pins BIT-IDENTICAL sample arrays across kwarg vs
+  fit-then-apply (121s); fast tier 1058/20s; pyright 0; ruff clean.
+  Not numerics-adjacent (the equivalence test IS the guarantee): no
+  GPU fingerprint re-run.
+- 4.3 + 4.4's engine scenarios (None warn-once + label, K=2 on-path
+  through the engine via from_directory artifact, regime propagation)
+  are §6/§7-gated — 4.4 marked PARTIAL.
+
+NEXT: §6 recommendation engine — first genuine three-phase dispatch
+candidate (Phase-A contract-test design with the owner in chat first;
+worktree implementer + merge gate + reviewer). Engine = thin
+compositions of shipped L2 primitives (fit_policy_tree,
+thompson_allocation, recommendation_summary) per the
+experiment-recommendation delta; consumes §5 cells/schedules; produces
+NextRoundPlan/GraduationCandidate/ExpectedLossRule. Then §7 state
+machine (wire _warn_if_no_cuda into _fit_round; engine calibration
+tests 4.3/4.4 close there).

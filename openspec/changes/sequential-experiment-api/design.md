@@ -21,7 +21,7 @@ A design principle worth stating up front: the joint posterior over all model pa
 ```
    _config              Configuration locked at construction — includes
                         the calibration choice (a pytyche.calibrate.
-                        Calibration artifact or the skip sentinel; frozen,
+                        Calibration artifact or None; frozen,
                         no evolving per-round calibration state in v0.2)
    _history             list[Experiment] — append-only
    _cumulative_data     Concatenation of all rounds' observed data
@@ -117,7 +117,7 @@ The recommendation engine produces the `NextRoundPlan` consumed by the next roun
           artifact) — the same post-fit path the fit entry points'
           calibration= kwarg sugars; regime mismatches raise through
           applies_to (no engine-level catch)
-        - skip sentinel: pass through unchanged; warn once on first
+        - calibration None: no application; warn once on first
           fit; result labeled is_calibrated=False
    3. Build AnalysisResult (the existing public type from
       pt.analyze): cate_per_visitor, segments, posterior.
@@ -235,21 +235,21 @@ The operator-facing controls-retention story is the cell-level minimums (`min_co
 
 ## Calibration on-path dispatch
 
-The calibration choice is locked at construction (`calibration=` a `pytyche.calibrate.Calibration` artifact, or `pt.Calibration.skip()` — the default). The library applies it automatically at the right point in the per-round pipeline (step 2 above, before AnalysisResult construction).
+The calibration choice is locked at construction (`calibration=` a `pytyche.calibrate.Calibration` artifact, or `None` — the default, uncalibrated). The library applies it automatically at the right point in the per-round pipeline (step 2 above, before AnalysisResult construction).
 
 **The type already exists — this change adds no calibration type.** L2 shipped the frozen `pytyche.calibrate.Calibration` (fields `correction: LayeredCalibrationCorrection`, `metric`, `n_treatments`, `pooling`; method `applies_to(observed)`), pinned in the `l2-analysis-primitives` standing spec, and `posterior.apply_calibration(artifact)` attaches it without touching sample arrays. The engine's application IS that method call — equivalently the fit entry points' `calibration=` kwarg, which this change wires from its NotImplementedError stub into post-fit delegation. Two API doors, one implementation path (owner ruling 2026-06-11 on the one-correct-path principle: multiple doors onto the same underlying function are fine; parallel implementations are not).
 
 ### Calibration-track split (owner decision 2026-06-11)
 
-Owned by the parallel calibration-track change, not here: `Calibration.from_sweep(name_or_path)` and its registry resolution order, the artifact JSON schema (per-contrast structure, regime metadata including the open assignment-regime question, the ptau p-curve extension), the shipped `clustered_realistic_v1` artifact (requires per-contrast SBC machinery + a fresh post-migration sweep), and the K ≥ 3 `apply_calibration` lift. This change ships: the `skip()` sentinel, the engine's on-path application, the `_data/calibration/` registry plumbing (empty), and the `SetupReport.calibration_registry` listing.
+Owned by the parallel calibration-track change, not here: `Calibration.from_sweep(name_or_path)` and its registry resolution order, the artifact JSON schema (per-contrast structure, regime metadata including the open assignment-regime question, the ptau p-curve extension), the shipped `clustered_realistic_v1` artifact (requires per-contrast SBC machinery + a fresh post-migration sweep), and the K ≥ 3 `apply_calibration` lift. This change ships: the engine's on-path application, the `_data/calibration/` registry plumbing (empty), and the `SetupReport.calibration_registry` listing.
 
-Consequence for testing and the tutorial: `apply_calibration` works at K = 2 today, so the engine's calibration wiring is exercised end-to-end at K = 2 with a locally constructed artifact (e.g. `LayeredCalibrationCorrection.from_directory` over a small sweep's corrections). The K = 3 canonical tutorial runs `Calibration.skip()` with a forward pointer to the calibration tutorial (`calibrate-then-trust.md`, authored by the calibration track per handoff (a)).
+Consequence for testing and the tutorial: `apply_calibration` works at K = 2 today, so the engine's calibration wiring is exercised end-to-end at K = 2 with a locally constructed artifact (e.g. `LayeredCalibrationCorrection.from_directory` over a small sweep's corrections). The K = 3 canonical tutorial runs uncalibrated (`calibration=None`) with a forward pointer to the calibration tutorial (`calibrate-then-trust.md`, authored by the calibration track per handoff (a)).
 
-### `Calibration.skip()` design — sentinel, not artifact
+### The no-calibration choice is `None` (skip sentinel dropped)
 
-`skip()` is a classmethod on the shipped type returning a module-level singleton sentinel. The sentinel is not a `Calibration` instance carrying dummy fields — it has no correction payload and no regime metadata; it is only meaningful as the `calibration=` choice on `pt.sequential_experiment`. `posterior.apply_calibration(sentinel)` raises `TypeError` ("skip is a calibration choice, not an artifact") — one enforcement point; the fit-time kwarg delegates to `apply_calibration` so the same error propagates there. The engine branches on the sentinel: no application, `UserWarning` once on the first fit ("Running uncalibrated BCF posteriors; coverage may be miscalibrated at scale"), results labeled through the existing `is_calibrated == False` posterior field (`AnalysisResult.is_calibrated` delegates — shipped in L2, the naming question is resolved).
+A drafted `Calibration.skip()` singleton sentinel was dropped by a second owner ruling 2026-06-11 (D15): `None` is the no-calibration spelling at every surface, matching the fit entry points' `calibration: Calibration | None = None` keyword. The forward-compatibility argument for the sentinel dissolves under the recorded auto-default plan — if the constructor default ever flips to auto-resolution, it flips to a NEW value while explicit `None` keeps meaning "uncalibrated," so nothing is lost. The engine branches on `None`: no application, `UserWarning` once on the first fit ("Running uncalibrated BCF posteriors; coverage may be miscalibrated at scale"), results labeled through the existing `is_calibrated == False` posterior field (`AnalysisResult.is_calibrated` delegates — shipped in L2). `posterior.apply_calibration(None)` raises a clean `TypeError` (an artifact is required; uncalibrated means never applying one) so the direct-call misuse fails clearly rather than with an attribute error.
 
-The skip path exists for development, methodology research, and the SBC-fitting harness (which needs uncorrected posteriors to fit the correction). It is not the recommended production path; the warning + label make that visible.
+The uncalibrated path exists for development, methodology research, and the SBC-fitting harness (which needs uncorrected posteriors to fit the correction). It is not the recommended production path; the warning + label make that visible.
 
 ## Deletion of `src/pytyche/target/sequential.py` (no shims)
 
@@ -386,7 +386,7 @@ Exact wording lives in the tasks.md item; the design here is the enumeration.
 - **Multi-variant recommendation engine.** The engine emits one Optimized cell. Multi-variant is operator-driven via cell overrides.
 - **LLM-based prose summary.** Templates only. LLM is a future-roadmap candidate.
 - **Shipped calibration artifacts.** Even the first artifact (`clustered_realistic_v1`) ships from the calibration track, not here; additional artifacts beyond it are further follow-up.
-- **Smart calibration default resolution (`Calibration.auto()` or equivalent).** v0.2 ships `Calibration.skip()` as the constructor default; operators must opt into `Calibration.from_sweep('clustered_realistic_v1')` explicitly. The vision (api-design-notes §4) frames calibration as "on-path by default" — the v0.2 default is a conscious deferral pending: (a) which DGPs we ship calibrated artifacts for, (b) production-scale calibration sweeps once the canonical sampling stack matures, and (c) whether better-performant rotation operators or PG-BART-style GPU Gibbs samplers materially change the pre-correction coverage shape. The default may flip to auto-resolving in a follow-up once those decisions land.
+- **Smart calibration default resolution (`Calibration.auto()` or equivalent).** v0.2 ships `calibration=None` (uncalibrated) as the constructor default; operators must opt into `Calibration.from_sweep('clustered_realistic_v1')` explicitly. The vision (api-design-notes §4) frames calibration as "on-path by default" — the v0.2 default is a conscious deferral pending: (a) which DGPs we ship calibrated artifacts for, (b) production-scale calibration sweeps once the canonical sampling stack matures, and (c) whether better-performant rotation operators or PG-BART-style GPU Gibbs samplers materially change the pre-correction coverage shape. The default may flip to auto-resolving in a follow-up once those decisions land.
 - **Side-by-side conventional-vs-pytyche "killer demo" (api-design-notes §7.5).** Deliberate scope cut. The canonical tutorial is a single-path adaptive walkthrough; a future prose comparison doc page (vs conventional A/B, vs causalml, vs commercial platforms) will own the vs-alternatives narrative. No `pt.compare.simple_ab_test` or similar conventional-A/B helper ships in v0.2. The single-path tutorial lands pytyche's own surface clearly; the comparison story reads better as a separate curated prose doc than as a forcing-function demo.
 
 ## Pending decisions / review surface
@@ -438,8 +438,8 @@ The L2 surface this change consumes is implemented and ARCHIVED
 discovered there that land here:
 
 **Refresh dispositions (2026-06-11):** (a) → calibration track (rides
-the per-contrast/artifact work); (b) → split: `skip()` + engine
-wiring here, `from_sweep`/artifact/p-curve → calibration track;
+the per-contrast/artifact work); (b) → split: engine
+wiring here (no-calibration spelled `None` per D15), `from_sweep`/artifact/p-curve → calibration track;
 (c) → RESOLVED: renamed to `latest_recommendation`; (d) → dropped from
 the v0.2 signature, follow-up change; (e)/(f)/(h) → tasks added
 (§9a of tasks.md); (g) → Colab companion task (§9a).
@@ -451,8 +451,8 @@ the v0.2 signature, follow-up change; (e)/(f)/(h) → tasks added
   `docs/tutorials/calibrate-then-trust.md` slot.
 - **(b) Decision-theoretic inputs.** `expected_value_of_one_more_round`
   and `arm_best_probabilities` ship on the L2 types (see the resolved
-  §9.5 item above). `Calibration.from_sweep` / `Calibration.skip`
-  build on the shipped `pytyche.calibrate.Calibration` artifact type
+  §9.5 item above). `Calibration.from_sweep`
+  builds on the shipped `pytyche.calibrate.Calibration` artifact type
   (regime metadata + `applies_to`; constructors are this change's
   scope). The v0.2 correction scope is INTERVALS ONLY — the artifact
   carries the coverage isotonic + scale family and `apply_calibration`

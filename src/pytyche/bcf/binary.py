@@ -71,6 +71,7 @@ from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
 from pytyche.setup import _warn_if_no_cuda
 
 if TYPE_CHECKING:
+    from pytyche.calibrate.artifact import Calibration
     from pytyche.contracts import ObservedExperimentData
 
 _VALID_COPY_MODES: tuple[str, ...] = ("view", "deep", "ref")
@@ -84,7 +85,7 @@ def fit_binary_bcf(
     observed: ObservedExperimentData,
     *,
     observed_copy: Literal["view", "deep", "ref"] = "view",
-    calibration: object = None,
+    calibration: Calibration | None = None,
     seed: int = 0,
     **kwargs,
 ) -> BinaryBCFResult:
@@ -100,35 +101,31 @@ def fit_binary_bcf(
         observed_copy: Copy mode for stashing the observed data on the result.
             ``'view'`` (default) — zero-copy read-only view; ``'deep'`` —
             independent deep copy; ``'ref'`` — identity (no copy).
-        calibration: Reserved for ``apply_calibration``.  Must be ``None``
-            until that capability lands — raises ``NotImplementedError``
-            if non-None.
+        calibration: Optional SBC-fitted artifact applied post-fit —
+            sugar for ``.apply_calibration(calibration)`` on the returned
+            result (one application path; the kwarg adds no numerics).
+            ``None`` (default) returns the raw posterior.
         seed: Random seed forwarded to :class:`~pytyche.bcf.config.GPUBCFConfig`
             as ``random_seed``.
         **kwargs: Additional keyword arguments forwarded to
             :class:`~pytyche.bcf.config.GPUBCFConfig`.
 
     Returns:
-        :class:`~pytyche.bcf.config.BinaryBCFResult` with
-        ``is_calibrated=False`` and ``observed`` set to the stashed snapshot.
+        :class:`~pytyche.bcf.config.BinaryBCFResult` with ``observed`` set
+        to the stashed snapshot; calibrated iff ``calibration`` was
+        supplied.
 
     Raises:
-        NotImplementedError: If ``calibration`` is not ``None``.
         ValueError: If any variant contributes zero rows (missing treatment
-            level).
-        ValueError: If the extracted outcome contains values outside ``{0, 1}``.
+            level), if the extracted outcome contains values outside
+            ``{0, 1}``, or — propagated from ``apply_calibration`` — if a
+            supplied ``calibration``'s fitted regime does not match the
+            observed data.
         NotImplementedError: If K >= 3 (use ``fit_hurdle_bcf`` for multi-arm).
         TypeError: If ``**kwargs`` contains unknown
             :class:`~pytyche.bcf.config.GPUBCFConfig` field names.
     """
     _warn_if_no_cuda()
-
-    # --- Calibration guard ---
-    if calibration is not None:
-        raise NotImplementedError(
-            "calibration is not yet supported at the fit boundary. "
-            "Pass the result to apply_calibration() after fitting."
-        )
 
     # --- Extract arrays from observed ---
     extract = extract_fit_arrays(observed)
@@ -176,7 +173,10 @@ def fit_binary_bcf(
     result = _fit_binary_bcf(extract.X, extract.Z, extract.Y, extract.propensity, config)
 
     # --- Attach stash ---
-    return dataclasses.replace(result, observed=frozen)
+    result = dataclasses.replace(result, observed=frozen)
+    if calibration is not None:
+        result = result.apply_calibration(calibration)
+    return result
 
 
 # ---------------------------------------------------------------------------

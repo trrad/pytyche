@@ -268,15 +268,17 @@ LOG_MARGINAL_LEAVES_SNAPSHOT: float = -5.236022472381592
 # l2-power-user-api (task 3.3): fit_continuous_bcf and fit_binary_bcf are now
 # observed-based wrappers (observed_copy/calibration/seed/kwargs); fit_hurdle_bcf
 # is unchanged; return types use canonical (non-GPU-suffix) class names.
+# Updated for sequential-experiment-api (task 4.2): calibration is typed
+# 'Calibration | None' — the kwarg is wired as sugar over apply_calibration.
 _POSTRENAME_SIGNATURE_SNAPSHOTS: dict[str, str] = {
     "fit_continuous_bcf": (
-        '(observed: \'ObservedExperimentData\', *, observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'object\' = None, seed: \'int\' = 0, **kwargs) -> \'ContinuousBCFResult\''
+        '(observed: \'ObservedExperimentData\', *, observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'Calibration | None\' = None, seed: \'int\' = 0, **kwargs) -> \'ContinuousBCFResult\''
     ),
     "fit_binary_bcf": (
-        '(observed: \'ObservedExperimentData\', *, observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'object\' = None, seed: \'int\' = 0, **kwargs) -> \'BinaryBCFResult\''
+        '(observed: \'ObservedExperimentData\', *, observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'Calibration | None\' = None, seed: \'int\' = 0, **kwargs) -> \'BinaryBCFResult\''
     ),
     "fit_hurdle_bcf": (
-        '(observed: \'ObservedExperimentData\', *, pooling: "Literal[\'joint\', \'independent\']" = \'joint\', observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'object\' = None, seed: \'int\' = 0, **kwargs) -> \'HurdleBCFResult\''
+        '(observed: \'ObservedExperimentData\', *, pooling: "Literal[\'joint\', \'independent\']" = \'joint\', observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'Calibration | None\' = None, seed: \'int\' = 0, **kwargs) -> \'HurdleBCFResult\''
     ),
     "compute_num_trees_tau": (
         "(n: 'int', d_tau: 'float' = 3.0, sigma_tau: 'float' = 0.5, "

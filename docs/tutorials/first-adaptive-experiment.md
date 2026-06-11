@@ -145,9 +145,9 @@ Parameters worth understanding before you ship:
   that baseline measurement and every-treatment-observed sampling
   continue at every round, regardless of how confident the model
   becomes.
-- `calibration` defaults to `pt.Calibration.skip()`: posteriors are
-  used uncorrected, and every round's results carry an explicit
-  uncalibrated label. Passing a calibration artifact instead applies
+- `calibration` defaults to `None`: posteriors are used uncorrected,
+  and every round's results carry an explicit uncalibrated label.
+  Passing a calibration artifact instead applies
   an SBC-fitted coverage correction so posterior intervals stay
   honest at scale — see
   [calibration at scale](../concepts/bcf-calibration-at-scale.md)
@@ -386,7 +386,7 @@ observations, and recommendation for the next round.
   structure when you have a theory you want to test in parallel.
 - The [calibration at scale](../concepts/bcf-calibration-at-scale.md)
   concept doc explains what a calibration artifact corrects and why
-  this tutorial's uncalibrated run (the `Calibration.skip()` default)
+  this tutorial's uncalibrated run (the `calibration=None` default)
   is the right starting point but not the production recommendation.
 - The [glossary](../concepts/glossary.md) defines every term used
   here.

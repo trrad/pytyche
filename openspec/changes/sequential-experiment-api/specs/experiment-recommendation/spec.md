@@ -188,11 +188,11 @@ All methods are read-only; they do not mutate experiment state.
 
 ### Requirement: The calibration choice is locked at construction and applied on-path
 
-The `calibration` parameter on `pt.sequential_experiment(...)` SHALL accept either a `pytyche.calibrate.Calibration` artifact — the existing frozen type pinned by `l2-analysis-primitives` ("Calibration artifact carries the v0.2 minimal contract"); this change defines NO new calibration type — or the skip sentinel returned by `Calibration.skip()` (the classmethod this change adds to the shipped type via its `l2-analysis-primitives` delta). The choice is locked at construction.
+The `calibration` parameter on `pt.sequential_experiment(...)` SHALL accept either a `pytyche.calibrate.Calibration` artifact — the existing frozen type pinned by `l2-analysis-primitives` ("Calibration artifact carries the v0.2 minimal contract"); this change defines NO new calibration type — or `None`, the no-calibration choice (a drafted `Calibration.skip()` sentinel was dropped — owner ruling 2026-06-11; `None` is the spelling at every surface). The choice is locked at construction.
 
 When a `Calibration` artifact is supplied, the engine SHALL apply it on-path each round through the same post-fit application the public surface uses — `posterior.apply_calibration(calibration)`, equivalently the fit entry points' `calibration=` kwarg (this change's `bcf-public-api` delta) — before `AnalysisResult` construction. Regime mismatches surface through `apply_calibration`'s existing `applies_to` `ValueError`; the engine adds no second validation path and never silently skips a supplied artifact.
 
-When `Calibration.skip()` is supplied (the constructor default):
+When `calibration` is `None` (the constructor default):
 
 - the library SHALL emit `UserWarning` on the SequentialExperiment's first fit ("running uncalibrated BCF posteriors; coverage may be miscalibrated at scale")
 - result objects carry `is_calibrated == False` — the existing posterior field; `AnalysisResult.is_calibrated` delegates to it per the `bcf-public-api` standing pins
@@ -200,10 +200,10 @@ When `Calibration.skip()` is supplied (the constructor default):
 
 The v0.2 correction scope is intervals-only (`bcf-public-api` result-dataclass requirement): probability and expected-loss fields are computed from raw draws even when an artifact is attached, so graduation runs on raw probabilities — see the ExpectedLossRule requirement.
 
-Owned by the parallel calibration-track change, NOT this one (owner decision 2026-06-11): the `from_sweep(name_or_path)` registry constructor and its resolution order, the artifact JSON schema, the shipped `clustered_realistic_v1` artifact, the per-contrast SBC machinery, and the K ≥ 3 `apply_calibration` lift. At this change's archive, on-path calibration is exercised end-to-end at K = 2 with a locally constructed artifact; the K = 3 canonical tutorial runs `Calibration.skip()` (with a forward pointer to the calibration tutorial) until the calibration track delivers.
+Owned by the parallel calibration-track change, NOT this one (owner decision 2026-06-11): the `from_sweep(name_or_path)` registry constructor and its resolution order, the artifact JSON schema, the shipped `clustered_realistic_v1` artifact, the per-contrast SBC machinery, and the K ≥ 3 `apply_calibration` lift. At this change's archive, on-path calibration is exercised end-to-end at K = 2 with a locally constructed artifact; the K = 3 canonical tutorial runs uncalibrated (`calibration=None`, with a forward pointer to the calibration tutorial) until the calibration track delivers.
 
-#### Scenario: skip emits warning and labels uncalibrated
-- **GIVEN** a SequentialExperiment constructed with `calibration=pt.Calibration.skip()`
+#### Scenario: running uncalibrated emits warning and labels uncalibrated
+- **GIVEN** a SequentialExperiment constructed with the default `calibration=None`
 - **WHEN** the first round advances via `next(exp)`
 - **THEN** a `UserWarning` is emitted with text mentioning calibration
 - **AND** `experiment.posterior.is_calibrated is False`
