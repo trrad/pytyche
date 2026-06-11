@@ -78,10 +78,22 @@ passed. Carry-forward: README Quick start still shows folded-away
 fit_joint_hurdle_bcf + non-runnable unpack placeholder — fix with the
 2.1 tutorial/quickstart re-audit.
 
-NEXT: Batch 4b — §2 doc-first remainder: 2.2/2.3 stubs rebase into the
-change folder, 2.1 tutorial re-audit (judgment-heavy, main-thread; owner
-reviews via tailscale-served HTML), 2.4 reference pages + 2.8/2.9 stubs
-(first dispatch candidates — mechanical, separate files), 2.5–2.7
-index/concept updates, 2.12 scope-and-assumptions. Then §4 calibration
-wiring (skip sentinel 4.1, fit-kwarg sugar 4.2 removing the
-NotImplementedError guards, engine wiring 4.3, K=2 tests 4.4).
+## Batch 4b-i (2026-06-11) — §2 stubs rebase [tasks 2.2, 2.3]
+
+Stub copied from the ARCHIVED L2 folder (docs/scratch source path was
+stale) into the change folder; owner downgraded its status from
+"binding" to NON-BINDING convenience digest (deltas are the contract;
+stub = single-file implementer view; dies at archive). Reconciled to
+the refreshed deltas: param `data_source=` → `generator=` (alias was
+already `Generator`), + `min_segment_share=0.10`, Calibration =
+shipped class + skip() sentinel only (from_sweep → calibration track),
+SetupReport/check_setup mirror shipped code, CIs 80% (D6), Experiment
+posterior-identity property, from_generator contract pinned (§8),
+power marked deferred-v0.3+.
+
+NEXT: Batch 4b-ii — §2 remainder: 2.1 tutorial re-audit (judgment-heavy,
+main-thread; owner reviews via tailscale-served HTML), 2.4 reference
+pages + 2.8/2.9 stubs (first dispatch candidates — mechanical, separate
+files), 2.5–2.7 index/concept updates, 2.12 scope-and-assumptions. Then
+§4 calibration wiring (skip sentinel 4.1, fit-kwarg sugar 4.2 removing
+the NotImplementedError guards, engine wiring 4.3, K=2 tests 4.4).
