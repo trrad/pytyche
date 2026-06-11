@@ -252,7 +252,7 @@ class CellObservation:
     appear.
     """
 
-    cell_id: str
+    id: str                                 # matches the cell's id
     n_visitors: int
     observed_rpv: float
     observed_rpv_ci: tuple[float, float]    # 80% credible (D6: library-wide

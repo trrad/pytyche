@@ -17,13 +17,19 @@ how do I do it?" jump to [how-to guides](../how-to/index.md).
 
 Tutorials inherit the design framing from
 [overview](../concepts/overview.md) — pytyche is built for
-adaptive-enrichment RCTs first.
+adaptive-enrichment RCTs first. The canonical path is
+[running your first adaptive, sequential
+experiment](first-adaptive-experiment.md): the end-to-end multi-round
+loop the library is shaped around. Start with
+[your first hurdle BCF fit](first-hurdle-bcf-fit.md) if you want the
+single-fit mechanics before the loop.
 
 ```{toctree}
 :maxdepth: 1
 
 first-hurdle-bcf-fit
 first-adaptive-experiment
+injecting-your-own-treatment-hypotheses
 working-with-the-posterior
 calibrate-then-trust
 ```

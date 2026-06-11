@@ -3,9 +3,9 @@ title: Running your first adaptive, sequential experiment
 review-state: drafting
 last-human-review: "2026-06-05"
 depends-on:
-  - src/pytyche/target/sequential.py
+  - src/pytyche/experiment
+  - src/pytyche/analysis
   - src/pytyche/contracts.py
-  - src/pytyche/compare/variants.py
   - src/pytyche/generators/scenarios.py
 owner: tradcliffe
 quadrant: tutorial
@@ -61,11 +61,13 @@ This tutorial walks the simplest workflow: accept the recommended
 tree each round. Once the loop is familiar, you can also ship just
 the high-confidence portions of the tree, hand-edit the
 recommendation, or run your own tree alongside the recommended one.
-The [injecting your own treatment hypotheses](TODO) tutorial walks
+The [injecting your own treatment
+hypotheses](injecting-your-own-treatment-hypotheses.md) tutorial walks
 those patterns. For deeper control over the statistical and budget
-knobs — SHIP gate thresholds, ε floors, segmentation depth, schedule
-shape — and how to choose them for your domain, see
-[advanced experimental design](TODO).
+knobs — graduation thresholds, control/explore weight floors,
+segmentation depth, schedule shape — and how to choose them for your
+domain, see
+[advanced experimental design](../how-to/advanced-experimental-design.md).
 
 ## Setup
 
@@ -75,10 +77,10 @@ import pytyche as pt
 pt.check_setup()
 ```
 
-`pt.check_setup()` prints a summary of pytyche's environment: which
-JAX devices it found, whether bartz's multi-arm primitives are
-available, and the calibration registry state. It is idempotent and
-produces no warnings on its own. On a GPU-equipped Colab runtime the
+`pt.check_setup()` prints a summary of pytyche's environment: the
+installed pytyche and bartz versions, which JAX devices it found,
+whether CUDA is available, and which calibration artifacts ship with
+the wheel. It is idempotent and produces no warnings on its own. On a GPU-equipped Colab runtime the
 report shows a CUDA device; on CPU the report shows that
 configuration, and the no-CUDA warning fires from the first fit call
 (once per process, suppressible via `PYTYCHE_SUPPRESS_GPU_WARNING=1`).
@@ -122,11 +124,9 @@ exp = pt.sequential_experiment(
     generator=generator,
     schedule=schedule,
     treatments=treatments,
-    hypothesized_segments=["device_type", "is_returning"],
     min_control_weight=0.05,
     min_explore_weight=0.05,
     max_segment_depth=3,
-    calibration=pt.Calibration.from_sweep("clustered_realistic_v1"),
     seed=42,
 )
 ```
@@ -138,9 +138,6 @@ Parameters worth understanding before you ship:
   experiment advances. Pytyche's shipped DGPs conform to this shape.
   Real-data runs pass a callable that pulls the round's data from
   the experimentation platform.
-- `hypothesized_segments` declares feature names you want the
-  policy tree to consider as splits. The model is free to discover
-  other splits too.
 - `min_control_weight=0.05` and `min_explore_weight=0.05` are the
   controls-retention floors. The Control cell never falls below 5%
   of round traffic. The Explore cell (uniform-random across
@@ -148,10 +145,13 @@ Parameters worth understanding before you ship:
   that baseline measurement and every-treatment-observed sampling
   continue at every round, regardless of how confident the model
   becomes.
-- `calibration=pt.Calibration.from_sweep(...)` applies a shipped SBC
-  correction so posterior coverage stays honest at scale. See
+- `calibration` defaults to `pt.Calibration.skip()`: posteriors are
+  used uncorrected, and every round's results carry an explicit
+  uncalibrated label. Passing a calibration artifact instead applies
+  an SBC-fitted coverage correction so posterior intervals stay
+  honest at scale — see
   [calibration at scale](../concepts/bcf-calibration-at-scale.md)
-  for what this corrects.
+  for what that corrects and when it matters.
 
 ## Round 1: cold start
 
@@ -203,8 +203,9 @@ for cell in plan.cells:
 the next round. The operator may accept as-is, partially override
 (for example, add a hypothesis cell alongside the recommended
 Optimized cell), or fully replace. This tutorial accepts as-is
-throughout. The [injecting your own treatment hypotheses](TODO)
-tutorial covers the override path.
+throughout. The [injecting your own treatment
+hypotheses](injecting-your-own-treatment-hypotheses.md) tutorial
+covers the override path.
 
 ## Round 2: narrowing toward responders
 
@@ -277,12 +278,13 @@ print(r3.summary_one_line())
 ```
 
 After three rounds and 70,000 cumulative visitors, the policy
-tree's segmentation has matured. The summary rule's SHIP gate
-(`recommendation_summary` in `compare.variants`) has likely
-fired for at least one leaf of the tree across the last two
-rounds. All three SHIP conditions held in that leaf's segment:
-expected loss below tolerance, probability of outperforming control
-above 0.95, and probability of meaningful improvement above 0.80.
+tree's segmentation has matured. The default graduation rule
+(`ExpectedLossRule`, evaluated over each round's
+`recommendation_summary` decision evidence) has likely fired for at
+least one leaf of the tree across the last two rounds. All three
+conditions held in that leaf's segment: expected loss below
+tolerance, probability of outperforming control above 0.95, and
+probability of meaningful improvement above 0.80.
 
 ```{code-cell} ipython3
 candidates = exp.graduation_candidates(sustained_rounds=2)
@@ -378,11 +380,13 @@ observations, and recommendation for the next round.
 
 ## What's next
 
-- The [injecting your own treatment hypotheses](TODO) tutorial
+- The [injecting your own treatment
+  hypotheses](injecting-your-own-treatment-hypotheses.md) tutorial
   shows how to add your own cells alongside the recommended cell
   structure when you have a theory you want to test in parallel.
 - The [calibration at scale](../concepts/bcf-calibration-at-scale.md)
-  concept doc explains what the `from_sweep('clustered_realistic_v1')`
-  correction is correcting and why.
+  concept doc explains what a calibration artifact corrects and why
+  this tutorial's uncalibrated run (the `Calibration.skip()` default)
+  is the right starting point but not the production recommendation.
 - The [glossary](../concepts/glossary.md) defines every term used
   here.

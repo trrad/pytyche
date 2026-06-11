@@ -93,6 +93,39 @@ first use.
    pytyche.viz.plot_calibration
    pytyche.viz.experiment_evolution_gif
 
+Sequential experiments
+----------------------
+
+pytyche.experiment.schedule
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Round-size schedules — how many visitors each round of a sequential
+experiment gets. ``GeometricSchedule`` (doubling batches) is the
+default; ``FixedSchedule`` and ``ExplicitSchedule`` cover flat and
+fully custom plans, and anything implementing the two-member
+``Schedule`` protocol works. All re-exported at the top level.
+
+.. autosummary::
+   :toctree: _autosummary
+   :recursive:
+
+   pytyche.experiment.schedule
+
+pytyche.experiment.cells
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Experiment cells and assignment policies. A round's traffic is split
+across ``Cell`` objects by weight; each cell routes its visitors
+through a ``Policy`` — ``BaselinePolicy``, ``UniformPolicy``,
+``TreePolicy``, or your own implementation of the two-member
+protocol. All re-exported at the top level.
+
+.. autosummary::
+   :toctree: _autosummary
+   :recursive:
+
+   pytyche.experiment.cells
+
 Multi-round / adaptive enrichment
 ---------------------------------
 
@@ -180,6 +213,22 @@ wall-clock cost of a single fit.
    :recursive:
 
    pytyche.diagnostics.run_monitor
+
+pytyche.setup
+~~~~~~~~~~~~~
+
+Runtime inspection — ``check_setup()`` prints a summary and returns a
+frozen ``SetupReport``: package versions, JAX devices, CUDA
+availability, bundled calibration artifacts, and a recommended install
+command when something is missing. Also home of the once-per-process
+no-CUDA fit warning; set ``PYTYCHE_SUPPRESS_GPU_WARNING=1`` to
+silence it.
+
+.. autosummary::
+   :toctree: _autosummary
+   :recursive:
+
+   pytyche.setup
 
 Lower-level building blocks
 ---------------------------

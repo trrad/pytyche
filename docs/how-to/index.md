@@ -21,6 +21,7 @@ will land them.
 ```{toctree}
 :maxdepth: 1
 
+advanced-experimental-design
 apply-shipped-correction
 build-your-own-decision-rule
 single-round-analysis

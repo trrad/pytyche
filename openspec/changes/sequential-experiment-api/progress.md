@@ -91,9 +91,52 @@ SetupReport/check_setup mirror shipped code, CIs 80% (D6), Experiment
 posterior-identity property, from_generator contract pinned (§8),
 power marked deferred-v0.3+.
 
-NEXT: Batch 4b-ii — §2 remainder: 2.1 tutorial re-audit (judgment-heavy,
-main-thread; owner reviews via tailscale-served HTML), 2.4 reference
-pages + 2.8/2.9 stubs (first dispatch candidates — mechanical, separate
-files), 2.5–2.7 index/concept updates, 2.12 scope-and-assumptions. Then
-§4 calibration wiring (skip sentinel 4.1, fit-kwarg sugar 4.2 removing
-the NotImplementedError guards, engine wiring 4.3, K=2 tests 4.4).
+## Batch 4b-ii (2026-06-11, in flight) — §2: tutorial audit + doc dispatch
+
+2.1 AUDIT FINDINGS (tutorial draft vs refreshed deltas):
+- Blocking API mismatches, FIXED now (decision-traceable): constructor
+  carried dropped `hypothesized_segments` (D8) and
+  `Calibration.from_sweep('clustered_realistic_v1')` (D3 — switched to
+  skip()-default prose + uncalibrated-label explanation); check_setup
+  prose named the dropped `bartz_mv_primitives_available` field;
+  `compare.variants` SHIP-gate reference → ExpectedLossRule over
+  `recommendation_summary`; "ε floors" → weight-floors wording; dead
+  depends-on (target/sequential.py, compare/variants.py) → experiment/
+  + analysis dirs; cross-tutorial TODO links wired to the 2.8/2.9 stub
+  docs.
+- NOT fixable yet (gated): generator-construction cell calls
+  `pt.generators.clustered_realistic(K=3, seed=42)` — missing required
+  template args AND the template returns a config tuple, not a
+  Generator callable; final shape = §8 adapter API decision. 15→12
+  cell restructure + 27 print → bare-expression conversions need the
+  §6/§7 types + §9a reprs to exist. Round sizes (10k/20k/40k drafted)
+  re-narrate at 9.1/9.2 build sizes; Colab carries GPU scale.
+- Contract check: draft's `cell_obs.id` is CORRECT per the
+  experiment-cells delta (`id`, not `cell_id`) — the type-stub digest
+  had it wrong and was fixed (deltas win).
+- Draft's extra history cell maps to the loop delta's
+  history/state-accessors requirement — keep it scenario-bound (the
+  design's 12-cell list is the minimum, not a cap).
+
+Dispatched (first subagent dispatch of the change, background):
+2.4-partial reference pages (public.rst sections for
+pytyche.experiment.schedule/.cells/.setup + coverage-test module-list
+sync + baseline bump-if-risen) + 2.8/2.9 stub docs with toctree wiring.
+Allowlist excludes the tutorial (under main-thread audit concurrently).
+
+Dispatch RETURNED clean: footprint exactly the allowlist (merge gate
+passed); public.rst 'Sequential experiments' grouping + pytyche.setup
+section; coverage-test modules synced; coverage 84/85→98/99 (2dp-floor
+baseline unchanged, note re-measured — agent correctly let the file's
+convention win over the prompt's literal wording); both stubs follow
+the reserved-slot pattern. 2.5 canonical-tutorial framing added
+main-thread after return (index.md was the dispatch's file while
+running). Combined-state evidence: sphinx -W exit 0; docs tests 70
+passed.
+
+NEXT: 2.6/2.7 concept updates (sequential-targeting.md rewrite to the
+L1 surface, overview.md language alignment) + 2.12
+scope-and-assumptions (README + overview sites now; docstring site
+lands with §7). Then §4 calibration wiring (skip sentinel 4.1,
+fit-kwarg sugar 4.2 removing the NotImplementedError guards, engine
+wiring 4.3, K=2 tests 4.4).

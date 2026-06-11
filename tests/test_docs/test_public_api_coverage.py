@@ -61,6 +61,9 @@ PUBLIC_MODULES: tuple[str, ...] = (
     "pytyche.generators",
     "pytyche.contracts",
     "pytyche.diagnostics.run_monitor",
+    "pytyche.experiment.schedule",
+    "pytyche.experiment.cells",
+    "pytyche.setup",
 )
 
 # Minimum docstring length (chars) for a symbol to count as documented.
