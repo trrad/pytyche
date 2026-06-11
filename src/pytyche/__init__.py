@@ -167,12 +167,13 @@ def __getattr__(name: str):
             "result = fit_hurdle_bcf(observed, pooling='joint', ...)"
         )
 
-    if name == "generators":
-        # `pt.generators.<template>(...)` attribute-access sugar: the value of
-        # the attribute is the submodule itself (which resolves template names
-        # via its own module __getattr__). The import system caches it on this
-        # package after the first import.
-        return importlib.import_module("pytyche.generators")
+    if name in ("generators", "viz"):
+        # `pt.generators.<template>(...)` / `pt.viz.<primitive>(...)`
+        # attribute-access sugar: the value of the attribute is the
+        # submodule itself (each resolves its members via its own module
+        # __getattr__). The import system caches it on this package after
+        # the first import.
+        return importlib.import_module(f"pytyche.{name}")
 
     # Deprecated GPU-qualified names: emit warning, then return new class.
     # Deliberately does NOT cache the deprecated name in globals() so that

@@ -26,7 +26,8 @@ The `pt.viz` submodule SHALL be importable as `import pytyche.viz as ptviz` or `
 - **GIVEN** a `PolicyTreeResult`
 - **WHEN** `pt.viz.plot_policy_tree(tree_policy)` is called
 - **THEN** the return value is a `matplotlib.axes.Axes`
-- **AND** the axes contains rendered tree-node patches
+- **AND** the axes contains a rendered annotation artist per tree node (sklearn's `plot_tree` renders nodes as matplotlib `Annotation`s, which are not axes-registered patches)
+- **AND** split labels use the extraction-adapter feature names and leaf labels use variant names
 
 #### Scenario: pt.viz.plot_segment_intervals renders forest plot
 - **GIVEN** a non-empty `list[DiscoveredSegment]`
@@ -67,12 +68,12 @@ The `pt.viz` submodule SHALL be importable as `import pytyche.viz as ptviz` or `
 
 ### Requirement: Viz dependencies are declared
 
-The `matplotlib` and `imageio` (or `Pillow` if using `matplotlib.animation.PillowWriter`) packages SHALL be declared as base dependencies in `pyproject.toml`. The viz primitives SHALL function on a fresh install of pytyche with no additional packages required beyond the base install.
+The `matplotlib` and `Pillow` packages SHALL be declared as base dependencies in `pyproject.toml` (the GIF writer is `matplotlib.animation.PillowWriter`; matplotlib already depends on Pillow, so this adds no transitive weight — owner decision 2026-06-11 over the imageio alternative). The viz primitives SHALL function on a fresh install of pytyche with no additional packages required beyond the base install.
 
 #### Scenario: matplotlib is a base dependency
 - **WHEN** `pyproject.toml` is inspected
 - **THEN** `matplotlib` is listed in the `[project] dependencies` array with a version bound (`>= 3.7` or higher)
 
-#### Scenario: imageio or Pillow is a base dependency
+#### Scenario: Pillow is a base dependency
 - **WHEN** `pyproject.toml` is inspected
-- **THEN** either `imageio` (`>= 2.31`) or `Pillow` (`>= 10.0`) is listed in `[project] dependencies` (the choice depends on the GIF-writer implementation used)
+- **THEN** `Pillow` (`>= 10.0`) is listed in `[project] dependencies`

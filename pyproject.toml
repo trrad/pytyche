@@ -42,6 +42,8 @@ dependencies = [
     "scikit-learn",
     "pyyaml",
     "arviz",
+    "matplotlib>=3.7",
+    "pillow>=10.0",
 ]
 
 [project.optional-dependencies]

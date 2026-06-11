@@ -543,7 +543,31 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     what the adjacent line visibly does; state only constraints the
     code can't show. Cleaned in calibration_sweep_v2.py + top-level
     __init__.py lazy-map/__all__ comments. APPLY THIS BAR GOING FORWARD.
-- NEXT: section 8 viz (decide section-9 GIF deferral with owner at the
-  8/9 boundary), then 2.7-2.9 (autodoc/docstrings/coverage baseline),
-  section 10 verification gate, 11 docs publishing, 12 pre-archive
-  (3a.10 alias deletion).
+- [x] **Batch 14 — section 8 viz COMPLETE (8.1–8.9); section 9 DEFERRED
+  to L1 (owner-approved, both 2026-06-11).**
+  - **Pillow over imageio (owner decision)**: GIF writer is matplotlib's
+    PillowWriter; matplotlib already depends on Pillow → zero added
+    transitive weight. pyproject base deps += matplotlib>=3.7,
+    pillow>=10.0; spec delta scenario + design.md amended;
+    `uv sync --all-extras` (NEVER bare --extra).
+  - `pytyche/viz/`: PEP 562 lazy package (five host modules; TYPE_CHECKING
+    eager imports for analyzers; literal __all__); top-level `pt.viz`
+    via the generators-style submodule branch. plot_cells (duck
+    `.name`/`.weight` bars); plot_policy_tree (sklearn plot_tree +
+    adapter feature names + variant class labels — SPEC AMENDED: nodes
+    are Annotations, not axes-registered patches); plot_segment_intervals
+    (errorbar spans gate_ci exactly, estimate marker separate — mean can
+    sit outside a percentile CI under skew); plot_calibration (steps-post
+    CoverageCorrection curve; uncalibrated → ValueError; reference curve
+    or identity diagonal); experiment_evolution_gif (PillowWriter, duck
+    `.cells`/`.tree` rounds, empty → ValueError).
+  - tests/test_viz/test_primitives.py: 15 tests red-first-as-package
+    (artist-kind asserts, explicit-ax/new-figure, two-lines + raises,
+    GIF magic bytes, five-name import, fresh-interpreter
+    matplotlib-not-in-sys.modules invariant). openspec validate clean;
+    pyright src 0; ruff clean.
+  - Section 9 (tutorial GIF asset) deferred to seq-exp-api — needs
+    exp.history; recorded as 12.4 handoff note (e); 10.4 narrows.
+- NEXT: 2.7-2.9 (autodoc reference pages, docstring extensions, coverage
+  baseline), then section 10 verification gate, 11 docs publishing, 12
+  pre-archive (3a.10 alias deletion).

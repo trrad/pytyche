@@ -291,7 +291,7 @@ pt.viz.plot_calibration(calibrated_posterior, reference=None, ax=None)
 pt.viz.experiment_evolution_gif(history, output_path, fps=1)
 ```
 
-Constrained to matplotlib + imageio (or `matplotlib.animation.PillowWriter`). No plotly, no interactive d3, no Bokeh. Interactive port from tyche-old's d3 work stays v0.3+.
+Constrained to matplotlib + `matplotlib.animation.PillowWriter` (Pillow). No plotly, no interactive d3, no Bokeh. Interactive port from tyche-old's d3 work stays v0.3+.
 
 Each primitive accepts an `ax=None` parameter for matplotlib subplot composition. Default behavior creates a new figure; users composing multi-panel figures pass an axes.
 
@@ -299,7 +299,7 @@ The GIF helper (`experiment_evolution_gif`) renders the round-by-round evolution
 
 ### Dependencies
 
-`matplotlib >= 3.7` and `imageio >= 2.31` added to `pyproject.toml` base dependencies. The viz primitives import these lazily so users who don't touch `pt.viz` don't pay the matplotlib import cost; the lazy import lives in `pytyche/viz/__init__.py`.
+`matplotlib >= 3.7` and `pillow >= 10.0` added to `pyproject.toml` base dependencies — the GIF writer is matplotlib's `PillowWriter`, and matplotlib already depends on Pillow, so this adds no transitive weight over the imageio alternative (owner decision 2026-06-11). The viz primitives import these lazily so users who don't touch `pt.viz` don't pay the matplotlib import cost; the lazy import lives in `pytyche/viz/__init__.py`.
 
 ## What this change does NOT do
 
