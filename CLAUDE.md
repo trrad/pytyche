@@ -131,7 +131,7 @@ for the manifest schema + dvclive rationale.
 - **GPU tier:** Layer 2/3 contract tests + end-to-end (requires CUDA-capable JAX). `@pytest.mark.gpu`.
 - **Calibration tier:** SBC sweep regression checks. On-demand.
 
-Entry point: `./scripts/run-tests.sh [tier]`. GPU tier wraps `podman run` against the pytyche-gpu container. **Never run GPU-tier tests (or any GPU fit) concurrently with other JAX processes** — fingerprints and wall-clock both degrade.
+Entry point: `./scripts/run-tests.sh [tier]`. GPU-tier tests run directly in the dev environment (dev image with GPU passthrough): `uv run pytest tests/test_bcf/test_contract.py -m gpu`. The `run-tests.sh gpu` tier still wraps the pytyche-gpu container — stale relative to current practice; intended for hosts without passthrough. **Never run GPU-tier tests (or any GPU fit) concurrently with other JAX processes** — fingerprints and wall-clock both degrade.
 
 ### Running tests during development — DON'T run the full suite per small change
 
