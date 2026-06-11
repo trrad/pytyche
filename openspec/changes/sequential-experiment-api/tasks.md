@@ -1,17 +1,18 @@
-## 1. Upstream prerequisites
+## 1. Upstream prerequisites + pre-implementation moves
 
-This change cannot begin implementation until both prerequisite changes archive. Doc-first tasks in §2 can proceed in parallel with upstream implementation work.
+All three upstream gates are archived; implementation is unblocked. The parallel calibration-track change (per-contrast SBC, artifact schema + shipped artifact, K ≥ 3 lift, p-curve, adaptive-regime sweep) is created separately via `/opsx:new`; nothing below blocks on it.
 
-- [ ] 1.1 Confirm `bartz-interface-migration` is archived (the enum-based `Bart` / `OutcomeType` / `PredictKind` interface is the consumed API)
-- [ ] 1.2 Confirm `multi-arm-joint-hurdle-bcf` is archived (the K-arm `_compute_basis`, multi-arm generators, and the external `treatment_assignment` hook on `assign_and_observe` are available; multi-arm-extended `JointGPUBCFResult` is in place — `pytyche-l2-power-user-api` then folds + renames to `HurdleBCFResult`. Note: `compute_channel_correction` was REMOVED by that change, not extended — nothing here consumes it)
-- [ ] 1.2a Confirm `pytyche-l2-power-user-api` is archived (the unified `fit_hurdle_bcf(pooling=...)` entry point and `HurdleBCFResult` type are in place; observed stashing and analysis methods on result types are available)
+- [x] 1.1 Confirm `bartz-interface-migration` is archived (the enum-based `Bart` / `OutcomeType` / `PredictKind` interface is the consumed API) — archived 2026-06-06; verified at refresh 2026-06-11
+- [x] 1.2 Confirm `multi-arm-joint-hurdle-bcf` is archived (the K-arm `_compute_basis`, multi-arm generators, and the external `treatment_assignment` hook on `assign_and_observe` are available. Note: `compute_channel_correction` was REMOVED by that change, not extended — nothing here consumes it) — archived 2026-06-10; verified at refresh 2026-06-11; `treatment_assignment` hook confirmed on `assign_and_observe` (generators/core.py)
+- [x] 1.2a Confirm `pytyche-l2-power-user-api` is archived (the unified `fit_hurdle_bcf(pooling=...)` entry point and `HurdleBCFResult` type are in place; observed stashing and analysis methods on result types are available) — archived 2026-06-11 (commit ecc0136); verified at refresh 2026-06-11
 - [ ] 1.3 Sanity-check the K-arm fit path on a K = 3 toy input from `clustered_realistic(seed=42, K=3)` — verify the per-arm shapes match what this change's recommendation engine consumes
+- [ ] 1.4 Relocate `DecisionThresholds` from `compare.variants` to `pytyche.contracts` (the dependency currently points the wrong way; `analysis/_recommendation.py` consumes it). Update all importers — no compatibility alias in `compare.variants` (no-aliases precedent). The rest of the `compare.variants` fold stays a post-L1 cleanup.
 
 ## 2. Documentation + type stubs (doc-first workflow per api-design-notes §10)
 
 The canonical tutorial at `docs/tutorials/first-adaptive-experiment.md` and the type stubs at `docs/scratch/v0.2-type-stubs.py` are already drafted (drafting review state, captured in the change proposal). This section reviews them against the spec scenarios and lands them as the implementation's leading edge.
 
-- [ ] 2.1 Review the canonical tutorial against the three spec deltas (`sequential-experiment-loop`, `experiment-cells`, `experiment-recommendation`). Confirm every tutorial code cell maps to at least one spec scenario; flag any cell that has no scenario coverage as either (a) a scenario gap to fill or (b) prose-only content to leave unbound.
+- [ ] 2.1 Review the canonical tutorial against the three spec deltas (`sequential-experiment-loop`, `experiment-cells`, `experiment-recommendation`). The draft is pre-L2 era: 15 `{code-cell}` blocks vs the design's 12-cell mapping, 27 `print(` calls (convert to bare-expression reprs per the L2 executed-tutorial conventions), a `Calibration.from_sweep` cell (switch to `Calibration.skip()` + forward pointer to `calibrate-then-trust.md` until the calibration track delivers), and stale frontmatter `depends-on` (`target/sequential.py`, `compare/variants.py` — both dying; repoint at `src/pytyche/experiment/` + `contracts.py`). Confirm every cell maps to at least one spec scenario; flag any cell with no scenario coverage as either (a) a scenario gap to fill or (b) prose-only content to leave unbound.
 - [ ] 2.2 Move `docs/scratch/v0.2-type-stubs.py` into the change folder as the binding type-surface reference: `openspec/changes/sequential-experiment-api/v0.2-type-stubs.py`. Per `opsx:apply` discipline, the implementation reads from the change folder, not from `docs/scratch/`.
 - [ ] 2.3 Update the type stubs to reflect any spec-derived corrections (e.g., `Generator` is the documented type alias name — confirm consistency between the proposal's `Generator` and the stub's `DataSource`; if `Generator` is canonical, rename in the stub).
 - [ ] 2.4 Draft the reference pages under `docs/reference/` for the new types via autodoc. Pages: `pytyche.SequentialExperiment`, `pytyche.Experiment`, `pytyche.Cell`, `pytyche.Policy` + variants, `pytyche.Schedule` + variants, `pytyche.NextRoundPlan`, `pytyche.GraduationRule` + `pytyche.ExpectedLossRule`, `pytyche.GraduationCandidate`, `pytyche.CellObservation`, `pytyche.TruthComparison`, `pytyche.Calibration`, `pytyche.SetupReport`, `pytyche.check_setup`, `pytyche.sequential_experiment`.
@@ -26,22 +27,22 @@ The canonical tutorial at `docs/tutorials/first-adaptive-experiment.md` and the 
 
 ## 3. Install + runtime detection (the parallel-shippable foundation)
 
-- [ ] 3.1 Update `pyproject.toml` per design.md §`pyproject.toml dependency reshape`. Base extras: `jax>=0.4` (CPU wheel) + `bartz>=0.8` + `numpyro>=0.15` + supporting libs. `[gpu]` extra upgrades to `jax[cuda12]`. `[cpu-bcf]` extra for the StochTree comparator (bench-only).
-- [ ] 3.2 Create `src/pytyche/_data/calibration/` directory and register it as `package-data` in `pyproject.toml` so the wheel ships any calibration artifacts placed there.
+- [ ] 3.1 Update `pyproject.toml` per design.md §`pyproject.toml dependency reshape`: move `jax` (CPU wheel) + `bartz` + `numpyro` from the `[gpu]` extra into base `dependencies` (matplotlib/pillow/pandas/pyyaml are already base); `[gpu]` extra becomes the `jax[cuda12]` upgrade only. The editable `[tool.uv.sources]` forks stay; make NO PyPI-installability claim (bartz release engineering is explicitly deferred — owner decision 2026-06-11).
+- [ ] 3.2 Create `src/pytyche/_data/calibration/` directory and register it as `package-data` in `pyproject.toml` so the wheel ships any calibration artifacts placed there. The directory ships EMPTY from this change — the `clustered_realistic_v1` artifact is the calibration track's deliverable.
 - [ ] 3.3 Implement `src/pytyche/setup.py` carrying `SetupReport` (frozen dataclass) and `check_setup()` (returns SetupReport, prints summary). Idempotent.
 - [ ] 3.4 Re-export `check_setup` and `SetupReport` from `src/pytyche/__init__.py`.
 - [ ] 3.5 Implement the auto-warn-once-on-no-CUDA hook. Install it at the entry to each public fit function (`fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`, and the L1 internal `_fit_round`). Hook checks `jax.devices()`; emits `UserWarning` with `stacklevel=2`; tracks state via a module-level `_warned` flag.
 - [ ] 3.6 Honor `PYTYCHE_SUPPRESS_GPU_WARNING=1` env var and standard `warnings.filterwarnings(...)` rules.
 - [ ] 3.7 Tests for `pt.check_setup()` per `sequential-experiment-loop` SetupReport scenarios. Tests for auto-warn-once per Auto-warn scenarios.
 
-## 4. Calibration entry-class + shipped artifact
+## 4. Calibration choice + fit-kwarg wiring (track split per owner decision 2026-06-11)
 
-- [ ] 4.1 Implement `src/pytyche/experiment/calibration.py:Calibration` entry-class with `from_sweep(name_or_path)` and `skip()` constructors per the design.md resolution-order rules.
-- [ ] 4.2 Implement the calibration loader: parse the JSON artifact shape (per-segment isotonic R(p) curves + scale-family correction parameters), surface as an internal `_CalibrationState` object the recommendation engine consumes.
-- [ ] 4.3 Fit the `clustered_realistic_v1` shipped calibration artifact by running the canonical SBC sweep against `clustered_realistic` at `n = 50k–2M`. Pin the result to `src/pytyche/_data/calibration/clustered_realistic_v1.json`. Document the sweep config used. **CRITICAL-PATH NOTE (from the multi-arm change):** the canonical tutorial runs K = 3, and the artifact must be fitted at the K it is applied to — which requires the PER-CONTRAST SBC decision/regret machinery that the multi-arm change explicitly deferred (its task 12.4: `calibrate/sbc.py` is K=2-single-effect-only; the K ≥ 3 SBC runs one record per treatment-vs-control contrast). Budget that machinery as part of this task or as an explicit prerequisite task.
-- [ ] 4.4 Wire the calibration application into the BCF post-fit pipeline: when `Calibration.from_sweep(...)` is supplied, the recalibration is applied to the joint posterior before `AnalysisResult` construction. When `Calibration.skip()`, the result is labeled uncalibrated.
-- [ ] 4.5 Implement the `is_calibrated` accessor (or equivalent) on `AnalysisResult` for the uncalibrated-label requirement.
-- [ ] 4.6 Tests per `experiment-recommendation` Calibration scenarios.
+The `from_sweep` constructor, JSON artifact schema, shipped `clustered_realistic_v1` fit, per-contrast SBC machinery, and K ≥ 3 `apply_calibration` lift are all the parallel calibration-track change's scope — formerly tasks 4.1–4.3 here. What remains is the skip sentinel, the engine wiring, and the fit-kwarg sugar.
+
+- [ ] 4.1 Implement `Calibration.skip()` on the existing `pytyche.calibrate.Calibration` type per design.md §`Calibration.skip() design`: classmethod returning a module-level singleton sentinel (not a `Calibration` instance with dummy fields); `posterior.apply_calibration(sentinel)` raises `TypeError` ("skip is a calibration choice, not an artifact").
+- [ ] 4.2 Wire the fit entry points' `calibration=` kwarg as sugar over `apply_calibration`: replace the `NotImplementedError` guard in `fit_hurdle_bcf` / `fit_continuous_bcf` / `fit_binary_bcf` / `pt.fit` with post-fit delegation (`result.apply_calibration(calibration)` when non-None). Per the `bcf-public-api` delta: equivalence test (kwarg path vs fit-then-apply produce identical sample arrays), `None` default unchanged, `apply_calibration` guards propagate.
+- [ ] 4.3 Wire the calibration choice into the engine's per-round pipeline (design.md step 2): artifact supplied → applied via the same `apply_calibration` path before `AnalysisResult` construction, regime-mismatch `ValueError` propagates uncaught; skip sentinel → no application, `UserWarning` once on the first fit, `is_calibrated == False` labeling (the accessor chain `AnalysisResult.is_calibrated → posterior.is_calibrated` already shipped in L2 — verify, don't reimplement).
+- [ ] 4.4 Tests per the `experiment-recommendation` calibration scenarios: skip warn + label; K = 2 on-path application with a locally constructed artifact (`LayeredCalibrationCorrection.from_directory` over a small sweep's corrections, wrapped with matching regime metadata); regime-mismatch propagation; plus the `l2-analysis-primitives` sentinel scenarios (singleton identity, `apply_calibration` TypeError).
 
 ## 5. Schedule + Cell + Policy implementations
 
@@ -58,24 +59,24 @@ The canonical tutorial at `docs/tutorials/first-adaptive-experiment.md` and the 
 
 The recommendation engine produces the `NextRoundPlan` consumed by the next round. Implements the per-round pipeline per design.md §`Recommendation engine`.
 
-- [ ] 6.1 Implement `src/pytyche/experiment/recommendation.py` containing the recommendation engine entry point: `recommend(analysis: AnalysisResult, posterior, history, min_control_weight, min_explore_weight, treatments, schedule, graduation_rule, calibration_state, seed) -> NextRoundPlan`.
+- [ ] 6.1 Implement `src/pytyche/experiment/recommendation.py` containing the recommendation engine entry point: `recommend(analysis: AnalysisResult, history, min_control_weight, min_explore_weight, treatments, schedule, graduation_rule, seed) -> NextRoundPlan`. The posterior rides on `analysis.posterior` (one joint posterior per round — no separate parameter); the calibration choice was already applied upstream in the per-round pipeline.
 - [ ] 6.2 Tree-fit step: invoke `posterior.fit_policy_tree(max_depth=max_segment_depth, min_segment_share=min_segment_share)` on the cumulative-data posterior. The recommendation engine consumes the L2 public surface here; no current-round slicing.
 - [ ] 6.2.1 Adaptive tau-tree count: before the next round's BCF fit, invoke `pt.bcf.compute_num_trees_tau(n=cumulative_n, d_tau=current_d_tau, sigma_tau=current_sigma_tau, ceiling=GPUBCFConfig defaults)` and propagate the result into the next round's `GPUBCFConfig.num_trees_tau`. `d_tau` updates from the unique split feature count in the latest tree; `sigma_tau` updates from the std of posterior mean CATEs. Validated mechanic per `target/sequential.py:947-956` — surface explicitly in the recommendation engine rather than silently dropping.
 - [ ] 6.2.2 Thompson allocation uses `segment_mean` basis (the validated default per `sequential-targeting.md:219-242`). The alternative `individual` basis from the research script is not exposed as a public knob in v0.2 — operators don't have a well-formed question that maps to it, and the per-visitor-then-average-probabilities path produces mushy values.
 - [ ] 6.3 Per-leaf Thompson allocation: for each leaf `l`, compute `allocation[t] = P(treatment t best in segment l | joint posterior)` then ε-clip to floor `0.02 / K` per active treatment, then renormalize.
 - [ ] 6.4 Cell construction per design.md §`Cell-construction algorithm` — Control + Explore + Optimized triple at the engine-proposed weights respecting the min-weight floors.
 - [ ] 6.5 Cell-observation computation: per-cell observed RPV + 90% credible CI from the joint posterior conditioned on cell assignment, lift_vs_control + CI, lift_vs_other_cells dict, policy.describe() into policy_summary.
-- [ ] 6.6 Truth comparison computation (sim-only): cate_rmse, policy_accuracy, oracle_gap_rpv, rpv_policy/uniform/oracle.
+- [ ] 6.6 Truth comparison (sim-only): a call to `posterior.evaluate_against_truth(tree, truth)` — the shipped `pytyche.analysis.TruthComparison` (exact field match with the drafted type); consume-and-wire, no new computation.
 - [ ] 6.7 Dropped-treatments detection: treatment dropped when its allocation is `< ε` (the clip floor) in every segment for `sustained_rounds` consecutive rounds.
-- [ ] 6.8 GraduationRule integration: implement the default `ExpectedLossRule` with the 5-threshold compound rule from `compare.variants` + sustained-rounds modifier.
-- [ ] 6.9 Graduation candidate surfacing: each fired rule produces a `GraduationCandidate(treatment, segment, sustained_rounds, latest_monitoring)`.
+- [ ] 6.8 GraduationRule integration: implement the default `ExpectedLossRule` over the shipped per-round decision evidence — `posterior.recommendation_summary(treatment, segment=...)` fields `expected_loss_comparison` / `probability_positive` / `probability_better` (`DecisionThresholds` from `pytyche.contracts` post-1.4) — plus the sustained-rounds modifier. Document graduation-on-raw-probabilities (v0.2 intervals-only calibration scope) in the rule's docstring per design.md §`Graduation runs on raw probabilities`.
+- [ ] 6.9 Graduation candidate surfacing: each fired rule produces a `GraduationCandidate(treatment, segment, sustained_rounds, latest_recommendation)` (field renamed from the drafted `latest_monitoring` — owner decision 2026-06-11).
 - [ ] 6.10 Prose summary templates: confidence-aware phrase fragments keyed on `confidence` label and `monitoring.decision`. Single template-definitions source file.
 - [ ] 6.11 Layer 0 / Layer 1 / Layer 3 tests per `experiment-recommendation` scenarios (NextRoundPlan, GraduationCandidate, TruthComparison, dropped_treatments, prose-summary determinism).
 
 ## 7. SequentialExperiment state machine
 
 - [ ] 7.1 Implement `src/pytyche/experiment/sequential.py:SequentialExperiment` per design.md §`State machine and iteration`. Constructor signature matches the proposal + type stubs.
-- [ ] 7.2 Implement `__init__(*, generator, schedule, treatments, cells=None, hypothesized_segments=None, min_control_weight=0.05, min_explore_weight=0.05, max_segment_depth=3, calibration=Calibration.skip(), graduation_rule=None, seed=0)`. Validate the min-weight sum (`min_control_weight + min_explore_weight < 1.0`) at construction.
+- [ ] 7.2 Implement `__init__(*, generator, schedule, treatments, cells=None, min_control_weight=0.05, min_explore_weight=0.05, max_segment_depth=3, min_segment_share=0.10, calibration=Calibration.skip(), graduation_rule=None, seed=0)` (`hypothesized_segments` dropped from v0.2 — owner decision 2026-06-11). Validate the min-weight sum (`min_control_weight + min_explore_weight < 1.0`) at construction.
 - [ ] 7.3 Implement `__next__`, `__iter__`, `advance(cells=None)`, `run_to_completion()`. Iteration raises `StopIteration` when schedule exhausted; open-ended schedules in `run_to_completion()` raise `ValueError`.
 - [ ] 7.4 Implement `history`, `latest`, `current_round_idx`, `next_recommendation` accessors. History is append-only.
 - [ ] 7.5 Implement capability methods: `graduation_candidates(sustained_rounds=2)`, `has_graduation_candidate()`, `has_credible_segments(stability_threshold=0.80)`, `dropped_treatments()`.
@@ -87,25 +88,37 @@ The recommendation engine produces the `NextRoundPlan` consumed by the next roun
 ## 8. Generator integration
 
 - [ ] 8.1 Confirm `Generator` is the canonical type-alias name (rename `DataSource` in the type stub if needed) per design.md §`Generator contract`. Re-export from `pytyche.__init__`.
-- [ ] 8.2 Sim-mode adapter: thin wrapper exposing `pytyche.generators.scenarios.TEMPLATES[name](...)` as a Generator-conforming callable. Verify the K-arm `clustered_realistic(K=3, ...)` template (from `multi-arm-joint-hurdle-bcf`) drives the L1 surface end-to-end.
-- [ ] 8.3 Document the Generator contract on the reference page; show both sim-mode and real-data-mode shapes (the tutorial cell 3 + the follow-up tutorial's real-data example).
-- [ ] 8.4 Tests: sim-mode generator populates TruthComparison; real-data-mode generator (truth=None) leaves TruthComparison None; generator invoked with `(round_idx, NextRoundPlan)` at round start.
+- [ ] 8.2 Sim-mode adapter: wrapper exposing `pytyche.generators.scenarios.TEMPLATES[name](...)` as a Generator-conforming callable. This is REAL WORK, not a thin wrapper (refresh ledger #17): the adapter must assign per the PLAN's cell structure — allocate visitors to cells by weight, draw treatments from each cell's `policy.assign(features, rng)` (TreePolicy routing at data-generation time), and drive `assign_and_observe` through its external `treatment_assignment` hook; no fallback to fixed `treatment_probabilities` when the plan carries policy-routed cells. Verify the K-arm `clustered_realistic(K=3, ...)` template drives the L1 surface end-to-end.
+- [ ] 8.2a Propensity recording (refresh ledger #18; design.md §Generator contract): the adapter computes each visitor's blended assignment propensities `Σ_c w_c · P_policy_c(k | x)` and writes them into the reserved propensity columns (`propensity` at K = 2; `propensity_1..propensity_{K−1}` at K ≥ 3). Estimators keep ignoring the columns — recording only, continuity with the legacy loop's `pi_all`.
+- [ ] 8.3 Document the Generator contract on the reference page; show both sim-mode and real-data-mode shapes (the tutorial cell 3 + the follow-up tutorial's real-data example). Real-data guidance: operators should record platform-reported propensities into the same reserved columns.
+- [ ] 8.4 Tests: sim-mode generator populates TruthComparison; real-data-mode generator (truth=None) leaves TruthComparison None; generator invoked with `(round_idx, NextRoundPlan)` at round start; TreePolicy-routed assignment frequencies match the allocation_map (sampling tolerance); propensity columns populated with the cell-weight blend (fp tolerance) per the `sequential-experiment-loop` sim-adapter scenarios.
 
 ## 9. Tutorial verification gate
 
-- [ ] 9.1 Identify a CPU-small variant of `clustered_realistic` that runs the tutorial end-to-end within the standard-tier CI budget (target ≤ 5 min). Calibrate the per-round n_visitors to keep BCF fits feasible on CPU.
-- [ ] 9.2 Adjust the tutorial's `n_visitors` and `num_chains` if the GPU-scale numbers (10_000 → 20_000 → 40_000) are too slow for CPU CI. Note that the tutorial's Colab-hosted version uses the GPU-scale numbers; the CI variant may use smaller `n`.
+Execution strategy per owner decision 2026-06-11 (design.md §Tutorial as acceptance criterion): build-time execution under the global `nb_execution_mode = "cache"`, CPU-pinned (the L2 stopgap; GPU CI runner is post-L1 plan of record), at real-but-modest sizes. The drafted "≤ 5 min CPU standard tier" target is dropped — never shrink a tutorial to uselessness for CI.
+
+- [ ] 9.1 Calibrate honest-but-modest round sizes for the build-time execution (L2 precedent: n ≈ 2k scale; e.g. 2k → 4k → 8k geometric rounds). Measure the cumulative K = 3 CPU fit cost at the chosen sizes; record it as the docs-build budget (the jupyter-cache makes unchanged rebuilds free).
+- [ ] 9.2 Keep the tutorial's narrative at the chosen build sizes; the Colab companion (task 9a.2) carries the GPU-scale 10_000 → 20_000 → 40_000 numbers. The prose stays reader-facing (what the reader experiences, never internal CI rationale).
 - [ ] 9.3 Wire each tutorial code cell into the docs-coverage test suite. Each `{code-cell}` runs against the implemented surface; output shape matches the documented expectations.
-- [ ] 9.4 Flip the tutorial's `nb_execution_mode` from `off` to `auto` in `docs/conf.py` (or the equivalent jupytext frontmatter) so the tutorial executes on every docs build.
-- [ ] 9.5 Replace the `TODO` placeholders in the tutorial with real URLs (the Colab URL, the cross-tutorial links).
-- [ ] 9.6 Bump the tutorial's `review-state` from `drafting` to `reviewed` once cells execute cleanly and outputs match.
+- [ ] 9.4 Remove `tutorials/first-adaptive-experiment*` from `nb_execution_excludepatterns` in `docs/conf.py` — the contract closure; the global `cache` mode then executes the tutorial whenever cells change. (The drafted off→auto flip predates the L2 execution mechanics.)
+- [ ] 9.5 Replace the `TODO` placeholders in the tutorial with real URLs (the Colab URL from 9a.2, the cross-tutorial links).
+- [ ] 9.6 Bump the tutorial's `review-state` from `drafting` to `reviewed` once cells execute cleanly and outputs match (owner reviews via the tailscale-served build; hold-at-drafting is a valid outcome).
 
-## 10. Deprecation of `src/pytyche/target/sequential.py` public surface
+## 9a. Tutorial assets + interactive UX (L2 handoff (e)/(f)/(g)/(h))
 
-- [ ] 10.1 Migrate `run_sequential_targeting`, `TargetingSimConfig`, `RoundMetrics`, and related public symbols into deprecated-shim wrappers around the new L1 surface. The shims emit `DeprecationWarning` on use with a redirect message to `pt.sequential_experiment`.
-- [ ] 10.2 Migrate the SBC sweep harness (`scripts/calibration_sweep_v2.py`) to use the public API with `Calibration.skip()` + a sim-mode generator that returns truth. Verify the resulting sweep produces equivalent outputs to the legacy harness on a small seeded run.
-- [ ] 10.3 Tests: importing the deprecated symbols still works; using them emits exactly one `DeprecationWarning` per process; the redirect message names `pt.sequential_experiment`.
-- [ ] 10.4 Update `dvc.yaml` and `params.yaml` if the SBC sweep migration changes any CLI argument names.
+- [ ] 9a.1 Render and commit the experiment-evolution GIF via `pt.viz.experiment_evolution_gif(history, ...)` (duck-types rounds as `.cells` / `.tree`) from the tutorial's seeded run; embed it in the tutorial (handoff (e)).
+- [ ] 9a.2 Author the Colab companion notebook at real GPU scale (hundreds of thousands of visitors; the 10k/20k/40k rounds at minimum) via the jupytext MyST→ipynb path; link it from the tutorial (handoff (g)).
+- [ ] 9a.3 Interactive-UX bundle (handoff (f)): `_repr_html_` notebook rendering on the summary surface (Experiment, NextRoundPlan, CellObservation, SetupReport at minimum); tqdm-style MCMC progress reporting; replace the GFR per-sweep timing prints with honest phase timing (current prints measure async dispatch only — block before timestamping).
+- [ ] 9a.4 Viz polish pass (handoff (h)): policy-tree rendering especially (owner review 2026-06-11 flagged it); L2 docs are held at `drafting` partly on this — coordinate the bump with the L2 doc polish.
+
+## 10. Deletion of `src/pytyche/target/sequential.py` (no shims — owner decision 2026-06-11)
+
+Sequencing constraint: the parity smoke (task 13.2) needs both paths alive — run it BEFORE 10.2 lands.
+
+- [ ] 10.1 Disentangle the survivors: relocate `SweepConfig` / `build_generator_config` out of `scripts/run_dgp_sweep.py` into the surviving `scripts/calibration_sweep_v2.py` (its only remaining consumer) or a small shared scripts module; audit `scripts/analyze_sweep.py` for target-coupled paths (retire or trim them). `calibration_sweep_v2.py` itself already runs the public observed-based fit — no fit-path migration needed.
+- [ ] 10.2 Delete `src/pytyche/target/sequential.py` (and the `target/` package if empty), remove the `run_sequential_targeting` / `TargetingSimConfig` re-exports from `src/pytyche/__init__.py`, and retire `scripts/run_sequential_targeting.py`, `scripts/run_targeting_sweep.py`, `scripts/run_dgp_sweep.py`. Update `tests/test_bcf/test_contract.py`'s pooling-consumer scenario test and `tests/test_docs/test_public_api_coverage.py`'s module list (the `SimulationResult` docstring gap retires with the module).
+- [ ] 10.3 Tests: `from pytyche import run_sequential_targeting` raises `ImportError`; `pytyche.target` is not importable; no module under `src/` or script under `scripts/` imports `pytyche.target` (the `power-loop` delta scenario).
+- [ ] 10.4 Confirm `dvc.yaml` / `params.yaml` are untouched by the retirement (the four DVC stages run `calibration_sweep_v2.py` / `fit_sbc_correction.py` / `evaluate_layered_calibration.py` only); update if 10.1's relocation changes any import or CLI surface.
 
 ## 11. Documentation publishing + cross-references
 
@@ -117,14 +130,13 @@ The recommendation engine produces the `NextRoundPlan` consumed by the next roun
 
 ## 12. Performance + scale characterization
 
-- [ ] 12.1 Run the tutorial-scale benchmark (K=3, n_visitors=[10_000, 20_000, 40_000], num_chains=4, num_mcmc=2000) on the canonical dev GPU. Capture wall-clock + GPU memory per round. Compare against the expected K-scale-up from `multi-arm-joint-hurdle-bcf`'s benchmark (~1.5× the K=2 wall-clock).
-- [ ] 12.2 Capture a sweep harness baseline at the canonical SBC sweep scale (n_seeds=100, n_visitors_per_seed=70_000) to characterize end-to-end SBC sweep cost under the new public-API path.
-- [ ] 12.3 Document the per-round wall-clock numbers in `docs/concepts/sequential-targeting.md`'s performance section.
+- [ ] 12.1 Run the tutorial-scale benchmark (K=3, n_visitors=[10_000, 20_000, 40_000], num_chains=4, num_mcmc=2000) on the canonical dev GPU. Capture wall-clock + GPU memory per round. Expectation from the L2 bench record: all three rounds sit in the GPU flat region (flat below n ≈ 50k, ≈ 0.15 s/sweep floor), so the multi-arm ~1.5× K-multiplier is the main term — confirm. Standing rule: never run GPU fits concurrently with other JAX processes.
+- [ ] 12.2 Document the per-round wall-clock numbers in `docs/concepts/sequential-targeting.md`'s performance section. (The SBC-sweep-scale baseline formerly budgeted here rides the calibration track's sweep harness work.)
 
 ## 13. End-to-end integration verification
 
-- [ ] 13.1 Run the full canonical tutorial end-to-end against `clustered_realistic_v1` calibration. Verify cell outputs match the documented shapes.
-- [ ] 13.2 Run an SBC smoke at n_seeds=50 on `clustered_realistic` to verify the new public-API path produces coverage consistent with the legacy `target/sequential.py` path (within sampling tolerance).
+- [ ] 13.1 Run the full canonical tutorial end-to-end with `Calibration.skip()` (the v0.2 tutorial path until the calibration track delivers). Verify cell outputs match the documented shapes.
+- [ ] 13.2 Public-vs-legacy parity smoke (redefined per owner decision 2026-06-11 — adaptive-regime COVERAGE measurement is the calibration track's SBC-through-the-loop sweep, not this task): run the legacy `target/sequential.py` loop and the new public loop on the same small-n seeded DGP (a handful of seeds, K = 2) and verify the decision-quality metrics (CATE RMSE, policy accuracy, rpv trio) land in the same range. MUST run before the 10.2 deletion — the one task needing both paths alive.
 - [ ] 13.3 Run a real-data-mode integration test: synthesize a real-data-shaped Generator (returns `(data, None)`) from a fixed seed; verify the SequentialExperiment runs end-to-end with no truth comparison and no calibration warnings (when calibration is supplied) or one calibration warning (when skipped).
 - [ ] 13.4 Run the four-layer contract suite for the L1 surface. Layer 0 (public symbols), Layer 1 (pure-math helpers — cell-weight validation, schedule sizing), Layer 2 (fingerprint snapshots on small seeded runs), Layer 3 (round-by-round invariants — history append-only, weights sum to 1, capability-method determinism).
 
@@ -132,8 +144,7 @@ The recommendation engine produces the `NextRoundPlan` consumed by the next roun
 
 - [ ] 14.1 Run `openspec validate sequential-experiment-api` — confirm clean.
 - [ ] 14.2 Run `/opsx:verify sequential-experiment-api` (or the verify skill manually) — frontmatter validator + drift detector pre-vs-post on the polished tier.
-- [ ] 14.3 Confirm the bundled `clustered_realistic_v1.json` calibration artifact is present in the wheel build (`uv build` and inspect the resulting `*.whl`).
+- [ ] 14.3 Confirm the `pytyche/_data/calibration/` package-data plumbing survives the wheel build (`uv build` and inspect the resulting `*.whl` for the directory; the artifact itself lands via the calibration track).
 - [ ] 14.4 Confirm `pyproject.toml` reshape passes `uv sync --all-extras` on a fresh environment (no extras-loss footgun per the CLAUDE.md note).
-- [ ] 14.5 Confirm `src/pytyche/target/sequential.py` public symbols still issue deprecation warnings post-archive; document the v0.3 removal target in the deprecation message.
-- [ ] 14.6 Update the `clustered_realistic_v1.json` fit's sweep config and seed into `docs/concepts/bcf-calibration-at-scale.md`'s reproducibility section so future re-fits start from the same shape.
-- [ ] 14.7 Bump the canonical tutorial's `review-state` from `reviewed` to `polished` per the docs-as-SDLC discipline once cell outputs are pinned and hand-reviewed.
+- [ ] 14.5 Confirm the deletion is total: no `pytyche.target` import anywhere in `src/`, `scripts/`, `tests/`, `docs/` (including doc frontmatter `depends-on`); top-level `pytyche` namespace carries no legacy targeting symbols.
+- [ ] 14.6 Bump the canonical tutorial's `review-state` from `drafting`/`reviewed` to `polished` per the docs-as-SDLC discipline once cell outputs are pinned and hand-reviewed (owner decides; hold is valid).

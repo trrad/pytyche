@@ -1,0 +1,130 @@
+# Context brief — sequential-experiment-api
+
+Refresh pass applied 2026-06-11 (cross-audit ledger from
+`docs/scratch/l1-kickoff-2026-06-11.md` + 13-item owner decision queue,
+settled with the owner that day). This file is the decision record;
+read it before design.md/tasks.md if you're picking up the change cold.
+
+## Purpose
+
+Publish the L1 sequential adaptive-enrichment surface:
+`pt.sequential_experiment(...)` → iterable `SequentialExperiment` with
+per-round `Experiment` snapshots, cells (Control/Explore/Optimized),
+policies, schedules, the recommendation engine (thin compositions of
+the shipped L2 primitives), graduation, sim/real-data generators,
+`pt.check_setup()`, the pyproject reshape, and the canonical tutorial
+as acceptance criterion. The legacy `target/sequential.py` research
+loop is DELETED, not migrated.
+
+## Key decisions (owner, 2026-06-11)
+
+- **D1 — Upstream gates.** All archived: bartz-interface-migration
+  (06-06), multi-arm-joint-hurdle-bcf (06-10), pytyche-l2-power-user-api
+  (06-11, commit ecc0136). Tasks 1.1/1.2/1.2a ticked with evidence.
+- **D2 — target/sequential.py: delete at L1, no shims.** Pre-1.0, no
+  external consumers, L2 no-aliases precedent. Consumer scripts
+  (`run_sequential_targeting.py`, `run_targeting_sweep.py`,
+  `run_dgp_sweep.py`) retire with it after `SweepConfig` /
+  `build_generator_config` relocate to the surviving
+  `calibration_sweep_v2.py` (task 10.1). Parity smoke 13.2 runs BEFORE
+  deletion. Spec consequences carried in this change's `power-loop`,
+  `calibration-dashboard`, and `bcf-public-api` deltas.
+- **D3 — Calibration track is its own parallel change** (created via
+  its own `/opsx:new`; absorbs the `pytyche-calibration-architecture`
+  triage). It owns: per-contrast (K ≥ 3) SBC machinery, the artifact
+  JSON schema (incl. the open assignment-regime metadata question),
+  `Calibration.from_sweep` + registry resolution, the shipped
+  `clustered_realistic_v1` artifact (fresh post-migration fit), the
+  K ≥ 3 `apply_calibration` lift, the ptau p-curve extension, the
+  adaptive-regime SBC-through-the-loop sweep, and
+  `calibrate-then-trust.md`. This change ships `Calibration.skip()`,
+  the engine's on-path application, empty registry plumbing, and the
+  `SetupReport.calibration_registry` listing. Engine calibration is
+  tested at K = 2 with a locally constructed artifact; the K = 3
+  tutorial runs skip() until the track delivers.
+- **D4 — Tutorial execution mirrors L2.** Build-time execution under
+  global `nb_execution_mode="cache"` (remove from
+  `nb_execution_excludepatterns` — the drafted off→auto flip is
+  obsolete), CPU-pinned stopgap, honest-but-modest sizes (~2k-scale
+  rounds, calibrated at apply). The "≤5 min CPU standard tier" target
+  is DROPPED. Colab companion carries GPU-scale 10k/20k/40k. GPU CI
+  runner is post-L1 plan of record.
+- **D5 — Graduation runs on raw probabilities in v0.2**, documented
+  (rule docstring + tutorial). Intervals-only calibration scope;
+  p-curve lands via the calibration track with no API change here.
+- **D6 — CellObservation CIs are 80%**, matching the pinned
+  library-wide convention (`lift_ci`/`gate_ci`); drafted 90% was drift.
+- **D7 — `GraduationCandidate.latest_recommendation`** (renamed from
+  drafted `latest_monitoring`, matching the RecommendationSummary
+  type-rename rationale).
+- **D8 — `hypothesized_segments` dropped from the v0.2 constructor.**
+  Follow-up change builds on the declared level-partition design in the
+  archived L2 design.md. The stale "ships with the L1 surface" pointer
+  in the `l2-analysis-primitives` standing spec is fixed by this
+  change's MODIFIED delta.
+- **D9 — Fit-time `calibration=` kwarg is WIRED, not deleted** — owner
+  ruling on one-correct-path: multiple API doors onto the same
+  underlying function are fine; what's forbidden is parallel
+  implementations. The kwarg delegates to post-fit `apply_calibration`
+  (equivalence test pins identical sample arrays). NotImplementedError
+  guard removed.
+- **D10 — `DecisionThresholds` moves to `pytyche.contracts` inside L1**
+  (task 1.4, early; no compatibility alias). Rest of the
+  `compare.variants` fold stays a post-L1 cleanup.
+- **D11 — bartz release engineering explicitly deferred.** The
+  pyproject reshape lands (jax-CPU/bartz/numpyro move to base deps) but
+  makes NO install-from-PyPI claim; the editable fork lacks a
+  publishable bartz (`UniqueQuantileBinner`). Release-prep follow-up.
+- **D12 — Stale active changes wait.** `pytyche-calibration-architecture`
+  is triaged into the calibration track's kickoff; `pytyche-docs-site`,
+  `gpu-hurdle-parallel-lml`, `hurdle-bcf-nonlocal-mh-moves`,
+  `hurdle-bcf-topology-diagnostics` go to a later bulk-archive pass.
+- **D13 — Adaptive-regime coverage is the calibration track's gate**
+  (SBC THROUGH the L1 loop: multi-round, cells, K = 3, per-round
+  coverage + graduation error rates vs the fixed-regime R(p) envelope).
+  L1's task 13.2 is only a small-n decision-quality parity smoke vs the
+  legacy loop. The sim adapter records realized propensities NOW
+  (reserved columns; estimators ignore them) so the remedy path is
+  cheap if the sweep ever shows degradation — see the
+  adaptive-assignment statistics review in the kickoff doc.
+
+## Cross-change constraints
+
+- **Calibration-track boundary (one-directional).** Nothing here blocks
+  on the track. Do NOT implement from_sweep, the JSON schema, K ≥ 3
+  apply_calibration, or any SBC sweep machinery in this change. The
+  `l2-analysis-primitives` standing requirement "K ≥ 3 analysis
+  primitives share one best-arm rule" still says the lift "lands with
+  the sequential-experiment-api calibration-artifact work" — that
+  pointer goes stale with D3 and is FIXED BY THE CALIBRATION TRACK's
+  delta, not ours (avoid delta collision on that requirement).
+- **Deletion sequencing.** 13.2 parity smoke → then 10.2 deletion.
+  `bcf-public-api` GPUBCFConfig requirement prose still narrates the
+  pre-L1 loop's opt-out in past-rationale tense — acceptable; sync-time
+  tense rules may touch it, no delta needed.
+- **Fingerprint cadence.** Name-surface/docs/wiring tasks provably
+  can't move numerics — state which case applies when ticking. The
+  GPU fingerprint re-run boundary is the engine/state-machine sections
+  (§6/§7) and the fit-kwarg wiring (4.2: the equivalence test IS the
+  guarantee; apply_calibration attaches, never transforms arrays).
+- **Sim adapter is the only generator-surface work.** It drives
+  `assign_and_observe(treatment_assignment=...)` (hook shipped by
+  multi-arm) — do not add new generator-core paths.
+- **K = 2-tested calibration wiring.** The engine's calibration tests
+  construct artifacts via `LayeredCalibrationCorrection.from_directory`
+  over a small local sweep's corrections + regime metadata. No shipped
+  artifact exists during this change.
+- **Tutorial review flow.** Owner reviews via tailscale-served built
+  HTML; `last-human-review` + review-state transitions are the OWNER's;
+  hold-at-drafting is valid.
+
+## Open items deliberately left open
+
+- `SetupReport.recommended_install` exact copy (write at apply).
+- Exact build-time round sizes (9.1 calibrates empirically).
+- §9.5 decision-theoretic surfacing (EVOMR / arm_best_probabilities
+  through `Experiment`/prose) — flagged in design.md "Pending
+  decisions"; cheap to fold into 6.10/7.6 if the tutorial wants it.
+- DiscoveredSegment contract review (design.md pending item) — not
+  blocking; segment fields the tutorial prints are pinned by
+  `l2-result-types`.

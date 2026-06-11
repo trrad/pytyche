@@ -64,7 +64,7 @@ Operator-defined Policy subclasses (or implementations of the protocol) are acce
 
 ### Requirement: Thompson allocation maps posterior to per-treatment weights
 
-The internal Thompson allocation rule SHALL compute, per segment (leaf of an Optimized cell's tree), `allocation[t] = P(treatment t is best in segment | posterior)` from the joint multi-arm hurdle BCF posterior. The probabilities are normalized to sum to 1 across treatments.
+The internal Thompson allocation rule SHALL compute, per segment (leaf of an Optimized cell's tree), `allocation[t] = P(treatment t is best in segment | posterior)` from the joint multi-arm hurdle BCF posterior. The probabilities are normalized to sum to 1 across treatments. The recommendation engine SHALL obtain these allocations by calling the shipped `posterior.thompson_allocation(segments, ...)` primitive (`l2-analysis-primitives` — the shared K ≥ 3 best-arm rule, control included), not by reimplementing the rule.
 
 After the raw probabilities are computed, an ε-clip floor SHALL be applied: every active treatment receives at least `ε / K` of the segment's share, where `K` is the count of active treatments and `ε = 0.02` is the hard-coded default. The clip is followed by renormalization so the allocation still sums to 1.
 
@@ -149,9 +149,9 @@ After each round, the library SHALL compute a `CellObservation` for each cell in
 - `id: str` — matches the cell's id
 - `n_visitors: int` — visitors actually assigned to this cell in this round
 - `observed_rpv: float` — empirical revenue per visitor in this cell
-- `observed_rpv_ci: tuple[float, float]` — 90% credible interval on the cell's RPV from the joint posterior
+- `observed_rpv_ci: tuple[float, float]` — 80% credible interval on the cell's RPV from the joint posterior (the library-wide interval convention pinned by `bcf-public-api` — "lift_ci uses the 80% credible interval convention"; owner decision 2026-06-11 reconciling the drafted 90%)
 - `lift_vs_control: float` — point estimate of `observed_rpv - control_cell_rpv`
-- `lift_vs_control_ci: tuple[float, float]` — 90% credible interval on `lift_vs_control`
+- `lift_vs_control_ci: tuple[float, float]` — 80% credible interval on `lift_vs_control`
 - `lift_vs_other_cells: dict[str, float]` — point estimates of lift vs each non-Control cell, keyed by cell id
 - `policy_summary: str` — derived from `cell.policy.describe()`
 

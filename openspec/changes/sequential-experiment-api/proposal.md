@@ -12,7 +12,8 @@ The forcing function is the canonical tutorial — "Running your first adaptive,
 
 - **NEW** `pt.sequential_experiment(...)` — top-level function constructing a stateful, iterable sequential experiment from a generator, schedule, treatments universe, cell-minimum guarantees, calibration source, and graduation rule
 - **NEW** `pt.GeometricSchedule(initial, growth, n_rounds)`, `pt.FixedSchedule(per_round, n_rounds)`, `pt.ExplicitSchedule([sizes])` schedule constructors
-- **NEW** `pt.Calibration.from_sweep(name_or_path)` and `pt.Calibration.skip()` calibration entry-class
+- **NEW** `pt.Calibration.skip()` — the skip sentinel classmethod added to the EXISTING `pytyche.calibrate.Calibration` artifact type (shipped by `pytyche-l2-power-user-api`; this change defines no new calibration type), plus the engine's on-path application of a supplied artifact via `apply_calibration`. The `from_sweep(name_or_path)` registry constructor, artifact schema, and shipped `clustered_realistic_v1` artifact are owned by the parallel calibration-track change (owner decision 2026-06-11).
+- **MODIFIED** fit entry points: the vestigial `calibration=` NotImplementedError stub on `fit` / `fit_*_bcf` is wired as sugar over the same post-fit `apply_calibration` path (one implementation, two API doors — owner decision 2026-06-11)
 - **NEW** `pt.check_setup()` returning `SetupReport` — runtime-environment introspection (pytyche version, JAX devices, CUDA availability, bartz version, calibration registry state, recommended install command when GPU is absent). Tutorial cell 1 uses it.
 
 **New types.**
@@ -26,19 +27,19 @@ The forcing function is the canonical tutorial — "Running your first adaptive,
 - **NEW** `NextRoundPlan` — recommended cells, active treatments, dropped treatments, graduation candidates, prose summary
 - **NEW** `GraduationRule` protocol + `ExpectedLossRule` default (compound 5-threshold rule from existing `monitoring_recommendation` + sustained-rounds modifier)
 - **NEW** `GraduationCandidate` — (treatment, segment) pair sustained over N rounds
-- **NEW** `CellObservation` — per-cell observed performance with cross-cell lift comparisons
-- **NEW** `TruthComparison` — sim-only per-round truth-vs-estimate metrics (cate_rmse, policy_accuracy, oracle_gap_rpv, rpv_policy/uniform/oracle)
+- **NEW** `CellObservation` — per-cell observed performance with cross-cell lift comparisons (80% credible intervals per the library convention)
+- **CONSUMED** `TruthComparison` — shipped by `pytyche-l2-power-user-api` at `pytyche.analysis` with exactly the drafted fields (cate_rmse, policy_accuracy, oracle_gap_rpv, rpv_policy/uniform/oracle); the per-round computation is a call to `posterior.evaluate_against_truth(tree, truth)`, not a new type or new logic
 - **NEW** `min_control_weight` and `min_explore_weight` parameters on `pt.sequential_experiment(...)` as the operator-facing controls-retention floors (replacing the legacy `epsilon` exposure — see design.md for the cell-level vs Thompson-floor reconciliation)
 
 **Install + runtime introspection.**
 
-- **NEW** `pyproject.toml` reshape: base dependencies include `jax` (CPU wheel) + `bartz` + `numpyro` so `pip install pytyche` / `uv add pytyche` produces a fully functional CPU library. The `[gpu]` extra upgrades JAX to `jax[cuda12]` for production-scale runs.
+- **NEW** `pyproject.toml` reshape: base dependencies gain `jax` (CPU wheel) + `bartz` + `numpyro` (today they live only in the `[gpu]` extra) so a base install produces a fully functional CPU library. The `[gpu]` extra upgrades JAX to `jax[cuda12]` for production-scale runs. NOTE the install-from-PyPI claim is explicitly deferred: pytyche builds on an editable bartz fork (`[tool.uv.sources]`) that is not publishable as-is (PyPI bartz lacks `UniqueQuantileBinner`); bartz release engineering is a release-prep follow-up (owner decision 2026-06-11). The reshape structures the dependency tree correctly for source/editable installs and the eventual wheel.
 - **NEW** Auto-warn-once on first call to any public fit entry when `jax.devices()` shows no CUDA device. `UserWarning`, `stacklevel=2`. Suppressible via `PYTYCHE_SUPPRESS_GPU_WARNING=1` or `warnings.filterwarnings`. No size-gate heuristic.
 - **UPDATED** install copy in Getting Started + README leads with `uv add 'pytyche[gpu]'` as the canonical command; `pip` is documented as the alternative.
 
-**Calibration registry seed.**
+**Calibration registry plumbing.**
 
-- **NEW** `pytyche/_data/calibration/clustered_realistic_v1.json` — shipped reference artifact for the canonical demo DGP, packaged with the wheel. The registry is a registry of one in v0.2; more artifacts can be added in later releases.
+- **NEW** `pytyche/_data/calibration/` package-data directory + the `SetupReport.calibration_registry` listing. The directory ships EMPTY from this change: the `clustered_realistic_v1` reference artifact requires per-contrast (K ≥ 3) SBC machinery and a fresh post-migration sweep, both owned by the parallel calibration-track change (owner decision 2026-06-11). The registry lists whatever artifacts are bundled, so the calibration track's artifact lands without further plumbing here.
 
 **Documentation surface.**
 
@@ -47,18 +48,19 @@ The forcing function is the canonical tutorial — "Running your first adaptive,
 - **NEW** Reference pages under `docs/reference/` for the new types (autodoc-driven)
 - Reserved-slot stubs for `docs/tutorials/injecting-your-own-treatment-hypotheses.md` (operator-hypothesis tutorial) and `docs/how-to/advanced-experimental-design.md` (statistical/budget tuning guide) — these are referenced from the canonical tutorial but populated by follow-up changes
 
-**Deprecation.**
+**Deletion (no shims).**
 
-- **MIGRATED** `src/pytyche/target/sequential.py` becomes internal scaffolding consumed by the new `pytyche.experiment.*` module. Public uses of `run_sequential_targeting`, `TargetingSimConfig`, and friends become deprecated with a one-version warning; the validation tool's behaviors are subsumed into the public API plus a thin SBC sweep wrapper.
+- **REMOVED** `src/pytyche/target/sequential.py` and its top-level re-exports (`run_sequential_targeting`, `TargetingSimConfig`) — deleted outright, not shimmed (owner decision 2026-06-11: pre-1.0, no external consumers, the no-aliases precedent from L2 applies). The legacy loop's validation role is concluded; the public surface plus the sim-mode generator subsume its behaviors. Its consumer scripts (`scripts/run_sequential_targeting.py`, `scripts/run_targeting_sweep.py`, `scripts/run_dgp_sweep.py`) retire with it after their shared sweep-config helpers are relocated to the surviving SBC sweep (`calibration_sweep_v2.py` imports `SweepConfig` / `build_generator_config` from `run_dgp_sweep.py` today). The public-vs-legacy parity smoke (task 13.2) runs BEFORE the deletion lands.
 
 **Dependencies.**
 
-This change depends on:
+All three upstream gates are ARCHIVED — implementation is unblocked:
 
-- `bartz-interface-migration` (separate change, planned). Pytyche's BCF code currently consumes the older bartz function-by-function interface (`bartz.mcmcstep._step.step_trees`, `bartz.mcmcstep.init`, `bartz.grove.evaluate_forest`, etc.). The migration switches pytyche to the `OutcomeType` / `PredictKind` enum interface that `vendor/bartz` already exposes at `feat/hurdle-bcf-nonlocal-mh-moves`. No behavior change at binary-arm; prerequisite for multi-arm.
-- `multi-arm-joint-hurdle-bcf` (separate change, implemented). The joint multivariate hurdle BCF estimator the recommendation engine fits each round. Option 3 (joint multivariate with K-vector leaves, shared prognostic μ); no scope hedge. The work landed entirely pytyche-side with `jnp.linalg` — no bartz step/State primitive is reached (an earlier draft of this paragraph claimed bartz mixed-primitive consumption; the multi-arm change's design corrected that): the tau forest's **Stage 1b** leaf draws generalize to multivariate Normal-Normal conjugates, **Stage 2 stays the scalar Gamma severity-precision draw at every K**, `_compute_basis(Z)` extends from `(n,)` to `(n, K-1)`, and `compute_channel_correction` was **removed** (failed prototype), not extended. The bcf-public-api spec delta carries the K-arm result shape (`p_samples`/`sev_samples (n, S_total, K)`, `rpv_cate_samples (n, S_total, K-1)`, scalar `tau0_samples`).
+- `bartz-interface-migration` (archived 2026-06-06). Switched pytyche to the `OutcomeType` / `PredictKind` enum interface; no behavior change at binary-arm.
+- `multi-arm-joint-hurdle-bcf` (archived 2026-06-10). The joint multivariate hurdle BCF estimator the recommendation engine fits each round — joint multivariate with K-vector leaves, shared prognostic μ. Landed entirely pytyche-side with `jnp.linalg`; no bartz step/State primitive is reached: the tau forest's **Stage 1b** leaf draws generalize to multivariate Normal-Normal conjugates, **Stage 2 stays the scalar Gamma severity-precision draw at every K**, `_compute_basis(Z)` extends from `(n,)` to `(n, K-1)`, and `compute_channel_correction` was **removed** (failed prototype), not extended. The standing `bcf-public-api` spec carries the K-arm result shape (`p_samples`/`sev_samples (n, S_total, K)`, `rpv_cate_samples (n, S_total, K-1)`, scalar `tau0_samples`).
+- `pytyche-l2-power-user-api` (archived 2026-06-11). The analysis surface this change composes per round: `pt.fit` dispatch, `fit_hurdle_bcf(pooling=)`, observed stashing, the analysis/capability methods on result types, `pytyche.calibrate.Calibration`, `pt.viz`. Standing specs `l2-analysis-primitives` / `l2-result-types` / `l2-visualization` pin it.
 
-Both dependencies land before this change finishes. The proposal here documents the interface contract from this change's side; the implementing changes deliver against it.
+This change runs in PARALLEL with the calibration-track change (per-contrast SBC machinery, artifact schema + shipped `clustered_realistic_v1`, K ≥ 3 `apply_calibration` lift, p-curve, adaptive-regime SBC-through-the-loop sweep — owner decision 2026-06-11). Nothing here blocks on it: the engine's calibration wiring is exercised at K = 2 with a locally constructed artifact, and the K = 3 tutorial runs `Calibration.skip()` until the track delivers.
 
 ## Capabilities
 
@@ -72,11 +74,15 @@ Both dependencies land before this change finishes. The proposal here documents 
 
 ### Modified Capabilities
 
-- `bcf-public-api`: the existing locked spec for `fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf` (post-`pytyche-l2-power-user-api` archive, the prior `fit_joint_hurdle_bcf` is folded into `fit_hurdle_bcf(pooling="joint")`). The interface stays as-is at the function level for this change. The `multi-arm-joint-hurdle-bcf` change modifies it for K-arm support; the `pytyche-l2-power-user-api` change unifies the hurdle entry point and renames the result types. This change consumes the post-rename interface but does not itself add requirements to `bcf-public-api`. Listing here for traceability; the actual deltas live in the upstream changes.
+- `bcf-public-api`: (1) ADDED — the fit entry points' `calibration=` kwarg is wired as sugar over the post-fit `apply_calibration` path, replacing the NotImplementedError stub; (2) MODIFIED — the pooling requirement's `target/sequential.py` private-helper-consumer pin is removed (the module is deleted by this change).
+- `l2-analysis-primitives`: MODIFIED — `Calibration` gains the `skip()` sentinel classmethod (the `from_sweep` constructor stays with the calibration track); the analyze requirement's hypothesized-segments pointer is updated to reflect the drop from the v0.2 L1 constructor (owner decision 2026-06-11).
+- `power-loop`: MODIFIED — the targeting-policy-evaluation sweep family migrates from the retired `target/sequential.py` script harness to the public sim-mode loop; the `sweep → corrections → apply` stage-3 consumption moves to the L2 calibration surface (`LayeredCalibrationCorrection.from_directory` → `Calibration` → `apply_calibration`).
+- `calibration-dashboard`: REMOVED + ADDED — the "corrections consumed by sequential targeting" requirement is replaced by "correction artifacts feed the calibration artifact surface" (legacy `_load_sbc_corrections` / `_apply_*` consumers die with `target/sequential.py`; `ptau_correction.json` stays produced for the calibration track's p-curve work).
 
 ## Documentation Impact
 
-- docs/tutorials/first-adaptive-experiment.md: create — the canonical end-to-end tutorial; serves as the acceptance criterion for the API. Currently at `drafting` review state; bumps to `reviewed` then `polished` as the change matures.
+- docs/tutorials/first-adaptive-experiment.md: create — the canonical end-to-end tutorial; serves as the acceptance criterion for the API. Currently at `drafting` review state (pre-L2 draft: 15 cells, print-style output, stale `depends-on` — task 2.1 re-audits); bumps to `reviewed` then `polished` as the change matures.
+- Tutorial assets + interactive UX (L2 handoff items (e)/(f)/(g)/(h)): the experiment-evolution GIF rendered via `pt.viz.experiment_evolution_gif` and committed with the tutorial; the Colab companion notebook at real GPU scale (replaces the literal `TODO` link); `_repr_html_` notebook rendering + tqdm-style MCMC progress + honest GFR phase timing; a viz polish pass (policy-tree rendering especially — L2 docs are held at `drafting` partly on this).
 - docs/concepts/glossary.md: update — entries for the new terms (sequential experiment, experiment, round, schedule, generator, cell, policy, Thompson allocation, ε-clip, min_control_weight, min_explore_weight, segment, stability score, CATE, joint posterior, BCF, joint hurdle BCF, hurdle outcomes, calibration, calibration truth, truth comparison, decision, monitoring recommendation, graduation candidate, next round plan, setup report) are already drafted; `last-human-review` bump as the spec matures.
 - docs/concepts/sequential-targeting.md: update — existing concept doc describes the research-script approach; needs updating to reflect the public API as the canonical surface.
 - docs/concepts/overview.md: update — high-level pytyche framing references the experimentation surface; current copy will need adjustment as the L1 API takes shape.
@@ -91,12 +97,14 @@ Both dependencies land before this change finishes. The proposal here documents 
 
 **Code.**
 
-- New module `src/pytyche/experiment/` containing `sequential.py` (SequentialExperiment, sequential_experiment), `cells.py` (Cell, Policy + variants), `schedule.py` (Schedule + variants), `recommendation.py` (NextRoundPlan, GraduationCandidate, GraduationRule + variants, recommendation engine), `experiment.py` (Experiment, RoundSnapshot, CellObservation, TruthComparison), and `calibration.py` (Calibration entry-class)
+- New module `src/pytyche/experiment/` containing `sequential.py` (SequentialExperiment, sequential_experiment), `cells.py` (Cell, Policy + variants), `schedule.py` (Schedule + variants), `recommendation.py` (NextRoundPlan, GraduationCandidate, GraduationRule + variants, recommendation engine), and `experiment.py` (Experiment, CellObservation). The `Calibration` type stays at `pytyche.calibrate` (gains the `skip()` classmethod there); `TruthComparison` is consumed from `pytyche.analysis`
+- `DecisionThresholds` relocates from `compare.variants` to `pytyche.contracts` (early task — the dependency currently points the wrong way; the engine consumes it via `recommendation_summary`)
 - New `src/pytyche/setup.py` containing `check_setup()` and `SetupReport`; warn-once-on-no-CUDA hook installed at first call to any public fit entry
-- `src/pytyche/__init__.py` re-exports the new top-level entries (`sequential_experiment`, `GeometricSchedule`, `FixedSchedule`, `ExplicitSchedule`, `Cell`, `BaselinePolicy`, `UniformPolicy`, `TreePolicy`, `Calibration`, `check_setup`, `SetupReport`, etc.)
-- `src/pytyche/target/sequential.py` reduced to internal scaffolding consumed by the new module; public symbols issue deprecation warnings
-- `pyproject.toml` reshape: base extras (`jax`, `bartz`, `numpyro`) form a fully functional CPU library; `[gpu]` extra upgrades JAX to `jax[cuda12]`
-- New SBC sweep wrapper to fit the shipped `clustered_realistic_v1` calibration artifact during release prep
+- Fit entry points: the `calibration=` NotImplementedError guard is replaced by post-fit `apply_calibration` delegation
+- `src/pytyche/__init__.py` re-exports the new top-level entries (`sequential_experiment`, `GeometricSchedule`, `FixedSchedule`, `ExplicitSchedule`, `Cell`, `BaselinePolicy`, `UniformPolicy`, `TreePolicy`, `check_setup`, `SetupReport`, etc.) and drops the legacy `run_sequential_targeting` / `TargetingSimConfig` exports
+- `src/pytyche/target/sequential.py` DELETED (no shims); consumer scripts (`run_sequential_targeting.py`, `run_targeting_sweep.py`, `run_dgp_sweep.py`) retired after their shared sweep-config helpers relocate to the surviving SBC sweep
+- `pyproject.toml` reshape: base dependencies gain `jax` (CPU) + `bartz` + `numpyro`; `[gpu]` extra upgrades JAX to `jax[cuda12]`; PyPI publication remains gated on bartz release engineering (deferred)
+- `pytyche/_data/calibration/` package-data plumbing ships empty; the shipped artifact and its fitting sweep are the calibration-track change's deliverables
 
 **Tests.**
 
@@ -108,17 +116,20 @@ Both dependencies land before this change finishes. The proposal here documents 
 
 **Documentation.**
 
-- Tutorial executes end-to-end (notebook execution mode flips from `off` to `auto` as part of this change's verification)
+- Tutorial executes end-to-end at docs-build time (removed from `nb_execution_excludepatterns` in `docs/conf.py`; the global `nb_execution_mode = "cache"` then executes it on cell changes — mirrors the L2 executed-tutorial conventions: CPU-pinned build execution at honest-but-modest sizes, Colab companion at GPU scale)
 - Glossary entries' `last-human-review` bumps to the change's archive date once verified
 - Frontmatter validator runs against every modified / created doc
 - Drift detector pre-vs-post on the polished tier (per `opsx:verify`)
 
 **Dependencies.**
 
-- Depends on `bartz-interface-migration` and `multi-arm-joint-hurdle-bcf` landing first. The interface contracts those changes ship to are documented in this change's design.md as consumed-from dependencies; the implementation lands when both upstream changes are verified.
+- All upstream gates archived (`bartz-interface-migration` 2026-06-06, `multi-arm-joint-hurdle-bcf` 2026-06-10, `pytyche-l2-power-user-api` 2026-06-11); implementation is unblocked. Runs in parallel with the calibration-track change (see Dependencies above).
 
 **Out of scope (for this change).**
 
+- Per-contrast (K ≥ 3) SBC machinery, the calibration artifact JSON schema, `Calibration.from_sweep` + the shipped `clustered_realistic_v1` artifact, the K ≥ 3 `apply_calibration` lift, the ptau p-curve extension, and the adaptive-regime SBC-through-the-loop sweep — all owned by the parallel calibration-track change (owner decision 2026-06-11).
+- `hypothesized_segments` on the constructor — dropped from the v0.2 signature (owner decision 2026-06-11); ships as a follow-up building on the declared level-partition design recorded in the archived L2 design.md.
+- bartz release engineering for PyPI publication — explicitly deferred to release prep; this change's pyproject reshape makes no install-from-PyPI claim.
 - Operator-hypothesis injection workflow beyond the API stub. The follow-up tutorial covers the actual demonstration.
 - Power simulation / design-space sweep surface (`pt.power(...)`, `pt.design.sweep(...)`). Captured as v0.3+ in the api-design-notes synthesis.
 - Platform handoff JSON schema (`NextRoundPlan.to_json()`). Deferred to a follow-up; v0.2 ships the structured Python dataclass as the canonical output.

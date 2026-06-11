@@ -2,7 +2,7 @@
 
 ### Requirement: pt.sequential_experiment returns a stateful iterable SequentialExperiment
 
-The public entry point `pt.sequential_experiment(*, generator, schedule, treatments, cells=None, hypothesized_segments=None, min_control_weight=0.05, min_explore_weight=0.05, max_segment_depth=3, min_segment_share=0.10, calibration=Calibration.skip(), graduation_rule=None, seed=0)` SHALL return a stateful `SequentialExperiment` instance. The instance SHALL be iterable: `next(exp)` advances the experiment by one round and returns the resulting `Experiment` snapshot. `for r in exp` iterates rounds until the schedule's `n_rounds` is exhausted (raising `StopIteration` at that point) or until the operator breaks. The constructor signature SHALL be canonical and locked at change-archive.
+The public entry point `pt.sequential_experiment(*, generator, schedule, treatments, cells=None, min_control_weight=0.05, min_explore_weight=0.05, max_segment_depth=3, min_segment_share=0.10, calibration=Calibration.skip(), graduation_rule=None, seed=0)` SHALL return a stateful `SequentialExperiment` instance. (A `hypothesized_segments` parameter was considered and dropped from the v0.2 signature — owner decision 2026-06-11; the declared level-partition design recorded in the archived `pytyche-l2-power-user-api` design.md is the follow-up's starting point.) The instance SHALL be iterable: `next(exp)` advances the experiment by one round and returns the resulting `Experiment` snapshot. `for r in exp` iterates rounds until the schedule's `n_rounds` is exhausted (raising `StopIteration` at that point) or until the operator breaks. The constructor signature SHALL be canonical and locked at change-archive.
 
 Configuration is fixed at construction. Per-round overrides happen at `advance()` call time, not via mutating the SequentialExperiment instance.
 
@@ -42,8 +42,9 @@ The Experiment SHALL compose the existing public `ObservedExperimentData` and `A
 - **GIVEN** an Experiment from `next(exp)`
 - **THEN** `experiment.round_idx` is a non-negative int
 - **AND** `experiment.observed` is an `ObservedExperimentData`
-- **AND** `experiment.analysis` is an `AnalysisResult` (the derived analysis output: comparisons + monitoring + segments + per-visitor CATEs; existing public type from `pytyche.contracts`)
+- **AND** `experiment.analysis` is an `AnalysisResult` (the derived analysis output: comparisons + segments + recommendation + per-visitor CATEs; existing public type from `pytyche.contracts`)
 - **AND** `experiment.posterior` is a `HurdleBCFResult` (the raw joint posterior — root primitive from which the analysis fields are derived; sibling field to `analysis`, not nested under it)
+- **AND** `experiment.analysis.posterior is experiment.posterior` (one joint posterior per round; the sibling fields reference the same object)
 - **AND** `experiment.observed` is an alias property returning `experiment.posterior.observed` (shorthand for the most common access pattern; no duplicate storage)
 - **AND** `experiment.cells_shipped` is a `list[Cell]` whose weights sum to 1.0 within `1e-6`
 - **AND** `experiment.cell_observations` is a `list[CellObservation]` matching the `cells_shipped` order
@@ -96,6 +97,25 @@ The generator's two return values distinguish sim mode from real-data mode by th
 - **WHEN** `next(exp)` is called
 - **THEN** the returned Experiment has `truth_comparison is None`
 
+### Requirement: The sim-mode generator adapter assigns per the plan's cells and records realized propensities
+
+The shipped sim-mode adapter (the wrapper exposing `pytyche.generators` templates as a `Generator`-conforming callable) SHALL assign each synthetic visitor per the plan's cell structure: visitors are allocated to cells by cell weight, then each visitor's treatment is drawn from that cell's `policy.assign(features, rng)` — `TreePolicy` routing happens at data-generation time, driving the template's `assign_and_observe` through its external `treatment_assignment` hook. The adapter SHALL NOT fall back to the templates' fixed `treatment_probabilities` path when a plan carries policy-routed cells.
+
+The adapter SHALL record each visitor's realized assignment propensities — the cell-weight-blended per-treatment probabilities `P(Z = k | x, plan) = Σ_c w_c · P_policy_c(k | x)` — into the reserved propensity columns of the returned `ObservedExperimentData` (`propensity` at K = 2; `propensity_1..propensity_{K−1}` at K ≥ 3, per the `bcf-public-api` observed-data extraction contract). Estimators continue to ignore these columns in v0.2 (the extraction adapter excludes them from the feature matrix; consumption is future estimator work for adaptively-collected data) — recording is continuity with the legacy validated loop and the prerequisite for any future design-based estimator.
+
+#### Scenario: Optimized-cell visitors route through TreePolicy at data-generation time
+- **GIVEN** a `NextRoundPlan` whose Optimized cell carries a `TreePolicy` whose `allocation_map` concentrates ≥ 0.9 weight on treatment `t` in leaf `l`
+- **WHEN** the sim-mode adapter generates a round from that plan
+- **THEN** among visitors assigned to the Optimized cell whose features route to leaf `l`, the empirical fraction receiving treatment `t` is consistent with the allocation weight (within sampling tolerance)
+- **AND** the template's `assign_and_observe` was driven via its `treatment_assignment` hook (not the fixed `treatment_probabilities` path)
+
+#### Scenario: Realized propensities populate the reserved columns
+- **GIVEN** a K = 3 SequentialExperiment in sim mode with a plan carrying Control + Explore + Optimized cells
+- **WHEN** the sim-mode adapter returns the round's `ObservedExperimentData`
+- **THEN** the visitors frame carries `propensity_1` and `propensity_2` columns with every value in `[0, 1]`
+- **AND** each row equals the cell-weight blend `Σ_c w_c · P_policy_c(k | x)` for that visitor (within floating-point tolerance)
+- **AND** at K = 2 the single reserved column `propensity` is populated instead
+
 ### Requirement: Schedule protocol drives per-round visitor counts
 
 The `Schedule` protocol SHALL expose:
@@ -140,24 +160,24 @@ The `SetupReport` carries:
 - `jax_devices: list[str]`
 - `cuda_available: bool`
 - `bartz_version: str`
-- `bartz_mv_primitives_available: bool`
-- `calibration_registry: list[str]` (shipped artifact names; `[]` only when the wheel has no calibration data)
+- `calibration_registry: list[str]` (shipped artifact names; `[]` when the wheel bundles no calibration data)
 - `recommended_install: str | None` (populated when CUDA is absent or another setup gap is detected)
 
 `check_setup()` SHALL be idempotent — calling it twice has no side effects beyond the second print.
 
 #### Scenario: SetupReport returns the documented fields
 - **WHEN** `pt.check_setup()` is called
-- **THEN** the returned object is a `SetupReport` instance with non-None values for `pytyche_version`, `jax_devices`, `cuda_available`, `bartz_version`, `bartz_mv_primitives_available`, `calibration_registry`
+- **THEN** the returned object is a `SetupReport` instance with non-None values for `pytyche_version`, `jax_devices`, `cuda_available`, `bartz_version`, `calibration_registry`
 - **AND** `recommended_install` is `None` when the CUDA wheel is installed and JAX reports a CUDA device; otherwise the field is a non-empty string containing the literal `'uv add'`
 
 #### Scenario: SetupReport is frozen
 - **WHEN** an attempt is made to assign to `report.cuda_available`
 - **THEN** `dataclasses.FrozenInstanceError` is raised
 
-#### Scenario: Calibration registry lists the shipped artifacts
-- **WHEN** `pt.check_setup().calibration_registry` is inspected on a v0.2 wheel install
-- **THEN** the list contains at minimum `'clustered_realistic_v1'`
+#### Scenario: Calibration registry lists the bundled artifacts
+- **WHEN** `pt.check_setup().calibration_registry` is inspected
+- **THEN** the list equals the artifact names present under `pytyche/_data/calibration/` (empty when none are bundled)
+- **AND** the shipped `'clustered_realistic_v1'` entry lands with the parallel calibration-track change, not this one — this change ships the registry plumbing and the directory as wheel `package-data`
 
 #### Scenario: check_setup is idempotent
 - **WHEN** `pt.check_setup()` is called twice in the same process

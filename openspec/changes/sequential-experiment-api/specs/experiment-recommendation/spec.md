@@ -35,7 +35,9 @@ The `cells` list SHALL satisfy the cell-weight sum-to-1 invariant. The `treatmen
 
 ### Requirement: GraduationRule protocol with default ExpectedLossRule
 
-The `GraduationRule` protocol SHALL expose `is_candidate(treatment: str, segment: DiscoveredSegment, history: list[Experiment]) -> bool`. The default shipped implementation SHALL be `ExpectedLossRule`, a frozen dataclass with the compound 5-threshold rule from `compare.variants.monitoring_recommendation` plus a sustained-rounds modifier.
+The `GraduationRule` protocol SHALL expose `is_candidate(treatment: str, segment: DiscoveredSegment, history: list[Experiment]) -> bool`. The default shipped implementation SHALL be `ExpectedLossRule`, a frozen dataclass with a compound threshold rule over the shipped per-round decision evidence — the `RecommendationSummary` fields `expected_loss_comparison` / `probability_positive` / `probability_better` produced by `posterior.recommendation_summary(treatment, segment=...)` (`l2-analysis-primitives`) — plus a sustained-rounds modifier. (The drafted citation of `compare.variants.monitoring_recommendation` predates the L2 rename; the threshold-family type `DecisionThresholds` relocates from `compare.variants` to `pytyche.contracts` as an early task of this change.)
+
+The probability and expected-loss inputs the rule consumes are computed from raw posterior draws in v0.2 — the calibration artifact's correction scope is intervals-only (`bcf-public-api`), so graduation runs on raw probabilities even when a calibration is attached (owner decision 2026-06-11, documented in the tutorial and the rule's docstring). When the p-curve extension lands in the parallel calibration-track change, graduation becomes calibrated with no API change here.
 
 `ExpectedLossRule` defaults:
 - `expected_loss_max: float = 0.005`
@@ -43,7 +45,7 @@ The `GraduationRule` protocol SHALL expose `is_candidate(treatment: str, segment
 - `p_better_threshold: float = 0.80`
 - `sustained_rounds: int = 2`
 
-`ExpectedLossRule.is_candidate(treatment, segment, history)` fires when, in this round's monitoring evaluation, `expected_loss_comparison < expected_loss_max` AND `probability_positive > p_positive_threshold` AND `probability_better > p_better_threshold`, AND this combination has held for at least `sustained_rounds` consecutive rounds in the history.
+`ExpectedLossRule.is_candidate(treatment, segment, history)` fires when, in this round's recommendation-summary evaluation, `expected_loss_comparison < expected_loss_max` AND `probability_positive > p_positive_threshold` AND `probability_better > p_better_threshold`, AND this combination has held for at least `sustained_rounds` consecutive rounds in the history.
 
 Operator-defined GraduationRule implementations are accepted on the `graduation_rule` parameter to `pt.sequential_experiment(...)`.
 
@@ -76,7 +78,7 @@ A `GraduationCandidate` SHALL be a frozen dataclass with:
 - `treatment: str` — the treatment name
 - `segment: DiscoveredSegment` — the discovered segment where graduation fired
 - `sustained_rounds: int` — count of consecutive rounds the rule has held
-- `latest_monitoring: RecommendationSummary` — the most recent per-round decision evidence (decision, expected losses, probability summaries; type renamed from `MonitoringRecommendation` by pytyche-l2-power-user-api)
+- `latest_recommendation: RecommendationSummary` — the most recent per-round decision evidence (decision, expected losses, probability summaries). The field is named for the L2 type (`MonitoringRecommendation` → `RecommendationSummary`); the drafted `latest_monitoring` name was renamed for the same what-is-it clarity (owner decision 2026-06-11)
 
 The library SHALL NOT auto-graduate any treatment-segment pair. Candidates are surfaced as structured data for the operator (or an automated workflow) to act on.
 
@@ -86,7 +88,7 @@ The library SHALL NOT auto-graduate any treatment-segment pair. Candidates are s
 - **THEN** `candidate.treatment` is a non-empty string in the treatments universe
 - **AND** `candidate.segment` is a `DiscoveredSegment`
 - **AND** `candidate.sustained_rounds >= 2` (default rule)
-- **AND** `candidate.latest_monitoring` is a `RecommendationSummary`
+- **AND** `candidate.latest_recommendation` is a `RecommendationSummary`
 
 #### Scenario: GraduationCandidate is frozen
 - **WHEN** an attempt is made to assign to `candidate.treatment` or `candidate.sustained_rounds`
@@ -98,18 +100,11 @@ The library SHALL NOT auto-graduate any treatment-segment pair. Candidates are s
 - **THEN** the candidates' treatments remain in the active treatments list (no automatic removal)
 - **AND** the candidates' cells continue to receive allocation per the recommendation engine
 
-### Requirement: TruthComparison carries sim-only per-round metrics
+### Requirement: Experiment.truth_comparison consumes the shipped TruthComparison (sim-only)
 
-In sim mode (generator returns truth), the library SHALL compute a `TruthComparison` for each round. The frozen dataclass carries:
+In sim mode (generator returns truth), the library SHALL populate `Experiment.truth_comparison` by calling the shipped `posterior.evaluate_against_truth(tree, truth)` primitive (`l2-analysis-primitives`), where `tree` is the round's policy-tree fit. The returned type is the existing `pytyche.analysis.TruthComparison` — shipped by `pytyche-l2-power-user-api` with exactly the fields the draft of this requirement defined (`cate_rmse`, `policy_accuracy`, `oracle_gap_rpv`, `rpv_policy`, `rpv_uniform`, `rpv_oracle`). This change defines NO new truth-comparison type and no per-round metric computation beyond that call.
 
-- `cate_rmse: float` — RMSE of estimated per-visitor CATE against truth
-- `policy_accuracy: float` — fraction of visitors whose recommended treatment matches the truth-optimal
-- `oracle_gap_rpv: float` — RPV regret of the recommended policy vs the oracle
-- `rpv_policy: float` — RPV under the recommended policy on this round's visitors
-- `rpv_uniform: float` — RPV under uniform-random allocation
-- `rpv_oracle: float` — RPV under the oracle policy
-
-In real-data mode (generator returns `truth=None`), the Experiment's `truth_comparison` field SHALL be `None`. The TruthComparison fields SHALL NOT be populated when truth is absent.
+In real-data mode (generator returns `truth=None`), the Experiment's `truth_comparison` field SHALL be `None`. No truth metrics are computed when truth is absent.
 
 #### Scenario: Sim mode populates TruthComparison
 - **GIVEN** a SequentialExperiment in sim mode (generator returns non-None truth) with one round completed
@@ -191,43 +186,21 @@ All methods are read-only; they do not mutate experiment state.
 - **WHEN** `exp_a.summary` and `exp_b.summary` are read
 - **THEN** the two strings are equal (no LLM, no random formatting)
 
-### Requirement: Calibration entry-class controls posterior correction
+### Requirement: The calibration choice is locked at construction and applied on-path
 
-The `pt.Calibration` entry-class SHALL expose two constructors:
+The `calibration` parameter on `pt.sequential_experiment(...)` SHALL accept either a `pytyche.calibrate.Calibration` artifact — the existing frozen type pinned by `l2-analysis-primitives` ("Calibration artifact carries the v0.2 minimal contract"); this change defines NO new calibration type — or the skip sentinel returned by `Calibration.skip()` (the classmethod this change adds to the shipped type via its `l2-analysis-primitives` delta). The choice is locked at construction.
 
-- `Calibration.from_sweep(name_or_path: str) -> Calibration` — load a calibration artifact. Resolution order: (1) match against the shipped registry; (2) treat as filesystem path; (3) raise `FileNotFoundError`.
-- `Calibration.skip() -> Calibration` — uncorrected posteriors with explicit labeling and a `UserWarning` on first fit.
+When a `Calibration` artifact is supplied, the engine SHALL apply it on-path each round through the same post-fit application the public surface uses — `posterior.apply_calibration(calibration)`, equivalently the fit entry points' `calibration=` kwarg (this change's `bcf-public-api` delta) — before `AnalysisResult` construction. Regime mismatches surface through `apply_calibration`'s existing `applies_to` `ValueError`; the engine adds no second validation path and never silently skips a supplied artifact.
 
-When `Calibration.from_sweep(...)` is supplied, the library SHALL apply the per-segment R(p) recalibration plus the scale-family correction to the BCF posterior before downstream AnalysisResult construction. The application is automatic — the operator does not choose which corrections to apply.
+When `Calibration.skip()` is supplied (the constructor default):
 
-When `Calibration.skip()` is supplied, the library SHALL emit `UserWarning` on the first fit of the SequentialExperiment and SHALL label the resulting posterior as uncalibrated via the `is_calibrated: bool` field on the posterior result type (per the `bcf-public-api` MODIFIED delta in the `pytyche-l2-power-user-api` change). `Experiment.analysis.is_calibrated` is a property delegating to `Experiment.posterior.is_calibrated`.
+- the library SHALL emit `UserWarning` on the SequentialExperiment's first fit ("running uncalibrated BCF posteriors; coverage may be miscalibrated at scale")
+- result objects carry `is_calibrated == False` — the existing posterior field; `AnalysisResult.is_calibrated` delegates to it per the `bcf-public-api` standing pins
+- the posterior is not modified and no artifact is attached
 
-The `Calibration` object SHALL be a frozen dataclass exposing the following public surface:
+The v0.2 correction scope is intervals-only (`bcf-public-api` result-dataclass requirement): probability and expected-loss fields are computed from raw draws even when an artifact is attached, so graduation runs on raw probabilities — see the ExpectedLossRule requirement.
 
-- `Calibration.name: str` — the resolved name (e.g., `'clustered_realistic_v1'`) or the source filesystem path
-- `Calibration.applies_to(observed: ObservedExperimentData) -> bool` — checks whether the observed dataset matches the regime the calibration sweep was fit on (outcome type, treatment cardinality, n-scale range)
-
-Internal state (R(p) curves, scale-family parameters, sweep metadata) SHALL live on private attributes (`_rp_curves`, `_scale_family`, `_metadata`) and SHALL NOT be part of the public surface.
-
-The shipped JSON artifact at `pytyche/_data/calibration/clustered_realistic_v1.json` SHALL carry:
-
-- `per_segment_rp_curves`: list of `(segmentation_rule, isotonic_breakpoints, isotonic_values)` tuples for the per-segment isotonic R(p) recalibration
-- `scale_family`: `(alpha, beta)` parameters for CI-width correction at scale
-- `metadata`: `{name, sweep_template, n_seeds, n_visitors_range, fitted_at, sweep_config_hash}`
-
-#### Scenario: from_sweep with shipped name resolves
-- **WHEN** `pt.Calibration.from_sweep('clustered_realistic_v1')` is called
-- **THEN** a `Calibration` instance is returned (no FileNotFoundError)
-- **AND** internal state references the shipped artifact at `pytyche/_data/calibration/clustered_realistic_v1.json`
-
-#### Scenario: from_sweep with filesystem path resolves
-- **GIVEN** a JSON file at `/tmp/my_sweep.json` with the correct calibration artifact shape
-- **WHEN** `pt.Calibration.from_sweep('/tmp/my_sweep.json')` is called
-- **THEN** a `Calibration` instance is returned
-
-#### Scenario: from_sweep with bad input raises
-- **WHEN** `pt.Calibration.from_sweep('nonexistent_name')` is called and there is no shipped artifact or filesystem path matching
-- **THEN** `FileNotFoundError` is raised with a message mentioning both resolution paths
+Owned by the parallel calibration-track change, NOT this one (owner decision 2026-06-11): the `from_sweep(name_or_path)` registry constructor and its resolution order, the artifact JSON schema, the shipped `clustered_realistic_v1` artifact, the per-contrast SBC machinery, and the K ≥ 3 `apply_calibration` lift. At this change's archive, on-path calibration is exercised end-to-end at K = 2 with a locally constructed artifact; the K = 3 canonical tutorial runs `Calibration.skip()` (with a forward pointer to the calibration tutorial) until the calibration track delivers.
 
 #### Scenario: skip emits warning and labels uncalibrated
 - **GIVEN** a SequentialExperiment constructed with `calibration=pt.Calibration.skip()`
@@ -236,27 +209,14 @@ The shipped JSON artifact at `pytyche/_data/calibration/clustered_realistic_v1.j
 - **AND** `experiment.posterior.is_calibrated is False`
 - **AND** `experiment.analysis.is_calibrated is False`
 
-#### Scenario: from_sweep does not emit the uncalibrated warning
-- **GIVEN** a SequentialExperiment constructed with `calibration=pt.Calibration.from_sweep('clustered_realistic_v1')`
+#### Scenario: A supplied artifact is applied on-path at K = 2
+- **GIVEN** a K = 2 SequentialExperiment in sim mode constructed with `calibration=` a `Calibration` artifact whose regime matches the generator's observed data
 - **WHEN** the first round advances via `next(exp)`
 - **THEN** no calibration-related `UserWarning` is emitted
-- **AND** `experiment.posterior.is_calibrated is True`
+- **AND** `experiment.posterior.is_calibrated is True` and `experiment.posterior.calibration` is the supplied artifact
 - **AND** `experiment.analysis.is_calibrated is True`
 
-#### Scenario: Calibration object carries the documented public surface
-- **GIVEN** `calibration = pt.Calibration.from_sweep('clustered_realistic_v1')`
-- **WHEN** the object is inspected
-- **THEN** `calibration.name == 'clustered_realistic_v1'`
-- **AND** `calibration.applies_to(observed)` is a callable returning bool
-- **AND** the object is a frozen dataclass (attempting `calibration.name = '...'` raises `FrozenInstanceError`)
-
-#### Scenario: applies_to reflects regime match
-- **GIVEN** `calibration = pt.Calibration.from_sweep('clustered_realistic_v1')` (fit on hurdle-outcome K=2 sweep at n=50k–2M)
-- **WHEN** `calibration.applies_to(observed)` is called with observed data of the matching regime
-- **THEN** the return value is `True`
-- **AND** `calibration.applies_to(observed)` returns `False` for observed data outside the regime (e.g., binary-outcome only, or K=10 multi-arm)
-
-#### Scenario: Shipped JSON artifact carries the documented fields
-- **WHEN** the file at `pytyche/_data/calibration/clustered_realistic_v1.json` is loaded as JSON
-- **THEN** the top-level dict contains keys `per_segment_rp_curves`, `scale_family`, `metadata`
-- **AND** `metadata` contains `name`, `sweep_template`, `n_seeds`, `n_visitors_range`, `fitted_at`, `sweep_config_hash`
+#### Scenario: Regime-mismatched artifact surfaces apply_calibration's ValueError
+- **GIVEN** a SequentialExperiment whose generator yields K = 3 observed data, constructed with `calibration=` an artifact fitted at `n_treatments=2`
+- **WHEN** the first round advances
+- **THEN** the `ValueError` from the `applies_to` regime check propagates to the caller (no silent skip, no engine-level catch-and-degrade)
