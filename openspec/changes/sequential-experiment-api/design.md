@@ -379,7 +379,7 @@ Exact wording lives in the tasks.md item; the design here is the enumeration.
 
 These items came up in the cross-change audit and are flagged for deeper maintainer review before archive. They are not blockers for the doc-first task work; they are surface items that may evolve the spec.
 
-- **§9.5 decision-theoretic inputs completeness.** The vision prescribed three inputs on the L1 result: `expected_loss_if_ship`, `expected_value_of_one_more_round`, `P(arm_k_is_best | cell)`. The current `ExpectedLossRule` covers expected-loss + p_positive + p_better but does not surface info-theoretic stopping value or per-cell P(arm-best) on `Experiment` / `NextRoundPlan` as decision-theoretic inputs. Pending review.
+- **§9.5 decision-theoretic inputs completeness.** The vision prescribed three inputs on the L1 result: `expected_loss_if_ship`, `expected_value_of_one_more_round`, `P(arm_k_is_best | cell)`. MOSTLY RESOLVED by pytyche-l2-power-user-api: `RecommendationSummary.expected_value_of_one_more_round` (closed-form preposterior EVSI; `docs/concepts/decision-theoretic-inputs.md`) and `DiscoveredSegment.arm_best_probabilities` (per-draw best-arm win frequencies, control included) ship on the L2 surface. Remaining L1 work: surface these through `Experiment` / `NextRoundPlan` rather than recompute.
 - **DiscoveredSegment / segment contract review.** Tutorial cells print `seg.rule`, `seg.gate_estimate`, `seg.gate_ci`, `seg.stability_score` without these being pinned by any spec scenario in this change set. The broader segment-contract review is owed — including its eventual relationship to a v1+ feature-repository / segment-repository / assignment-engine surface that may ship as a sister library or extension. Current v0.2 focus is pytyche / statistical-level outputs, not direct integration into serving platforms; the segment contract may evolve as that integration story lands.
 - **OutcomeType enum scenario for multi-arm bcf-public-api delta — RESOLVED (multi-arm implementation).** The premise was wrong: multi-arm's K ≥ 3 path consumes NO bartz multivariate primitive — the multivariate Stage-1b leaf math is computed in pytyche's own kernels with `jnp.linalg`, Stage 2 stays the scalar Gamma draw, and the joint hurdle kernel uses bartz only as tree-array utilities. The multi-arm delta's scenario "K = 3 multivariate update is computed in pytyche, not dispatched to bartz" pins exactly this. No enum-interface scenario is needed.
 - **Graduation candidate data model.** Per §`Posterior as the root primitive`, the current `GraduationCandidate(treatment, segment, sustained_rounds, latest_monitoring)` may be more prescriptive than the posterior-as-root framing wants. A simpler derived-predicate shape (graduation as a function over posterior + history rather than a structured artifact) may fit better. Pending design pass.
@@ -397,3 +397,51 @@ These items came up in the cross-change audit and are flagged for deeper maintai
 Both upstream changes have validated openspec drafts. This change's implementation cannot start until both upstreams archive. The doc-first tasks (§1–§5 of tasks.md) can proceed in parallel with the upstream implementation work.
 
 For the calibration registry: the shipped `clustered_realistic_v1.json` is produced by running the SBC sweep harness against `clustered_realistic` at canonical n-scale; the result is pinned and committed. The sweep is run as part of this change's task list, not as a prerequisite.
+
+## Handoff from pytyche-l2-power-user-api (recorded at its pre-archive, 2026-06-11)
+
+The L2 surface this change consumes is implemented; its deltas sync into
+the standing specs (`bcf-public-api`, `l2-analysis-primitives`,
+`l2-result-types`, `l2-visualization`, `calibration-dashboard`) at
+archive. Items deferred or discovered there that land here:
+
+- **(a) K=3 tutorial calibration restore.** The L2 tutorial's §4–5
+  calibration/decision sections run a K=2 detour (apply_calibration is
+  K=2-only in v0.2). When this change's per-contrast SBC machinery
+  ships, restore those sections to the tutorial's main K=3 posterior
+  (owner-confirmed follow-up).
+- **(b) Decision-theoretic inputs.** `expected_value_of_one_more_round`
+  and `arm_best_probabilities` ship on the L2 types (see the resolved
+  §9.5 item above). `Calibration.from_sweep` / `Calibration.skip`
+  build on the shipped `pytyche.calibrate.Calibration` artifact type
+  (regime metadata + `applies_to`; constructors are this change's
+  scope).
+- **(c) RecommendationSummary rename.** `MonitoringRecommendation` →
+  `RecommendationSummary` propagated into this change's
+  experiment-recommendation delta (type only). OPEN QUESTION for this
+  change's design pass: the `Experiment.latest_monitoring` FIELD name
+  predates the rename — consider `latest_recommendation` for the same
+  "what is it" clarity that motivated the type rename.
+- **(d) hypothesized_segments.** DROPPED from L2 `analyze` (owner
+  decision 2026-06-11): declared segments are compositional via
+  `recommendation_summary(segment=...)` / `thompson_allocation(segments=[...])`.
+  This change's `hypothesized_segments` parameter (task 7.2) should
+  build on the declared level-partition design recorded in L2 design.md
+  §"hypothesized_segments dropped from L2 analyze".
+- **(e) Tutorial GIF asset.** `pt.viz.experiment_evolution_gif` is live
+  and duck-types history rounds as `.cells` / `.tree`; rendering and
+  committing the L1 tutorial's GIF (L2 section 9) moved here, alongside
+  the L1 tutorial's executable surface (the L2 conf.py
+  execution-excludes `first-adaptive-experiment.md` until then).
+- **(f) Interactive-UX bundle.** tqdm-style MCMC progress reporting +
+  rich reprs (`_repr_html_` / tidy `__repr__`) on `AnalysisResult` /
+  `RecommendationSummary` / `Comparison`, so notebook cells can end
+  with bare expressions instead of print blocks. Related cleanup: the
+  GFR per-sweep timing prints measure async dispatch only (execution
+  time leaks into the next blocking print) — fold honest phase timing
+  into the same progress-reporting work.
+- **(g) Colab companion notebook.** Long-term executable-tutorial plan
+  (owner 2026-06-11): a Colab notebook reproducing the L2 tutorial at
+  real GPU scale (hundreds of thousands of visitors). Docs builds keep
+  the CPU-pinned n=2k executed version; a GPU CI runner may later take
+  over executed builds.

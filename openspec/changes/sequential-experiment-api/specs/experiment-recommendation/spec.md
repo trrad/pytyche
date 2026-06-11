@@ -76,7 +76,7 @@ A `GraduationCandidate` SHALL be a frozen dataclass with:
 - `treatment: str` — the treatment name
 - `segment: DiscoveredSegment` — the discovered segment where graduation fired
 - `sustained_rounds: int` — count of consecutive rounds the rule has held
-- `latest_monitoring: MonitoringRecommendation` — the most recent per-round monitoring evidence (decision, expected losses, probability summaries)
+- `latest_monitoring: RecommendationSummary` — the most recent per-round decision evidence (decision, expected losses, probability summaries; type renamed from `MonitoringRecommendation` by pytyche-l2-power-user-api)
 
 The library SHALL NOT auto-graduate any treatment-segment pair. Candidates are surfaced as structured data for the operator (or an automated workflow) to act on.
 
@@ -86,7 +86,7 @@ The library SHALL NOT auto-graduate any treatment-segment pair. Candidates are s
 - **THEN** `candidate.treatment` is a non-empty string in the treatments universe
 - **AND** `candidate.segment` is a `DiscoveredSegment`
 - **AND** `candidate.sustained_rounds >= 2` (default rule)
-- **AND** `candidate.latest_monitoring` is a `MonitoringRecommendation`
+- **AND** `candidate.latest_monitoring` is a `RecommendationSummary`
 
 #### Scenario: GraduationCandidate is frozen
 - **WHEN** an attempt is made to assign to `candidate.treatment` or `candidate.sustained_rounds`
