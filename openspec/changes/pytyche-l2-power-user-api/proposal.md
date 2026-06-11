@@ -33,17 +33,17 @@ The change also lands closely related additions that the doc-first drafting surf
 
 **Method-canonical analysis surface on result types.**
 
-- **NEW** `posterior.analyze(hypothesized_segments=None, ...) -> AnalysisResult` — derives comparisons, monitoring decision, discovered segments, per-visitor CATEs. Available on `HurdleBCFResult` / `ContinuousBCFResult` / `BinaryBCFResult` with shape-appropriate behavior.
+- **NEW** `posterior.analyze(hypothesized_segments=None, ...) -> AnalysisResult` — derives comparisons, the recommendation summary, discovered segments, per-visitor CATEs. Available on `HurdleBCFResult` / `ContinuousBCFResult` / `BinaryBCFResult` with shape-appropriate behavior.
 - **NEW** `posterior.fit_policy_tree(max_depth=3, min_segment_share=0.10, ...) -> PolicyTreeResult` — sklearn-backed segmentation fit on the per-visitor CATEs, with per-leaf Thompson allocation and stability scoring.
 - **NEW** `posterior.thompson_allocation(segments, epsilon=0.02) -> dict[int, dict[str, float]]` — per-segment per-treatment allocation from the joint posterior with ε-clip floor.
 - **NEW** `posterior.apply_calibration(calibration) -> <same posterior type>` — returns a new posterior with the per-segment R(p) recalibration and scale-family correction applied.
-- **NEW** `posterior.monitoring_recommendation(treatment, segment) -> MonitoringRecommendation` — the 5-threshold SHIP/STOP/CONTINUE decision for a single (treatment, segment) pair. Repositioned from `compare.variants` as a method on the posterior; the `compare.variants.monitoring_recommendation` function remains importable.
+- **NEW** `posterior.recommendation_summary(treatment, segment) -> RecommendationSummary` — the 5-threshold SHIP/STOP/CONTINUE decision for a single (treatment, segment) pair. Repositioned from `compare.variants` as a method on the posterior; the `compare.variants.recommendation_summary` function remains importable.
 - **NEW** `posterior.evaluate_against_truth(tree, truth) -> TruthComparison` — sim-mode evaluation (CATE RMSE, policy accuracy, oracle gap RPV). Raises `RuntimeError` in real-data mode (no truth available).
 - **NEW** Capability methods on result types: `posterior.has_credible_segments(threshold=0.80) -> bool`, `posterior.has_decomposition() -> bool`. Pure getters; no state mutation.
 
 **Function-form wrappers (thin delegates).**
 
-- **NEW** `pt.fit_policy_tree(posterior, ...)`, `pt.thompson_allocation(posterior, ...)`, `pt.apply_calibration(posterior, calibration)`, `pt.monitoring_recommendation(posterior, ...)`, `pt.evaluate_against_truth(posterior, ...)` — top-level wrappers delegating to the result-type methods. Documented as alternates to the canonical method form for callers who prefer functional style. Posterior-only — these primitives are for re-derivation from an existing fit; implicit re-fit on every call would be a footgun for the canonical sweep-over-alternatives workflow.
+- **NEW** `pt.fit_policy_tree(posterior, ...)`, `pt.thompson_allocation(posterior, ...)`, `pt.apply_calibration(posterior, calibration)`, `pt.recommendation_summary(posterior, ...)`, `pt.evaluate_against_truth(posterior, ...)` — top-level wrappers delegating to the result-type methods. Documented as alternates to the canonical method form for callers who prefer functional style. Posterior-only — these primitives are for re-derivation from an existing fit; implicit re-fit on every call would be a footgun for the canonical sweep-over-alternatives workflow.
 
 - **NEW** `pt.analyze(data, ...)` — polymorphic entry point. Dispatches on the first argument's type. Given `ObservedExperimentData`, runs `pt.fit(observed)` then calls `.analyze()` on the result and returns the `AnalysisResult` (one-shot fit-and-analyze for users who haven't fit yet). Given a posterior result type (`HurdleBCFResult`, `BinaryBCFResult`, `ContinuousBCFResult`), delegates to `posterior.analyze()` (function-form wrapper for callers who prefer functional style). Either form returns the same `AnalysisResult` shape.
 
@@ -83,7 +83,7 @@ The change also lands closely related additions that the doc-first drafting surf
 
 ### New Capabilities
 
-- `l2-analysis-primitives`: the method-canonical analysis surface on result types (`.analyze`, `.fit_policy_tree`, `.thompson_allocation`, `.apply_calibration`, `.monitoring_recommendation`, `.evaluate_against_truth`), the capability-detection methods (`.has_credible_segments`, `.has_decomposition`), the polymorphism contract across result types, the function-form wrappers (`pt.analyze` etc.), and the `pt.fit(observed, ...)` auto-selecting entry point.
+- `l2-analysis-primitives`: the method-canonical analysis surface on result types (`.analyze`, `.fit_policy_tree`, `.thompson_allocation`, `.apply_calibration`, `.recommendation_summary`, `.evaluate_against_truth`), the capability-detection methods (`.has_credible_segments`, `.has_decomposition`), the polymorphism contract across result types, the function-form wrappers (`pt.analyze` etc.), and the `pt.fit(observed, ...)` auto-selecting entry point.
 
 - `l2-result-types`: the `PolicyTreeResult` shape and tree data model, the stash-observed-on-posterior contract (`posterior.observed` field semantics, `observed_copy` parameter behavior, propagation through `apply_calibration` and other derivations), and the `DiscoveredSegment` field-shape pinning.
 
@@ -100,7 +100,7 @@ The change also lands closely related additions that the doc-first drafting surf
   - The `observed_copy` parameter on every fit entry point
   - The analysis-method contracts on each result type (so `posterior.analyze` is part of the locked surface, not just a convenience)
   - The `DiscoveredSegment` field-shape pinning
-  - The `MonitoringRecommendation` repositioning as a method on result types
+  - The `RecommendationSummary` repositioning as a method on result types
 
 ## Documentation Impact
 
@@ -119,7 +119,7 @@ The change also lands closely related additions that the doc-first drafting surf
 
 - New module `src/pytyche/analysis/` containing the analysis primitives (`fit_policy_tree`, `thompson_allocation`, `apply_calibration`, `analyze`, `evaluate_against_truth`). Method implementations on `HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult` delegate to these.
 - New module `src/pytyche/viz/` containing the five viz primitives. Matplotlib + imageio dependencies added to `pyproject.toml` base.
-- `src/pytyche/__init__.py` re-exports `pt.fit`, `pt.analyze`, `pt.fit_policy_tree`, `pt.thompson_allocation`, `pt.apply_calibration`, `pt.monitoring_recommendation`, `pt.evaluate_against_truth`, `pt.viz` (namespace), `PolicyTreeResult`, and the function-form wrappers.
+- `src/pytyche/__init__.py` re-exports `pt.fit`, `pt.analyze`, `pt.fit_policy_tree`, `pt.thompson_allocation`, `pt.apply_calibration`, `pt.recommendation_summary`, `pt.evaluate_against_truth`, `pt.viz` (namespace), `PolicyTreeResult`, and the function-form wrappers.
 - `src/pytyche/bcf/config.py` result dataclasses gain `observed: ObservedExperimentData` field; existing field inventory preserved.
 - `src/pytyche/bcf/{continuous,binary,hurdle/{compose,model}}.py` fit functions gain `observed_copy` parameter; the stash-on-posterior logic implemented as a small `_freeze_observed` helper.
 - `src/pytyche/contracts.py` — `DiscoveredSegment` docstring updated; field set unchanged.

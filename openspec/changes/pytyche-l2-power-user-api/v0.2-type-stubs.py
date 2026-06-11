@@ -37,7 +37,7 @@ from pytyche.contracts import (
     AnalysisResult,
     CalibrationTruth,
     DiscoveredSegment,
-    MonitoringRecommendation,
+    RecommendationSummary,
     ObservedExperimentData,
 )
 
@@ -304,7 +304,7 @@ class ExpectedLossRule:
       - probability_better > p_better_threshold
     AND has been firing for `sustained_rounds` consecutive rounds.
 
-    Defaults match the existing :class:`compare.variants.MonitoringThresholds`:
+    Defaults match the existing :class:`compare.variants.DecisionThresholds`:
       expected_loss_max=0.005, p_positive_threshold=0.95,
       p_better_threshold=0.80, sustained_rounds=2.
 
@@ -329,7 +329,7 @@ class GraduationCandidate:
     treatment: str
     segment: DiscoveredSegment             # existing public type
     sustained_rounds: int
-    latest_monitoring: MonitoringRecommendation  # existing public type
+    latest_recommendation: RecommendationSummary  # existing public type
 
 
 # ============================================================================

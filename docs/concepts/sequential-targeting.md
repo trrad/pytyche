@@ -245,8 +245,8 @@ Per-round primitives in order:
    raises `NotImplementedError` until the per-contrast SBC machinery
    ships with the sequential-surface calibration work.
 
-5. **Ship / stop / continue** — `posterior.monitoring_recommendation(
-   treatment, segment)` returns a `MonitoringRecommendation` with
+5. **Ship / stop / continue** — `posterior.recommendation_summary(
+   treatment, segment)` returns a `RecommendationSummary` with
    `decision`, `expected_loss_comparison`, `probability_positive`,
    `probability_better`, `probability_harmful`, and
    `expected_value_of_one_more_round`. `expected_value_of_one_more_round`
@@ -560,7 +560,7 @@ Not yet implemented.
 - [Working with the posterior](../tutorials/working-with-the-posterior.md)
   — hands-on walkthrough of each analysis primitive the sequential engine
   composes: `fit_policy_tree`, `thompson_allocation`, `apply_calibration`,
-  `monitoring_recommendation`
+  `recommendation_summary`
 - {doc}`overview` — what pytyche does and who it's for
 - {doc}`bcf-calibration-at-scale` — the benchmark results behind GATE RMSE
   comparisons cited above

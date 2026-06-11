@@ -1,4 +1,4 @@
-"""Tests for v2 comparison and monitoring.
+"""Tests for v2 comparison and recommendation.
 
 Pure unit logic — hand-crafted numpy arrays, no MCMC.
 """
@@ -9,15 +9,15 @@ import numpy as np
 import pytest
 
 from pytyche.compare.variants import (
-    MonitoringThresholds,
+    DecisionThresholds,
     compare_variants,
-    monitoring_recommendation,
+    recommendation_summary,
 )
 from pytyche.contracts import (
     ComparisonResult,
     Decision,
     DecompositionSamples,
-    MonitoringRecommendation,
+    RecommendationSummary,
 )
 from tests.conftest import EXACT
 
@@ -174,19 +174,19 @@ class TestCompareVariantsV2:
         assert mean_lift < 0.10  # definitely not percentage scale
 
 
-class TestMonitoringRecommendationV2:
-    def test_returns_monitoring_recommendation(self) -> None:
+class TestRecommendationSummaryV2:
+    def test_returns_recommendation_summary(self) -> None:
         comp = compare_variants(
             _BASELINE, _COMPARISON, "control", "treatment", "pct"
         )
-        rec = monitoring_recommendation(comp)
-        assert isinstance(rec, MonitoringRecommendation)
+        rec = recommendation_summary(comp)
+        assert isinstance(rec, RecommendationSummary)
 
     def test_decision_is_enum(self) -> None:
         comp = compare_variants(
             _BASELINE, _COMPARISON, "control", "treatment", "pct"
         )
-        rec = monitoring_recommendation(comp)
+        rec = recommendation_summary(comp)
         assert isinstance(rec.decision, Decision)
 
     def test_ship_when_all_conditions_met(self) -> None:
@@ -198,12 +198,12 @@ class TestMonitoringRecommendationV2:
             min_practical_effect=0.02,
         )
         # Use lenient thresholds that the clear winner should pass
-        thresholds = MonitoringThresholds(
+        thresholds = DecisionThresholds(
             expected_loss_tolerance=0.10,
             p_positive_threshold=0.50,
             p_better_threshold=0.50,
         )
-        rec = monitoring_recommendation(comp, thresholds)
+        rec = recommendation_summary(comp, thresholds)
         assert rec.decision is Decision.SHIP
 
     def test_stop_harm(self) -> None:
@@ -214,7 +214,7 @@ class TestMonitoringRecommendationV2:
             baseline, comparison, "control", "treatment", "pct",
             min_practical_effect=0.02,
         )
-        rec = monitoring_recommendation(comp)
+        rec = recommendation_summary(comp)
         assert rec.decision is Decision.STOP
 
     def test_stop_futility(self) -> None:
@@ -226,7 +226,7 @@ class TestMonitoringRecommendationV2:
             baseline, comparison, "control", "treatment", "pct",
             min_practical_effect=0.10,  # very high bar
         )
-        rec = monitoring_recommendation(comp)
+        rec = recommendation_summary(comp)
         assert rec.decision is Decision.STOP
 
     def test_continue_when_ambiguous(self) -> None:
@@ -238,7 +238,7 @@ class TestMonitoringRecommendationV2:
             baseline, comparison, "control", "treatment", "pct",
             min_practical_effect=0.02,
         )
-        rec = monitoring_recommendation(comp)
+        rec = recommendation_summary(comp)
         assert rec.decision is Decision.CONTINUE
 
     def test_ship_priority_over_harm(self) -> None:
@@ -251,27 +251,27 @@ class TestMonitoringRecommendationV2:
             min_practical_effect=0.02,
         )
         # Very lenient ship thresholds + very lenient harm threshold
-        thresholds = MonitoringThresholds(
+        thresholds = DecisionThresholds(
             expected_loss_tolerance=0.10,
             p_positive_threshold=0.50,
             p_better_threshold=0.50,
             harm_threshold=0.01,  # extremely low — would fire on anything
         )
-        rec = monitoring_recommendation(comp, thresholds)
+        rec = recommendation_summary(comp, thresholds)
         assert rec.decision is Decision.SHIP
 
     def test_custom_thresholds_used_and_stored(self) -> None:
         comp = compare_variants(
             _BASELINE, _COMPARISON, "control", "treatment", "pct"
         )
-        custom = MonitoringThresholds(
+        custom = DecisionThresholds(
             expected_loss_tolerance=0.005,
             p_positive_threshold=0.99,
             p_better_threshold=0.90,
             futility_threshold=0.10,
             harm_threshold=0.85,
         )
-        rec = monitoring_recommendation(comp, custom)
+        rec = recommendation_summary(comp, custom)
         assert rec.thresholds["expected_loss_tolerance"] == 0.005
         assert rec.thresholds["p_positive_threshold"] == 0.99
 
@@ -279,27 +279,27 @@ class TestMonitoringRecommendationV2:
         comp = compare_variants(
             _BASELINE, _COMPARISON, "control", "treatment", "pct"
         )
-        rec = monitoring_recommendation(comp)
+        rec = recommendation_summary(comp)
         assert rec.thresholds["expected_loss_tolerance"] == 0.01
         assert rec.thresholds["p_positive_threshold"] == 0.95
 
 
 class TestConfigValidation:
-    def test_monitoring_thresholds_p_positive_above_one(self) -> None:
+    def test_decision_thresholds_p_positive_above_one(self) -> None:
         with pytest.raises(ValueError, match="p_positive_threshold"):
-            MonitoringThresholds(p_positive_threshold=1.5)
+            DecisionThresholds(p_positive_threshold=1.5)
 
-    def test_monitoring_thresholds_p_positive_zero(self) -> None:
+    def test_decision_thresholds_p_positive_zero(self) -> None:
         with pytest.raises(ValueError, match="p_positive_threshold"):
-            MonitoringThresholds(p_positive_threshold=0.0)
+            DecisionThresholds(p_positive_threshold=0.0)
 
-    def test_monitoring_thresholds_negative_loss_tolerance(self) -> None:
+    def test_decision_thresholds_negative_loss_tolerance(self) -> None:
         with pytest.raises(ValueError, match="expected_loss_tolerance"):
-            MonitoringThresholds(expected_loss_tolerance=-0.01)
+            DecisionThresholds(expected_loss_tolerance=-0.01)
 
-    def test_monitoring_thresholds_zero_loss_tolerance(self) -> None:
+    def test_decision_thresholds_zero_loss_tolerance(self) -> None:
         with pytest.raises(ValueError, match="expected_loss_tolerance"):
-            MonitoringThresholds(expected_loss_tolerance=0.0)
+            DecisionThresholds(expected_loss_tolerance=0.0)
 
     def test_compare_invalid_lift_unit_raises(self) -> None:
         with pytest.raises(ValueError, match="lift_unit"):

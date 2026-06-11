@@ -277,8 +277,8 @@ print(r3.summary_one_line())
 ```
 
 After three rounds and 70,000 cumulative visitors, the policy
-tree's segmentation has matured. The monitoring rule's SHIP gate
-(`monitoring_recommendation` in `compare.variants`) has likely
+tree's segmentation has matured. The summary rule's SHIP gate
+(`recommendation_summary` in `compare.variants`) has likely
 fired for at least one leaf of the tree across the last two
 rounds. All three SHIP conditions held in that leaf's segment:
 expected loss below tolerance, probability of outperforming control
@@ -288,17 +288,17 @@ above 0.95, and probability of meaningful improvement above 0.80.
 candidates = exp.graduation_candidates(sustained_rounds=2)
 
 for cand in candidates:
-    monitoring = cand.latest_monitoring
+    summary = cand.latest_recommendation
     print(f"{cand.treatment} @ {cand.segment.rule}")
     print(f"  sustained over {cand.sustained_rounds} rounds")
     print(f"  expected loss if shipped: "
-          f"{monitoring.expected_loss_comparison:.4f}/visitor")
+          f"{summary.expected_loss_comparison:.4f}/visitor")
     print(f"  E[value of one more round]: "
-          f"{monitoring.expected_value_of_one_more_round:.4f}/visitor")
+          f"{summary.expected_value_of_one_more_round:.4f}/visitor")
     print(f"  P(outperforms control): "
-          f"{monitoring.probability_positive:.2f}")
+          f"{summary.probability_positive:.2f}")
     print(f"  P(meaningful improvement): "
-          f"{monitoring.probability_better:.2f}")
+          f"{summary.probability_better:.2f}")
     print(f"  80% CI of lift: ["
           f"{cand.segment.gate_ci[0]:+.4f}, "
           f"{cand.segment.gate_ci[1]:+.4f}]")
@@ -310,7 +310,7 @@ workflow) decides whether to promote one to broader rollout. The
 library does not auto-ship.
 
 `expected_value_of_one_more_round` is the v0.2 addition to the
-monitoring snapshot: the expected per-visitor reduction in regret
+summary snapshot: the expected per-visitor reduction in regret
 from running one more round at the same per-round n. A candidate
 where this value is near zero is one the experiment has effectively
 converged on — additional data is unlikely to change the decision.
@@ -372,7 +372,7 @@ for past in exp.history:
     print(f"Round {past.round_idx}: {past.summary_one_line()}")
 ```
 
-Each entry carries the round's posterior, comparisons, monitoring
+Each entry carries the round's posterior, comparisons, summary
 recommendation, discovered segments, cells shipped, per-cell
 observations, and recommendation for the next round.
 

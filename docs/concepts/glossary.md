@@ -385,7 +385,7 @@ policy tree
    approximately constant. One tree (not an ensemble),
    deterministic given the posterior + hyperparameters,
    user-inspectable as `PolicyTreeResult.tree`. Its leaves are the
-   segments downstream allocation, monitoring, and graduation
+   segments downstream allocation, recommendation, and graduation
    decisions operate on.
 
    This is NOT the {term}`BART forest`. The BART forest produces
@@ -500,7 +500,7 @@ joint posterior
    sensitivity checks).
 :::
 
-## Results, monitoring, graduation
+## Results, recommendations, graduation
 
 :::{glossary}
 PolicyTreeResult
@@ -537,13 +537,13 @@ PolicyTreeResult
    Defined as `pytyche.contracts.PolicyTreeResult`.
 
 decision
-   The monitoring engine's ship-or-continue-or-stop recommendation
+   The recommended ship-or-continue-or-stop call
    for a treatment versus baseline. A 3-value enum: `SHIP`,
    `CONTINUE`, `STOP`.
 
    Defined as `contracts.Decision`.
 
-monitoring recommendation
+recommendation summary
    A structured decision (`SHIP`, `CONTINUE`, or `STOP`) with
    supporting evidence: expected losses, probability of positive
    lift, probability of meaningful improvement, probability of
@@ -556,16 +556,16 @@ monitoring recommendation
    * **STOP (futility)** — `p_better < 0.05`
    * **CONTINUE** — default when no gate fires
 
-   Produced by `monitoring_recommendation()` in `compare.variants`.
+   Produced by `recommendation_summary()` in `compare.variants`.
    A {term}`graduation candidate` is a (treatment, segment) pair
-   whose monitoring recommendation has fired SHIP for N consecutive
+   whose recommendation summary has fired SHIP for N consecutive
    rounds.
 
-   Defined as `contracts.MonitoringRecommendation`.
+   Defined as `contracts.RecommendationSummary`.
 
 graduation candidate
-   A (treatment, segment) pair where the monitoring engine has
-   recommended SHIP for ≥ `sustained_rounds` consecutive rounds.
+   A (treatment, segment) pair where the recommendation has
+   fired SHIP for ≥ `sustained_rounds` consecutive rounds.
    The default rule fires when `expected_loss < tolerance` AND
    `p_positive > 0.95` AND `p_better > 0.80`, sustained over at
    least 2 rounds. Segments with `stability_score < 0.80` are
@@ -860,9 +860,9 @@ The contract types this glossary references and where they live:
 | Aligned visitor array | `AlignedVisitorArray` | `contracts` |
 | Decomposition samples | `DecompositionSamples` | `contracts` |
 | Comparison result | `ComparisonResult` | `contracts` |
-| Monitoring recommendation (type) | `MonitoringRecommendation` | `contracts` |
-| Monitoring recommendation (function) | `monitoring_recommendation()` | `compare.variants` |
-| Monitoring thresholds | `MonitoringThresholds` | `compare.variants` |
+| Recommendation summary (type) | `RecommendationSummary` | `contracts` |
+| Recommendation summary (function) | `recommendation_summary()` | `compare.variants` |
+| Decision thresholds | `DecisionThresholds` | `compare.variants` |
 | Analysis result | `AnalysisResult` | `contracts` |
 | Policy tree result | `PolicyTreeResult` | `contracts` |
 | Calibration | `Calibration` | `calibrate` |

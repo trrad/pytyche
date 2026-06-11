@@ -74,10 +74,10 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
 - **D10: New/migrated contracts** (pytyche.contracts): `DiscoveredSegment` pinned
   {id, rule, gate_estimate, gate_ci (80%), population_share (renamed from
   segment_pct; segment_size dropped), stability_score, arm_best_probabilities
-  (keyed by ALL variant names incl. control, sums to 1)}. `MonitoringRecommendation`
+  (keyed by ALL variant names incl. control, sums to 1)}. `RecommendationSummary`
   + `expected_value_of_one_more_round` (loss/visitor units; formula doc:
   docs/concepts/decision-theoretic-inputs.md). `AnalysisResult` {comparisons,
-  segments, monitoring, cate_per_visitor (n,) or (n,K-1), is_calibrated property}.
+  segments, recommendation, cate_per_visitor (n,) or (n,K-1), is_calibrated property}.
   `Comparison`/`Decomposition`/`ChannelLift` pinned. `PolicyTreeResult` frozen
   {tree: sklearn DecisionTreeClassifier (v0.2 sklearn-direct), segments,
   allocation_map (leaf→{variant: weight}, sums 1), stability_scores, observed}.
@@ -137,7 +137,7 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
 3b. Extraction adapter + reserved propensity names + control_name/treatment_names properties + tests
 4. freeze_observed (view/deep/ref) + wiring + Layer 0/3 tests
 5. pt.fit dispatch + edge cases + re-export + tests
-6. Analysis methods (_analyze/_policy_tree/_thompson/_calibrate + monitoring reposition +
+6. Analysis methods (_analyze/_policy_tree/_thompson/_calibrate + recommendation_summary reposition +
    evaluate_against_truth + capability methods) + tests
 7. Function-form wrappers + polymorphic pt.analyze + re-exports + tests
 8. viz implementation (5 primitives, lazy import, deps) + smoke tests + lazy invariant
@@ -153,7 +153,7 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
 - Code is PRE-rename: `JointGPUBCFResult` etc. in config.py:187-208;
   `fit_joint_hurdle_bcf` public in model.py; compose.py owns old `fit_hurdle_bcf`;
   top-level exports at __init__.py:27-32,72-77,135-136.
-- `compare.variants.monitoring_recommendation` at src/pytyche/compare/variants.py:230.
+- `compare.variants.recommendation_summary` at src/pytyche/compare/variants.py:230.
 - GPU present (Quadro RTX 5000) — GPU-tier fingerprint runs are local.
 - openspec validate clean at session start.
 
@@ -175,7 +175,7 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     ValueError on regime mismatch FIRES BEFORE the K≥3 guard). NEW spec requirement
     "Calibration artifact carries the v0.2 minimal contract" + NEW task 6.5a.
     L1 adds from_sweep/skip + registry later.
-  - `monitoring_recommendation(treatment, segment: DiscoveredSegment | None = None)` —
+  - `recommendation_summary(treatment, segment: DiscoveredSegment | None = None)` —
     None = global snapshot (new spec scenario). Tutorial gained a viz section
     (plot_segment_intervals + plot_policy_tree).
   - **Public fit wrappers take FLAT GPUBCFConfig-field kwargs** (num_chains, num_mcmc,
@@ -313,7 +313,7 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     modules in 12f4316 — orphaned cruft; it was never renamed to analyze).
     Resolution: AnalysisResult = SUMMARY surface (lean Comparison; samples via
     `analysis.posterior`); calibrate() rewired (lift_estimate, pinned
-    ci_level=0.80, decision-theoretic fields from monitoring); NEW
+    ci_level=0.80, decision-theoretic fields from the recommendation summary); NEW
     calibration-dashboard MODIFIED delta in this change pins the mapping and
     scrubs v1 spec cruft (claim_level field / INCONCLUSIVE_BOUNDED never existed
     in code).
@@ -322,7 +322,7 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     +arm_best_probabilities (all variants incl. control, sums to 1±1e-6),
     segment_pct→population_share, segment_size dropped, NaN stability = the
     not-computed sentinel — predicates verified fail-closed for NaN everywhere
-    else), DiscoveryProvenance population_share, MonitoringRecommendation +
+    else), DiscoveryProvenance population_share, RecommendationSummary +
     kw-only NaN-default expected_value_of_one_more_round (NaN = producer didn't
     compute; legacy compare path can't — EVOMR FORMULA STILL OPEN, lands with
     6.6 batch per the doc stub), AnalysisResult v2 (+posterior field repr=False;
@@ -344,9 +344,25 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     10 pyright errors in test_contracts.py are PRE-EXISTING — verified vs
     stashed tree). NOTE: pytyche.calibrate package import now pulls jax (via
     artifact→layered); top-level `import pytyche` stays light.
+- [x] **Batch 8b — RENAME (owner decision 2026-06-11, design.md §"RecommendationSummary
+  rename"):** `MonitoringRecommendation` → `RecommendationSummary`;
+  `AnalysisResult.monitoring` field → `recommendation`; future method =
+  `posterior.recommendation_summary(treatment, segment=None)`; v1
+  `compare.variants.monitoring_recommendation` → `recommendation_summary`,
+  `MonitoringThresholds` → `DecisionThresholds`. NO aliases. Rationale:
+  "monitoring" named the v1 calling context, not the content, and collided
+  with diagnostics/run_monitor; "snapshot" rejected as redundant (posterior
+  immutability makes point-in-time-ness structural). Swept: src, tests, all
+  delta specs, change artifacts, docs (glossary term/table, tutorials,
+  result-objects; sequential-targeting's generic lifecycle "monitoring"
+  prose deliberately kept). ALSO: the two contracts-type requirements in the
+  bcf-public-api delta moved MODIFIED → ADDED (no standing-spec counterpart
+  existed — latent sync failure). seq-exp-api artifacts still carry 4
+  old-name references → task 12.4(c). 181 tests green, pyright 0, ruff
+  clean, frontmatter validator clean.
 - NEXT: section 6 sub-batch 6-II (fit_policy_tree + stability bootstrap +
   thompson_allocation — the shared best-arm rule lands here; Phase A test
-  design first). Then 6-III (apply_calibration + monitoring_recommendation
+  design first). Then 6-III (apply_calibration + recommendation_summary
   reposition + EVOMR formula decision), 6-IV (analyze composition +
   evaluate_against_truth + capability methods + method attachment). Also
   pending: 3a.5 (sweep public migration), 3a.9 closure note, 4.2/4.5 (wiring

@@ -32,9 +32,9 @@ lets the operator wire them into whatever rule fits their business.
 The v0.2 public surface carries four decision-theoretic quantities
 across two types:
 
-**On `MonitoringRecommendation`** (extended from the v0.1 shape in
+**On `RecommendationSummary`** (extended from the v0.1 shape in
 `pytyche-l2-power-user-api/specs/bcf-public-api/spec.md` —
-"MonitoringRecommendation field set extends with
+"RecommendationSummary field set extends with
 expected_value_of_one_more_round"):
 
 - `expected_loss_baseline: float` — per-visitor regret of choosing
@@ -111,6 +111,6 @@ extended inputs.
   decision-theoretic inputs is the honest alternative to shipping a
   verdict.
 - API reference (post-implementation):
-  `pytyche.contracts.MonitoringRecommendation`,
+  `pytyche.contracts.RecommendationSummary`,
   `pytyche.contracts.DiscoveredSegment`,
   `pytyche.target.sequential.ExpectedLossRule`.

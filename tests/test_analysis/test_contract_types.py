@@ -6,7 +6,7 @@ Pins the frozen dataclasses of the L2 analysis surface:
   (new lean types — the rich ``ComparisonResult`` stays untouched),
   ``DiscoveredSegment`` (migrated, CONTRACT_VERSION 1 -> 2),
   ``DiscoveryProvenance`` (``segment_size`` -> ``population_share``),
-  ``MonitoringRecommendation`` (extended with
+  ``RecommendationSummary`` (extended with
   ``expected_value_of_one_more_round``), ``AnalysisResult`` (migrated to
   the v0.2 pinned shape, CONTRACT_VERSION 1 -> 2).
 - ``pytyche.analysis``: ``PolicyTreeResult`` (new package + module).
@@ -15,7 +15,7 @@ Pins the frozen dataclasses of the L2 analysis surface:
 Specs (authoritative):
   openspec/changes/pytyche-l2-power-user-api/specs/bcf-public-api/spec.md
     "AnalysisResult field inventory pinned"
-    "MonitoringRecommendation field set extends with
+    "RecommendationSummary field set extends with
      expected_value_of_one_more_round"
   openspec/changes/pytyche-l2-power-user-api/specs/l2-result-types/spec.md
     "PolicyTreeResult carries the documented field inventory"
@@ -54,8 +54,8 @@ from pytyche.contracts import (
     DiscoveredSegment,
     DiscoveryProvenance,
     EqRule,
-    MonitoringRecommendation,
     ObservedExperimentData,
+    RecommendationSummary,
     SegmentRule,
     VariantData,
 )
@@ -173,7 +173,7 @@ def _make_segment(**overrides: Any) -> DiscoveredSegment:
     return DiscoveredSegment(**kwargs)
 
 
-def _make_monitoring(**overrides: Any) -> MonitoringRecommendation:
+def _make_recommendation(**overrides: Any) -> RecommendationSummary:
     kwargs: dict[str, Any] = {
         "decision": Decision.CONTINUE,
         "expected_loss_baseline": 0.01,
@@ -184,7 +184,7 @@ def _make_monitoring(**overrides: Any) -> MonitoringRecommendation:
         "thresholds": {"expected_loss_tolerance": 0.005},
     }
     kwargs.update(overrides)
-    return MonitoringRecommendation(**kwargs)
+    return RecommendationSummary(**kwargs)
 
 
 def _make_analysis_result(**overrides: Any) -> AnalysisResult:
@@ -193,7 +193,7 @@ def _make_analysis_result(**overrides: Any) -> AnalysisResult:
         "metric": "revenue_per_visitor",
         "comparisons": [_make_comparison()],
         "segments": [],
-        "monitoring": _make_monitoring(),
+        "recommendation": _make_recommendation(),
         "cate_per_visitor": np.zeros(4, dtype=np.float64),
         "analyzed_at": datetime(2026, 6, 11),
         "posterior": _make_dummy_posterior(),
@@ -432,10 +432,10 @@ class TestDiscoveryProvenance:
 
 
 # ---------------------------------------------------------------------------
-# MonitoringRecommendation — extended with expected_value_of_one_more_round
+# RecommendationSummary — extended with expected_value_of_one_more_round
 # ---------------------------------------------------------------------------
 
-_LEGACY_MONITORING_FIELDS = {
+_LEGACY_RECOMMENDATION_FIELDS = {
     "decision",
     "expected_loss_baseline",
     "expected_loss_comparison",
@@ -446,25 +446,25 @@ _LEGACY_MONITORING_FIELDS = {
 }
 
 
-class TestMonitoringRecommendation:
+class TestRecommendationSummary:
     def test_expected_value_of_one_more_round_defaults_to_nan(self):
-        rec = _make_monitoring()
+        rec = _make_recommendation()
         assert math.isnan(rec.expected_value_of_one_more_round)
 
     def test_expected_value_of_one_more_round_explicit_value_carried(self):
-        rec = _make_monitoring(expected_value_of_one_more_round=0.0042)
+        rec = _make_recommendation(expected_value_of_one_more_round=0.0042)
         assert rec.expected_value_of_one_more_round == 0.0042
 
     def test_expected_value_of_one_more_round_is_kw_only(self):
         fields_by_name = {
-            f.name: f for f in dataclasses.fields(MonitoringRecommendation)
+            f.name: f for f in dataclasses.fields(RecommendationSummary)
         }
         assert "expected_value_of_one_more_round" in fields_by_name
         assert fields_by_name["expected_value_of_one_more_round"].kw_only is True
 
     def test_field_set_is_legacy_seven_plus_new(self):
-        names = {f.name for f in dataclasses.fields(MonitoringRecommendation)}
-        assert names == _LEGACY_MONITORING_FIELDS | {
+        names = {f.name for f in dataclasses.fields(RecommendationSummary)}
+        assert names == _LEGACY_RECOMMENDATION_FIELDS | {
             "expected_value_of_one_more_round"
         }
 
@@ -487,7 +487,7 @@ class TestAnalysisResult:
         assert result.metric == "revenue_per_visitor"
         assert isinstance(result.comparisons[0], Comparison)
         assert isinstance(result.segments[0], DiscoveredSegment)
-        assert isinstance(result.monitoring, MonitoringRecommendation)
+        assert isinstance(result.recommendation, RecommendationSummary)
         assert isinstance(result.cate_per_visitor, np.ndarray)
         assert result.analyzed_at == datetime(2026, 6, 11)
         assert result.posterior is posterior

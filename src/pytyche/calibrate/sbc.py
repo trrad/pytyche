@@ -5,7 +5,7 @@ that bridges analysis output to calibration records.
 
 ``calibrate`` consumes the v0.2 ``AnalysisResult`` SUMMARY surface:
 lean ``Comparison`` entries (point estimates and probabilities, no
-sample arrays) plus the ``MonitoringRecommendation`` decision-theoretic
+sample arrays) plus the ``RecommendationSummary`` decision-theoretic
 snapshot.  Anything needing posterior samples goes through the
 posterior itself, not through ``calibrate``.
 """
@@ -67,7 +67,7 @@ def _decision_correct(oracle: Decision, actual: Decision) -> bool:
 
     Args:
         oracle: What the oracle says should happen (ground-truth decision).
-        actual: What the monitoring system actually decided.
+        actual: The decision the analysis actually recommended.
     """
     if oracle == Decision.SHIP:
         return actual == Decision.SHIP
@@ -162,7 +162,7 @@ def calibrate(
 
     # D6: Field mapping
     oracle_decision = _oracle_decision(truth.effect, oracle)
-    actual_decision = result.monitoring.decision
+    actual_decision = result.recommendation.decision
 
     return CalibrationRecord(
         scenario_id=scenario_id,
@@ -180,10 +180,10 @@ def calibrate(
         # the 80% interval (no per-comparison ci_level on the v0.2 surface).
         ci_level=0.80,
         probability_positive=comparison.probability_positive,
-        probability_better=result.monitoring.probability_better,
-        probability_harmful=result.monitoring.probability_harmful,
-        expected_loss_baseline=result.monitoring.expected_loss_baseline,
-        expected_loss_comparison=result.monitoring.expected_loss_comparison,
+        probability_better=result.recommendation.probability_better,
+        probability_harmful=result.recommendation.probability_harmful,
+        expected_loss_baseline=result.recommendation.expected_loss_baseline,
+        expected_loss_comparison=result.recommendation.expected_loss_comparison,
         decision=actual_decision,
         oracle_decision=oracle_decision,
         decision_correct=_decision_correct(oracle_decision, actual_decision),

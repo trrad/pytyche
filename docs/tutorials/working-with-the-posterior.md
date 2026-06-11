@@ -435,7 +435,7 @@ rather than constructing the correction inline as above.
 
 ## §5 — Decision support
 
-`posterior.monitoring_recommendation(treatment, segment)` returns the
+`posterior.recommendation_summary(treatment, segment)` returns the
 decision-theoretic snapshot — the inputs you compose into a graduation
 rule. `segment=None` (the default) computes the global snapshot over
 all visitors for that treatment's contrast:
@@ -444,19 +444,19 @@ all visitors for that treatment's contrast:
 # Use the calibrated K=2 posterior for the decision-support example.
 treatment_name = calibrated.observed.treatment_names[0]
 
-monitoring = calibrated.monitoring_recommendation(
+summary = calibrated.recommendation_summary(
     treatment=treatment_name,
     segment=None,  # global contrast
 )
 
-print(f"decision:                         {monitoring.decision}")
-print(f"expected_loss_baseline:           {monitoring.expected_loss_baseline:.4f}/visitor")
-print(f"expected_loss_comparison:         {monitoring.expected_loss_comparison:.4f}/visitor")
-print(f"probability_positive:             {monitoring.probability_positive:.2f}")
-print(f"probability_better:               {monitoring.probability_better:.2f}")
-print(f"probability_harmful:              {monitoring.probability_harmful:.3f}")
+print(f"decision:                         {summary.decision}")
+print(f"expected_loss_baseline:           {summary.expected_loss_baseline:.4f}/visitor")
+print(f"expected_loss_comparison:         {summary.expected_loss_comparison:.4f}/visitor")
+print(f"probability_positive:             {summary.probability_positive:.2f}")
+print(f"probability_better:               {summary.probability_better:.2f}")
+print(f"probability_harmful:              {summary.probability_harmful:.3f}")
 print(f"expected_value_of_one_more_round: "
-      f"{monitoring.expected_value_of_one_more_round:.4f}/visitor")
+      f"{summary.expected_value_of_one_more_round:.4f}/visitor")
 ```
 
 `expected_value_of_one_more_round` is the v0.2 addition: the
@@ -475,23 +475,23 @@ The standard composition:
   cleared the ship threshold — the experiment has converged on an
   ambiguous answer.
 
-`analysis.monitoring` is the same global snapshot for the best
+`analysis.recommendation` is the same global snapshot for the best
 challenger (the treatment with the largest global posterior-mean
 contrast). Per-segment snapshots pass a `DiscoveredSegment`:
 
 ```{code-cell} ipython3
-# Per-segment monitoring recommendation.
+# Per-segment summary recommendation.
 analysis_cal = calibrated.analyze()
 if analysis_cal.segments:
     seg = analysis_cal.segments[0]
-    seg_monitoring = calibrated.monitoring_recommendation(
+    seg_summary = calibrated.recommendation_summary(
         treatment=treatment_name,
         segment=seg,
     )
     print(f"segment '{seg.rule}':")
-    print(f"  decision:        {seg_monitoring.decision}")
-    print(f"  P(lift > 0):     {seg_monitoring.probability_positive:.2f}")
-    print(f"  EVOR:            {seg_monitoring.expected_value_of_one_more_round:.4f}/visitor")
+    print(f"  decision:        {seg_summary.decision}")
+    print(f"  P(lift > 0):     {seg_summary.probability_positive:.2f}")
+    print(f"  EVOR:            {seg_summary.expected_value_of_one_more_round:.4f}/visitor")
 else:
     print("(no segments discovered at min_segment_share=0.10 threshold)")
 ```

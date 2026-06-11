@@ -28,7 +28,7 @@ the built-in `ExpectedLossRule` does not express.
 ## What exists today
 
 The current decision surface lives in
-`pytyche.compare.variants.monitoring_recommendation`, which applies a
+`pytyche.compare.variants.recommendation_summary`, which applies a
 five-threshold SHIP / STOP / CONTINUE decision against the posterior
 computed by `fit_hurdle_bcf`. That function is the exit point a custom
 `GraduationRule` will plug into once the protocol is stabilised.

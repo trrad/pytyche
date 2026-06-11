@@ -50,8 +50,8 @@ _LAZY: dict[str, str] = {
     "compute_scorecard": "pytyche.calibrate.scorecard",
     # COMPARE
     "compare_variants": "pytyche.compare.variants",
-    "monitoring_recommendation": "pytyche.compare.variants",
-    "MonitoringThresholds": "pytyche.compare.variants",
+    "recommendation_summary": "pytyche.compare.variants",
+    "DecisionThresholds": "pytyche.compare.variants",
     # CONTRACTS
     "AnalysisResult": "pytyche.contracts",
     "CalibrationBundle": "pytyche.contracts",
@@ -63,7 +63,7 @@ _LAZY: dict[str, str] = {
     "ComparisonResult": "pytyche.contracts",
     "Decision": "pytyche.contracts",
     "Decomposition": "pytyche.contracts",
-    "MonitoringRecommendation": "pytyche.contracts",
+    "RecommendationSummary": "pytyche.contracts",
     "ObservedExperimentData": "pytyche.contracts",
     # GENERATE
     "generate": "pytyche.generators.api",
@@ -105,9 +105,9 @@ if TYPE_CHECKING:
     from pytyche.calibrate.sbc import OracleConfig, calibrate  # noqa: F401
     from pytyche.calibrate.scorecard import ScenarioScorecard, compute_scorecard  # noqa: F401
     from pytyche.compare.variants import (  # noqa: F401
-        MonitoringThresholds,
+        DecisionThresholds,
         compare_variants,
-        monitoring_recommendation,
+        recommendation_summary,
     )
     from pytyche.contracts import (  # noqa: F401
         AnalysisResult,
@@ -120,8 +120,8 @@ if TYPE_CHECKING:
         ComparisonResult,
         Decision,
         Decomposition,
-        MonitoringRecommendation,
         ObservedExperimentData,
+        RecommendationSummary,
     )
     from pytyche.generators.api import generate  # noqa: F401
     from pytyche.generators.scenarios import PROFILES, TEMPLATES, build_catalog  # noqa: F401
@@ -197,7 +197,7 @@ __all__ = [
     "ContinuousGPUBCFResult", "BinaryGPUBCFResult", "JointGPUBCFResult",
     "compute_num_trees_tau",
     # COMPARE
-    "compare_variants", "monitoring_recommendation", "MonitoringThresholds",
+    "compare_variants", "recommendation_summary", "DecisionThresholds",
     # GENERATE
     "generate", "TEMPLATES", "PROFILES", "build_catalog",
     # ANALYSIS
@@ -211,5 +211,5 @@ __all__ = [
     "ClaimLevel", "Decision", "ObservedExperimentData", "AnalysisResult",
     "CalibrationRecord", "CalibrationTruth", "CalibrationBundle",
     "ChannelLift", "Comparison", "ComparisonResult", "Decomposition",
-    "MonitoringRecommendation",
+    "RecommendationSummary",
 ]

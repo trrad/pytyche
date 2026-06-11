@@ -16,7 +16,7 @@ Pytyche analyses return three result types, each with a distinct role:
 - `HurdleBCFResult` — the raw joint posterior from the BCF fit; the
   root primitive everything else is derived from.
 - `AnalysisResult` — the derived analysis output: comparisons,
-  monitoring decision, discovered segments, per-visitor CATEs. What
+  recommendation summary, discovered segments, per-visitor CATEs. What
   most analysis code consumes directly.
 - `Experiment` — the per-round snapshot from a {term}`sequential
   experiment`. Composes the posterior and the analysis with
@@ -108,7 +108,7 @@ loose_allocation = posterior.thompson_allocation(segments=..., epsilon=0.05)
 This is the "posterior is the root, helpers are derived" story made
 concrete. The analysis primitives (`posterior.fit_policy_tree`,
 `posterior.thompson_allocation`, `posterior.apply_calibration`,
-`posterior.monitoring_recommendation`) live as methods on the
+`posterior.recommendation_summary`) live as methods on the
 posterior; function-form wrappers (`pt.fit_policy_tree(posterior, ...)`
 etc.) are thin delegates for callers who prefer functional style. The
 {term}`sequential experiment` recommendation engine composes the
@@ -180,7 +180,7 @@ construction.
 
 ## `AnalysisResult`: derived analysis
 
-The derived analysis output. Combines comparisons, monitoring decision,
+The derived analysis output. Combines comparisons, the recommendation summary,
 discovered segments, and per-visitor CATEs into a single
 presentation-ready result. Returned by `posterior.analyze()` — the
 method derives the analysis fields from the posterior and the
@@ -194,7 +194,7 @@ analysis = posterior.analyze(
 )
 
 analysis.comparisons         # list[Comparison] — per-pair effects
-analysis.monitoring          # MonitoringRecommendation — SHIP/STOP/CONTINUE
+analysis.recommendation          # RecommendationSummary — SHIP/STOP/CONTINUE
                              # 5-threshold compound rule
 analysis.segments            # list[DiscoveredSegment] — HTE segments
                              # with gate_estimate, gate_ci, stability_score
@@ -227,7 +227,7 @@ for seg in analysis.segments:
         print(f"  {seg.rule}: lift {seg.gate_estimate:+.3f}")
 
 # Apply the canonical 5-threshold decision rule
-match analysis.monitoring.decision:
+match analysis.recommendation.decision:
     case Decision.SHIP:
         print("Ready to roll out broadly")
     case Decision.CONTINUE:
@@ -236,7 +236,7 @@ match analysis.monitoring.decision:
         print("Pull the treatment")
 ```
 
-`MonitoringRecommendation` carries the full decision-theoretic snapshot
+`RecommendationSummary` carries the full decision-theoretic snapshot
 for a treatment contrast. Its field set:
 
 - `decision: Decision` — SHIP / CONTINUE / STOP from the 5-threshold compound rule
@@ -280,7 +280,7 @@ r.posterior                  # HurdleBCFResult
 # derived analysis
 r.analysis                   # AnalysisResult
 r.analysis.segments
-r.analysis.monitoring
+r.analysis.recommendation
 
 # round context
 r.round_idx                  # int

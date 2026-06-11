@@ -82,7 +82,7 @@ Every posterior result type (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBC
 - `fit_policy_tree(max_depth=3, min_segment_share=0.10, **kwargs) -> PolicyTreeResult`
 - `thompson_allocation(segments, epsilon=0.02) -> dict[int, dict[str, float]]` — `epsilon` is the internal Thompson safety-net floor (`ε/K` per active treatment in the per-leaf allocation). It is NOT the user-facing controls-retention dial; controls retention is `min_control_weight` / `min_explore_weight` at the L1 `pt.sequential_experiment` surface. Documented here for transparency; rarely worth overriding. See `api-design-notes` §11 three-layer reconciliation.
 - `apply_calibration(calibration: Calibration) -> <same result type>` (returns new instance with calibration applied)
-- `monitoring_recommendation(treatment: str, segment: DiscoveredSegment | None = None) -> MonitoringRecommendation` — `segment=None` computes the global (all-visitors) snapshot for that treatment's contrast; passing a `DiscoveredSegment` restricts the computation to the segment's members
+- `recommendation_summary(treatment: str, segment: DiscoveredSegment | None = None) -> RecommendationSummary` — `segment=None` computes the global (all-visitors) snapshot for that treatment's contrast; passing a `DiscoveredSegment` restricts the computation to the segment's members
 - `evaluate_against_truth(tree: PolicyTreeResult, truth: CalibrationTruth) -> TruthComparison` (sim-mode only)
 
 These methods SHALL be polymorphic across the three result types — each implementation does the right thing for its posterior shape (continuous, binary, hurdle), returning the same return-type contract.
@@ -94,7 +94,7 @@ The methods SHALL reach into `self.observed` for the inputs they need, through t
 - **WHEN** `posterior.analyze(hypothesized_segments=["device_type"])` is called
 - **THEN** the returned object is an `AnalysisResult` instance
 - **AND** `analysis.segments` is a `list[DiscoveredSegment]`
-- **AND** `analysis.monitoring` is a `MonitoringRecommendation`
+- **AND** `analysis.recommendation` is a `RecommendationSummary`
 - **AND** `analysis.cate_per_visitor` is populated when HTE estimation ran
 
 #### Scenario: fit_policy_tree defaults match the L1 surface
@@ -125,16 +125,16 @@ The methods SHALL reach into `self.observed` for the inputs they need, through t
 - **AND** `returned.observed is posterior.observed` (shared view; no re-cloning)
 - **AND** the calibrated posterior carries the same observed-stashing semantics as the original
 
-#### Scenario: monitoring_recommendation returns MonitoringRecommendation
+#### Scenario: recommendation_summary returns RecommendationSummary
 - **GIVEN** a posterior + a treatment name + a `DiscoveredSegment`
-- **WHEN** `posterior.monitoring_recommendation(treatment="low_promo", segment=seg)` is called
-- **THEN** the returned object is a `MonitoringRecommendation` with fields `decision`, `expected_loss_comparison`, `probability_positive`, `probability_better`, `probability_harmful`, `expected_loss_baseline`, `thresholds`
+- **WHEN** `posterior.recommendation_summary(treatment="low_promo", segment=seg)` is called
+- **THEN** the returned object is a `RecommendationSummary` with fields `decision`, `expected_loss_comparison`, `probability_positive`, `probability_better`, `probability_harmful`, `expected_loss_baseline`, `thresholds`
 
-#### Scenario: monitoring_recommendation with segment=None is the global snapshot
+#### Scenario: recommendation_summary with segment=None is the global snapshot
 - **GIVEN** a posterior and a treatment name
-- **WHEN** `posterior.monitoring_recommendation(treatment="low_promo")` is called (segment omitted, default `None`)
-- **THEN** the returned `MonitoringRecommendation` is computed over ALL visitors' contrast samples for that treatment (no segment restriction)
-- **AND** for the best challenger (largest global posterior-mean contrast), the result equals `posterior.analyze().monitoring` field-for-field (the `AnalysisResult` global snapshot is this same computation)
+- **WHEN** `posterior.recommendation_summary(treatment="low_promo")` is called (segment omitted, default `None`)
+- **THEN** the returned `RecommendationSummary` is computed over ALL visitors' contrast samples for that treatment (no segment restriction)
+- **AND** for the best challenger (largest global posterior-mean contrast), the result equals `posterior.analyze().recommendation` field-for-field (the `AnalysisResult` global snapshot is this same computation)
 
 #### Scenario: evaluate_against_truth populates sim-mode metrics
 - **GIVEN** a posterior + a `PolicyTreeResult` + a `CalibrationTruth`
@@ -183,7 +183,7 @@ Top-level function-form wrappers SHALL exist for each analysis method as thin de
 - `pt.fit_policy_tree(posterior, **kwargs)` → `posterior.fit_policy_tree(**kwargs)`
 - `pt.thompson_allocation(posterior, **kwargs)` → `posterior.thompson_allocation(**kwargs)`
 - `pt.apply_calibration(posterior, calibration)` → `posterior.apply_calibration(calibration)`
-- `pt.monitoring_recommendation(posterior, **kwargs)` → `posterior.monitoring_recommendation(**kwargs)`
+- `pt.recommendation_summary(posterior, **kwargs)` → `posterior.recommendation_summary(**kwargs)`
 - `pt.evaluate_against_truth(posterior, **kwargs)` → `posterior.evaluate_against_truth(**kwargs)`
 
 Function-form wrappers SHALL be re-exported at the top-level `pytyche` namespace. The function form SHALL return identical results to the method form when both are called with equivalent arguments.
@@ -198,7 +198,7 @@ Function-form wrappers SHALL be re-exported at the top-level `pytyche` namespace
 - **THEN** the two returned dicts are equal (same per-segment per-treatment weights within `1e-9`)
 
 #### Scenario: All function-form wrappers are re-exported at top level
-- **WHEN** `from pytyche import analyze, fit_policy_tree, thompson_allocation, apply_calibration, monitoring_recommendation, evaluate_against_truth` is executed in a fresh interpreter
+- **WHEN** `from pytyche import analyze, fit_policy_tree, thompson_allocation, apply_calibration, recommendation_summary, evaluate_against_truth` is executed in a fresh interpreter
 - **THEN** all six names resolve without ImportError
 
 ### Requirement: pt.analyze is polymorphic over data type
@@ -240,7 +240,7 @@ At K = 2 the rule reduces to the existing `δ > 0` decision, so the binary-arm b
 
 - **`thompson_allocation`**: a segment's per-arm allocation is the fraction of posterior draws in which that arm is best under the rule — control included (control wins a draw exactly when every contrast is non-positive) — followed by the ε-clip floor and renormalization. The per-segment dict keys are variant names (control plus all treatments).
 - **`fit_policy_tree`**: tree labels are `best_arm` applied to each visitor's posterior-MEAN contrast vector; the sklearn tree is fit as a multiclass classifier (binary at K = 2 — unchanged). A leaf's recommended arm is its majority label. `DiscoveredSegment.gate_estimate` / `gate_ci` are computed on the in-segment contrast of the segment's recommended arm; for control-recommended segments they are computed on the maximum-mean contrast (the strongest challenger — non-positive by construction), so the gate quantifies how close the best challenger came.
-- **`analyze`**: `comparisons` carries one `Comparison` per treatment (its contrast vs control); `cate_per_visitor` is `(n, K − 1)`; the global `monitoring` snapshot is computed for the best challenger (largest global posterior-mean contrast) per the `bcf-public-api` `AnalysisResult` requirement.
+- **`analyze`**: `comparisons` carries one `Comparison` per treatment (its contrast vs control); `cate_per_visitor` is `(n, K − 1)`; the global `recommendation` summary is computed for the best challenger (largest global posterior-mean contrast) per the `bcf-public-api` `AnalysisResult` requirement.
 - **`evaluate_against_truth`**: `cate_rmse` pools squared errors across all `n × (K − 1)` contrast entries against `CalibrationTruth.contrast_cate_per_visitor`; `policy_accuracy` is the fraction of visitors whose predicted best arm equals the truth best arm (the same rule applied to the truth contrast vectors); the oracle-gap metrics evaluate the realized RPV of the predicted policy against the oracle policy under the truth surfaces.
 - **`apply_calibration`**: K = 2 only in this change. At K ≥ 3 it SHALL raise `NotImplementedError` naming the missing piece — per-contrast R(p) recalibration requires the per-contrast SBC machinery, which lands with the `sequential-experiment-api` calibration-artifact work. There is no silent reuse of a K = 2 calibration across contrasts; `Calibration.applies_to` regime-matching additionally rejects cross-regime artifacts.
 

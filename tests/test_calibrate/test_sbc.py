@@ -2,7 +2,7 @@
 
 calibrate() consumes the v0.2 AnalysisResult summary surface: a lean
 Comparison (point estimates + probabilities, no sample arrays) plus the
-MonitoringRecommendation decision-theoretic snapshot.
+RecommendationSummary decision-theoretic snapshot.
 
 Pure unit tests: no MCMC, no statistical markers needed.
 """
@@ -33,7 +33,7 @@ from pytyche.contracts import (
     Decision,
     Decomposition,
     MetricFamily,
-    MonitoringRecommendation,
+    RecommendationSummary,
 )
 
 # ---------------------------------------------------------------------------
@@ -253,7 +253,7 @@ def _make_dummy_posterior() -> BinaryBCFResult:
     return BinaryBCFResult(**kwargs)
 
 
-def _make_monitoring(
+def _make_recommendation(
     decision: Decision = Decision.SHIP,
     *,
     probability_positive: float = 0.85,
@@ -261,14 +261,14 @@ def _make_monitoring(
     probability_harmful: float = 0.05,
     expected_loss_baseline: float = 0.001,
     expected_loss_comparison: float = 0.002,
-) -> MonitoringRecommendation:
-    """Minimal MonitoringRecommendation for test fixtures.
+) -> RecommendationSummary:
+    """Minimal RecommendationSummary for test fixtures.
 
     On the v0.2 surface this is where calibrate() reads the
     decision-theoretic snapshot (probability_better / probability_harmful /
     expected losses) — on v1 these lived on the rich ComparisonResult.
     """
-    return MonitoringRecommendation(
+    return RecommendationSummary(
         decision=decision,
         expected_loss_baseline=expected_loss_baseline,
         expected_loss_comparison=expected_loss_comparison,
@@ -314,19 +314,19 @@ def _make_hurdle_comparison() -> Comparison:
 def _make_binary_result(
     comparisons: list[Comparison] | None = None,
     metric: str = "conversion_rate",
-    monitoring: MonitoringRecommendation | None = None,
+    recommendation: RecommendationSummary | None = None,
 ) -> AnalysisResult:
     """Hand-crafted v0.2 AnalysisResult for conversion_rate."""
     if comparisons is None:
         comparisons = [_make_binary_comparison()]
-    if monitoring is None:
-        monitoring = _make_monitoring()
+    if recommendation is None:
+        recommendation = _make_recommendation()
     return AnalysisResult(
         experiment_id="exp-001",
         metric=metric,
         comparisons=comparisons,
         segments=[],
-        monitoring=monitoring,
+        recommendation=recommendation,
         cate_per_visitor=np.array([0.02, 0.02, 0.02]),
         analyzed_at=datetime(2026, 1, 15, 12, 0, 0),
         posterior=_make_dummy_posterior(),
@@ -340,7 +340,7 @@ def _make_hurdle_result() -> AnalysisResult:
         metric="revenue_per_visitor",
         comparisons=[_make_hurdle_comparison()],
         segments=[],
-        monitoring=_make_monitoring(
+        recommendation=_make_recommendation(
             probability_positive=0.90,
             probability_better=0.75,
             probability_harmful=0.03,
@@ -508,18 +508,18 @@ class TestBinaryFieldMapping:
         assert record.ci_level == 0.80  # pinned convention; no per-comparison field
         assert record.probability_positive == comparison.probability_positive
 
-        # From monitoring (the global decision-theoretic snapshot)
-        assert record.probability_better == result.monitoring.probability_better
-        assert record.probability_harmful == result.monitoring.probability_harmful
-        assert record.expected_loss_baseline == result.monitoring.expected_loss_baseline
+        # From recommendation (the global decision-theoretic snapshot)
+        assert record.probability_better == result.recommendation.probability_better
+        assert record.probability_harmful == result.recommendation.probability_harmful
+        assert record.expected_loss_baseline == result.recommendation.expected_loss_baseline
         assert (
             record.expected_loss_comparison
-            == result.monitoring.expected_loss_comparison
+            == result.recommendation.expected_loss_comparison
         )
-        assert record.decision == result.monitoring.decision
+        assert record.decision == result.recommendation.decision
 
         # Oracle evaluation: effect=0.02 > ship_threshold=0.01 → oracle says SHIP
-        # monitoring decision is also SHIP → correct
+        # recommendation decision is also SHIP → correct
         assert record.decision_correct is True
         assert record.regret == 0.0
 
@@ -558,9 +558,9 @@ class TestHurdleFieldMapping:
 class TestSummarySurfaceFieldMapping:
     """Every mapped CalibrationRecord field equals its source on the v0.2 surface.
 
-    All values on the Comparison and the MonitoringRecommendation are
+    All values on the Comparison and the RecommendationSummary are
     distinct, so a cross-wired mapping (e.g. probability_positive read from
-    monitoring instead of the comparison) cannot pass.
+    recommendation instead of the comparison) cannot pass.
     """
 
     def test_every_mapped_field_equals_its_source(self) -> None:
@@ -571,7 +571,7 @@ class TestSummarySurfaceFieldMapping:
             lift_ci=(0.004, 0.021),
             decomposition=None,
         )
-        monitoring = MonitoringRecommendation(
+        recommendation = RecommendationSummary(
             decision=Decision.CONTINUE,
             expected_loss_baseline=0.0031,
             expected_loss_comparison=0.0017,
@@ -580,7 +580,7 @@ class TestSummarySurfaceFieldMapping:
             probability_harmful=0.07,
             thresholds={"expected_loss_tolerance": 0.005},
         )
-        result = _make_binary_result(comparisons=[comparison], monitoring=monitoring)
+        result = _make_binary_result(comparisons=[comparison], recommendation=recommendation)
         truth = _make_binary_truth()
 
         record = calibrate(result, truth, _DEFAULT_ORACLE, "mapping-scenario", 99)
@@ -591,7 +591,7 @@ class TestSummarySurfaceFieldMapping:
         assert record.ci_high == 0.021
         assert record.probability_positive == 0.87
 
-        # From the monitoring snapshot
+        # From the recommendation snapshot
         assert record.probability_better == 0.66
         assert record.probability_harmful == 0.07
         assert record.expected_loss_baseline == 0.0031
@@ -608,26 +608,26 @@ class TestSummarySurfaceFieldMapping:
 
 
 class TestPosteriorSummaryFields:
-    """probability_better and probability_harmful are forwarded from result.monitoring."""
+    """probability_better and probability_harmful are forwarded from result.recommendation."""
 
-    def test_probability_better_forwarded_from_monitoring(self) -> None:
-        # MonitoringRecommendation with a known probability_better value
-        monitoring = _make_monitoring(
+    def test_probability_better_forwarded_from_recommendation(self) -> None:
+        # RecommendationSummary with a known probability_better value
+        recommendation = _make_recommendation(
             probability_better=0.85, probability_harmful=0.03
         )
-        result = _make_binary_result(monitoring=monitoring)
+        result = _make_binary_result(recommendation=recommendation)
         truth = _make_binary_truth()
 
         record = calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
         assert record.probability_better == 0.85
 
-    def test_probability_harmful_forwarded_from_monitoring(self) -> None:
-        # MonitoringRecommendation with a known probability_harmful value
-        monitoring = _make_monitoring(
+    def test_probability_harmful_forwarded_from_recommendation(self) -> None:
+        # RecommendationSummary with a known probability_harmful value
+        recommendation = _make_recommendation(
             probability_better=0.85, probability_harmful=0.03
         )
-        result = _make_binary_result(monitoring=monitoring)
+        result = _make_binary_result(recommendation=recommendation)
         truth = _make_binary_truth()
 
         record = calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
@@ -636,7 +636,7 @@ class TestPosteriorSummaryFields:
 
     def test_probability_better_is_float(self) -> None:
         result = _make_binary_result(
-            monitoring=_make_monitoring(probability_better=0.85)
+            recommendation=_make_recommendation(probability_better=0.85)
         )
         truth = _make_binary_truth()
 
@@ -646,7 +646,7 @@ class TestPosteriorSummaryFields:
 
     def test_probability_harmful_is_float(self) -> None:
         result = _make_binary_result(
-            monitoring=_make_monitoring(probability_harmful=0.03)
+            recommendation=_make_recommendation(probability_harmful=0.03)
         )
         truth = _make_binary_truth()
 

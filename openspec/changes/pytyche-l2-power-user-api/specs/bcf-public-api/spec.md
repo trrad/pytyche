@@ -87,7 +87,7 @@ The observed-stashing semantics are defined in the `l2-result-types` capability 
 
 `fit_hurdle_bcf(observed, *, pooling: Literal["joint", "independent"] = "joint", ...)` SHALL fold the joint shared-tree and the independent two-stage hurdle fits under one signature. `pooling="joint"` (the default) runs the canonical joint shared-tree MCMC — both forests share tree topology, leaf values are per-channel, and grow/prune accept/reject uses the joint hurdle log-marginal. `pooling="independent"` runs the literature-baseline two-stage fit — `fit_binary_bcf` for conversion, `fit_continuous_bcf` for log-severity on converters, posterior-composed RPV CATEs.
 
-Both modes SHALL return a `HurdleBCFResult` carrying `rpv_cate_samples` and the channel-specific sample fields (point estimates are derived downstream — e.g. `AnalysisResult.cate_per_visitor` — not stored on the posterior). `HurdleBCFResult` SHALL carry a `pooling: Literal["joint", "independent"]` field reflecting which mode produced it. Downstream analysis methods (`analyze`, `fit_policy_tree`, `thompson_allocation`, `apply_calibration`, `monitoring_recommendation`, `evaluate_against_truth`, `has_credible_segments`, `has_decomposition`) SHALL work identically regardless of `pooling`.
+Both modes SHALL return a `HurdleBCFResult` carrying `rpv_cate_samples` and the channel-specific sample fields (point estimates are derived downstream — e.g. `AnalysisResult.cate_per_visitor` — not stored on the posterior). `HurdleBCFResult` SHALL carry a `pooling: Literal["joint", "independent"]` field reflecting which mode produced it. Downstream analysis methods (`analyze`, `fit_policy_tree`, `thompson_allocation`, `apply_calibration`, `recommendation_summary`, `evaluate_against_truth`, `has_credible_segments`, `has_decomposition`) SHALL work identically regardless of `pooling`.
 
 `pooling="independent"` is binary-arm-only: the two-stage composer is built on `fit_binary_bcf` + `fit_continuous_bcf`, which reject multi-arm `Z`. `fit_hurdle_bcf(observed, pooling="independent")` with K ≥ 3 treatment levels SHALL raise `NotImplementedError` pointing at `pooling="joint"` (the multi-arm path).
 
@@ -177,7 +177,7 @@ The binary-arm baselines (`BASELINE_CONTINUOUS`, `BASELINE_BINARY`, `BASELINE_HU
 
 ### Requirement: Analysis methods on result types
 
-Every posterior result type (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult`) SHALL expose the analysis methods defined in `l2-analysis-primitives` capability (`analyze`, `fit_policy_tree`, `thompson_allocation`, `apply_calibration`, `monitoring_recommendation`, `evaluate_against_truth`) and the capability-detection methods (`has_credible_segments`, `has_decomposition`). Method signatures and return-type contracts are defined in `l2-analysis-primitives`.
+Every posterior result type (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult`) SHALL expose the analysis methods defined in `l2-analysis-primitives` capability (`analyze`, `fit_policy_tree`, `thompson_allocation`, `apply_calibration`, `recommendation_summary`, `evaluate_against_truth`) and the capability-detection methods (`has_credible_segments`, `has_decomposition`). Method signatures and return-type contracts are defined in `l2-analysis-primitives`.
 
 This requirement adds method contracts to the bcf-public-api locked spec so that the analysis methods are part of the locked surface, not just convenience helpers.
 
@@ -186,7 +186,7 @@ This requirement adds method contracts to the bcf-public-api locked spec so that
 - **THEN** the descriptor is a method (callable) on each class
 - **AND** the method signature accepts `hypothesized_segments` keyword
 
-#### Scenario: All three result types expose fit_policy_tree, thompson_allocation, apply_calibration, monitoring_recommendation, evaluate_against_truth methods
+#### Scenario: All three result types expose fit_policy_tree, thompson_allocation, apply_calibration, recommendation_summary, evaluate_against_truth methods
 - **WHEN** `inspect.getattr_static(cls, name)` is called for each of the five method names on each of the three result types
 - **THEN** each is a callable method
 - **AND** the signatures match the contracts defined in `l2-analysis-primitives`
@@ -194,89 +194,6 @@ This requirement adds method contracts to the bcf-public-api locked spec so that
 #### Scenario: All three result types expose capability detection methods
 - **WHEN** `inspect.getattr_static(cls, "has_credible_segments")` and `inspect.getattr_static(cls, "has_decomposition")` are called for each result type
 - **THEN** each is a callable method returning bool
-
-### Requirement: MonitoringRecommendation field set extends with expected_value_of_one_more_round
-
-`MonitoringRecommendation` (in `pytyche.contracts:490-512`) SHALL be a frozen dataclass with the following field set, which extends the existing locked shape with one new field:
-
-- `decision: Decision` — SHIP / CONTINUE / STOP (unchanged)
-- `expected_loss_baseline: float` — expected loss of choosing baseline (unchanged)
-- `expected_loss_comparison: float` — expected loss of choosing comparison (unchanged)
-- `probability_positive: float` — P(comparison > baseline) (unchanged)
-- `probability_better: float` — P(comparison meaningfully better) (unchanged)
-- `probability_harmful: float` — P(comparison meaningfully harmful) (unchanged)
-- `thresholds: dict[str, float]` — decision thresholds used (unchanged)
-- `expected_value_of_one_more_round: float` — **NEW.** Information-theoretic value of running one more round of data at the same per-round n, measured in expected-loss-reduction units. Positive values mean "another round is expected to reduce decision risk by this much per visitor"; near-zero means the experiment has effectively converged and additional data is unlikely to change the decision. The computation uses posterior precision plus the projected sample size; see [docs/concepts/decision-theoretic-inputs.md](../../../../docs/concepts/decision-theoretic-inputs.md) for the formula and the interpretation.
-
-The field is added via a MODIFIED delta on the existing locked `MonitoringRecommendation` shape. The implementer migrates `pytyche.contracts.MonitoringRecommendation` to the extended shape.
-
-#### Scenario: MonitoringRecommendation carries the extended field set
-- **GIVEN** a `MonitoringRecommendation` from `posterior.monitoring_recommendation(treatment, segment)`
-- **WHEN** the fields are inspected
-- **THEN** the seven legacy fields are present with their existing semantics
-- **AND** `monitoring.expected_value_of_one_more_round` is a float (may be negative when the model is over-confident pre-data)
-
-#### Scenario: expected_value_of_one_more_round is comparable to expected_loss
-- **GIVEN** a `MonitoringRecommendation` from a fit with moderate sample size
-- **WHEN** `monitoring.expected_value_of_one_more_round` is compared to `monitoring.expected_loss_comparison`
-- **THEN** both are in the same units (loss/visitor)
-- **AND** for a typical mid-experiment fit, `expected_value_of_one_more_round` is strictly less than `expected_loss_comparison` (the next round is expected to reduce the loss, not eliminate it entirely)
-
-#### Scenario: expected_value_of_one_more_round near zero at convergence
-- **GIVEN** a fit at large n where the credible interval is tight and the decision is unambiguous
-- **WHEN** `monitoring.expected_value_of_one_more_round` is inspected
-- **THEN** the value is close to zero (within an order of magnitude of the smallest meaningful effect threshold)
-
-### Requirement: AnalysisResult field inventory pinned
-
-`AnalysisResult` (in `pytyche.contracts`) SHALL be a frozen dataclass exposing the analysis surface that `posterior.analyze()` returns. This requirement pins the field set the tutorial and downstream consumers rely on.
-
-- `comparisons: list[Comparison]` — per-treatment global contrasts vs the reference arm (baseline / Control). Length matches the active treatment count minus 1 (the reference is not a self-comparison).
-- `segments: list[DiscoveredSegment]` — segments discovered by the embedded policy-tree fit (using `analyze`'s `hypothesized_segments` if provided, otherwise the model's discovered splits). Each segment carries the field set pinned in `l2-result-types` `DiscoveredSegment field shape is pinned`.
-- `monitoring: MonitoringRecommendation` — the global decision-theoretic snapshot (the extended shape with `expected_value_of_one_more_round`). At K ≥ 3 the global snapshot is computed for the treatment with the largest global posterior-mean contrast (the best challenger); per-treatment snapshots remain available via `posterior.monitoring_recommendation(treatment, segment)`.
-- `cate_per_visitor: np.ndarray` — `(n,)` posterior-mean CATE per visitor; for K ≥ 3 this is `(n, K-1)` carrying per-arm contrasts vs the reference. Computed from `posterior.rpv_cate_samples`.
-- `is_calibrated: bool` — `@property` delegating to `posterior.is_calibrated` (per the `Each result type SHALL also carry an is_calibrated: bool field added by this change` requirement above).
-
-`Comparison` (also frozen, also in `pytyche.contracts`) SHALL carry:
-
-- `treatment: str` — the treatment name being compared (matches a name in `posterior.observed.treatment_names`, the derived property pinned in the observed-data extraction requirement below).
-- `probability_positive: float` — `P(lift > 0)` at the global level.
-- `lift_estimate: float` — posterior mean of the CATE for this contrast.
-- `lift_ci: tuple[float, float]` — 80% credible interval on the lift (10th/90th percentile of `rpv_cate_samples` for this contrast).
-- `decomposition: Decomposition | None` — populated for hurdle posteriors (`posterior.has_decomposition() == True`), `None` otherwise.
-
-`Decomposition` SHALL carry:
-
-- `conversion_lift: ChannelLift` — the change in conversion probability attributable to the treatment.
-- `severity_lift: ChannelLift` — the change in basket size given conversion attributable to the treatment.
-
-`ChannelLift` SHALL carry:
-
-- `point_estimate: float` — posterior mean of the channel-specific lift.
-- `ci: tuple[float, float]` — 80% credible interval on the channel-specific lift.
-
-These dataclasses are all frozen. The implementer migrates `pytyche.contracts` to expose these types if they don't already exist.
-
-#### Scenario: AnalysisResult carries the documented fields
-- **GIVEN** an `AnalysisResult` from `posterior.analyze(hypothesized_segments=["device_type"])`
-- **WHEN** the fields are inspected
-- **THEN** `analysis.comparisons` is a `list[Comparison]` with one entry per non-reference active treatment
-- **AND** `analysis.segments` is a `list[DiscoveredSegment]` (may be empty if no segment cleared the min_segment_share threshold)
-- **AND** `analysis.monitoring` is a `MonitoringRecommendation` instance
-- **AND** `analysis.cate_per_visitor` has shape `(n,)` for K=2 or `(n, K-1)` for K ≥ 3
-- **AND** `analysis.is_calibrated` equals `posterior.is_calibrated`
-
-#### Scenario: Comparison.decomposition is populated for hurdle posteriors and None otherwise
-- **GIVEN** an `AnalysisResult` from a `HurdleBCFResult`
-- **WHEN** each `comparison.decomposition` is inspected
-- **THEN** each is a `Decomposition` instance carrying non-None `conversion_lift` and `severity_lift`
-- **AND** for an `AnalysisResult` from a `BinaryBCFResult` or `ContinuousBCFResult`, `comparison.decomposition is None`
-
-#### Scenario: lift_ci uses the 80% credible interval convention
-- **GIVEN** a `Comparison` and the underlying contrast samples drawn from `posterior.rpv_cate_samples`
-- **WHEN** `comparison.lift_ci` is compared to the empirical 10th/90th percentiles of those samples
-- **THEN** the bounds match within `1e-6`
-- **AND** the same convention holds for `ChannelLift.ci` against the channel-specific samples
 
 ### Requirement: Multi-arm treatment encodings are validated at the fit entry points
 
@@ -308,6 +225,89 @@ Unsupported treatment encodings SHALL fail loudly at the entry point rather than
 - **THEN** `NotImplementedError` is raised referencing the hurdle estimator as the only multi-arm surface
 
 ## ADDED Requirements
+
+### Requirement: RecommendationSummary field set is pinned (renamed from MonitoringRecommendation, extended with expected_value_of_one_more_round)
+
+`RecommendationSummary` (in `pytyche.contracts`; renamed from the v1 `MonitoringRecommendation` — the old name described the calling context, not the content, and collided with the operational resource-monitoring surface in `pytyche.diagnostics.run_monitor`) SHALL be a frozen dataclass carrying the recommended decision for one treatment-vs-control contrast together with its decision-theoretic evidence. The field set extends the prior locked shape with one new field:
+
+- `decision: Decision` — SHIP / CONTINUE / STOP (unchanged)
+- `expected_loss_baseline: float` — expected loss of choosing baseline (unchanged)
+- `expected_loss_comparison: float` — expected loss of choosing comparison (unchanged)
+- `probability_positive: float` — P(comparison > baseline) (unchanged)
+- `probability_better: float` — P(comparison meaningfully better) (unchanged)
+- `probability_harmful: float` — P(comparison meaningfully harmful) (unchanged)
+- `thresholds: dict[str, float]` — decision thresholds used (unchanged)
+- `expected_value_of_one_more_round: float` — **NEW.** Information-theoretic value of running one more round of data at the same per-round n, measured in expected-loss-reduction units. Positive values mean "another round is expected to reduce decision risk by this much per visitor"; near-zero means the experiment has effectively converged and additional data is unlikely to change the decision. The computation uses posterior precision plus the projected sample size; see [docs/concepts/decision-theoretic-inputs.md](../../../../docs/concepts/decision-theoretic-inputs.md) for the formula and the interpretation.
+
+The prior shape was locked only via the contract-test suite (no standing-spec requirement existed), so this lands as an ADDED requirement pinning the full renamed-and-extended type. The implementer migrates `pytyche.contracts.MonitoringRecommendation` to `RecommendationSummary` with the extended shape; the v1 `compare.variants.monitoring_recommendation` producer is renamed to `recommendation_summary` (and its `MonitoringThresholds` config to `DecisionThresholds`) with no compatibility aliases — pre-1.0, no external consumers.
+
+#### Scenario: RecommendationSummary carries the extended field set
+- **GIVEN** a `RecommendationSummary` from `posterior.recommendation_summary(treatment, segment)`
+- **WHEN** the fields are inspected
+- **THEN** the seven legacy fields are present with their existing semantics
+- **AND** `summary.expected_value_of_one_more_round` is a float (may be negative when the model is over-confident pre-data)
+
+#### Scenario: expected_value_of_one_more_round is comparable to expected_loss
+- **GIVEN** a `RecommendationSummary` from a fit with moderate sample size
+- **WHEN** `summary.expected_value_of_one_more_round` is compared to `summary.expected_loss_comparison`
+- **THEN** both are in the same units (loss/visitor)
+- **AND** for a typical mid-experiment fit, `expected_value_of_one_more_round` is strictly less than `expected_loss_comparison` (the next round is expected to reduce the loss, not eliminate it entirely)
+
+#### Scenario: expected_value_of_one_more_round near zero at convergence
+- **GIVEN** a fit at large n where the credible interval is tight and the decision is unambiguous
+- **WHEN** `summary.expected_value_of_one_more_round` is inspected
+- **THEN** the value is close to zero (within an order of magnitude of the smallest meaningful effect threshold)
+
+### Requirement: AnalysisResult field inventory pinned
+
+`AnalysisResult` (in `pytyche.contracts`) SHALL be a frozen dataclass exposing the analysis surface that `posterior.analyze()` returns. This requirement pins the field set the tutorial and downstream consumers rely on.
+
+- `comparisons: list[Comparison]` — per-treatment global contrasts vs the reference arm (baseline / Control). Length matches the active treatment count minus 1 (the reference is not a self-comparison).
+- `segments: list[DiscoveredSegment]` — segments discovered by the embedded policy-tree fit (using `analyze`'s `hypothesized_segments` if provided, otherwise the model's discovered splits). Each segment carries the field set pinned in `l2-result-types` `DiscoveredSegment field shape is pinned`.
+- `recommendation: RecommendationSummary` — the global decision-theoretic summary (the extended shape with `expected_value_of_one_more_round`). At K ≥ 3 the global snapshot is computed for the treatment with the largest global posterior-mean contrast (the best challenger); per-treatment snapshots remain available via `posterior.recommendation_summary(treatment, segment)`.
+- `cate_per_visitor: np.ndarray` — `(n,)` posterior-mean CATE per visitor; for K ≥ 3 this is `(n, K-1)` carrying per-arm contrasts vs the reference. Computed from `posterior.rpv_cate_samples`.
+- `is_calibrated: bool` — `@property` delegating to `posterior.is_calibrated` (per the `Each result type SHALL also carry an is_calibrated: bool field added by this change` requirement above).
+
+`Comparison` (also frozen, also in `pytyche.contracts`) SHALL carry:
+
+- `treatment: str` — the treatment name being compared (matches a name in `posterior.observed.treatment_names`, the derived property pinned in the observed-data extraction requirement below).
+- `probability_positive: float` — `P(lift > 0)` at the global level.
+- `lift_estimate: float` — posterior mean of the CATE for this contrast.
+- `lift_ci: tuple[float, float]` — 80% credible interval on the lift (10th/90th percentile of `rpv_cate_samples` for this contrast).
+- `decomposition: Decomposition | None` — populated for hurdle posteriors (`posterior.has_decomposition() == True`), `None` otherwise.
+
+`Decomposition` SHALL carry:
+
+- `conversion_lift: ChannelLift` — the change in conversion probability attributable to the treatment.
+- `severity_lift: ChannelLift` — the change in basket size given conversion attributable to the treatment.
+
+`ChannelLift` SHALL carry:
+
+- `point_estimate: float` — posterior mean of the channel-specific lift.
+- `ci: tuple[float, float]` — 80% credible interval on the channel-specific lift.
+
+These dataclasses are all frozen. The implementer migrates `pytyche.contracts` to expose these types if they don't already exist.
+
+#### Scenario: AnalysisResult carries the documented fields
+- **GIVEN** an `AnalysisResult` from `posterior.analyze(hypothesized_segments=["device_type"])`
+- **WHEN** the fields are inspected
+- **THEN** `analysis.comparisons` is a `list[Comparison]` with one entry per non-reference active treatment
+- **AND** `analysis.segments` is a `list[DiscoveredSegment]` (may be empty if no segment cleared the min_segment_share threshold)
+- **AND** `analysis.recommendation` is a `RecommendationSummary` instance
+- **AND** `analysis.cate_per_visitor` has shape `(n,)` for K=2 or `(n, K-1)` for K ≥ 3
+- **AND** `analysis.is_calibrated` equals `posterior.is_calibrated`
+
+#### Scenario: Comparison.decomposition is populated for hurdle posteriors and None otherwise
+- **GIVEN** an `AnalysisResult` from a `HurdleBCFResult`
+- **WHEN** each `comparison.decomposition` is inspected
+- **THEN** each is a `Decomposition` instance carrying non-None `conversion_lift` and `severity_lift`
+- **AND** for an `AnalysisResult` from a `BinaryBCFResult` or `ContinuousBCFResult`, `comparison.decomposition is None`
+
+#### Scenario: lift_ci uses the 80% credible interval convention
+- **GIVEN** a `Comparison` and the underlying contrast samples drawn from `posterior.rpv_cate_samples`
+- **WHEN** `comparison.lift_ci` is compared to the empirical 10th/90th percentiles of those samples
+- **THEN** the bounds match within `1e-6`
+- **AND** the same convention holds for `ChannelLift.ci` against the channel-specific samples
 
 ### Requirement: Observed-data extraction at the fit boundary is deterministic and pinned
 

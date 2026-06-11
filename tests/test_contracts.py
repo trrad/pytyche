@@ -32,8 +32,8 @@ from pytyche.contracts import (
     EqRule,
     InRule,
     MetricFamily,
-    MonitoringRecommendation,
     ObservedExperimentData,
+    RecommendationSummary,
     RegisteredSegment,
     SegmentRule,
     VariantData,
@@ -448,13 +448,13 @@ class TestComparisonResult:
 
 
 # ---------------------------------------------------------------------------
-# MonitoringRecommendation tests
+# RecommendationSummary tests
 # ---------------------------------------------------------------------------
 
 
-class TestMonitoringRecommendation:
+class TestRecommendationSummary:
     def test_uses_decision_enum(self):
-        rec = MonitoringRecommendation(
+        rec = RecommendationSummary(
             decision=Decision.SHIP,
             expected_loss_baseline=0.001,
             expected_loss_comparison=0.05,
@@ -469,7 +469,7 @@ class TestMonitoringRecommendation:
     def test_expected_value_of_one_more_round_field_exists(self):
         """Extended shape (pytyche-l2-power-user-api): the decision-theoretic
         value-of-information field is part of the inventory."""
-        names = {f.name for f in dataclasses.fields(MonitoringRecommendation)}
+        names = {f.name for f in dataclasses.fields(RecommendationSummary)}
         assert "expected_value_of_one_more_round" in names
 
 
@@ -504,7 +504,7 @@ class TestAnalysisResult:
                 )
             ],
             "segments": [],
-            "monitoring": MonitoringRecommendation(
+            "recommendation": RecommendationSummary(
                 decision=Decision.CONTINUE,
                 expected_loss_baseline=0.01,
                 expected_loss_comparison=0.02,

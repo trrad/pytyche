@@ -384,12 +384,12 @@ def test_postrename_top_level_public_imports_resolve() -> None:
         ComparisonResult,
         ContinuousBCFResult,
         Decision,
+        DecisionThresholds,
         GPUBCFConfig,
         HurdleBCFResult,
-        MonitoringRecommendation,
-        MonitoringThresholds,
         ObservedExperimentData,
         OracleConfig,
+        RecommendationSummary,
         ScenarioScorecard,
         TargetingSimConfig,
         build_catalog,
@@ -401,7 +401,7 @@ def test_postrename_top_level_public_imports_resolve() -> None:
         fit_continuous_bcf,
         fit_hurdle_bcf,
         generate,
-        monitoring_recommendation,
+        recommendation_summary,
         run_sequential_targeting,
     )
 
@@ -598,7 +598,7 @@ def test_postrename_top_level_dunder_all_matches_d6() -> None:
         "ContinuousGPUBCFResult", "BinaryGPUBCFResult", "JointGPUBCFResult",
         "compute_num_trees_tau",
         # COMPARE
-        "compare_variants", "monitoring_recommendation", "MonitoringThresholds",
+        "compare_variants", "recommendation_summary", "DecisionThresholds",
         # GENERATE
         "generate", "TEMPLATES", "PROFILES", "build_catalog",
         # CALIBRATE
@@ -608,7 +608,7 @@ def test_postrename_top_level_dunder_all_matches_d6() -> None:
         # CONTRACTS
         "ClaimLevel", "Decision", "ObservedExperimentData", "AnalysisResult",
         "CalibrationRecord", "CalibrationTruth", "CalibrationBundle",
-        "ComparisonResult", "MonitoringRecommendation",
+        "ComparisonResult", "RecommendationSummary",
     }
     actual = set(pytyche.__all__)
     missing = expected_in_all - actual

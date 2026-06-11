@@ -64,7 +64,7 @@ class MetricFamily(enum.StrEnum):
 
 
 class Decision(enum.StrEnum):
-    """Monitoring decision outcome.
+    """Recommendation decision outcome.
 
     ``SHIP``: deploy the treatment.
     ``CONTINUE``: keep collecting data.
@@ -686,8 +686,15 @@ class Comparison:
 
 
 @dataclasses.dataclass(frozen=True)
-class MonitoringRecommendation:
-    """Monitoring decision with supporting evidence.
+class RecommendationSummary:
+    """Recommended decision with its decision-theoretic evidence.
+
+    The act-now risk assessment for one treatment-vs-control contrast:
+    what committing to either side costs in expectation, how confident
+    the posterior is, what one more round of data is worth — and the
+    default rule's resulting SHIP / CONTINUE / STOP call.  A pure summary
+    of the posterior (no sample arrays); recomputable from any posterior,
+    globally or per-segment.
 
     Level: experiment.
 
@@ -728,8 +735,9 @@ class AnalysisResult:
     Level: experiment.
 
     This is the SUMMARY surface — lean point estimates and probabilities
-    (``Comparison`` entries, discovered segments, the monitoring snapshot).
-    Anything needing posterior samples goes through ``posterior``
+    (``Comparison`` entries, discovered segments, the global
+    ``RecommendationSummary``).  Anything needing posterior samples goes
+    through ``posterior``
     (e.g. ``analysis.posterior.rpv_cate_samples``); observed data is
     reachable as ``analysis.posterior.observed``.
 
@@ -740,9 +748,9 @@ class AnalysisResult:
         segments: Segments discovered by the embedded policy-tree fit.
             Non-optional — an empty list when no segment cleared the
             min_segment_share threshold, never ``None``.
-        monitoring: Global decision-theoretic snapshot (the extended shape
-            with ``expected_value_of_one_more_round``).  At K ≥ 3 it is
-            computed for the best challenger (largest global posterior-
+        recommendation: Global ``RecommendationSummary`` (the extended
+            shape with ``expected_value_of_one_more_round``).  At K ≥ 3 it
+            is computed for the best challenger (largest global posterior-
             mean contrast).
         cate_per_visitor: Posterior-mean CATE per visitor, aligned with
             concatenated visitor rows.  Shape ``(n,)`` at K = 2;
@@ -758,7 +766,7 @@ class AnalysisResult:
     metric: str
     comparisons: list[Comparison]
     segments: list[DiscoveredSegment]
-    monitoring: MonitoringRecommendation
+    recommendation: RecommendationSummary
     cate_per_visitor: np.ndarray
     analyzed_at: datetime
     posterior: HurdleBCFResult | ContinuousBCFResult | BinaryBCFResult = (
@@ -923,7 +931,7 @@ class CalibrationRecord:
         probability_harmful: P(baseline > comparison + threshold).
         expected_loss_baseline: Expected loss of choosing baseline.
         expected_loss_comparison: Expected loss of choosing treatment.
-        decision: Monitoring decision made.
+        decision: Recommended decision made.
         oracle_decision: The decision the oracle would have made given the
             true effect.  Always a concrete ``Decision`` value — never
             ``None``.  Persisted directly from ``_oracle_decision()`` so
