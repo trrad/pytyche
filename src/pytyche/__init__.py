@@ -39,11 +39,11 @@ _LAZY: dict[str, str] = {
     "BinaryGPUBCFResult": "pytyche.bcf.config",
     "JointGPUBCFResult": "pytyche.bcf.config",
     "compute_num_trees_tau": "pytyche.bcf.config",
-    # ANALYSIS — function forms are the pytyche.analysis impls (the
-    # posterior methods delegate to the same objects). `analyze` is the
-    # polymorphic form; `recommendation_summary` REPOINTED here from the
-    # legacy compare.variants producer (which stays importable at its
-    # module path).
+    # ANALYSIS — function forms of the posterior analysis methods.
+    # `analyze` is the polymorphic form. NOTE: compare.variants also
+    # defines a (different, ComparisonResult-consuming) recommendation_summary;
+    # the top-level name is the posterior-first one, the legacy producer
+    # is submodule-only.
     "PolicyTreeResult": "pytyche.analysis",
     "analyze": "pytyche.analysis",
     "fit_policy_tree": "pytyche.analysis",
@@ -216,8 +216,7 @@ __all__ = [
     "compare_variants", "DecisionThresholds",
     # GENERATE
     "generate", "TEMPLATES", "PROFILES", "build_catalog",
-    # ANALYSIS (function forms; recommendation_summary is the
-    # posterior-first analysis impl, not the legacy compare producer)
+    # ANALYSIS
     "PolicyTreeResult",
     "analyze", "fit_policy_tree", "thompson_allocation",
     "apply_calibration", "recommendation_summary",

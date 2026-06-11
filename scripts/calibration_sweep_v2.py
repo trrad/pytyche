@@ -87,6 +87,55 @@ from pytyche.calibrate._coverage_levels import COVERAGE_LEVELS, level_suffix
 # ---------------------------------------------------------------------------
 
 
+def _build_observed(
+    experiment_id: str,
+    features_df: pd.DataFrame,
+    Z: np.ndarray,
+    converted: np.ndarray,
+    Y_rev: np.ndarray,
+):
+    """ObservedExperimentData for the public fit boundary.
+
+    Expects rows already in variant-block order (control rows, then
+    treatment rows).  Each variant's frame carries ``VISITOR_SCHEMA``,
+    the feature columns, and the reserved ``propensity`` column set to
+    the design's constant 0.5 (50/50 uniform assignment) — at K=2 the
+    extraction adapter forwards this column verbatim rather than falling
+    back to the empirical arm share.
+    """
+    from pytyche.contracts import ObservedExperimentData, VariantData
+
+    variants = []
+    for code, name in ((0, "control"), (1, "treatment")):
+        mask = np.asarray(Z == code)
+        feats = features_df.loc[mask].reset_index(drop=True)
+        n = len(feats)
+        frame = pd.DataFrame({
+            "visitor_id": [f"{name}_v{i}" for i in range(n)],
+            "experiment_id": experiment_id,
+            "variant": name,
+            "converted": converted[mask],
+            "revenue": Y_rev[mask],
+            "orders_count": converted[mask].astype(np.int64),
+            "sessions_count": np.ones(n, dtype=np.int64),
+            "propensity": np.full(n, 0.5),
+        })
+        for col in feats.columns:
+            frame[col] = feats[col].to_numpy()
+        variants.append(VariantData(
+            name=name,
+            visitors=frame,
+            n_visitors=n,
+            n_conversions=int(converted[mask].sum()),
+            total_revenue=float(Y_rev[mask].sum()),
+        ))
+    return ObservedExperimentData(
+        experiment_id=experiment_id,
+        metric="revenue_per_visitor",
+        variants=variants,
+    )
+
+
 def fit_and_diagnose(
     sc: SweepConfig,
     n_visitors: int,
@@ -124,8 +173,7 @@ def fit_and_diagnose(
         extract_diagnostics_gpu,
     )
     from pytyche.bcf.config import GPUBCFConfig
-    # TODO(pytyche-l2-power-user-api 3a.5): migrate to the public observed-based fit_hurdle_bcf
-    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle import fit_hurdle_bcf
 
     t0 = time.perf_counter()
 
@@ -177,7 +225,19 @@ def fit_and_diagnose(
     log_fn(f"data gen {data_gen_time:.1f}s  n={n_visitors:,d}  conv={converted.mean():.1%}")
 
     # 2. Fit GPU BCF (4ch)
-    pi = np.full(len(X), 0.5)
+    # The fit boundary extracts arrays in variant-block order (control
+    # rows, then treatment rows) — permute every row-aligned array into
+    # that order so diagnostics and saved arrays stay aligned with the
+    # fitted rows.
+    order = np.argsort(Z, kind="stable")
+    features_df = features_df.iloc[order].reset_index(drop=True)
+    X = X[order]
+    Z = Z[order]
+    converted = converted[order]
+    Y_rev = Y_rev[order]
+    true_tau = true_tau[order]
+    p0, p1, m0, m1 = p0[order], p1[order], m0[order], m1[order]
+
     bcf_overrides = {}
     if alpha_tau is not None:
         bcf_overrides["alpha_tau"] = alpha_tau
@@ -206,8 +266,16 @@ def fit_and_diagnose(
         **bcf_overrides,
     )
 
+    observed = _build_observed(
+        f"calsweep-{sc.config_id}-seed{sc.seed}", features_df, Z, converted, Y_rev,
+    )
+
     t_fit = time.perf_counter()
-    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
+    # The manifest below reads gpu_config's fields; fit from the same
+    # fields so the two cannot drift.
+    fit_kwargs = asdict(gpu_config)
+    seed = fit_kwargs.pop("random_seed")
+    result = fit_hurdle_bcf(observed, pooling="joint", seed=seed, **fit_kwargs)
     fit_time = time.perf_counter() - t_fit
     gfr_s = result.phase_timing.get("gfr_seconds", 0) if result.phase_timing else 0
     log_fn(f"BCF fit {fit_time:.1f}s (gfr={gfr_s:.1f}s, sweeps={gpu_config.num_gfr_sweeps})")
@@ -218,10 +286,10 @@ def fit_and_diagnose(
     diag = extract_diagnostics_gpu(
         result, Z, Y_rev,
         true_rpv_cate=true_tau,
-        true_p0=truth.p0_values,
-        true_p1=truth.p1_values,
-        true_m0=truth.m0_values,
-        true_m1=truth.m1_values,
+        true_p0=p0,
+        true_p1=p1,
+        true_m0=m0,
+        true_m1=m1,
     )
 
     # 4. Individual-level diagnostics (extended coverage levels)

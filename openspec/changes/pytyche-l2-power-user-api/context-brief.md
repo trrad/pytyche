@@ -513,9 +513,37 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     polymorphic ×4. test_analysis+test_compare 207 green; __all__ pin +
     test_internal green; fresh-interpreter import smoke +
     bare-import-no-jax invariant verified; pyright src 0; ruff clean.
-- NEXT: 3a.5 (sweep migration to public fit_hurdle_bcf — pipeline
-  verification involves GPU; NOT concurrent with other JAX work) + 3a.9
-  closure note, then section 8 viz (decide section-9 GIF deferral with
-  owner at the 8/9 boundary), then 2.7-2.9 (autodoc/docstrings/coverage
-  baseline), section 10 verification gate, 11 docs publishing, 12
-  pre-archive (3a.10 alias deletion).
+- [x] **Batch 13 — 3a.5 sweep migration + 3a.9 closure (MAIN-THREAD).**
+  - **3a.5**: calibration_sweep_v2.py now fits through the public
+    observed-based `fit_hurdle_bcf(pooling="joint")`. `_build_observed`
+    splits generated rows into control/treatment VariantData with the
+    reserved constant-0.5 `propensity` column (K=2 verbatim pass-through
+    preserves pi); all row-aligned arrays (X, Z, Y_rev, true_tau,
+    p0/p1/m0/m1, features_df) permuted into the adapter's variant-block
+    order via stable argsort — SAME ROW MULTISET, so fits are
+    statistically equivalent but NOT bit-identical to prior
+    interleaved-row sweeps (expected; SBC-as-regression-metric covers
+    it; test fingerprints use raw fixtures, unaffected). `gpu_config`
+    stays the single config construction — manifest reads it, fit
+    consumes `asdict(gpu_config)` (random_seed popped → wrapper `seed`),
+    structurally drift-proof. Verified: dry-run smoke + real GPU run
+    (n=2000 tiny budget, exit 0, cov90=0.927, summary/manifest/aggregate
+    artifacts intact). Script's 10 pre-existing ruff findings untouched
+    (identical at HEAD; not in the lint gate).
+  - **3a.9 CLOSED via transitive chain** (brief-staged "close after
+    B2"): GPU fingerprints pin the private cores per mode
+    (BASELINE_HURDLE → _fit_independent_hurdle_bcf,
+    BASELINE_JOINT_SINGLE → _fit_joint_hurdle_bcf); per-mode bridge
+    tests in test_public_fit_hurdle.py pin fit_hurdle_bcf(pooling=…)
+    bit-identical to its core → both public pooling modes
+    fingerprint-validated without re-parameterizing the GPU tests.
+  - **OWNER FEEDBACK — comment discipline**: comments must read in the
+    context of the CODE, not of this development effort. No
+    "pre-migration"/"REPOINTED from"/"stays" narration, no restating
+    what the adjacent line visibly does; state only constraints the
+    code can't show. Cleaned in calibration_sweep_v2.py + top-level
+    __init__.py lazy-map/__all__ comments. APPLY THIS BAR GOING FORWARD.
+- NEXT: section 8 viz (decide section-9 GIF deferral with owner at the
+  8/9 boundary), then 2.7-2.9 (autodoc/docstrings/coverage baseline),
+  section 10 verification gate, 11 docs publishing, 12 pre-archive
+  (3a.10 alias deletion).
