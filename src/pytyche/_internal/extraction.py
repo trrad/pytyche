@@ -161,3 +161,25 @@ def extract_fit_arrays(observed: ObservedExperimentData) -> ExtractedArrays:
         propensity=propensity,
         feature_names=feature_names,
     )
+
+
+def require_feature_columns(arrays: ExtractedArrays) -> None:
+    """Raise when the extracted feature matrix has no columns.
+
+    The extraction adapter itself permits ``p = 0`` (its contract is pure
+    plumbing), but the BCF fit entry points require at least one covariate —
+    the forests have nothing to split on otherwise, and bartz's binner
+    rejects an empty feature matrix deep in the kernel. Failing loudly here
+    beats both the obscure kernel crash and any silent dummy-column shim
+    (a synthetic column correlated with row order would let the prognostic
+    forest absorb treatment effect — never do that).
+
+    Raises:
+        ValueError: When ``arrays.X`` has zero feature columns.
+    """
+    if arrays.X.shape[1] == 0:
+        raise ValueError(
+            "observed data carries no feature columns beyond the visitor "
+            "schema (and reserved propensity columns). BCF requires at "
+            "least one covariate column on the visitors DataFrames."
+        )

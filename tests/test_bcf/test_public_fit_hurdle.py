@@ -297,6 +297,23 @@ def independent_public(small_hurdle_observed: ObservedExperimentData) -> HurdleB
 # ----------------------------------------------------------------------------
 
 
+def test_featureless_observed_raises_before_mcmc() -> None:
+    """A feature-less observed (schema columns only) fails loudly at the entry.
+
+    BCF requires at least one covariate; the guard must fire as a clear
+    ValueError before any kernel work — NOT a deep bartz binner crash, and
+    NEVER a silent dummy-column shim (a synthetic column correlated with
+    row order would let the prognostic forest absorb treatment effect).
+    """
+    bare = _make_observed(
+        variant_specs=[("control", 4, None), ("treatment", 3, None)],
+        revenue_per_variant=[[0.0, 5.0, 0.0, 7.0], [3.0, 0.0, 9.0]],
+        converted_per_variant=[[False, True, False, True], [True, False, True]],
+    )
+    with pytest.raises(ValueError, match="feature column"):
+        fit_hurdle_bcf(bare, **_SMALL_FIT_KWARGS)
+
+
 def test_independent_wrapper_is_bit_identical_to_private_composer(
     small_hurdle_observed: ObservedExperimentData,
     independent_public: HurdleBCFResult,

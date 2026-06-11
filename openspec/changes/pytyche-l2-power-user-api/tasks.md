@@ -22,7 +22,7 @@ Forcing-function docs are drafted (`docs/concepts/result-objects.md`, `docs/tuto
 
 - [x] 3.1 Move `docs/scratch/v0.2-type-stubs.py` into the change folder; rename `DataSource` → `Generator`; remove references to `pt.discover_segments` (superseded by `pt.analyze` polymorphic dispatch).
 - [x] 3.2 Add `observed: ObservedExperimentData` field to `HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult` in `src/pytyche/bcf/config.py`. Update `RESULT_FIELDS_SNAPSHOTS_V3` baseline.
-- [ ] 3.3 Add `observed_copy: Literal["view", "deep", "ref"] = "view"` keyword-only parameter to all four fit functions (`fit`, `fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`). [3 of 4 done: hurdle/binary/continuous public wrappers carry it with Literal annotations + 11 contract tests; `fit` lands in section 5.]
+- [x] 3.3 Add `observed_copy: Literal["view", "deep", "ref"] = "view"` keyword-only parameter to all four fit functions (`fit`, `fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`). [All four: hurdle/binary/continuous wrappers + `fit` (which forwards to the dispatched wrapper); Literal annotations; contract tests across three suites.]
 
 ## 3a. Hurdle-fit unification
 
@@ -56,11 +56,11 @@ Forcing-function docs are drafted (`docs/concepts/result-objects.md`, `docs/tuto
 
 ## 5. `pt.fit(observed)` auto-select implementation
 
-- [ ] 5.1 Implement `src/pytyche/bcf/dispatch.py:fit(observed, *, observed_copy="view", calibration=None, seed=0, **kwargs)` per design.md §`pt.fit(observed, ...) auto-select`.
-- [ ] 5.2 Internal helper `_dispatch_fit(observed) -> Callable` inspects the EXTRACTED outcome array (per the 3b adapter and `observed.metric`) and `K = len(observed.variants)`, returns the appropriate `fit_*` function reference.
-- [ ] 5.3 Edge case handling: all-zero Y → `ValueError`; mixed int+float Y → coerce + dispatch; multi-arm Z with binary or continuous Y → `NotImplementedError`.
-- [ ] 5.4 Re-export `pt.fit` from `src/pytyche/__init__.py`.
-- [ ] 5.5 Layer 0 / Layer 1 / Layer 3 tests per `l2-analysis-primitives/spec.md` `pt.fit auto-selects the BCF entry point from data shape` scenarios.
+- [x] 5.1 Implement `src/pytyche/bcf/dispatch.py:fit(observed, *, observed_copy="view", calibration=None, seed=0, **kwargs)` per design.md §`pt.fit(observed, ...) auto-select`.
+- [x] 5.2 Internal helper `_dispatch_fit(observed) -> Callable` inspects the EXTRACTED outcome array (per the 3b adapter and `observed.metric`) and `K = len(observed.variants)`, returns the appropriate `fit_*` function reference.
+- [x] 5.3 Edge case handling: all-zero Y → `ValueError`; mixed int+float Y → coerce + dispatch; multi-arm Z with binary or continuous Y → `NotImplementedError`.
+- [x] 5.4 Re-export `pt.fit` from `src/pytyche/__init__.py`.
+- [x] 5.5 Layer 0 / Layer 1 / Layer 3 tests per `l2-analysis-primitives/spec.md` `pt.fit auto-selects the BCF entry point from data shape` scenarios. [15 tests in tests/test_bcf/test_fit_dispatch.py — Layer 0/1 hit `_dispatch_fit` (pure, no MCMC); end-to-end fits assert type-per-shape + pt.fit≡fit_hurdle_bcf bit-identity + pooling pass-through.]
 
 ## 6. Analysis methods on result types
 

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
-from pytyche._internal.extraction import extract_fit_arrays
+from pytyche._internal.extraction import extract_fit_arrays, require_feature_columns
 from pytyche._internal.observed import freeze_observed
 from pytyche.bcf.config import GPUBCFConfig, HurdleBCFResult
 from pytyche.bcf.hurdle.compose import _fit_independent_hurdle_bcf
@@ -89,6 +89,7 @@ def fit_hurdle_bcf(
 
     # --- Extract arrays from observed ---
     extract = extract_fit_arrays(observed)
+    require_feature_columns(extract)
     # K is the number of variants (arms), not inferred from Z.max().
     # Using len(observed.variants) catches the case where a variant contributes
     # zero rows — extract.Z would lack that level even though the arm exists.

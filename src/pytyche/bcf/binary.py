@@ -64,7 +64,7 @@ from bartz.mcmcstep import (
 )
 from jax import lax, random
 
-from pytyche._internal.extraction import extract_fit_arrays
+from pytyche._internal.extraction import extract_fit_arrays, require_feature_columns
 from pytyche._internal.observed import freeze_observed
 from pytyche.bcf.config import BinaryBCFResult, GPUBCFConfig
 from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
@@ -129,6 +129,7 @@ def fit_binary_bcf(
 
     # --- Extract arrays from observed ---
     extract = extract_fit_arrays(observed)
+    require_feature_columns(extract)
     K = len(observed.variants)
 
     # --- Missing-level guard (before config construction) ---

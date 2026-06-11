@@ -22,6 +22,7 @@ __version__ = "0.1.0.dev0"
 # Used by __getattr__ below to resolve attributes on demand.
 _LAZY: dict[str, str] = {
     # FIT
+    "fit": "pytyche.bcf.dispatch",
     "fit_binary_bcf": "pytyche.bcf.binary",
     "fit_continuous_bcf": "pytyche.bcf.continuous",
     "fit_hurdle_bcf": "pytyche.bcf.hurdle",
@@ -89,6 +90,7 @@ if TYPE_CHECKING:
         compute_num_trees_tau,
     )
     from pytyche.bcf.continuous import fit_continuous_bcf  # noqa: F401
+    from pytyche.bcf.dispatch import fit  # noqa: F401
     from pytyche.bcf.hurdle import fit_hurdle_bcf  # noqa: F401
     from pytyche.calibrate.sbc import OracleConfig, calibrate  # noqa: F401
     from pytyche.calibrate.scorecard import ScenarioScorecard, compute_scorecard  # noqa: F401
@@ -173,6 +175,7 @@ def __dir__():
 __all__ = [
     "__version__",
     # FIT
+    "fit",
     "fit_continuous_bcf", "fit_binary_bcf", "fit_hurdle_bcf",
     "GPUBCFConfig",
     # New canonical result names

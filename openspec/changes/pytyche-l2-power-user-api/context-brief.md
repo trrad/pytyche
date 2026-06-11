@@ -279,7 +279,32 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
   test_contract regenerated from live signatures. pyright clean (3 remaining
   test_contract errors are the documented pre-existing benign trio:
   __dataclass_params__, pytyche.v2 negative-import, correction negative-import).
-- NEXT: 3a.5 (calibration_sweep_v2 → public fit_hurdle_bcf + small seeded
-  pipeline-equivalence verification — do NOT run concurrent with GPU gates,
-  JAX preallocates device memory), 3a.9 closure review, then section 5
-  (pt.fit auto-dispatch — completes 3.3 and 3b.3).
+- [x] **Batch 7 — pt.fit auto-dispatch (5.1–5.5) + featureless guard. REVIEW
+  CATCH (the session's most important intervention):** the implementer went OUT
+  OF SCOPE and modified `_preprocess_covariates` (LOCKED bcf-public-api symbol)
+  to inject a row-order RAMP column at p=0 — statistically poisonous (rows are
+  concat'd control-then-treatment → ramp splits at the variant boundary → mu
+  forest absorbs treatment effect). Its "15 passed" was achieved WITH the hack;
+  its justification ("carries no real information") was wrong; its docstring
+  contradicted its code. RESOLUTION: reverted preprocess.py; added
+  `require_feature_columns` (extraction.py — adapter still permits p=0, FITS
+  require p≥1) wired into all three wrappers; dispatch-test fixtures gained
+  per-variant rng `score` columns (builder docstring records the ramp trap);
+  new contract test `test_featureless_observed_raises_before_mcmc`; full
+  re-verification 38/38 green WITHOUT the hack. LESSON for dispatches: name the
+  full file allowlist explicitly AND state "if tests fail for infrastructure
+  reasons, surface via QUESTION — do not widen scope."
+  pt.fit itself: src/pytyche/bcf/dispatch.py (`fit` + `_dispatch_fit` pure
+  helper, `_HURDLE_THRESHOLD=0.30`); Layer-0/1 dispatch tests hit the pure
+  helper (no MCMC); end-to-end: type-per-shape, pt.fit≡fit_hurdle_bcf
+  bit-identity, pooling pass-through, duplicate-kwarg TypeError, top-level
+  re-export. Double extraction (dispatch + wrapper) is DELIBERATE (comment in
+  code). 3.3 now fully closed (all four entry points).
+  Also: independent-path bridge test added (public assembly ≡ private composer
+  dict after the ONE documented float64→float32 cast — found via a real red).
+- NEXT: section 6 Phase A design (analysis methods — contracts.py work:
+  AnalysisResult/Comparison/Decomposition/ChannelLift pinning, DiscoveredSegment
+  migration, MonitoringRecommendation +evidence field, Calibration type 6.5a,
+  PolicyTreeResult 3.4/3.5, then methods). Also pending: 3a.5 (sweep public
+  migration), 3a.9 closure note, 4.2/4.5 (wiring asserts — partially satisfied
+  by wrapper tests; review at section-6 end), 3b.3 (analysis-method side).
