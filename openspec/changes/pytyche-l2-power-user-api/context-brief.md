@@ -698,6 +698,19 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     `drafting` (owner decision) — 12.6 resolved as hold-at-drafting,
     11.4 done (last-human-review → 2026-06-11 ×3). 12.5 done (bartz
     pin a3b70c5 unchanged).
-- NEXT: confirm rebuilt docs green (calibration section gone, new §2
-  cells) + commit batch 19; then /opsx:verify (12.2) → sync → final
-  validate (12.1) → archive (owner decides).
+  - **Batch 20 — gates + sync (2026-06-11):** rebuilt docs green (exit 0,
+    embedded K=3 RecommendationSummary repr verified in HTML), docs suite
+    68 passed + 1 xfailed. /opsx:verify: no CRITICAL (12.2 ticked with
+    evidence). SYNC DONE: delta restructured pre-sync (observed_copy /
+    pooling / analysis-methods requirements moved MODIFIED→ADDED — no
+    standing counterparts); bcf-public-api standing spec merged (6
+    MODIFIED requirements: renames applied consistently incl. preserved
+    K-family/module-invariant/bartz-surface content the delta didn't
+    restate; 6 ADDED appended; now 14 requirements); calibration-
+    dashboard CalibrationRecord requirement replaced per delta (v1
+    claim-level pass-through scenario retired); three NEW standing specs
+    created (l2-analysis-primitives 7 reqs, l2-result-types 5,
+    l2-visualization 2). `openspec validate --all` 15/15 (12.1 ticked).
+- NEXT: archive (owner decides) — `/opsx:archive pytyche-l2-power-user-api`.
+  Everything before it is done: verify ✓ sync ✓ validate ✓; docs held at
+  drafting per owner; deferred items live in seq-exp-api handoff (a)-(h).

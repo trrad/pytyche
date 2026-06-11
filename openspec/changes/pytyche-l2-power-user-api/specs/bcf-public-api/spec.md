@@ -86,6 +86,68 @@ The K-arm extensions defined in the `multi-arm-joint-hurdle-bcf` change (per-arm
 - **WHEN** `inspect.getattr_static(HurdleBCFResult, "sigma2_samples")` is accessed
 - **THEN** the descriptor is a `property` instance with a non-None `fget`
 
+### Requirement: Pure-math primitives produce deterministic, locked outputs
+
+The pure-math primitives that drive BCF behavior (`_solve_gamma_prior`, `compute_num_trees_tau`, `_log_marginal_leaves`, `_hurdle_sufficient_stats*`, `_compute_basis`) SHALL produce deterministic outputs that match snapshots captured at change-start. The K-arm extensions from `multi-arm-joint-hurdle-bcf` are preserved.
+
+This requirement is unchanged from `multi-arm-joint-hurdle-bcf`'s contract; the L2 change inherits without modification.
+
+#### Scenario: Gamma prior moment-matching is deterministic
+- **WHEN** `_solve_gamma_prior(num_trees_total=50, var_tau=0.5)` is called twice in the same process
+- **THEN** both calls return identical `(a, b)` tuples
+- **AND** `(a, b)` matches `GAMMA_PRIOR_SNAPSHOT` within `0.05` per element
+
+#### Scenario: _compute_basis dispatches on K (preserved from multi-arm)
+- **GIVEN** `Z` a `(n,)` int array with values in `{0, 1}` (K = 2)
+- **WHEN** `_compute_basis(Z)` is called
+- **THEN** the returned array has shape `(n,)` with values `+0.5`/`-0.5` per the adaptive coding (bit-identical to pre-change)
+
+### Requirement: End-to-end BCF fits match locked numerical fingerprints
+
+The binary-arm baselines (`BASELINE_CONTINUOUS`, `BASELINE_BINARY`, `BASELINE_HURDLE`, `BASELINE_JOINT_SINGLE`, `BASELINE_JOINT_MULTI`) and K-arm baselines (`BASELINE_JOINT_K3`, `BASELINE_JOINT_K10`) from prior changes SHALL be preserved bit-for-bit by this change. The L2 surface (`pt.fit`, observed stashing, analysis methods) SHALL NOT alter the fit numerical outputs.
+
+#### Scenario: Joint-pooling hurdle BCF binary-arm fingerprint preserved
+- **WHEN** `pt.fit_hurdle_bcf(observed, pooling="joint")` runs with `BASELINE_JOINT_SINGLE`-pinned inputs at `num_chains=1`
+- **THEN** outputs match `BASELINE_JOINT_SINGLE` within `1e-3` (bit-identical to the prior `fit_joint_hurdle_bcf` implementation)
+
+#### Scenario: pt.fit produces identical output to explicit fit_hurdle_bcf at default pooling
+- **GIVEN** an `ObservedExperimentData` that dispatches to `fit_hurdle_bcf` per the `l2-analysis-primitives` dispatch rules
+- **WHEN** `pt.fit(observed)` and `pt.fit_hurdle_bcf(observed)` are both called with identical seeds and kwargs
+- **THEN** the two returned posteriors carry identical numerical samples (within `1e-9` per array element)
+- **AND** both carry `pooling="joint"` (the auto-dispatch default)
+- **AND** both carry the same `observed` field per `observed_copy` semantics
+
+### Requirement: Multi-arm treatment encodings are validated at the fit entry points
+
+Unsupported treatment encodings SHALL fail loudly at the entry point rather than propagate into kernel shape errors or silently fit a wrong model. (This restates the requirement added by `multi-arm-joint-hurdle-bcf` under the entry points as renamed by this change — the guards move with the `fit_joint_hurdle_bcf` → `fit_hurdle_bcf(pooling=)` fold; guard behavior is unchanged.)
+
+- `_compute_basis(Z)` SHALL raise `ValueError` when `Z` carries fewer than two treatment levels (`int(Z.max()) + 1 < 2`).
+- `fit_hurdle_bcf` SHALL raise `ValueError` (at the public entry, before pooling dispatch) when the extracted `Z` does not contain every level `0..K-1` — a missing level would otherwise be fit as a phantom arm whose contrast estimates are prior-only. With variant-order extraction this fires exactly when some `observed.variants[j]` contributes zero rows.
+- `fit_hurdle_bcf(pooling="joint")` SHALL raise `NotImplementedError` for `per_leaf_gamma=True` at K ≥ 3 — the NG per-leaf precision path is binary-arm-only; the K ≥ 3 path runs the NN (homoscedastic) body.
+- `fit_binary_bcf` and `fit_continuous_bcf` SHALL raise `NotImplementedError` when `Z` carries K ≥ 3 treatment levels — multi-arm is available for the hurdle estimator only.
+- (`fit_hurdle_bcf(pooling="independent")` at K ≥ 3 raises `NotImplementedError` per the pooling requirement above, before these guards are relevant.)
+
+#### Scenario: Missing treatment level raises at the hurdle entry point
+- **GIVEN** an `ObservedExperimentData` whose third variant carries zero visitor rows (level 2 absent; K = 3)
+- **WHEN** `pt.fit_hurdle_bcf(observed)` is called
+- **THEN** `ValueError` is raised naming the observed levels and the expected `0..K-1` range
+- **AND** the guard fires before any GFR or MCMC work begins
+
+#### Scenario: per_leaf_gamma is rejected at K >= 3
+- **GIVEN** an `ObservedExperimentData` with K = 3 variants and a config with `per_leaf_gamma=True`
+- **WHEN** `pt.fit_hurdle_bcf(observed, pooling="joint")` is called
+- **THEN** `NotImplementedError` is raised before any sampling
+
+#### Scenario: Constant Z raises in _compute_basis
+- **WHEN** `_compute_basis(Z)` is called with `Z` containing only zeros
+- **THEN** `ValueError` is raised (at least two treatment levels required)
+
+#### Scenario: Binary and continuous fits reject multi-arm Z
+- **WHEN** `fit_binary_bcf` or `fit_continuous_bcf` is called with K = 3 treatment levels
+- **THEN** `NotImplementedError` is raised referencing the hurdle estimator as the only multi-arm surface
+
+## ADDED Requirements
+
 ### Requirement: Fit entry points accept observed_copy parameter
 
 All fit entry points (`fit`, `fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`) SHALL accept an `observed_copy: Literal["view", "deep", "ref"] = "view"` parameter controlling the observed-data stashing semantics on the returned result. The parameter SHALL be keyword-only.
@@ -165,37 +227,6 @@ The default `pooling="joint"` reflects pytyche's methodological recommendation �
 - **WHEN** `pt.fit_hurdle_bcf(observed, seed=s, **fit_kwargs)` and `_fit_joint_hurdle_bcf(X, Z, Y, propensity, config)` are called, where `(X, Z, Y, propensity)` come from `extract_fit_arrays(observed)` and `config` carries the same fit kwargs and `random_seed=s`
 - **THEN** the two posteriors' sample arrays are numerically identical (bit-for-bit) — the public wrapper adds plumbing (extraction, stashing, provenance), never numerics
 
-### Requirement: Pure-math primitives produce deterministic, locked outputs
-
-The pure-math primitives that drive BCF behavior (`_solve_gamma_prior`, `compute_num_trees_tau`, `_log_marginal_leaves`, `_hurdle_sufficient_stats*`, `_compute_basis`) SHALL produce deterministic outputs that match snapshots captured at change-start. The K-arm extensions from `multi-arm-joint-hurdle-bcf` are preserved.
-
-This requirement is unchanged from `multi-arm-joint-hurdle-bcf`'s contract; the L2 change inherits without modification.
-
-#### Scenario: Gamma prior moment-matching is deterministic
-- **WHEN** `_solve_gamma_prior(num_trees_total=50, var_tau=0.5)` is called twice in the same process
-- **THEN** both calls return identical `(a, b)` tuples
-- **AND** `(a, b)` matches `GAMMA_PRIOR_SNAPSHOT` within `0.05` per element
-
-#### Scenario: _compute_basis dispatches on K (preserved from multi-arm)
-- **GIVEN** `Z` a `(n,)` int array with values in `{0, 1}` (K = 2)
-- **WHEN** `_compute_basis(Z)` is called
-- **THEN** the returned array has shape `(n,)` with values `+0.5`/`-0.5` per the adaptive coding (bit-identical to pre-change)
-
-### Requirement: End-to-end BCF fits match locked numerical fingerprints
-
-The binary-arm baselines (`BASELINE_CONTINUOUS`, `BASELINE_BINARY`, `BASELINE_HURDLE`, `BASELINE_JOINT_SINGLE`, `BASELINE_JOINT_MULTI`) and K-arm baselines (`BASELINE_JOINT_K3`, `BASELINE_JOINT_K10`) from prior changes SHALL be preserved bit-for-bit by this change. The L2 surface (`pt.fit`, observed stashing, analysis methods) SHALL NOT alter the fit numerical outputs.
-
-#### Scenario: Joint-pooling hurdle BCF binary-arm fingerprint preserved
-- **WHEN** `pt.fit_hurdle_bcf(observed, pooling="joint")` runs with `BASELINE_JOINT_SINGLE`-pinned inputs at `num_chains=1`
-- **THEN** outputs match `BASELINE_JOINT_SINGLE` within `1e-3` (bit-identical to the prior `fit_joint_hurdle_bcf` implementation)
-
-#### Scenario: pt.fit produces identical output to explicit fit_hurdle_bcf at default pooling
-- **GIVEN** an `ObservedExperimentData` that dispatches to `fit_hurdle_bcf` per the `l2-analysis-primitives` dispatch rules
-- **WHEN** `pt.fit(observed)` and `pt.fit_hurdle_bcf(observed)` are both called with identical seeds and kwargs
-- **THEN** the two returned posteriors carry identical numerical samples (within `1e-9` per array element)
-- **AND** both carry `pooling="joint"` (the auto-dispatch default)
-- **AND** both carry the same `observed` field per `observed_copy` semantics
-
 ### Requirement: Analysis methods on result types
 
 Every posterior result type (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult`) SHALL expose the analysis methods defined in `l2-analysis-primitives` capability (`analyze`, `fit_policy_tree`, `thompson_allocation`, `apply_calibration`, `recommendation_summary`, `evaluate_against_truth`) and the capability-detection methods (`has_credible_segments`, `has_decomposition`). Method signatures and return-type contracts are defined in `l2-analysis-primitives`.
@@ -215,37 +246,6 @@ This requirement adds method contracts to the bcf-public-api locked spec so that
 #### Scenario: All three result types expose capability detection methods
 - **WHEN** `inspect.getattr_static(cls, "has_credible_segments")` and `inspect.getattr_static(cls, "has_decomposition")` are called for each result type
 - **THEN** each is a callable method returning bool
-
-### Requirement: Multi-arm treatment encodings are validated at the fit entry points
-
-Unsupported treatment encodings SHALL fail loudly at the entry point rather than propagate into kernel shape errors or silently fit a wrong model. (This restates the requirement added by `multi-arm-joint-hurdle-bcf` under the entry points as renamed by this change — the guards move with the `fit_joint_hurdle_bcf` → `fit_hurdle_bcf(pooling=)` fold; guard behavior is unchanged.)
-
-- `_compute_basis(Z)` SHALL raise `ValueError` when `Z` carries fewer than two treatment levels (`int(Z.max()) + 1 < 2`).
-- `fit_hurdle_bcf` SHALL raise `ValueError` (at the public entry, before pooling dispatch) when the extracted `Z` does not contain every level `0..K-1` — a missing level would otherwise be fit as a phantom arm whose contrast estimates are prior-only. With variant-order extraction this fires exactly when some `observed.variants[j]` contributes zero rows.
-- `fit_hurdle_bcf(pooling="joint")` SHALL raise `NotImplementedError` for `per_leaf_gamma=True` at K ≥ 3 — the NG per-leaf precision path is binary-arm-only; the K ≥ 3 path runs the NN (homoscedastic) body.
-- `fit_binary_bcf` and `fit_continuous_bcf` SHALL raise `NotImplementedError` when `Z` carries K ≥ 3 treatment levels — multi-arm is available for the hurdle estimator only.
-- (`fit_hurdle_bcf(pooling="independent")` at K ≥ 3 raises `NotImplementedError` per the pooling requirement above, before these guards are relevant.)
-
-#### Scenario: Missing treatment level raises at the hurdle entry point
-- **GIVEN** an `ObservedExperimentData` whose third variant carries zero visitor rows (level 2 absent; K = 3)
-- **WHEN** `pt.fit_hurdle_bcf(observed)` is called
-- **THEN** `ValueError` is raised naming the observed levels and the expected `0..K-1` range
-- **AND** the guard fires before any GFR or MCMC work begins
-
-#### Scenario: per_leaf_gamma is rejected at K >= 3
-- **GIVEN** an `ObservedExperimentData` with K = 3 variants and a config with `per_leaf_gamma=True`
-- **WHEN** `pt.fit_hurdle_bcf(observed, pooling="joint")` is called
-- **THEN** `NotImplementedError` is raised before any sampling
-
-#### Scenario: Constant Z raises in _compute_basis
-- **WHEN** `_compute_basis(Z)` is called with `Z` containing only zeros
-- **THEN** `ValueError` is raised (at least two treatment levels required)
-
-#### Scenario: Binary and continuous fits reject multi-arm Z
-- **WHEN** `fit_binary_bcf` or `fit_continuous_bcf` is called with K = 3 treatment levels
-- **THEN** `NotImplementedError` is raised referencing the hurdle estimator as the only multi-arm surface
-
-## ADDED Requirements
 
 ### Requirement: RecommendationSummary field set is pinned (renamed from MonitoringRecommendation, extended with treatment and expected_value_of_one_more_round)
 
