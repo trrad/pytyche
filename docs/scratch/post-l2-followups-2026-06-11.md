@@ -1,0 +1,104 @@
+# Post-L2 follow-ups ledger (2026-06-11)
+
+Consolidated at the close of `pytyche-l2-power-user-api` (verify ✓ sync ✓
+validate ✓; archive pending owner). Items that land in
+`sequential-experiment-api` are recorded in its design.md "Handoff from
+pytyche-l2-power-user-api" section (a)–(h) and are only summarized here;
+everything else has no other durable home — this file is it.
+
+## In the seq-exp-api handoff (a)–(h) — recorded in their design.md
+
+- (a) calibration tutorial authored fresh in `calibrate-then-trust.md` once
+  per-contrast (K≥3) calibration ships e2e
+- (b) `Calibration.from_sweep`/`skip` constructors + registry; v0.2
+  correction scope is INTERVALS ONLY — L1 extends the artifact with the
+  ptau p-curve so probabilities/expected losses calibrate too
+- (c) `Experiment.latest_monitoring` field-name question (`latest_recommendation`?)
+- (d) `hypothesized_segments` on the declared level-partition design
+  (L2 design.md §"hypothesized_segments dropped from L2 analyze")
+- (e) L1 tutorial GIF asset + un-excluding that tutorial from docs execution
+- (f) interactive-UX bundle: `_repr_html_` + tqdm-style MCMC progress +
+  honest GFR phase timing (current prints measure async dispatch only)
+- (g) Colab companion notebook at real GPU scale (tutorial's Colab link is
+  a literal `TODO` until then); GPU CI runner may take over executed builds
+- (h) viz polish pass — policy-tree rendering especially (owner review
+  2026-06-11); L2 docs held at `drafting` partly on this
+
+Also in seq-exp-api's own scope (their proposal/specs, not handoff):
+`pt.check_setup`/`SetupReport`; `ExpectedLossRule`; surfacing
+EVOMR/arm-probabilities on `Experiment`; the PM-facing hypothesis-declared
+segmentation convenience. Custom decision-rule helpers beyond
+`ExpectedLossRule` (value-of-information, cost-aware harm threshold) are
+explicitly follow-up beyond even that change.
+
+## Post-archive code cleanups (small standalone changes)
+
+- **`compare.variants` fold**: relocate `DecisionThresholds` to
+  `pytyche.contracts` now (dependency points the wrong way); deprecate-and-
+  fold the module once L1 lands and nothing routes through the legacy path.
+  Folding also retires the documented `probability_better`/`probability_harmful`
+  semantics tension (legacy = relative effect; new producer = absolute
+  metric-native; new is the pinned one).
+- **`target/sequential.py` dies at L1** — standing note: no feature work
+  there; delete in the L1 change rather than migrate. Its
+  `SimulationResult` missing docstring is the sole docstring-coverage gap
+  (84/85); trivial to fix anytime.
+- **Repo-wide dead-code pass** (vulture/grep session): rename-era helpers,
+  never-consumed test constants (3a.10 found two by accident), `research/`
+  candidates that stopped earning their diagnostic keep.
+- **`run-tests.sh gpu` container tier** is stale (dev image with GPU
+  passthrough is current practice) — retire it or rebuild it when the GPU
+  CI runner lands.
+
+## Deferred-by-design code shape (considered, not scheduled)
+
+- **Scalar→MV kernel unification** (multi-arm archive directive): a later
+  change deletes the K=2 binary fast path (count-precompute etc.);
+  fingerprint tests are deliberately phrased at the 1e-3 spec tolerance and
+  do NOT lock that path's existence. The `bcf/hurdle` module-layout
+  consolidation (compose.py/model.py now host only private cores) and the
+  K≥3 `per_leaf_gamma` NG-path question should ride that change.
+- **Result-type method-delegate duplication** (~6 lazy delegates × 3
+  classes in `bcf/config.py`): mixin when it clears the three-uses bar.
+  Splitting `config.py` (~1,100 lines: config + three result types +
+  delegates) is pure motion — considered "no" unless something else has to
+  touch it.
+- **`_OnePointDraws` non-frozen adapter wart**: `_HasCateDraws` demands a
+  writable attribute; tightening the protocol would clean it.
+- **Propensity plumbing**: reserved columns (`propensity`,
+  `propensity_1..`) are spec-pinned and excluded from X, but estimators
+  treat the parameter as reserved/unused, and the K≥3 forwarded placeholder
+  (constant 1/K) is deliberately UNPINNED. Real propensity consumption is
+  future estimator work for adaptively-collected data.
+
+## Calibration / sweep cadence
+
+- Post-migration sweeps (`calibration_sweep_v2.py` through the public
+  observed-based fit) are statistically equivalent but NOT bit-identical to
+  pre-migration archives (row-order change). Consequences:
+  - the next **cheap SBC sweep** (100 seeds × 3–4 DGPs, ~1–2 GPU-hr)
+    re-baselines the R(p) regression reference — due as the standard
+    after-significant-change check;
+  - the **`from_sweep` registry artifact** must be produced fresh from a
+    post-migration run, not lifted from an old sweep;
+  - the **1000-seed publication sweep** remains the final-commit artifact.
+
+## Performance (standalone, no behavior change → can skip OpenSpec)
+
+- CPU pays ~8× the GPU per-sweep MCMC floor AND vmapped chains serialize
+  (bench-confirmed from `runs/` aggregates; GPU floor ≈0.15s/sweep, flat
+  below n≈50k). Kernel profiling only if CPU cost ever matters beyond docs.
+- JAX persistent compile cache would cut fresh docs-build cost (the
+  jupyter-cache already makes cached rebuilds free).
+
+## Docs debt
+
+- L2 docs (`working-with-the-posterior`, `result-objects`, `glossary`) held
+  at `drafting` per owner (2026-06-11) pending a polish pass — viz polish
+  (h) and the calibration tutorial (a) are the named gaps.
+- 14 drafting-tier docs are drift-flagged (warn-only): `quickstart`,
+  `installation`, `first-hurdle-bcf-fit`, `overview`, etc. likely show
+  pre-L2 API in places. Doc-review cadence; non-blocking but real.
+- How-to quadrant is stubs: `build-your-own-decision-rule`,
+  `single-round-analysis`, `apply-shipped-correction` — fill alongside
+  L1/calibration work (recipe forms of the tutorials).
