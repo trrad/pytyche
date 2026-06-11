@@ -145,6 +145,7 @@ def is_reserved_propensity_column(name: str) -> bool:
     """Return True if *name* is a reserved propensity column name.
 
     Reserved names:
+
     - exactly ``"propensity"``  (K=2: ``P(Z=1 | x)``)
     - ``"propensity_<digits>"`` (K≥3: ``P(Z=k | x)``; also matches
       ``propensity_0`` as a deliberate fail-safe superset)
@@ -451,9 +452,9 @@ class ObservedExperimentData:
             conventionally the control/baseline.
 
     Derived accessors (read-only properties, not dataclass fields):
-        control_name: Name of the first variant (the control/reference variant).
-        treatment_names: Tuple of names of all non-control variants, in
-            variant-list order.
+    ``control_name`` — the first variant's name (the control/reference
+    variant); ``treatment_names`` — names of all non-control variants,
+    in variant-list order.
     """
 
     CONTRACT_VERSION: ClassVar[int] = 1

@@ -1,7 +1,7 @@
 ---
 title: Working with the posterior
 review-state: drafting
-last-human-review: "2026-06-06"
+last-human-review: "2026-06-11"
 depends-on:
   - src/pytyche/bcf/hurdle/model.py
   - src/pytyche/bcf/config.py
@@ -46,6 +46,9 @@ hierarchy.
 ## Setup
 
 ```{code-cell} ipython3
+import os
+os.environ.setdefault("JAX_PLATFORMS", "cpu")  # this page's fits run on CPU
+
 import pytyche as pt
 ```
 
@@ -91,12 +94,16 @@ data shape and dispatches to the right BCF flavor:
 For the dataset above (zero-inflated revenue, three treatments) it
 dispatches to the joint multi-arm hurdle BCF.
 
-:::{admonition} CI sizing note
-The `GPUBCFConfig` kwargs below are small so this tutorial runs in
-CI on CPU in a reasonable time. Production fits use `num_burnin=200`,
-`num_mcmc=200`, more trees, and multiple chains — and they benefit
-significantly from a GPU. See the scaling section in
-[your first hurdle BCF fit](first-hurdle-bcf-fit.md) for guidance.
+:::{admonition} Sizing note
+The fit below uses a real working budget — 2 chains of 200 burn-in +
+200 MCMC draws at n=2,000 — so the outputs on this page look like
+outputs you'd act on, not a starved demo. On CPU (this page pins
+`JAX_PLATFORMS=cpu` so built outputs don't depend on builder hardware)
+it takes about eight minutes: per-sweep cost is dominated by the tree
+machinery, not visitor count, so a GPU runs the same fit in roughly a
+minute. Production-scale fits (hundreds of thousands of visitors,
+4 chains) want a GPU — see the scaling section in
+[your first hurdle BCF fit](first-hurdle-bcf-fit.md).
 :::
 
 ```{code-cell} ipython3
@@ -193,7 +200,7 @@ for segment in analysis.segments:
     credible_interval = (
         f"[{segment.gate_ci[0]:+.4f}, {segment.gate_ci[1]:+.4f}]"
     )
-    print(f"  {segment.rule}: lift {lift} "
+    print(f"  {segment.rule.description}: lift {lift} "
           f"(80% CI {credible_interval}, "
           f"stability {segment.stability_score:.2f}, "
           f"share {segment.population_share:.0%})")
@@ -267,7 +274,7 @@ Each segment in `tree.segments` has a matching `id` field for lookups:
 for segment in analysis.segments:
     arm_probs = segment.arm_best_probabilities
     leader = max(arm_probs, key=arm_probs.get)
-    print(f"  {segment.rule}: leader={leader} "
+    print(f"  {segment.rule.description}: leader={leader} "
           f"(P={arm_probs[leader]:.2f}); all={arm_probs}")
 ```
 
@@ -495,7 +502,7 @@ if analysis_cal.segments:
         treatment=treatment_name,
         segment=seg,
     )
-    print(f"segment '{seg.rule}':")
+    print(f"segment '{seg.rule.description}':")
     print(f"  decision:        {seg_summary.decision}")
     print(f"  P(lift > 0):     {seg_summary.probability_positive:.2f}")
     print(f"  EVOR:            {seg_summary.expected_value_of_one_more_round:.4f}/visitor")

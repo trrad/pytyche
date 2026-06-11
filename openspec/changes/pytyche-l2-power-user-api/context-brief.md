@@ -593,7 +593,45 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     0.98 floor (sole gap pre-existing SimulationResult); baseline note
     refreshed. tests/test_docs 270 green (incl. executed MCMC example);
     pyright src 0; ruff clean.
-- NEXT: section 10 verification gate (10.4 narrows per section-9
-  deferral), 11 docs publishing (11.1 effectively pre-run — keep for
-  the formal gate), 12 pre-archive (3a.10 alias deletion, 12.4 handoff
-  notes incl. (e) GIF asset).
+- [x] **Batch 16 — section 10 verification gate COMPLETE (10.1, 10.2,
+  10.3, 10.5; 10.4 deferred w/ section 9).**
+  - Gates: GPU fingerprints 14/14 (611s); standard tier 1173 passed
+    (11:22) — subsumes CPU contract + test_analysis. Vendor pin clean
+    (12.5 evidence: no commits touch vendor/ on branch).
+  - **10.3 tutorial execution**: nb_execution_mode off→"cache" (L1
+    tutorial execution-excluded), tutorial pins JAX_PLATFORMS=cpu
+    (builder-reproducible outputs). REAL budgets kept (owner: "making
+    the tutorial uselessly small so it runs quickly in CI is a bad
+    pattern") — note text fixed instead (it falsely claimed small
+    budgets). All 24 cells green: K=3 fit 469.6s, K=2 fit 297.4s,
+    everything else ≤0.6s; first build 13m05s, cached rebuilds seconds
+    (markdown edits don't invalidate the jupyter cache). Generator K=3
+    CalibrationTruth → evaluate_against_truth integration closed
+    empirically.
+  - **PERF FINDING (bench-confirmed from runs/ aggregate data)**: GPU
+    per-sweep MCMC floor ≈0.15s, FLAT below n≈50k (visitors ~free;
+    vmapped chains ~free); data term linear above ~100k (500k ≈
+    0.7s/sweep — matches "4 min/fit"). CPU backend pays ~8× the
+    per-sweep floor and vmapped chains SERIALIZE → tutorial fit 469s vs
+    ~60-75s expected on GPU. If CPU per-sweep cost ever matters beyond
+    docs, that's a kernel-profiling change of its own (no behavior
+    change → can skip OpenSpec per CLAUDE.md).
+  - GFR timing prints are dispatch-time only (async jit — execution
+    leaks into the NEXT blocking print): reading them as wall-clock
+    misled this session's first diagnosis. Candidate cleanup alongside
+    the tqdm work.
+  - Fixed en route: 2 pre-existing docutils errors (contracts.py:
+    is_reserved_propensity_column missing blank line before bullets;
+    ObservedExperimentData "Derived accessors" pseudo-section →
+    prose); segment.rule prints → rule.description ×3; tutorial
+    frontmatter bumped 2026-06-11 (review-state stays drafting until
+    12.6 hand-review).
+  - Handoff notes added to 12.4: (f) tqdm progress + rich reprs
+    (interactive-UX bundle); (g) Colab companion notebook for
+    real-scale GPU tutorial runs (owner's long-term executable plan;
+    GPU CI runner later).
+- NEXT: section 11 docs publishing (11.1 sphinx — already 0-warning
+  with execution on; 11.2 frontmatter validator; 11.3 drift detector;
+  11.4 last-human-review bumps NEED OWNER HAND-REVIEW of
+  result-objects.md / working-with-the-posterior.md / glossary.md),
+  then 12 pre-archive (3a.10 alias deletion, 12.1-12.6).

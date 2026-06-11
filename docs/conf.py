@@ -48,14 +48,21 @@ source_suffix = {
 
 # myst-nb — notebook execution policy.
 #
-# Drafting phase: do NOT execute notebooks during the doc build. The
-# v0.2 L1 API surface doesn't exist yet (most call sites would raise
-# NotImplementedError); cell outputs are illustrative until
-# implementation lands. Once Phase E implementation is in, switch to
-# nb_execution_mode = "auto" so cells are re-executed at build time
-# and outputs stay honest.
-nb_execution_mode = "off"
-nb_execution_timeout = 120
+# "cache" executes code-cells at build time and memoizes results in
+# .jupyter_cache: a cell re-executes only when its content changes, so
+# local doc iteration doesn't re-pay the tutorial's MCMC fits on every
+# build (a fresh checkout pays once). Outputs in the built site are
+# always real executions — never hand-written.
+#
+# The L1 tutorial is excluded: its `pt.sequential_experiment` surface
+# ships with sequential-experiment-api; its cells are illustrative
+# until then.
+nb_execution_mode = "cache"
+nb_execution_excludepatterns = ["tutorials/first-adaptive-experiment*"]
+# Generous per-cell ceiling: the L2 tutorial's two hurdle fits
+# (2 chains x (200 burn-in + 200 MCMC) at n=2000 / n=1000) run minutes
+# on CPU.
+nb_execution_timeout = 900
 nb_merge_streams = True
 
 # MyST configuration — keep small and explicit. Enable colon-fence so
