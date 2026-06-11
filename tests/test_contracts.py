@@ -458,6 +458,7 @@ class TestComparisonResult:
 class TestRecommendationSummary:
     def test_uses_decision_enum(self):
         rec = RecommendationSummary(
+            treatment="promo",
             decision=Decision.SHIP,
             expected_loss_baseline=0.001,
             expected_loss_comparison=0.05,
@@ -508,6 +509,7 @@ class TestAnalysisResult:
             ],
             "segments": [],
             "recommendation": RecommendationSummary(
+            treatment="promo",
                 decision=Decision.CONTINUE,
                 expected_loss_baseline=0.01,
                 expected_loss_comparison=0.02,

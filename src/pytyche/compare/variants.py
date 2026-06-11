@@ -275,6 +275,7 @@ def recommendation_summary(
         decision = Decision.CONTINUE
 
     return RecommendationSummary(
+        treatment=comparison.comparison,
         decision=decision,
         expected_loss_baseline=comparison.expected_loss_baseline,
         expected_loss_comparison=comparison.expected_loss_comparison,

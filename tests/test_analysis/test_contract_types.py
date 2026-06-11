@@ -175,6 +175,7 @@ def _make_segment(**overrides: Any) -> DiscoveredSegment:
 
 def _make_recommendation(**overrides: Any) -> RecommendationSummary:
     kwargs: dict[str, Any] = {
+        "treatment": "treatment",
         "decision": Decision.CONTINUE,
         "expected_loss_baseline": 0.01,
         "expected_loss_comparison": 0.02,
@@ -465,7 +466,8 @@ class TestRecommendationSummary:
     def test_field_set_is_legacy_seven_plus_new(self):
         names = {f.name for f in dataclasses.fields(RecommendationSummary)}
         assert names == _LEGACY_RECOMMENDATION_FIELDS | {
-            "expected_value_of_one_more_round"
+            "treatment",
+            "expected_value_of_one_more_round",
         }
 
 

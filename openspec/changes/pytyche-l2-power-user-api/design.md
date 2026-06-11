@@ -337,3 +337,25 @@ Four items came out of the doc-drafting discussion and are flagged for maintaine
 This change archives before `sequential-experiment-api` implementation begins. The seq-exp-api change's design.md already references the L2 primitives by name; once L2 lands, the seq-exp-api design.md and tasks.md are updated from "consumes from a pending L2 change" to "consumes from the archived L2 standing spec."
 
 The doc-first tasks (drafting concept docs, type stubs, reference pages) in this change can run in parallel with the upstream `multi-arm-joint-hurdle-bcf` implementation work; the implementation work in this change waits for that upstream to archive.
+
+## Result-type reprs and the treatment field (apply-time decision, 2026-06-11, owner-driven)
+
+The tutorial's hand-formatted `print(f"...")` blocks were teaching readers
+our formatting boilerplate as the way to consume results — and the public
+page read like internal narration. Owner call: ship plain-text multi-line
+`__repr__` on the summary-surface types now (`RecommendationSummary`,
+`Comparison`, `Decomposition`, `DiscoveredSegment`, `AnalysisResult`,
+`PolicyTreeResult`, `TruthComparison` — pandas/arviz precedent for
+multi-line reprs on stats result objects), so notebook cells end with bare
+expressions. `_repr_html_` stays in the seq-exp-api handoff (interactive-UX
+bundle).
+
+Reprs are presentation, not contract: tests assert key content and shape,
+never exact formatting; no spec scenarios pin the format.
+
+One real contract change rode along: `RecommendationSummary` gained a
+`treatment: str` field (first positional). A summary that can't say what
+it recommends on isn't self-describing — the same critique that renamed
+the type. The bcf-public-api delta's pinned field set was amended (still
+unsynced, so no standing-spec migration); the legacy `compare.variants`
+producer populates it from `ComparisonResult.comparison`.

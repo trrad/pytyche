@@ -47,7 +47,7 @@ hierarchy.
 
 ```{code-cell} ipython3
 import os
-os.environ.setdefault("JAX_PLATFORMS", "cpu")  # this page's fits run on CPU
+os.environ.setdefault("JAX_PLATFORMS", "cpu")  # delete this line to run on your GPU
 
 import pytyche as pt
 ```
@@ -94,16 +94,12 @@ data shape and dispatches to the right BCF flavor:
 For the dataset above (zero-inflated revenue, three treatments) it
 dispatches to the joint multi-arm hurdle BCF.
 
-:::{admonition} Sizing note
-The fit below uses a real working budget — 2 chains of 200 burn-in +
-200 MCMC draws at n=2,000 — so the outputs on this page look like
-outputs you'd act on, not a starved demo. On CPU (this page pins
-`JAX_PLATFORMS=cpu` so built outputs don't depend on builder hardware)
-it takes about eight minutes: per-sweep cost is dominated by the tree
-machinery, not visitor count, so a GPU runs the same fit in roughly a
-minute. Production-scale fits (hundreds of thousands of visitors,
-4 chains) want a GPU — see the scaling section in
-[your first hurdle BCF fit](first-hurdle-bcf-fit.md).
+:::{admonition} Runtime
+:class: note
+Expect this fit to take a few minutes on CPU, or about a minute on a
+GPU. The same code scales to hundreds of thousands of visitors on GPU —
+see [your first hurdle BCF fit](first-hurdle-bcf-fit.md) for sizing
+guidance.
 :::
 
 ```{code-cell} ipython3
@@ -147,6 +143,7 @@ embedded policy tree discovers splits over:
 
 ```{code-cell} ipython3
 analysis = posterior.analyze()
+analysis
 ```
 
 If you have a segment hypothesis of your own (say, "mobile visitors
@@ -162,11 +159,7 @@ the sequential-experiment surface.
 
 ```{code-cell} ipython3
 for comparison in analysis.comparisons:
-    print(f"  {comparison.treatment} vs control:")
-    print(f"    P(lift > 0) = {comparison.probability_positive:.2f}")
-    print(f"    lift point estimate = {comparison.lift_estimate:+.4f}/visitor")
-    print(f"    80% credible: [{comparison.lift_ci[0]:+.4f}, "
-          f"{comparison.lift_ci[1]:+.4f}]")
+    print(comparison)
 ```
 
 `P(lift > 0)` is the posterior probability that the treatment beats
@@ -196,14 +189,7 @@ print(f"  mean per contrast: {analysis.cate_per_visitor.mean(axis=0)}")
 
 ```{code-cell} ipython3
 for segment in analysis.segments:
-    lift = f"{segment.gate_estimate:+.4f}"
-    credible_interval = (
-        f"[{segment.gate_ci[0]:+.4f}, {segment.gate_ci[1]:+.4f}]"
-    )
-    print(f"  {segment.rule.description}: lift {lift} "
-          f"(80% CI {credible_interval}, "
-          f"stability {segment.stability_score:.2f}, "
-          f"share {segment.population_share:.0%})")
+    print(segment)
 ```
 
 Each segment carries:
@@ -272,10 +258,7 @@ Each segment in `tree.segments` has a matching `id` field for lookups:
 
 ```{code-cell} ipython3
 for segment in analysis.segments:
-    arm_probs = segment.arm_best_probabilities
-    leader = max(arm_probs, key=arm_probs.get)
-    print(f"  {segment.rule.description}: leader={leader} "
-          f"(P={arm_probs[leader]:.2f}); all={arm_probs}")
+    print(f"{segment.rule.description}: {segment.arm_best_probabilities}")
 ```
 
 `arm_best_probabilities` is a dict keyed by variant name — control
@@ -463,14 +446,7 @@ summary = calibrated.recommendation_summary(
     segment=None,  # global contrast
 )
 
-print(f"decision:                         {summary.decision}")
-print(f"expected_loss_baseline:           {summary.expected_loss_baseline:.4f}/visitor")
-print(f"expected_loss_comparison:         {summary.expected_loss_comparison:.4f}/visitor")
-print(f"probability_positive:             {summary.probability_positive:.2f}")
-print(f"probability_better:               {summary.probability_better:.2f}")
-print(f"probability_harmful:              {summary.probability_harmful:.3f}")
-print(f"expected_value_of_one_more_round: "
-      f"{summary.expected_value_of_one_more_round:.4f}/visitor")
+summary
 ```
 
 `expected_value_of_one_more_round` is the v0.2 addition: the
@@ -502,10 +478,7 @@ if analysis_cal.segments:
         treatment=treatment_name,
         segment=seg,
     )
-    print(f"segment '{seg.rule.description}':")
-    print(f"  decision:        {seg_summary.decision}")
-    print(f"  P(lift > 0):     {seg_summary.probability_positive:.2f}")
-    print(f"  EVOR:            {seg_summary.expected_value_of_one_more_round:.4f}/visitor")
+    print(seg_summary)
 else:
     print("(no segments discovered at min_segment_share=0.10 threshold)")
 ```
@@ -555,15 +528,7 @@ probability (more buyers) and a change in basket size given conversion
 ```{code-cell} ipython3
 if posterior.has_decomposition():
     for comparison in analysis.comparisons:
-        conv = comparison.decomposition.conversion_lift
-        sev = comparison.decomposition.severity_lift
-        print(f"  {comparison.treatment}:")
-        print(f"    conversion (more buyers):  "
-              f"{conv.point_estimate:+.4f} "
-              f"[{conv.ci[0]:+.4f}, {conv.ci[1]:+.4f}]")
-        print(f"    severity (basket size):    "
-              f"{sev.point_estimate:+.4f} "
-              f"[{sev.ci[0]:+.4f}, {sev.ci[1]:+.4f}]")
+        print(f"{comparison.treatment} — {comparison.decomposition!r}")
 ```
 
 `posterior.has_decomposition()` returns `True` for joint hurdle
@@ -581,14 +546,7 @@ with a planted ground truth — i.e. when you generated the data with
 data never has this.
 
 ```{code-cell} ipython3
-evaluation = posterior.evaluate_against_truth(tree=tree, truth=truth)
-
-print(f"CATE RMSE:        {evaluation.cate_rmse:.4f}")
-print(f"Policy accuracy:  {evaluation.policy_accuracy:.2%}")
-print(f"Oracle gap:       {evaluation.oracle_gap_rpv:.4f}/visitor")
-print(f"RPV (policy):     {evaluation.rpv_policy:.4f}/visitor")
-print(f"RPV (uniform):    {evaluation.rpv_uniform:.4f}/visitor")
-print(f"RPV (oracle):     {evaluation.rpv_oracle:.4f}/visitor")
+posterior.evaluate_against_truth(tree=tree, truth=truth)
 ```
 
 - **CATE RMSE** — per-visitor error in the recovered conditional

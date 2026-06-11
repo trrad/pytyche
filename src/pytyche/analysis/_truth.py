@@ -53,6 +53,17 @@ class TruthComparison:
     rpv_oracle: float
     oracle_gap_rpv: float
 
+    def __repr__(self) -> str:
+        return (
+            "TruthComparison\n"
+            f"  cate_rmse: {self.cate_rmse:.4f}"
+            f"   policy_accuracy: {self.policy_accuracy:.0%}\n"
+            f"  rpv — policy: {self.rpv_policy:.4f}"
+            f"   uniform: {self.rpv_uniform:.4f}"
+            f"   oracle: {self.rpv_oracle:.4f}"
+            f"   oracle gap: {self.oracle_gap_rpv:.4f}"
+        )
+
 
 def _truth_contrasts(truth: CalibrationTruth, k: int) -> np.ndarray:
     """Truth contrast matrix ``(n, K − 1)`` from the K-dispatched fields."""

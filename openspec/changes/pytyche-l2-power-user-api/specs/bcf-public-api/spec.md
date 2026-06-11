@@ -247,10 +247,11 @@ Unsupported treatment encodings SHALL fail loudly at the entry point rather than
 
 ## ADDED Requirements
 
-### Requirement: RecommendationSummary field set is pinned (renamed from MonitoringRecommendation, extended with expected_value_of_one_more_round)
+### Requirement: RecommendationSummary field set is pinned (renamed from MonitoringRecommendation, extended with treatment and expected_value_of_one_more_round)
 
 `RecommendationSummary` (in `pytyche.contracts`; renamed from the v1 `MonitoringRecommendation` — the old name described the calling context, not the content, and collided with the operational resource-monitoring surface in `pytyche.diagnostics.run_monitor`) SHALL be a frozen dataclass carrying the recommended decision for one treatment-vs-control contrast together with its decision-theoretic evidence. The field set extends the prior locked shape with one new field:
 
+- `treatment: str` — **NEW.** The treatment variant this summary is for (the contrast's non-control side). Summaries are self-describing — no calling context needed to know what they recommend on.
 - `decision: Decision` — SHIP / CONTINUE / STOP (unchanged)
 - `expected_loss_baseline: float` — expected loss of choosing baseline (unchanged)
 - `expected_loss_comparison: float` — expected loss of choosing comparison (unchanged)
@@ -266,6 +267,7 @@ The prior shape was locked only via the contract-test suite (no standing-spec re
 - **GIVEN** a `RecommendationSummary` from `posterior.recommendation_summary(treatment, segment)`
 - **WHEN** the fields are inspected
 - **THEN** the seven legacy fields are present with their existing semantics
+- **AND** `summary.treatment` equals the treatment name the summary was computed for
 - **AND** `summary.expected_value_of_one_more_round` is a float (may be negative when the model is over-confident pre-data)
 
 #### Scenario: expected_value_of_one_more_round is comparable to expected_loss

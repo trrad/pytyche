@@ -645,10 +645,40 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     inventory pin). fit_joint_hurdle_bcf ImportError tombstone (3a.7)
     unaffected. Pure name-surface change: CPU contract 56/56 green
     post-deletion; GPU fingerprints not re-run (not numerics-adjacent).
-- NEXT: 12.2 /opsx:verify, 12.3 doc-impact confirm, 12.4 seq-exp-api
-  handoff edits (notes a-g), 12.1 final validate. OWNER-BLOCKED: 11.4 +
-  12.6 hand-review bumps (result-objects.md, working-with-the-posterior.md
-  — now with REAL embedded outputs for the print-style judgment —,
-  glossary.md), then archive decision. OWNER-REQUESTED post-gates
-  review: (a) L1-readiness (b) simplification opportunities (c)
-  accumulated follow-ups/cleanup (d) further simplification.
+- [x] **Batch 18 — 12.3/12.4 + post-gates review delivered + meta
+  cleanup + reprs (MAIN-THREAD, owner-approved).**
+  - 12.4: seq-exp-api handoff section (a)-(g) appended to their
+    design.md; §9.5 annotated resolved; rename propagated in their
+    delta (latest_monitoring FIELD rename flagged as their open
+    question). 12.3: no unchanged-confirmed bullets; all eight
+    create/update bullets satisfied.
+  - Owner review delivered: L1-readiness (ready, gated on archive; gaps
+    flagged: K=2-only calibration, K≥3 binary/continuous NIE, fresh
+    registry artifact needed); simplification (compare.variants
+    half-dead — move DecisionThresholds to contracts, fold module
+    post-L1; target/sequential.py dies at L1; dead-code pass
+    post-archive); follow-ups table.
+  - META: CLAUDE.md cleaned (estimation → .claude/skills/estimate;
+    docs sections merged; project tree updated post-L2; comment
+    discipline + GPU-concurrency + GPU-tests-run-in-dev-image
+    corrections). opsx skills purged of FOREIGN-HARNESS refs
+    (glm/run_tests/opencode/Stoa/dbt) + earned amendments
+    (main-thread path, test parsimony, gate cadence, MODIFIED-
+    counterpart check, durable depends-on, brief NEXT-line).
+  - **Reprs (owner: public tutorial f-string blocks were "terrible
+    writing")**: multi-line `__repr__` on RecommendationSummary /
+    Comparison / Decomposition / DiscoveredSegment (+_row helper) /
+    AnalysisResult / PolicyTreeResult / TruthComparison — content-not-
+    format tests (tests/test_analysis/test_reprs.py, 11, red-first).
+    **RecommendationSummary gained `treatment: str` (first positional;
+    delta field-set amended pre-sync; legacy producer populates from
+    ComparisonResult.comparison; 5 test construction sites updated).**
+    Tutorial: 9 cells rewritten to bare expressions / print(obj);
+    sizing note rewritten READER-FACING (owner: no internal narration
+    in public docs); setup-cell comment now actionable ("delete this
+    line to run on your GPU"). _repr_html_ stays in handoff (f).
+    416 tests green; pyright 0; ruff clean; full notebook re-execution
+    running at batch close.
+- NEXT: confirm re-executed build green + commit batch 18; then
+  OWNER hand-review (11.4/12.6) on the served docs (thorium:8082),
+  then /opsx:verify (12.2) → sync → final validate (12.1) → archive.

@@ -344,6 +344,23 @@ class DiscoveredSegment:
                 f"to 1.0 within 1e-6, got {total}"
             )
 
+    def _row(self) -> str:
+        """Single-line summary; embedded by AnalysisResult / PolicyTreeResult."""
+        leader, leader_p = max(
+            self.arm_best_probabilities.items(), key=lambda item: item[1]
+        )
+        return (
+            f"{self.rule.description}"
+            f" | gate {self.gate_estimate:+.4f}"
+            f" [{self.gate_ci[0]:+.4f}, {self.gate_ci[1]:+.4f}]"
+            f" | share {self.population_share:.0%}"
+            f" | stability {self.stability_score:.2f}"
+            f" | leader {leader} P={leader_p:.2f}"
+        )
+
+    def __repr__(self) -> str:
+        return f"DiscoveredSegment({self._row()})"
+
 
 @dataclasses.dataclass(frozen=True)
 class DiscoveryProvenance:
@@ -651,6 +668,15 @@ class Decomposition:
     conversion_lift: ChannelLift
     severity_lift: ChannelLift
 
+    def __repr__(self) -> str:
+        conv, sev = self.conversion_lift, self.severity_lift
+        return (
+            f"conversion: {conv.point_estimate:+.4f} "
+            f"[{conv.ci[0]:+.4f}, {conv.ci[1]:+.4f}]"
+            f"   severity: {sev.point_estimate:+.4f} "
+            f"[{sev.ci[0]:+.4f}, {sev.ci[1]:+.4f}]"
+        )
+
 
 @dataclasses.dataclass(frozen=True)
 class Comparison:
@@ -687,6 +713,17 @@ class Comparison:
                 f"got {self.lift_ci}"
             )
 
+    def __repr__(self) -> str:
+        text = (
+            f"Comparison — {self.treatment} vs control\n"
+            f"  lift: {self.lift_estimate:+.4f}"
+            f"   80% CI [{self.lift_ci[0]:+.4f}, {self.lift_ci[1]:+.4f}]"
+            f"   P(lift > 0) = {self.probability_positive:.2f}"
+        )
+        if self.decomposition is not None:
+            text += f"\n  decomposition — {self.decomposition!r}"
+        return text
+
 
 @dataclasses.dataclass(frozen=True)
 class RecommendationSummary:
@@ -702,6 +739,8 @@ class RecommendationSummary:
     Level: experiment.
 
     Fields:
+        treatment: The treatment variant this summary is for (the
+            contrast's non-control side).
         decision: Ship, continue, or stop.
         expected_loss_baseline: Expected loss of choosing baseline.
         expected_loss_comparison: Expected loss of choosing comparison.
@@ -719,6 +758,7 @@ class RecommendationSummary:
             ``docs/concepts/decision-theoretic-inputs.md``.
     """
 
+    treatment: str
     decision: Decision
     expected_loss_baseline: float
     expected_loss_comparison: float
@@ -729,6 +769,19 @@ class RecommendationSummary:
     expected_value_of_one_more_round: float = dataclasses.field(
         default=float("nan"), kw_only=True
     )
+
+    def __repr__(self) -> str:
+        return (
+            f"RecommendationSummary — {self.treatment} vs control\n"
+            f"  decision: {self.decision.name}\n"
+            f"  expected loss — ship now: {self.expected_loss_comparison:.4f}"
+            f"   keep control: {self.expected_loss_baseline:.4f}\n"
+            f"  P(lift > 0) = {self.probability_positive:.2f}"
+            f"   P(better) = {self.probability_better:.2f}"
+            f"   P(harmful) = {self.probability_harmful:.2f}\n"
+            f"  value of one more round: "
+            f"{self.expected_value_of_one_more_round:.4f}"
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -783,6 +836,32 @@ class AnalysisResult:
         Delegates to ``posterior.is_calibrated``.
         """
         return self.posterior.is_calibrated
+
+    def __repr__(self) -> str:
+        lines = [
+            f"AnalysisResult — {self.experiment_id} · {self.metric}"
+            f" · analyzed {self.analyzed_at:%Y-%m-%d %H:%M}"
+            + ("  [calibrated]" if self.is_calibrated else ""),
+            "  comparisons:",
+        ]
+        for c in self.comparisons:
+            lines.append(
+                f"    {c.treatment} vs control: {c.lift_estimate:+.4f}"
+                f" [{c.lift_ci[0]:+.4f}, {c.lift_ci[1]:+.4f}]"
+                f"   P(lift > 0) = {c.probability_positive:.2f}"
+            )
+        lines.append(f"  segments ({len(self.segments)}):")
+        for seg in self.segments:
+            lines.append(f"    {seg._row()}")
+        lines.append(
+            f"  recommendation: {self.recommendation.decision.name}"
+            f" — {self.recommendation.treatment}"
+        )
+        lines.append(
+            f"  cate_per_visitor: posterior-mean CATE,"
+            f" shape {self.cate_per_visitor.shape}"
+        )
+        return "\n".join(lines)
 
 
 class DiagnosticsBundle(NamedTuple):

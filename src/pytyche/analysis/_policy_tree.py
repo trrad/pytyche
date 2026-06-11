@@ -82,6 +82,14 @@ class PolicyTreeResult:
     stability_scores: dict[int, float]
     observed: ObservedExperimentData
 
+    def __repr__(self) -> str:
+        lines = [
+            f"PolicyTreeResult — {len(self.segments)} segments"
+            f" over {self.observed.experiment_id}"
+        ]
+        lines.extend(f"  {seg._row()}" for seg in self.segments)
+        return "\n".join(lines)
+
     def __post_init__(self) -> None:
         for leaf_id, weights in self.allocation_map.items():
             total = sum(weights.values())

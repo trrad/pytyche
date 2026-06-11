@@ -269,6 +269,7 @@ def _make_recommendation(
     expected losses) — on v1 these lived on the rich ComparisonResult.
     """
     return RecommendationSummary(
+            treatment="treatment",
         decision=decision,
         expected_loss_baseline=expected_loss_baseline,
         expected_loss_comparison=expected_loss_comparison,
@@ -572,6 +573,7 @@ class TestSummarySurfaceFieldMapping:
             decomposition=None,
         )
         recommendation = RecommendationSummary(
+            treatment="treatment",
             decision=Decision.CONTINUE,
             expected_loss_baseline=0.0031,
             expected_loss_comparison=0.0017,
