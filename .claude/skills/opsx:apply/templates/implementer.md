@@ -41,8 +41,9 @@ Agent (general-purpose, model: haiku):
     - Do NOT edit the contract test files listed above
     - Do NOT touch ANY file outside the Modify list — if making tests pass
       seems to require it (a fixture, a shared helper, a preprocessing
-      module), that is an infrastructure question: STOP and surface it via
-      ---QUESTION---. Never widen scope to make tests pass.
+      module), that is an infrastructure question: STOP and surface it as
+      BLOCKED (see below). Never widen scope to make tests pass. Your diff
+      is mechanically checked against the allowlist before merge.
     - Do NOT add features, helpers, or abstractions beyond what the task specifies
     - Do NOT refactor neighboring code
 
@@ -53,22 +54,18 @@ Agent (general-purpose, model: haiku):
     - Ask: anything requiring a new file not listed in your scope
     - Ask: architectural changes (new abstractions, changed interfaces,
       schema modifications)
-    - Ask: if a contract test appears wrong — do NOT edit it, surface via ---QUESTION---
+    - Ask: if a contract test appears wrong — do NOT edit it, surface as BLOCKED
     - Ask: if tests fail for what looks like an infrastructure/fixture reason
     - Ask: if you've attempted 3 fixes on the same issue without resolution
 
     ## If You Hit Ambiguity
     If you encounter a question the spec/design doesn't answer that affects
-    correctness, STOP implementation and return a block with exact sentinel
-    lines so the orchestrator can detect it:
-
-    ---QUESTION---
-    question: "[the question]"
-    context: "[why this matters]"
-    options: ["Option A", "Option B"]
-    completed_so_far: [list of completed subtasks]
-    blocking: "[what you can't proceed with]"
-    ---END_QUESTION---
+    correctness, STOP and end your turn with a final message that begins
+    with the word BLOCKED on its own line, followed by: the question, why
+    it matters, and 2-4 concrete options. Do not guess and continue. Your
+    context stays alive — the orchestrator will relay the human's answer
+    back to you via SendMessage and you resume exactly where you stopped,
+    so do NOT pad your message with state recaps.
 
     ## Your Job
     1. Read the contract tests — understand what "done" means

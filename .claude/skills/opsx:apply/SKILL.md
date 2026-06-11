@@ -139,20 +139,32 @@ Implement tasks from an OpenSpec change.
    ### Phase B: Implementation
 
    - Main-thread: implement directly against the red tests.
-   - Dispatch: fill `templates/implementer.md`. Name the COMPLETE file
-     allowlist — out-of-scope edits to shared/locked modules to make
-     tests pass is the known failure mode; the template routes
-     infrastructure-looking failures to the `---QUESTION---` sentinel.
-   - **On `---QUESTION---` in a subagent's return:** extract
-     question/options/context, present via AskUserQuestion, then resume
-     the same subagent with the answer + its `completed_so_far` (fresh
-     dispatch with that context if resume fails). Never skip this.
+   - Dispatch: fill `templates/implementer.md`, with
+     `isolation: "worktree"` as the DEFAULT for implementer dispatches —
+     the worktree diff is the allowlist's structural enforcement (see
+     Phase C merge gate). Name the COMPLETE file allowlist; the template
+     routes infrastructure-looking failures to the BLOCKED convention.
+   - **On a subagent return starting with `BLOCKED`:** present the
+     question via AskUserQuestion, then send the human's answer back to
+     the SAME agent via SendMessage (the agent result carries its
+     `agentId` + continuation instructions; context survives intact —
+     no state re-injection needed). Never answer on the human's behalf;
+     never skip the relay. Subagents cannot reach AskUserQuestion
+     themselves (verified 2026-06-11) — the relay is the orchestrator's
+     job.
 
    ### Phase C: Review
 
+   - **Mechanical merge gate FIRST (worktree dispatches):** before any
+     judgment review, check `git diff --name-only` in the worktree
+     against the allowlist and the contract-test list. Out-of-scope or
+     contract-test edits → reject the diff outright (relay why via
+     SendMessage or re-dispatch); don't merge and patch. This catches
+     scope creep structurally — review judgment is for what the gate
+     can't see.
    - Dispatch: fill `templates/reviewer.md` (mandatory for dispatched
-     work; includes the allowlist-conformance and contract-tests-
-     unmodified checks).
+     work; re-checks allowlist conformance as defense-in-depth plus the
+     judgment dimensions).
    - Severity handling: CRITICAL (contract tests modified, out-of-scope
      edits, spec violations) → fix subagent or resume implementer; HIGH
      → fix and re-review; MEDIUM/LOW → note for the human, proceed unless
