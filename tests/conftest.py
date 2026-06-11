@@ -13,6 +13,8 @@ Tolerance hierarchy (ported from TypeScript Tyche):
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 # ---------------------------------------------------------------------------
@@ -106,3 +108,52 @@ def pytest_collection_modifyitems(items):
     for item in items:
         if "gpu" in item.keywords:
             item.add_marker(skip_marker)
+
+
+# ---------------------------------------------------------------------------
+# Tier tripwire — unmarked tests must stay cheap
+# ---------------------------------------------------------------------------
+# The fast tier's "no MCMC" promise is enforced only by markers, and history
+# shows fit-running tests land unmarked through three doors: test functions,
+# module-scope fixtures (cost shows up as setup time), and executed doc code
+# blocks. Any test NOT carrying a tier marker that exceeds the threshold in
+# any single phase fails the session, naming the fix. Override the threshold
+# via PYTYCHE_TIER_TRIPWIRE_SECONDS (<= 0 disables; raise it on slow CI
+# runners rather than marking legitimately-cheap tests).
+
+_TIER_MARKERS = frozenset(
+    {"statistical", "slow", "gpu", "calibration", "benchmark"}
+)
+_TRIPWIRE_SECONDS = float(os.environ.get("PYTYCHE_TIER_TRIPWIRE_SECONDS", "20"))
+_tripwire_offenders: list[str] = []
+
+
+def pytest_runtest_logreport(report):
+    if _TRIPWIRE_SECONDS <= 0 or report.when not in ("setup", "call"):
+        return
+    if report.duration < _TRIPWIRE_SECONDS:
+        return
+    if _TIER_MARKERS & set(report.keywords):
+        return
+    _tripwire_offenders.append(
+        f"{report.nodeid}  [{report.when}: {report.duration:.1f}s]"
+    )
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if _tripwire_offenders:
+        session.exitstatus = 1
+
+
+def pytest_terminal_summary(terminalreporter):
+    if not _tripwire_offenders:
+        return
+    terminalreporter.section("tier tripwire FAILURES", red=True)
+    terminalreporter.line(
+        f"Unmarked tests exceeded {_TRIPWIRE_SECONDS:.0f}s in a single phase. "
+        "Tests that run MCMC / model fits (including via fixtures or executed "
+        "doc blocks) must carry @pytest.mark.statistical (or slow/gpu). "
+        "Legitimately-slow environments: raise PYTYCHE_TIER_TRIPWIRE_SECONDS."
+    )
+    for offender in _tripwire_offenders:
+        terminalreporter.line(f"  {offender}")

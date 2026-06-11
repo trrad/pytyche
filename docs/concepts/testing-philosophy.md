@@ -46,12 +46,14 @@ Tests are organized by **when the feedback is needed**, not just by type. Pytych
 
 | Tier | Speed Target | What Runs | Marker |
 |------|--------------|-----------|--------|
-| Fast | <5s | Pure data transforms, contract tests, non-MCMC unit tests | (no marker) |
-| Standard | <60s | sklearn fits, lightweight stats, JAX CPU compile-and-fit | (no marker) |
-| GPU | minutes | MCMC fits, end-to-end BCF, GPU JAX | `@pytest.mark.gpu` |
-| Calibration | hours | SBC sweeps, parameter recovery validation | on-demand |
+| Fast | ~20s (parallel, CPU JAX) | Pure data transforms, contract tests, non-MCMC unit tests | (no marker — unmarked means cheap) |
+| Standard | minutes | MCMC sampling, ML model fits, JAX CPU compile-and-fit | `@pytest.mark.statistical` |
+| GPU | minutes | GPU-required fits, end-to-end BCF fingerprints | `@pytest.mark.gpu` |
+| Calibration | hours | SBC sweeps, parameter recovery validation | `@pytest.mark.calibration` |
 
 Entry point: `./scripts/run-tests.sh [tier]` (see `CLAUDE.md` for tier definitions). The agent runs Fast/Standard on the inner write-modify-test cycle. GPU and Calibration tiers gate at logical checkpoints (subagent return, MR, manual). The agent is never blocked waiting for slow tests during implementation.
+
+The tier filter is marker-driven, so **markers are the tier's contract**: an unmarked MCMC test silently lands in the fast tier and degrades it for everyone. Two mechanical guards back the convention (`tests/conftest.py`): `integration` implies `statistical` at collection time, and a duration tripwire fails any unmarked test exceeding `PYTYCHE_TIER_TRIPWIRE_SECONDS` (default 20s) in a single phase — setup included, which is what catches fit-running module-scope fixtures.
 
 For per-test-cost profiling before running broader suites, see `CLAUDE.md` § "Running tests during development".
 

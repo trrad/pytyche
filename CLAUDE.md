@@ -128,10 +128,12 @@ for the manifest schema + dvclive rationale.
 
 ## Testing
 
-- **Fast tier:** Layer 0/1 contract tests + unit tests (CPU-only, no MCMC).
+- **Fast tier:** Layer 0/1 contract tests + unit tests (CPU-only, no MCMC). Runs parallel (`-n auto`, xdist) with `JAX_PLATFORMS=cpu` — ~20s; statistical/GPU tiers stay sequential (GPU concurrency rule below).
 - **Standard tier:** Statistical tests (MCMC, ML model fits, CPU JAX). Default for CI.
 - **GPU tier:** Layer 2/3 contract tests + end-to-end (requires CUDA-capable JAX). `@pytest.mark.gpu`.
 - **Calibration tier:** SBC sweep regression checks. On-demand.
+
+**Tier markers ARE the contract — mark every MCMC/fit-running test.** The fast tier's "no MCMC" is enforced only by `@pytest.mark.statistical` (or `slow`/`gpu`), and fit work enters through three doors: test functions, module-scope **fixtures** (cost hides in setup time), and **executed doc code blocks** (the fit lives in the `.md`, not the test file). `integration` implies `statistical` (enforced mechanically in `tests/conftest.py`), and a conftest **tripwire fails any unmarked test exceeding `PYTYCHE_TIER_TRIPWIRE_SECONDS`** (default 20s/phase) — if it fires, mark the test; raise the env var only for legitimately slow environments. History: 2026-06-11, ~620s of unmarked MCMC had accumulated in the fast tier (681s → 20s once marked).
 
 Entry point: `./scripts/run-tests.sh [tier]`. GPU-tier tests run directly in the dev environment (dev image with GPU passthrough): `uv run pytest tests/test_bcf/test_contract.py -m gpu`. The `run-tests.sh gpu` tier still wraps the pytyche-gpu container — stale relative to current practice; intended for hosts without passthrough. **Never run GPU-tier tests (or any GPU fit) concurrently with other JAX processes** — fingerprints and wall-clock both degrade. **GPU fingerprint cadence:** re-run at numerics-adjacent section boundaries only — name-surface, docs, and wiring changes provably can't move numerics (bridge tests carry the guarantee to the public surface); state which case applies when ticking the task.
 
@@ -143,6 +145,7 @@ The bartz mcmcstep regression alone takes 4–7 minutes. Running it after every 
 - **At a logical checkpoint** (e.g., done with a stage, about to commit): run the focused subset that was actually modified, and rely on CI for the full regression.
 - **Before commit at a section boundary:** run the full bartz regression once. Not per-edit.
 - **Profile per-test cost** before deciding to run a suite: `pytest --collect-only -q` + `pytest --durations=10` give you the time budget. If a test is >10s, treat each run as expensive.
+- **When a suite is unexpectedly slow: profile ONCE, fix everything, confirm ONCE.** Add `--durations=50` to the first slow run (the harness scripts pass extra args through: `./scripts/run-tests.sh fast -- --durations=50`), fix every offender it names, then re-run once. Never bisect by repeated full-suite runs — each "confirm the partial fix" run burns the full suite cost (lesson recorded 2026-06-11: three consecutive 7–11 min runs that one instrumented run would have replaced).
 
 ### Never tail piped output for in-flight commands
 

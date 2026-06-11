@@ -29,6 +29,10 @@ Agent (general-purpose, model: haiku):
     - One behavior per test
     - Tests must fail for the right reason BEFORE implementation
     - Follow existing test patterns in the project (pytest)
+    - TIER MARKERS: any test that runs MCMC or fits a model — directly,
+      via a module-scope fixture, or by executing doc code blocks — MUST
+      carry @pytest.mark.statistical (or slow/gpu). Unmarked tests must
+      stay cheap; a conftest tripwire fails unmarked tests >20s/phase.
 
     ## Output
     Write the test file(s). Report:

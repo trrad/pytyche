@@ -24,18 +24,31 @@ derives from allocation-map key order with explicit override). What landed:
 - 32 contract tests (red-first) in tests/test_experiment/. Evidence:
   32 passed; CLI pyright 0; ruff clean; full fast tier 1212 passed.
 
-**Tier-regression discovery (owner flagged slow fast-tier mid-batch):**
-fast tier took 11:21 — the L2 bridge files
-`tests/test_bcf/test_public_fit_hurdle.py` (10 fit calls) and
-`test_public_fit_binary_continuous.py` (13 fit calls) run real MCMC but
-carry NO `statistical` marker (landed unmarked in L2 commit 3e65c61), so
-`-m "not statistical"` sweeps them in. Repo-wide scan: they are the only
-unmarked fit-runners (test_analysis/test_functions.py is a docstring
-false-positive). Fix proposed to owner (module-level
-`pytestmark = pytest.mark.statistical` in both files; they stay in the
-standard/CI tier where L2 always ran them); also note run-tests.sh's
-"< 30s" header claim needs re-validating after the fix.
+**Tier regression — RESOLVED (owner-flagged, owner-approved fixes; commit
+517b2fe + the tier/CI bundle commit):** fast tier was 11:21 — ~620s of
+unmarked MCMC through three doors: test functions (L2 bridge files, 26
+tests; 12 sampling tests in test_contract.py), module-scope FIXTURES
+(test_fit_dispatch.py — 98s hiding in setup time), and executed doc code
+blocks (test_executable_examples.py, CPU-pinned fits). All marked
+statistical; fast tier measured 681s → 61s single-proc → **20.2s** with
+`-n auto` (xdist) + `JAX_PLATFORMS=cpu` (without the CPU pin, N workers
+OOM the GPU at import time). Guards: integration⇒statistical implication
++ 20s-per-phase tripwire on unmarked tests in tests/conftest.py (firing
+path verified: exit 1, also under xdist); CI gained a `pytest-fast` job
+that `pytest-standard`/`docs-build`/`docs-tests` explicitly `needs`
+(GitLab `needs` bypasses stage order — gating must be per-job); the CI
+test image bakes pytest-xdist. Guidance updated: CLAUDE.md (marker
+contract + profile-once-fix-all-confirm-once rule), CLAUDE-AGENT.md,
+testing-philosophy tier table, opsx:apply test-writer/reviewer
+templates, run-tests skill. Process lesson recorded: the full suite was
+re-run after each partial fix instead of instrumenting the first run —
+the profile-once rule in CLAUDE.md is the correction.
 
-NEXT: owner decision on the fast-tier marker fix, then Batch 3 — §3
-install/runtime (3.1–3.2 pyproject reshape, then 3.3–3.7 check_setup +
-warn-once + tests; Phase-A design for the SetupReport/warn contract tests).
+NEXT: Batch 3 — §3 install/runtime: 3.1–3.2 pyproject reshape (jax/
+bartz/numpyro to base deps; empty _data/calibration package-data), then
+3.3–3.7 check_setup + warn-once + tests. Phase-A approved 2026-06-11
+with owner amendment: do NOT assert warning-message substrings
+(content-not-format) — amend the loop delta's two literal-pinning
+scenarios accordingly before writing the tests. Suppress the no-CUDA
+warning suite-wide in tests/conftest.py (owner-approved), un-suppressed
+only in the dedicated warn tests.

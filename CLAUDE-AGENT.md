@@ -112,6 +112,8 @@ Implement fresh from tests. Period.
 
 **Statistical code and tolerances:** The Iron Law applies to statistical tests too — tolerance-based assertions are the mechanism, not an exception. The tolerance IS the design contract (e.g., `abs(result - expected) < RECOVERY` means the posterior must recover the true parameter within 0.1). Choose the tightest tolerance that reliably passes. See `docs/concepts/testing-philosophy.md` for the tolerance hierarchy.
 
+**Tier markers are mandatory on expensive tests.** Any test that runs MCMC or fits a model — directly, through a module-scope fixture, or by executing doc code blocks — carries `@pytest.mark.statistical` (or `slow`/`gpu`). Unmarked tests must stay cheap: a conftest tripwire fails the run when an unmarked test exceeds 20s in any phase. If your new test trips it, mark the test — never raise the threshold to make it pass.
+
 ### RED — Write Failing Test
 
 Write one minimal test showing what should happen.

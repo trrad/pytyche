@@ -64,6 +64,7 @@ tracking = [
 dev = [
     "pytest",
     "pytest-cov",
+    "pytest-xdist",
     "ruff",
     "pyright",
 ]

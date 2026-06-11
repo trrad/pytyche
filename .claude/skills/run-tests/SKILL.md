@@ -9,7 +9,7 @@ Run pytyche tests at a chosen tier. Delegates to `./scripts/run-tests.sh`.
 **Usage:**
 ```
 /run-tests                → standard tier
-/run-tests fast           → fast tier (unit logic only, <30s)
+/run-tests fast           → fast tier (unit logic only, parallel, ~20s)
 /run-tests lint           → ruff check, the exact CI lint invocation
 /run-tests docs           → sphinx -W html build, the exact CI docs gate
 /run-tests full           → everything incl. slow + calibration

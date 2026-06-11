@@ -44,6 +44,10 @@ Agent (general-purpose):
     - Contract test edits (implementer modified tests — CRITICAL finding)
     - Out-of-scope file edits (CRITICAL — see above)
     - Test quality (behavioral assertions, not mock interactions)
+    - Tier markers: new tests that run MCMC/model fits (directly, via
+      module-scope fixtures, or by executing doc code blocks) must carry
+      @pytest.mark.statistical (or slow/gpu) — an unmarked expensive test
+      is a HIGH finding (it lands in the fast tier and degrades it)
     - Type safety — run CLI `uv run pyright` / `uv run ruff check` yourself;
       harness LSP diagnostics can be stale mid-run snapshots and are NOT
       authoritative

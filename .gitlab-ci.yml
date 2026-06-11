@@ -18,6 +18,7 @@
 stages:
   - lint
   - build-image
+  - test-fast
   - test
   - security
   - docs
@@ -126,6 +127,32 @@ pyright:
     - pip install -e . --no-deps
     - pyright src
 
+# ── Test: pytest fast tier (the cheap gate) ────────────────────────────
+# Runs the parallel no-MCMC tier first; pytest-standard and the docs jobs
+# `needs` this job, so a red unit tier stops every expensive job from
+# spending runner minutes. NOTE: `needs` bypasses stage ordering in GitLab,
+# which is why the gating is explicit per-job rather than via stages.
+pytest-fast:
+  stage: test-fast
+  image: $IMAGE_FULL
+  needs:
+    - job: build-test-image
+      artifacts: true
+    - job: ruff
+  variables:
+    JAX_PLATFORMS: cpu
+    # Shared CPU runners are slower than the dev box; keep headroom so the
+    # unmarked-test tripwire (tests/conftest.py) flags real MCMC, not JIT.
+    PYTYCHE_TIER_TRIPWIRE_SECONDS: "40"
+  script:
+    - pip install -e . --no-deps
+    # Same --ignore set as pytest-standard: test_bench breaks collection
+    # without the stochtree fork; test_docs needs the [docs] extra and is
+    # owned by the docs-tests job.
+    - python -m pytest -n auto --ignore=tests/test_bench --ignore=tests/test_docs -m "not statistical and not slow and not gpu"
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
 # ── Test: import smoke ─────────────────────────────────────────────────
 # Verifies `import pytyche` works in a minimal environment without the gpu
 # extra. Stays on python:3.11-slim deliberately — this job exists exactly
@@ -146,8 +173,10 @@ pytest-standard:
   needs:
     - job: build-test-image
       artifacts: true
+    - job: pytest-fast
   variables:
     JAX_PLATFORMS: cpu
+    PYTYCHE_TIER_TRIPWIRE_SECONDS: "40"
   script:
     - pip install -e . --no-deps
     # Bypass uv (would try to sync stochtree from ../stochtree-src/ which
@@ -175,6 +204,7 @@ docs-build:
   needs:
     - job: build-test-image
       artifacts: true
+    - job: pytest-fast
   before_script:
     # Install the [docs] extra ON TOP of the baked-in test image.
     # No --no-deps here — the image has pytyche/jax/bartz/scipy etc.,
@@ -201,6 +231,7 @@ docs-tests:
   needs:
     - job: build-test-image
       artifacts: true
+    - job: pytest-fast
   before_script:
     - pip install -e ".[docs,dev]"
   variables:
