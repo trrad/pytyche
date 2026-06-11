@@ -46,14 +46,14 @@ The `from_sweep` constructor, JSON artifact schema, shipped `clustered_realistic
 
 ## 5. Schedule + Cell + Policy implementations
 
-- [ ] 5.1 Implement `src/pytyche/experiment/schedule.py:Schedule` protocol + `GeometricSchedule`, `FixedSchedule`, `ExplicitSchedule` shipped variants. All frozen dataclasses; `next_round_size(rounds_completed)` returns int or None.
-- [ ] 5.2 Implement `src/pytyche/experiment/cells.py:Cell` (frozen dataclass) + cell-weight sum-to-1 validation utility.
-- [ ] 5.3 Implement `src/pytyche/experiment/cells.py:Policy` protocol + `BaselinePolicy`, `UniformPolicy(over=[...])`, `TreePolicy(tree, allocation_map)` shipped variants.
-- [ ] 5.4 `TreePolicy.assign(features, rng)` implementation: feature vector → leaf id via tree → sample from `allocation_map[leaf_id]` keyed on treatment name.
-- [ ] 5.5 `UniformPolicy.assign(features, rng)` implementation: uniform sample from `over` treatments.
-- [ ] 5.6 `BaselinePolicy.assign(features, rng)` implementation: always returns the control index (0 by convention).
-- [ ] 5.7 Re-export `Cell`, `BaselinePolicy`, `UniformPolicy`, `TreePolicy`, `GeometricSchedule`, `FixedSchedule`, `ExplicitSchedule` from `src/pytyche/__init__.py`.
-- [ ] 5.8 Layer 0 / Layer 1 tests per `experiment-cells` Cell and Policy scenarios.
+- [x] 5.1 Implement `src/pytyche/experiment/schedule.py:Schedule` protocol + `GeometricSchedule`, `FixedSchedule`, `ExplicitSchedule` shipped variants. All frozen dataclasses; `next_round_size(rounds_completed)` returns int or None. [runtime_checkable Protocol with read-only `n_rounds` property member; ExplicitSchedule normalizes sizes to tuple in `__post_init__`; positive-value validation on all three]
+- [x] 5.2 Implement `src/pytyche/experiment/cells.py:Cell` (frozen dataclass) + cell-weight sum-to-1 validation utility. [`validate_cell_weights` raises ValueError naming the sum; tolerance pinned at 1e-6; Cell `__post_init__` rejects weight outside [0,1]]
+- [x] 5.3 Implement `src/pytyche/experiment/cells.py:Policy` protocol + `BaselinePolicy`, `UniformPolicy(over=[...])`, `TreePolicy(tree, allocation_map)` shipped variants. [Name→index resolution via optional kw `treatments=` universe (owner-approved design 2026-06-11): Uniform defaults to `over`-as-universe; TreePolicy derives universe from allocation-map key order (engine emits in universe order), explicit `treatments=` overrides; both validate names against the universe; TreePolicy validates per-leaf sums]
+- [x] 5.4 `TreePolicy.assign(features, rng)` implementation: feature vector → leaf id via tree → sample from `allocation_map[leaf_id]` keyed on treatment name. [`tree.apply` on reshaped single row; rng.choice over normalized leaf weights]
+- [x] 5.5 `UniformPolicy.assign(features, rng)` implementation: uniform sample from `over` treatments. [rng.integers over `over`, index resolved against universe]
+- [x] 5.6 `BaselinePolicy.assign(features, rng)` implementation: always returns the control index (0 by convention).
+- [x] 5.7 Re-export `Cell`, `BaselinePolicy`, `UniformPolicy`, `TreePolicy`, `GeometricSchedule`, `FixedSchedule`, `ExplicitSchedule` from `src/pytyche/__init__.py`. [lazy map + TYPE_CHECKING + `__all__`; identity-pinned in tests]
+- [x] 5.8 Layer 0 / Layer 1 tests per `experiment-cells` Cell and Policy scenarios. [tests/test_experiment/{test_schedule,test_cells}.py — 32 tests, written red-first (ModuleNotFoundError), all pass; CLI pyright 0 errors; ruff clean; full fast tier green (1212 passed, 11:21 — see progress.md note on the unmarked-MCMC tier regression discovered during this gate). Pure-Python batch — no numerics, no fingerprint run needed.]
 
 ## 6. Recommendation engine (the analytic heart)
 

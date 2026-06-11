@@ -67,6 +67,14 @@ _LAZY: dict[str, str] = {
     "Decomposition": "pytyche.contracts",
     "RecommendationSummary": "pytyche.contracts",
     "ObservedExperimentData": "pytyche.contracts",
+    # EXPERIMENT — L1 sequential surface
+    "Cell": "pytyche.experiment.cells",
+    "BaselinePolicy": "pytyche.experiment.cells",
+    "UniformPolicy": "pytyche.experiment.cells",
+    "TreePolicy": "pytyche.experiment.cells",
+    "GeometricSchedule": "pytyche.experiment.schedule",
+    "FixedSchedule": "pytyche.experiment.schedule",
+    "ExplicitSchedule": "pytyche.experiment.schedule",
     # GENERATE
     "generate": "pytyche.generators.api",
     "PROFILES": "pytyche.generators.scenarios",
@@ -119,6 +127,17 @@ if TYPE_CHECKING:
         Decomposition,
         ObservedExperimentData,
         RecommendationSummary,
+    )
+    from pytyche.experiment.cells import (  # noqa: F401
+        BaselinePolicy,
+        Cell,
+        TreePolicy,
+        UniformPolicy,
+    )
+    from pytyche.experiment.schedule import (  # noqa: F401
+        ExplicitSchedule,
+        FixedSchedule,
+        GeometricSchedule,
     )
     from pytyche.generators.api import generate  # noqa: F401
     from pytyche.generators.scenarios import PROFILES, TEMPLATES, build_catalog  # noqa: F401
@@ -186,6 +205,9 @@ __all__ = [
     # CALIBRATE
     "calibrate", "Calibration", "OracleConfig", "ScenarioScorecard",
     "compute_scorecard",
+    # EXPERIMENT
+    "Cell", "BaselinePolicy", "UniformPolicy", "TreePolicy",
+    "GeometricSchedule", "FixedSchedule", "ExplicitSchedule",
     # TARGET
     "run_sequential_targeting", "TargetingSimConfig",
     # CONTRACTS
