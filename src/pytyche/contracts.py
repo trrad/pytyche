@@ -244,6 +244,10 @@ class SegmentRule:
     deterministic equality, hashing, and serialization regardless of
     input order.
 
+    ``clauses=()`` is the catch-all rule matching every visitor
+    (``apply_rule``'s AND-fold over zero clauses is vacuously all-True),
+    produced by ``fit_policy_tree`` for a root-only (single-leaf) tree.
+
     Level: cross-cutting (applied over visitor sets).
     """
 
@@ -251,8 +255,6 @@ class SegmentRule:
     clauses: tuple[RuleClause, ...]
 
     def __post_init__(self) -> None:
-        if not self.clauses:
-            raise ValueError("SegmentRule must have at least one clause")
         # Enforce canonical sort: primary by feature name, secondary by
         # clause type name for deterministic ordering of same-feature clauses
         # (e.g. ComparisonRule("age", "gt", 18) before EqRule("age", "senior")).

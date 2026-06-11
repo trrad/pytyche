@@ -186,9 +186,12 @@ class TestSegmentRule:
         assert rule.description == "Mobile users"
         assert len(rule.clauses) == 1
 
-    def test_empty_clauses_rejected(self):
-        with pytest.raises(ValueError, match="at least one clause"):
-            SegmentRule(description="empty", clauses=())
+    def test_empty_clauses_is_the_catch_all_rule(self):
+        """clauses=() is the catch-all rule matching every visitor —
+        produced by fit_policy_tree for a root-only (single-leaf) tree.
+        apply_rule's AND-fold over zero clauses is vacuously all-True."""
+        rule = SegmentRule(description="all visitors", clauses=())
+        assert rule.clauses == ()
 
     def test_canonical_sort_by_feature(self):
         """Clauses are sorted by feature name for deterministic equality."""

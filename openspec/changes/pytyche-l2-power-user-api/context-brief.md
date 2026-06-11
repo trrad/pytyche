@@ -360,11 +360,49 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
   existed — latent sync failure). seq-exp-api artifacts still carry 4
   old-name references → task 12.4(c). 181 tests green, pyright 0, ruff
   clean, frontmatter validator clean.
-- NEXT: section 6 sub-batch 6-II (fit_policy_tree + stability bootstrap +
-  thompson_allocation — the shared best-arm rule lands here; Phase A test
-  design first). Then 6-III (apply_calibration + recommendation_summary
-  reposition + EVOMR formula decision), 6-IV (analyze composition +
-  evaluate_against_truth + capability methods + method attachment). Also
-  pending: 3a.5 (sweep public migration), 3a.9 closure note, 4.2/4.5 (wiring
-  asserts — partially satisfied by wrapper tests; review at section-6 end),
-  3b.3 (analysis-method side).
+- [x] **Batch 9 — 6-II: fit_policy_tree + thompson_allocation (6.3, 6.4).**
+  Phase A tests human-reviewed (OWNER CORRECTION: ε mechanic must be the
+  INERT iterative floor-clip, NOT an ε-greedy mixture — mixture = exploration
+  leakage into the Optimized cell; exploration is the Explore cell's job.
+  Inertness pinned by a dedicated contract test; decision recorded in
+  design.md "Clip mechanic" paragraph). Two implementer dispatches:
+  - `analysis/_contrasts.py`: `contrast_samples(posterior) -> (n,S,K-1)`
+    METRIC-NATIVE tensor — THE shared polymorphism point for all analysis
+    methods (hurdle rpv as-is; continuous tau×y_std; binary probability-scale
+    Φ(mu+τ/2)−Φ(mu−τ/2)); `require_observed` guard; shared `best_arm(s)` rule.
+  - `analysis/_thompson.py`: `thompson_allocation` (membership via
+    summarize.apply_rule over variant-order concat; per-draw segment-mean
+    winner frequencies, control included, variant-order keys;
+    `iterative_floor_clip` + `arm_win_frequencies` shared internals);
+    epsilon validated to [0,1].
+  - `analysis/_policy_tree.py`: ONE `fit_policy_tree` over the contrast
+    accessor (not per-type "friends" — task-text deviation, spec-conformant);
+    labels = best-arm on mean contrasts (multiclass sklearn,
+    min_weight_fraction_leaf=min_segment_share, random_state=0); tree-path →
+    rule-algebra extraction resolving one-hot names against ACTUAL
+    columns×levels (underscore-safe; ambiguity → RuntimeError); FAIL-LOUD
+    MEMBERSHIP INVARIANT every leaf every fit (apply_rule mask must equal
+    tree.apply mask); catch-all `clauses=()` segment for root-only trees
+    (SegmentRule relaxed — contracts.py + l2-result-types delta amended);
+    gates = per-draw segment-mean draws (mean + 10/90 percentiles), control
+    leaves gate on strongest challenger; allocation_map via the SAME floor
+    clip at ε=0.02; bootstrap-replicability stability (resample rows, refit
+    tree, route ORIGINAL rows, Jaccard ≥ 0.5), n_bootstrap=0 → NaN+warning,
+    negative → ValueError.
+  - Methods on all three result types (lazy in-method imports; no cycle).
+  - Reviewer: CONFORMANT; adversarial probes (underscore column names,
+    double-exclusion paths, clip cascade/ε→1 convergence, all-zero contrasts)
+    found no silent wrongness. 3 LOW findings all fixed pre-commit with new
+    contract pins (ε∉[0,1] ValueError ×3 params, negative n_bootstrap
+    ValueError, clearer invariant message). 136 analysis+contracts tests
+    green; 217 incl. sbc/compare; pyright 0; ruff clean.
+  - CARRY-FORWARDS: (a) zero-member segment rule in thompson_allocation →
+    NaN winners w/ only numpy warning — pin a loud ValueError in the 6-III/IV
+    batch; (b) delegate-method bodies on config.py now ~duplicated ×6 — mixin
+    when remaining methods land (three-uses bar); (c) pt.* function wrappers =
+    section 7.
+- NEXT: section 6 sub-batch 6-III (apply_calibration K=2-only w/ regime check
+  before K-guard + recommendation_summary method reposition + THE EVOMR
+  FORMULA DECISION — design to owner first; doc stub leaves approximation
+  open). Then 6-IV (analyze composition + evaluate_against_truth + capability
+  methods). Also pending: 3a.5, 3a.9, 4.2/4.5 review at section-6 end, 3b.3.

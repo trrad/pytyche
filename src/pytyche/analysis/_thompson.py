@@ -1,0 +1,146 @@
+"""Thompson allocation over discovered segments.
+
+Implementation behind ``posterior.thompson_allocation(...)`` on the three
+posterior result types.  Per segment, each posterior draw's mean member
+contrast vector is reduced by the shared best-arm rule
+(:func:`pytyche.analysis._contrasts.best_arms`); an arm's raw allocation is
+its win frequency over draws, control included.  The epsilon floor is an
+exact iterative floor-clip — inert when no raw frequency is below
+``epsilon / K`` (see the ``pytyche-l2-power-user-api`` design, "Clip
+mechanic").
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import numpy as np
+import pandas as pd
+
+from pytyche.analysis._contrasts import (
+    AnyBCFResult,
+    best_arms,
+    contrast_samples,
+    require_observed,
+)
+from pytyche.contracts import DiscoveredSegment
+from pytyche.summarize import apply_rule
+
+
+def thompson_allocation(
+    posterior: AnyBCFResult,
+    segments: Sequence[DiscoveredSegment],
+    epsilon: float = 0.02,
+) -> dict[int, dict[str, float]]:
+    """Per-segment Thompson allocation weights over all arms.
+
+    For each segment: per posterior draw, the mean contrast vector over the
+    segment's members is reduced by the shared best-arm rule (control wins a
+    draw exactly when every contrast is non-positive); each arm's raw
+    allocation is its win frequency over draws.  The epsilon floor is then
+    applied as an exact iterative floor-clip.
+
+    Args:
+        posterior: One of the three posterior result types, carrying
+            observed data (raises otherwise).
+        segments: Segments to allocate over; only ``id`` and ``rule`` are
+            consumed.  Membership is ``apply_rule`` over the concatenated
+            visitor rows (variant-list order — the pinned extraction
+            contract).
+        epsilon: The within-Thompson safety-net floor: arms below
+            ``epsilon / K`` are raised to exactly ``epsilon / K`` and the
+            rest rescaled to preserve sum-to-1, iterating until stable.
+            Inert when no raw frequency is below the floor; ``0.0`` returns
+            raw frequencies verbatim.  This is NOT the operator-facing
+            controls-retention dial — that is ``min_control_weight`` /
+            ``min_explore_weight`` on the L1 ``pt.sequential_experiment``
+            surface.  In the canonical Control + Explore + Optimized cell
+            structure this floor is mostly redundant; rarely worth
+            overriding.
+
+    Returns:
+        ``{segment.id: {variant_name: weight}}`` — inner dicts in variant
+        order (control first), control included, summing to 1.
+
+    Raises:
+        ValueError: When ``posterior.observed`` is ``None``, or when
+            *epsilon* is outside ``[0, 1]`` (the floor-clip is only
+            well-defined on that range — ``epsilon > 1`` would demand
+            per-arm floors that cannot sum to 1).
+        TypeError: When *posterior* is not an accepted result type.
+    """
+    if not 0.0 <= epsilon <= 1.0:
+        raise ValueError(
+            f"thompson_allocation: epsilon must be in [0, 1], got {epsilon}"
+        )
+    observed = require_observed(posterior)
+    contrasts = contrast_samples(posterior)  # (n, S, K-1)
+    variant_names = (observed.control_name, *observed.treatment_names)
+    k = len(variant_names)
+
+    # The pinned extraction row order: variant-list concat.
+    visitors = pd.concat(
+        [v.visitors for v in observed.variants], ignore_index=True
+    )
+
+    allocation: dict[int, dict[str, float]] = {}
+    for seg in segments:
+        members = apply_rule(visitors, seg.rule).to_numpy()
+        mean_contrasts = contrasts[members].mean(axis=0)  # (S, K-1)
+        raw = arm_win_frequencies(mean_contrasts, k)
+        weights = iterative_floor_clip(raw, epsilon)
+        allocation[seg.id] = {
+            name: float(w)
+            for name, w in zip(variant_names, weights, strict=True)
+        }
+    return allocation
+
+
+def arm_win_frequencies(mean_contrasts: np.ndarray, n_arms: int) -> np.ndarray:
+    """Raw per-arm win frequencies over draws under the shared best-arm rule.
+
+    Each row of *mean_contrasts* (shape ``(S, K - 1)``) is one posterior
+    draw's segment-mean contrast vector; the draw's winner is
+    :func:`pytyche.analysis._contrasts.best_arms` (control included).  The
+    shared internal behind both ``thompson_allocation`` and
+    ``fit_policy_tree``'s per-leaf ``arm_best_probabilities`` — the two
+    surfaces MUST agree draw-for-draw, so they share this code path.
+
+    Args:
+        mean_contrasts: Per-draw contrast vectors, shape ``(S, K - 1)``.
+        n_arms: Total arm count K (control plus treatments).
+
+    Returns:
+        Float array of shape ``(n_arms,)`` summing to 1 — arm ``a``'s win
+        frequency over the S draws.
+    """
+    winners = best_arms(mean_contrasts)  # (S,)
+    counts = np.bincount(winners, minlength=n_arms)
+    return counts / counts.sum()
+
+
+def iterative_floor_clip(raw: np.ndarray, epsilon: float) -> np.ndarray:
+    """Exact iterative floor-clip of *raw* (sums to 1) at ``epsilon / K``.
+
+    Arms below the floor are raised to exactly ``epsilon / K`` and fixed;
+    the remaining arms are rescaled so the total stays 1; iterate until no
+    unfixed arm is below the floor (converges in <= K passes for
+    ``epsilon <= 1``).  INERT when nothing is below the floor — *raw* is
+    returned unchanged (no mixing toward uniform; exploration belongs to
+    the L1 Explore cell, not this safety net).
+    """
+    k = raw.shape[0]
+    floor = epsilon / k
+    if not np.any(raw < floor):
+        return raw
+    weights = raw.astype(float).copy()
+    fixed = np.zeros(k, dtype=bool)
+    while True:
+        below = ~fixed & (weights < floor)
+        if not below.any():
+            return weights
+        weights[below] = floor
+        fixed |= below
+        free = ~fixed
+        free_target = 1.0 - floor * int(fixed.sum())
+        weights[free] *= free_target / weights[free].sum()

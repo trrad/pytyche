@@ -43,8 +43,11 @@ import numpy as np
 from scipy.stats import norm as sp_norm
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pytyche.analysis._policy_tree import PolicyTreeResult
     from pytyche.bcf.diagnostics.topology import TopologyHistory
-    from pytyche.contracts import ObservedExperimentData
+    from pytyche.contracts import DiscoveredSegment, ObservedExperimentData
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +230,82 @@ class ContinuousBCFResult:
     observed: ObservedExperimentData | None = dataclasses.field(default=None, kw_only=True)
     is_calibrated: bool = dataclasses.field(default=False, kw_only=True)
 
+    def thompson_allocation(
+        self,
+        segments: Sequence[DiscoveredSegment],
+        epsilon: float = 0.02,
+    ) -> dict[int, dict[str, float]]:
+        """Per-segment Thompson allocation weights over all arms.
+
+        Per segment, each posterior draw's mean member contrast is reduced
+        by the shared best-arm rule; an arm's raw allocation is its win
+        frequency over draws, control included.
+
+        Args:
+            segments: Segments to allocate over (only ``id`` and ``rule``
+                are consumed); membership is resolved against
+                ``self.observed``.
+            epsilon: The within-Thompson safety-net floor — an exact
+                iterative floor-clip at ``epsilon / K``, inert when no raw
+                frequency is below the floor.  NOT the operator-facing
+                controls-retention dial (that is ``min_control_weight`` /
+                ``min_explore_weight`` at the L1 ``pt.sequential_experiment``
+                surface); rarely worth overriding.
+
+        Returns:
+            ``{segment.id: {variant_name: weight}}`` — inner dicts in
+            variant order (control first), each summing to 1.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``.
+        """
+        from pytyche.analysis._thompson import thompson_allocation as _impl
+
+        return _impl(self, segments=segments, epsilon=epsilon)
+
+    def fit_policy_tree(
+        self,
+        *,
+        max_depth: int = 3,
+        min_segment_share: float = 0.10,
+        n_bootstrap: int = 50,
+        bootstrap_seed: int = 0,
+    ) -> PolicyTreeResult:
+        """Fit a policy tree over per-visitor posterior-mean contrasts.
+
+        Labels are the shared best-arm rule applied to each visitor's
+        posterior-mean contrast vector; a multiclass decision tree is fit
+        on the extraction-adapter feature matrix, and each leaf becomes a
+        ``DiscoveredSegment`` carrying an exact membership rule, gate
+        estimate/CI, per-arm best probabilities, Thompson allocation, and
+        bootstrap-replicability stability.
+
+        Args:
+            max_depth: Maximum tree depth.
+            min_segment_share: Minimum fraction of visitors per leaf
+                (sklearn ``min_weight_fraction_leaf``).
+            n_bootstrap: Bootstrap tree refits behind ``stability_score``;
+                ``0`` skips stability (NaN sentinel plus ``UserWarning``).
+            bootstrap_seed: Seed for the bootstrap resampling RNG.
+
+        Returns:
+            ``PolicyTreeResult`` with one segment per leaf, ordered by
+            sklearn leaf id; ``result.observed`` is ``self.observed`` by
+            identity.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``.
+        """
+        from pytyche.analysis._policy_tree import fit_policy_tree as _impl
+
+        return _impl(
+            self,
+            max_depth=max_depth,
+            min_segment_share=min_segment_share,
+            n_bootstrap=n_bootstrap,
+            bootstrap_seed=bootstrap_seed,
+        )
+
 
 @dataclasses.dataclass(frozen=True)
 class BinaryBCFResult:
@@ -254,6 +333,82 @@ class BinaryBCFResult:
     wall_clock_seconds: float
     observed: ObservedExperimentData | None = dataclasses.field(default=None, kw_only=True)
     is_calibrated: bool = dataclasses.field(default=False, kw_only=True)
+
+    def thompson_allocation(
+        self,
+        segments: Sequence[DiscoveredSegment],
+        epsilon: float = 0.02,
+    ) -> dict[int, dict[str, float]]:
+        """Per-segment Thompson allocation weights over all arms.
+
+        Per segment, each posterior draw's mean member contrast is reduced
+        by the shared best-arm rule; an arm's raw allocation is its win
+        frequency over draws, control included.
+
+        Args:
+            segments: Segments to allocate over (only ``id`` and ``rule``
+                are consumed); membership is resolved against
+                ``self.observed``.
+            epsilon: The within-Thompson safety-net floor — an exact
+                iterative floor-clip at ``epsilon / K``, inert when no raw
+                frequency is below the floor.  NOT the operator-facing
+                controls-retention dial (that is ``min_control_weight`` /
+                ``min_explore_weight`` at the L1 ``pt.sequential_experiment``
+                surface); rarely worth overriding.
+
+        Returns:
+            ``{segment.id: {variant_name: weight}}`` — inner dicts in
+            variant order (control first), each summing to 1.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``.
+        """
+        from pytyche.analysis._thompson import thompson_allocation as _impl
+
+        return _impl(self, segments=segments, epsilon=epsilon)
+
+    def fit_policy_tree(
+        self,
+        *,
+        max_depth: int = 3,
+        min_segment_share: float = 0.10,
+        n_bootstrap: int = 50,
+        bootstrap_seed: int = 0,
+    ) -> PolicyTreeResult:
+        """Fit a policy tree over per-visitor posterior-mean contrasts.
+
+        Labels are the shared best-arm rule applied to each visitor's
+        posterior-mean contrast vector; a multiclass decision tree is fit
+        on the extraction-adapter feature matrix, and each leaf becomes a
+        ``DiscoveredSegment`` carrying an exact membership rule, gate
+        estimate/CI, per-arm best probabilities, Thompson allocation, and
+        bootstrap-replicability stability.
+
+        Args:
+            max_depth: Maximum tree depth.
+            min_segment_share: Minimum fraction of visitors per leaf
+                (sklearn ``min_weight_fraction_leaf``).
+            n_bootstrap: Bootstrap tree refits behind ``stability_score``;
+                ``0`` skips stability (NaN sentinel plus ``UserWarning``).
+            bootstrap_seed: Seed for the bootstrap resampling RNG.
+
+        Returns:
+            ``PolicyTreeResult`` with one segment per leaf, ordered by
+            sklearn leaf id; ``result.observed`` is ``self.observed`` by
+            identity.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``.
+        """
+        from pytyche.analysis._policy_tree import fit_policy_tree as _impl
+
+        return _impl(
+            self,
+            max_depth=max_depth,
+            min_segment_share=min_segment_share,
+            n_bootstrap=n_bootstrap,
+            bootstrap_seed=bootstrap_seed,
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -379,6 +534,82 @@ class HurdleBCFResult:
         variance parameterisation rather than the precision one.
         """
         return 1.0 / self.tau0_samples
+
+    def thompson_allocation(
+        self,
+        segments: Sequence[DiscoveredSegment],
+        epsilon: float = 0.02,
+    ) -> dict[int, dict[str, float]]:
+        """Per-segment Thompson allocation weights over all arms.
+
+        Per segment, each posterior draw's mean member contrast is reduced
+        by the shared best-arm rule; an arm's raw allocation is its win
+        frequency over draws, control included.
+
+        Args:
+            segments: Segments to allocate over (only ``id`` and ``rule``
+                are consumed); membership is resolved against
+                ``self.observed``.
+            epsilon: The within-Thompson safety-net floor — an exact
+                iterative floor-clip at ``epsilon / K``, inert when no raw
+                frequency is below the floor.  NOT the operator-facing
+                controls-retention dial (that is ``min_control_weight`` /
+                ``min_explore_weight`` at the L1 ``pt.sequential_experiment``
+                surface); rarely worth overriding.
+
+        Returns:
+            ``{segment.id: {variant_name: weight}}`` — inner dicts in
+            variant order (control first), each summing to 1.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``.
+        """
+        from pytyche.analysis._thompson import thompson_allocation as _impl
+
+        return _impl(self, segments=segments, epsilon=epsilon)
+
+    def fit_policy_tree(
+        self,
+        *,
+        max_depth: int = 3,
+        min_segment_share: float = 0.10,
+        n_bootstrap: int = 50,
+        bootstrap_seed: int = 0,
+    ) -> PolicyTreeResult:
+        """Fit a policy tree over per-visitor posterior-mean contrasts.
+
+        Labels are the shared best-arm rule applied to each visitor's
+        posterior-mean contrast vector; a multiclass decision tree is fit
+        on the extraction-adapter feature matrix, and each leaf becomes a
+        ``DiscoveredSegment`` carrying an exact membership rule, gate
+        estimate/CI, per-arm best probabilities, Thompson allocation, and
+        bootstrap-replicability stability.
+
+        Args:
+            max_depth: Maximum tree depth.
+            min_segment_share: Minimum fraction of visitors per leaf
+                (sklearn ``min_weight_fraction_leaf``).
+            n_bootstrap: Bootstrap tree refits behind ``stability_score``;
+                ``0`` skips stability (NaN sentinel plus ``UserWarning``).
+            bootstrap_seed: Seed for the bootstrap resampling RNG.
+
+        Returns:
+            ``PolicyTreeResult`` with one segment per leaf, ordered by
+            sklearn leaf id; ``result.observed`` is ``self.observed`` by
+            identity.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``.
+        """
+        from pytyche.analysis._policy_tree import fit_policy_tree as _impl
+
+        return _impl(
+            self,
+            max_depth=max_depth,
+            min_segment_share=min_segment_share,
+            n_bootstrap=n_bootstrap,
+            bootstrap_seed=bootstrap_seed,
+        )
 
 
 # ---------------------------------------------------------------------------
