@@ -2,13 +2,17 @@
 
 OracleConfig, oracle decision logic, and the ``calibrate`` function
 that bridges analysis output to calibration records.
+
+``calibrate`` consumes the v0.2 ``AnalysisResult`` SUMMARY surface:
+lean ``Comparison`` entries (point estimates and probabilities, no
+sample arrays) plus the ``MonitoringRecommendation`` decision-theoretic
+snapshot.  Anything needing posterior samples goes through the
+posterior itself, not through ``calibrate``.
 """
 
 from __future__ import annotations
 
 import dataclasses
-
-import numpy as np
 
 from pytyche.contracts import (
     AnalysisResult,
@@ -108,9 +112,11 @@ def calibrate(
     """Evaluate one analysis result against ground truth, returning a CalibrationRecord.
 
     Pure function: no side effects, no MCMC, no data generation.
+    Consumes the v0.2 ``AnalysisResult`` SUMMARY surface — point
+    estimates and probabilities only, no posterior sample arrays.
 
     Args:
-        result: Analysis output from ``analyze_v2``.
+        result: Summary analysis output from ``posterior.analyze()``.
         truth: Ground truth for the simulated experiment.
         oracle: Decision thresholds for correctness evaluation.
         scenario_id: Identifier for the simulation scenario.
@@ -138,29 +144,17 @@ def calibrate(
         )
 
     comparison = result.comparisons[0]
+    # No CI-ordering check: an inverted-CI Comparison is unconstructible —
+    # Comparison.__post_init__ validates ordering at the type level.
 
-    # Check 3: non-empty lift samples
-    if len(comparison.lift_samples) == 0:
-        raise ValueError(
-            "calibrate: comparison.lift_samples is empty — "
-            "cannot compute estimated_lift from zero samples"
-        )
-
-    # Check 4: valid CI ordering
-    if comparison.lift_ci[0] > comparison.lift_ci[1]:
-        raise ValueError(
-            f"calibrate: invalid CI ordering — lift_ci[0]={comparison.lift_ci[0]} "
-            f"> lift_ci[1]={comparison.lift_ci[1]}; CI low must be <= high"
-        )
-
-    # Check 5: scenario_id must be a non-empty string
+    # Check 3: scenario_id must be a non-empty string
     if not isinstance(scenario_id, str) or not scenario_id.strip():
         raise ValueError(
             f"calibrate: scenario_id must be a non-empty, non-whitespace string, "
             f"got {scenario_id!r}"
         )
 
-    # Check 6: integer seed (bool excluded — bool is a subclass of int)
+    # Check 4: integer seed (bool excluded — bool is a subclass of int)
     if not isinstance(seed, int) or isinstance(seed, bool):
         raise ValueError(
             f"calibrate: seed must be an int, got {type(seed).__name__!r} ({seed!r})"
@@ -179,15 +173,17 @@ def calibrate(
         metric_family=truth.metric_family,
         effect_components=truth.effect_components,
         estimator_id=get_metric_config(result.metric).model_id,
-        estimated_lift=float(np.mean(comparison.lift_samples)),
+        estimated_lift=comparison.lift_estimate,
         ci_low=comparison.lift_ci[0],
         ci_high=comparison.lift_ci[1],
-        ci_level=comparison.lift_ci_level,
+        # Pinned credible-interval convention: Comparison.lift_ci is always
+        # the 80% interval (no per-comparison ci_level on the v0.2 surface).
+        ci_level=0.80,
         probability_positive=comparison.probability_positive,
-        probability_better=comparison.probability_better,
-        probability_harmful=comparison.probability_harmful,
-        expected_loss_baseline=comparison.expected_loss_baseline,
-        expected_loss_comparison=comparison.expected_loss_comparison,
+        probability_better=result.monitoring.probability_better,
+        probability_harmful=result.monitoring.probability_harmful,
+        expected_loss_baseline=result.monitoring.expected_loss_baseline,
+        expected_loss_comparison=result.monitoring.expected_loss_comparison,
         decision=actual_decision,
         oracle_decision=oracle_decision,
         decision_correct=_decision_correct(oracle_decision, actual_decision),

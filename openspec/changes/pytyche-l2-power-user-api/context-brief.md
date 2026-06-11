@@ -302,9 +302,53 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
   code). 3.3 now fully closed (all four entry points).
   Also: independent-path bridge test added (public assembly ≡ private composer
   dict after the ONE documented float64→float32 cast — found via a real red).
-- NEXT: section 6 Phase A design (analysis methods — contracts.py work:
-  AnalysisResult/Comparison/Decomposition/ChannelLift pinning, DiscoveredSegment
-  migration, MonitoringRecommendation +evidence field, Calibration type 6.5a,
-  PolicyTreeResult 3.4/3.5, then methods). Also pending: 3a.5 (sweep public
-  migration), 3a.9 closure note, 4.2/4.5 (wiring asserts — partially satisfied
-  by wrapper tests; review at section-6 end), 3b.3 (analysis-method side).
+- [x] **Batch 8 — section-6 type batch (6.0 + 3.4 + 3.5 + 6.5a): the analysis
+  contract types.** Three implementer dispatches over orchestrator-designed
+  red-first contract tests (41 new in tests/test_analysis/test_contract_types.py
+  + migrated pins in test_contracts.py + test_sbc.py fixture rewire).
+  - **DESIGN GAP FOUND + RESOLVED (owner-agreed 2026-06-11, design.md §"AnalysisResult
+    migration and the calibrate() rewire"):** the new lean AnalysisResult pin
+    collided with the standing calibration-dashboard spec (calibrate() consumed
+    the v1 rich shape, whose producer analyze_v2 was DROPPED with the PyMC
+    modules in 12f4316 — orphaned cruft; it was never renamed to analyze).
+    Resolution: AnalysisResult = SUMMARY surface (lean Comparison; samples via
+    `analysis.posterior`); calibrate() rewired (lift_estimate, pinned
+    ci_level=0.80, decision-theoretic fields from monitoring); NEW
+    calibration-dashboard MODIFIED delta in this change pins the mapping and
+    scrubs v1 spec cruft (claim_level field / INCONCLUSIVE_BOUNDED never existed
+    in code).
+  - Landed: contracts.py — ChannelLift/Decomposition/Comparison (new, lean;
+    rich ComparisonResult untouched), DiscoveredSegment v2 (+id,
+    +arm_best_probabilities (all variants incl. control, sums to 1±1e-6),
+    segment_pct→population_share, segment_size dropped, NaN stability = the
+    not-computed sentinel — predicates verified fail-closed for NaN everywhere
+    else), DiscoveryProvenance population_share, MonitoringRecommendation +
+    kw-only NaN-default expected_value_of_one_more_round (NaN = producer didn't
+    compute; legacy compare path can't — EVOMR FORMULA STILL OPEN, lands with
+    6.6 batch per the doc stub), AnalysisResult v2 (+posterior field repr=False;
+    is_calibrated @property delegating — TYPE_CHECKING-only reverse import, no
+    cycle; keeps experiment_id/metric/analyzed_at). pytyche.analysis package +
+    PolicyTreeResult (3 fail-closed validations). pytyche.calibrate.artifact.
+    Calibration {correction, metric, n_treatments, pooling} + applies_to
+    (metric+K only; pooling = metadata, checked at apply_calibration in 6.5).
+    Five top-level lazy exports.
+  - **MID-BATCH COLLISION (implementer QUESTION sentinel, resolved by "one
+    correct path"):** delta originally kept calibrate()'s CI-ordering check,
+    but Comparison.__post_init__ makes an inverted-CI Comparison
+    unconstructible → check was dead code, carried-forward test failed in its
+    own fixture. Dropped the check (sbc.py renumbered 1-4), deleted the test
+    (+NOTE comment), amended the delta. Type-level pin lives in
+    test_rejects_inverted_lift_ci. (test_empty_lift_samples_raises also
+    deleted — vacuous, sanctioned by delta.)
+  - Reviewer verdict: CONFORMS (146 tests green, pyright src 0, ruff clean;
+    10 pyright errors in test_contracts.py are PRE-EXISTING — verified vs
+    stashed tree). NOTE: pytyche.calibrate package import now pulls jax (via
+    artifact→layered); top-level `import pytyche` stays light.
+- NEXT: section 6 sub-batch 6-II (fit_policy_tree + stability bootstrap +
+  thompson_allocation — the shared best-arm rule lands here; Phase A test
+  design first). Then 6-III (apply_calibration + monitoring_recommendation
+  reposition + EVOMR formula decision), 6-IV (analyze composition +
+  evaluate_against_truth + capability methods + method attachment). Also
+  pending: 3a.5 (sweep public migration), 3a.9 closure note, 4.2/4.5 (wiring
+  asserts — partially satisfied by wrapper tests; review at section-6 end),
+  3b.3 (analysis-method side).

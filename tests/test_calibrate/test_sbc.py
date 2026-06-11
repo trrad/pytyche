@@ -1,5 +1,9 @@
 """Tests for v2 calibration evaluator — OracleConfig, oracle decisions, decision correctness.
 
+calibrate() consumes the v0.2 AnalysisResult summary surface: a lean
+Comparison (point estimates + probabilities, no sample arrays) plus the
+MonitoringRecommendation decision-theoretic snapshot.
+
 Pure unit tests: no MCMC, no statistical markers needed.
 """
 
@@ -11,6 +15,7 @@ from datetime import datetime
 import numpy as np
 import pytest
 
+from pytyche.bcf.config import BinaryBCFResult
 from pytyche.calibrate.sbc import (
     OracleConfig,
     _decision_correct,
@@ -22,14 +27,14 @@ from pytyche.contracts import (
     AlignedVisitorArray,
     AnalysisResult,
     CalibrationTruth,
+    ChannelLift,
     ClaimLevel,
-    ComparisonResult,
+    Comparison,
     Decision,
-    DecompositionSamples,
+    Decomposition,
     MetricFamily,
     MonitoringRecommendation,
 )
-from tests.conftest import EXACT
 
 # ---------------------------------------------------------------------------
 # Task 1.1: OracleConfig validation
@@ -213,98 +218,138 @@ class TestRegret:
 # ---------------------------------------------------------------------------
 
 
-def _make_monitoring(decision: Decision = Decision.SHIP) -> MonitoringRecommendation:
-    """Minimal MonitoringRecommendation for test fixtures."""
+def _dummy_value_for_field(f: dataclasses.Field) -> object:  # type: ignore[type-arg]
+    """Return a plausible placeholder for a required BinaryBCFResult field.
+
+    Mirrors the helper in tests/test_bcf/test_result_type_renames.py.
+    """
+    type_str = str(f.type)
+    if "ndarray" in type_str:
+        return np.zeros(1, dtype=np.float32)
+    if type_str == "float":
+        return 0.0
+    if type_str == "int":
+        return 1
+    if type_str == "bool":
+        return False
+    # For complex types (Any | None, etc.) return None
+    return None
+
+
+def _make_dummy_posterior() -> BinaryBCFResult:
+    """Minimal BinaryBCFResult for AnalysisResult.posterior.
+
+    calibrate() never reads the posterior's sample arrays — placeholder
+    arrays are sufficient.
+    """
+    kwargs: dict = {}
+    for f in dataclasses.fields(BinaryBCFResult):
+        if (
+            f.default is not dataclasses.MISSING
+            or f.default_factory is not dataclasses.MISSING  # type: ignore[misc]
+        ):
+            continue
+        kwargs[f.name] = _dummy_value_for_field(f)
+    return BinaryBCFResult(**kwargs)
+
+
+def _make_monitoring(
+    decision: Decision = Decision.SHIP,
+    *,
+    probability_positive: float = 0.85,
+    probability_better: float = 0.70,
+    probability_harmful: float = 0.05,
+    expected_loss_baseline: float = 0.001,
+    expected_loss_comparison: float = 0.002,
+) -> MonitoringRecommendation:
+    """Minimal MonitoringRecommendation for test fixtures.
+
+    On the v0.2 surface this is where calibrate() reads the
+    decision-theoretic snapshot (probability_better / probability_harmful /
+    expected losses) — on v1 these lived on the rich ComparisonResult.
+    """
     return MonitoringRecommendation(
         decision=decision,
-        expected_loss_baseline=0.001,
-        expected_loss_comparison=0.002,
-        probability_positive=0.85,
-        probability_better=0.70,
-        probability_harmful=0.05,
+        expected_loss_baseline=expected_loss_baseline,
+        expected_loss_comparison=expected_loss_comparison,
+        probability_positive=probability_positive,
+        probability_better=probability_better,
+        probability_harmful=probability_harmful,
         thresholds={"expected_loss_tolerance": 0.005},
     )
 
 
 def _make_binary_comparison(
-    lift_samples: np.ndarray | None = None,
+    lift_estimate: float = 0.02,
     lift_ci: tuple[float, float] = (0.01, 0.03),
-) -> ComparisonResult:
-    """Hand-crafted ComparisonResult for conversion_rate (binary metric).
+) -> Comparison:
+    """Hand-crafted lean Comparison for conversion_rate (binary metric).
 
-    lift_samples are absolute (T - C) in metric-native units, matching
+    lift_estimate is absolute (T - C) in metric-native units, matching
     CalibrationTruth.effect.
     """
-    if lift_samples is None:
-        lift_samples = np.array([0.015, 0.020, 0.025, 0.018, 0.022])
-    return ComparisonResult(
-        baseline="control",
-        comparison="treatment",
-        method="compare_to_control",
+    return Comparison(
+        treatment="treatment",
         probability_positive=0.85,
-        probability_better=0.70,
-        probability_harmful=0.05,
-        expected_loss_baseline=0.001,
-        expected_loss_comparison=0.002,
-        expected_loss_samples_baseline=np.array([0.001, 0.001, 0.001, 0.001, 0.001]),
-        expected_loss_samples_comparison=np.array([0.002, 0.002, 0.002, 0.002, 0.002]),
-        lift_samples=lift_samples,
-        lift_unit="pct",
+        lift_estimate=lift_estimate,
         lift_ci=lift_ci,
-        lift_ci_level=0.80,
         decomposition=None,
     )
 
 
-def _make_hurdle_comparison() -> ComparisonResult:
-    """Hand-crafted ComparisonResult for revenue_per_visitor (hurdle metric)."""
-    lift_samples = np.array([0.10, 0.12, 0.11, 0.13, 0.09])
-    return ComparisonResult(
-        baseline="control",
-        comparison="treatment",
-        method="compare_to_control",
+def _make_hurdle_comparison() -> Comparison:
+    """Hand-crafted lean Comparison for revenue_per_visitor (hurdle metric)."""
+    return Comparison(
+        treatment="treatment",
         probability_positive=0.90,
-        probability_better=0.75,
-        probability_harmful=0.03,
-        expected_loss_baseline=0.005,
-        expected_loss_comparison=0.010,
-        expected_loss_samples_baseline=np.array([0.005, 0.005, 0.005, 0.005, 0.005]),
-        expected_loss_samples_comparison=np.array([0.010, 0.010, 0.010, 0.010, 0.010]),
-        lift_samples=lift_samples,
-        lift_unit="dollar",
+        lift_estimate=0.11,
         lift_ci=(0.09, 0.13),
-        lift_ci_level=0.80,
-        decomposition=DecompositionSamples(
-            frequency_lift_samples=np.array([0.02, 0.02, 0.02, 0.02, 0.02]),
-            severity_lift_samples=np.array([0.08, 0.10, 0.09, 0.11, 0.07]),
+        decomposition=Decomposition(
+            conversion_lift=ChannelLift(point_estimate=0.02, ci=(0.015, 0.025)),
+            severity_lift=ChannelLift(point_estimate=0.09, ci=(0.07, 0.11)),
         ),
     )
 
 
 def _make_binary_result(
-    comparisons: list[ComparisonResult] | None = None,
+    comparisons: list[Comparison] | None = None,
     metric: str = "conversion_rate",
+    monitoring: MonitoringRecommendation | None = None,
 ) -> AnalysisResult:
-    """Hand-crafted AnalysisResult for conversion_rate."""
+    """Hand-crafted v0.2 AnalysisResult for conversion_rate."""
     if comparisons is None:
         comparisons = [_make_binary_comparison()]
+    if monitoring is None:
+        monitoring = _make_monitoring()
     return AnalysisResult(
         experiment_id="exp-001",
         metric=metric,
         comparisons=comparisons,
-        monitoring=_make_monitoring(),
+        segments=[],
+        monitoring=monitoring,
+        cate_per_visitor=np.array([0.02, 0.02, 0.02]),
         analyzed_at=datetime(2026, 1, 15, 12, 0, 0),
+        posterior=_make_dummy_posterior(),
     )
 
 
 def _make_hurdle_result() -> AnalysisResult:
-    """Hand-crafted AnalysisResult for revenue_per_visitor."""
+    """Hand-crafted v0.2 AnalysisResult for revenue_per_visitor."""
     return AnalysisResult(
         experiment_id="exp-002",
         metric="revenue_per_visitor",
         comparisons=[_make_hurdle_comparison()],
-        monitoring=_make_monitoring(),
+        segments=[],
+        monitoring=_make_monitoring(
+            probability_positive=0.90,
+            probability_better=0.75,
+            probability_harmful=0.03,
+            expected_loss_baseline=0.005,
+            expected_loss_comparison=0.010,
+        ),
+        cate_per_visitor=np.array([0.12, 0.12, 0.12]),
         analyzed_at=datetime(2026, 1, 15, 12, 0, 0),
+        posterior=_make_dummy_posterior(),
     )
 
 
@@ -340,12 +385,16 @@ _DEFAULT_ORACLE = OracleConfig(ship_threshold=0.01, null_epsilon=0.005)
 
 
 # ---------------------------------------------------------------------------
-# Task 3.1: Input validation — all 6 fail-closed checks
+# Task 3.1: Input validation — all 4 fail-closed checks
 # ---------------------------------------------------------------------------
 
 
 class TestInputValidation:
-    """calibrate raises ValueError for all 6 fail-closed checks (8 tests)."""
+    """calibrate raises ValueError for all 4 fail-closed checks.
+
+    The v1 check on non-empty lift_samples is dropped — vacuous against the
+    v0.2 summary surface (no sample arrays on the lean Comparison).
+    """
 
     def test_multi_comparison_raises(self) -> None:
         # Check 1: len(result.comparisons) == 1 (2-arm contract)
@@ -372,61 +421,48 @@ class TestInputValidation:
         with pytest.raises(ValueError, match="metric"):
             calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
-    def test_empty_lift_samples_raises(self) -> None:
-        # Check 3: len(comparison.lift_samples) > 0
-        result = _make_binary_result(
-            comparisons=[_make_binary_comparison(lift_samples=np.array([]))]
-        )
-        truth = _make_binary_truth()
-        with pytest.raises(ValueError, match="lift_samples|empty"):
-            calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
-
-    def test_invalid_ci_ordering_raises(self) -> None:
-        # Check 4: comparison.lift_ci[0] <= comparison.lift_ci[1]
-        result = _make_binary_result(
-            comparisons=[_make_binary_comparison(lift_ci=(0.03, 0.01))]
-        )
-        truth = _make_binary_truth()
-        with pytest.raises(ValueError, match="lift_ci|CI|interval"):
-            calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
+    # NOTE: no CI-ordering test here — an inverted-CI Comparison is
+    # unconstructible (Comparison.__post_init__ validates ordering at the
+    # type level; pinned by tests/test_analysis/test_contract_types.py).
+    # calibrate() therefore carries no redundant CI-ordering check.
 
     def test_whitespace_only_scenario_id_raises(self) -> None:
-        # Check 5: scenario_id.strip() is non-empty
+        # Check 3: scenario_id.strip() is non-empty
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="scenario_id"):
             calibrate(result, truth, _DEFAULT_ORACLE, "   ", 42)
 
     def test_empty_scenario_id_raises(self) -> None:
-        # Check 5 (empty string variant): scenario_id.strip() is non-empty
+        # Check 3 (empty string variant): scenario_id.strip() is non-empty
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="scenario_id"):
             calibrate(result, truth, _DEFAULT_ORACLE, "", 42)
 
     def test_float_seed_raises(self) -> None:
-        # Check 6: isinstance(seed, int)
+        # Check 4: isinstance(seed, int)
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="seed"):
             calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42.0)  # type: ignore[arg-type]
 
     def test_string_seed_raises(self) -> None:
-        # Check 6 (string variant): isinstance(seed, int)
+        # Check 4 (string variant): isinstance(seed, int)
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="seed"):
             calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", "42")  # type: ignore[arg-type]
 
     def test_bool_seed_raises(self) -> None:
-        # Check 6 (bool variant): bool is subclass of int but not a valid seed
+        # Check 4 (bool variant): bool is subclass of int but not a valid seed
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="seed"):
             calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", True)  # type: ignore[arg-type]
 
     def test_non_string_scenario_id_raises(self) -> None:
-        # Check 5 (type variant): non-string scenario_id raises ValueError, not AttributeError
+        # Check 3 (type variant): non-string scenario_id raises ValueError, not AttributeError
         result = _make_binary_result()
         truth = _make_binary_truth()
         with pytest.raises(ValueError, match="scenario_id"):
@@ -465,17 +501,21 @@ class TestBinaryFieldMapping:
         # From metric registry: conversion_rate → model_id="binary"
         assert record.estimator_id == "binary"
 
-        # From comparison
-        expected_lift = float(np.mean(comparison.lift_samples))
-        assert abs(record.estimated_lift - expected_lift) < EXACT
+        # From comparison (summary surface — lift_estimate is the point estimate)
+        assert record.estimated_lift == comparison.lift_estimate
         assert record.ci_low == comparison.lift_ci[0]
         assert record.ci_high == comparison.lift_ci[1]
-        assert record.ci_level == comparison.lift_ci_level
+        assert record.ci_level == 0.80  # pinned convention; no per-comparison field
         assert record.probability_positive == comparison.probability_positive
-        assert record.expected_loss_baseline == comparison.expected_loss_baseline
-        assert record.expected_loss_comparison == comparison.expected_loss_comparison
 
-        # From monitoring
+        # From monitoring (the global decision-theoretic snapshot)
+        assert record.probability_better == result.monitoring.probability_better
+        assert record.probability_harmful == result.monitoring.probability_harmful
+        assert record.expected_loss_baseline == result.monitoring.expected_loss_baseline
+        assert (
+            record.expected_loss_comparison
+            == result.monitoring.expected_loss_comparison
+        )
         assert record.decision == result.monitoring.decision
 
         # Oracle evaluation: effect=0.02 > ship_threshold=0.01 → oracle says SHIP
@@ -511,59 +551,83 @@ class TestHurdleFieldMapping:
 
 
 # ---------------------------------------------------------------------------
+# Delta scenario: Summary-surface field mapping holds
+# ---------------------------------------------------------------------------
+
+
+class TestSummarySurfaceFieldMapping:
+    """Every mapped CalibrationRecord field equals its source on the v0.2 surface.
+
+    All values on the Comparison and the MonitoringRecommendation are
+    distinct, so a cross-wired mapping (e.g. probability_positive read from
+    monitoring instead of the comparison) cannot pass.
+    """
+
+    def test_every_mapped_field_equals_its_source(self) -> None:
+        comparison = Comparison(
+            treatment="treatment",
+            probability_positive=0.87,
+            lift_estimate=0.0123,
+            lift_ci=(0.004, 0.021),
+            decomposition=None,
+        )
+        monitoring = MonitoringRecommendation(
+            decision=Decision.CONTINUE,
+            expected_loss_baseline=0.0031,
+            expected_loss_comparison=0.0017,
+            probability_positive=0.91,  # distinct from the comparison's 0.87
+            probability_better=0.66,
+            probability_harmful=0.07,
+            thresholds={"expected_loss_tolerance": 0.005},
+        )
+        result = _make_binary_result(comparisons=[comparison], monitoring=monitoring)
+        truth = _make_binary_truth()
+
+        record = calibrate(result, truth, _DEFAULT_ORACLE, "mapping-scenario", 99)
+
+        # From the single Comparison (summary surface)
+        assert record.estimated_lift == 0.0123
+        assert record.ci_low == 0.004
+        assert record.ci_high == 0.021
+        assert record.probability_positive == 0.87
+
+        # From the monitoring snapshot
+        assert record.probability_better == 0.66
+        assert record.probability_harmful == 0.07
+        assert record.expected_loss_baseline == 0.0031
+        assert record.expected_loss_comparison == 0.0017
+        assert record.decision == Decision.CONTINUE
+
+        # Pinned CI convention — no per-comparison ci_level on the v0.2 surface
+        assert record.ci_level == 0.80
+
+
+# ---------------------------------------------------------------------------
 # Task 1.1: Posterior summary fields forwarded to CalibrationRecord
 # ---------------------------------------------------------------------------
 
 
 class TestPosteriorSummaryFields:
-    """probability_better and probability_harmful are forwarded from ComparisonResult."""
+    """probability_better and probability_harmful are forwarded from result.monitoring."""
 
-    def test_probability_better_forwarded_from_comparison(self) -> None:
-        # ComparisonResult with a known probability_better value
-        comparison = ComparisonResult(
-            baseline="control",
-            comparison="treatment",
-            method="compare_to_control",
-            probability_positive=0.90,
-            probability_better=0.85,
-            probability_harmful=0.03,
-            expected_loss_baseline=0.001,
-            expected_loss_comparison=0.002,
-            expected_loss_samples_baseline=np.array([0.001, 0.001, 0.001]),
-            expected_loss_samples_comparison=np.array([0.002, 0.002, 0.002]),
-            lift_samples=np.array([0.015, 0.020, 0.025]),
-            lift_unit="pct",
-            lift_ci=(0.01, 0.03),
-            lift_ci_level=0.80,
-            decomposition=None,
+    def test_probability_better_forwarded_from_monitoring(self) -> None:
+        # MonitoringRecommendation with a known probability_better value
+        monitoring = _make_monitoring(
+            probability_better=0.85, probability_harmful=0.03
         )
-        result = _make_binary_result(comparisons=[comparison])
+        result = _make_binary_result(monitoring=monitoring)
         truth = _make_binary_truth()
 
         record = calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
 
         assert record.probability_better == 0.85
 
-    def test_probability_harmful_forwarded_from_comparison(self) -> None:
-        # ComparisonResult with a known probability_harmful value
-        comparison = ComparisonResult(
-            baseline="control",
-            comparison="treatment",
-            method="compare_to_control",
-            probability_positive=0.90,
-            probability_better=0.85,
-            probability_harmful=0.03,
-            expected_loss_baseline=0.001,
-            expected_loss_comparison=0.002,
-            expected_loss_samples_baseline=np.array([0.001, 0.001, 0.001]),
-            expected_loss_samples_comparison=np.array([0.002, 0.002, 0.002]),
-            lift_samples=np.array([0.015, 0.020, 0.025]),
-            lift_unit="pct",
-            lift_ci=(0.01, 0.03),
-            lift_ci_level=0.80,
-            decomposition=None,
+    def test_probability_harmful_forwarded_from_monitoring(self) -> None:
+        # MonitoringRecommendation with a known probability_harmful value
+        monitoring = _make_monitoring(
+            probability_better=0.85, probability_harmful=0.03
         )
-        result = _make_binary_result(comparisons=[comparison])
+        result = _make_binary_result(monitoring=monitoring)
         truth = _make_binary_truth()
 
         record = calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
@@ -571,24 +635,9 @@ class TestPosteriorSummaryFields:
         assert record.probability_harmful == 0.03
 
     def test_probability_better_is_float(self) -> None:
-        comparison = ComparisonResult(
-            baseline="control",
-            comparison="treatment",
-            method="compare_to_control",
-            probability_positive=0.90,
-            probability_better=0.85,
-            probability_harmful=0.03,
-            expected_loss_baseline=0.001,
-            expected_loss_comparison=0.002,
-            expected_loss_samples_baseline=np.array([0.001, 0.001, 0.001]),
-            expected_loss_samples_comparison=np.array([0.002, 0.002, 0.002]),
-            lift_samples=np.array([0.015, 0.020, 0.025]),
-            lift_unit="pct",
-            lift_ci=(0.01, 0.03),
-            lift_ci_level=0.80,
-            decomposition=None,
+        result = _make_binary_result(
+            monitoring=_make_monitoring(probability_better=0.85)
         )
-        result = _make_binary_result(comparisons=[comparison])
         truth = _make_binary_truth()
 
         record = calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)
@@ -596,24 +645,9 @@ class TestPosteriorSummaryFields:
         assert isinstance(record.probability_better, float)
 
     def test_probability_harmful_is_float(self) -> None:
-        comparison = ComparisonResult(
-            baseline="control",
-            comparison="treatment",
-            method="compare_to_control",
-            probability_positive=0.90,
-            probability_better=0.85,
-            probability_harmful=0.03,
-            expected_loss_baseline=0.001,
-            expected_loss_comparison=0.002,
-            expected_loss_samples_baseline=np.array([0.001, 0.001, 0.001]),
-            expected_loss_samples_comparison=np.array([0.002, 0.002, 0.002]),
-            lift_samples=np.array([0.015, 0.020, 0.025]),
-            lift_unit="pct",
-            lift_ci=(0.01, 0.03),
-            lift_ci_level=0.80,
-            decomposition=None,
+        result = _make_binary_result(
+            monitoring=_make_monitoring(probability_harmful=0.03)
         )
-        result = _make_binary_result(comparisons=[comparison])
         truth = _make_binary_truth()
 
         record = calibrate(result, truth, _DEFAULT_ORACLE, "scenario-1", 42)

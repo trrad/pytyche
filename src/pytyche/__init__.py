@@ -2,8 +2,9 @@
 
 GPU-accelerated joint hurdle BCF, simulation-based calibration, sequential targeting.
 
-Public surface (D6): 31 exported names across FIT / COMPARE / GENERATE / CALIBRATE /
-TARGET / CONTRACTS tiers. Import with ``from pytyche import X`` or ``import pytyche``.
+Public surface (D6): exported names across FIT / ANALYZE / COMPARE / GENERATE /
+CALIBRATE / TARGET / CONTRACTS tiers. Import with ``from pytyche import X`` or
+``import pytyche``.
 
 See ``pytyche.__all__`` for the authoritative export list.
 
@@ -38,8 +39,12 @@ _LAZY: dict[str, str] = {
     "BinaryGPUBCFResult": "pytyche.bcf.config",
     "JointGPUBCFResult": "pytyche.bcf.config",
     "compute_num_trees_tau": "pytyche.bcf.config",
+    # ANALYSIS
+    "PolicyTreeResult": "pytyche.analysis",
     # CALIBRATE
     "calibrate": "pytyche.calibrate.sbc",
+    # NOTE: `Calibration` (class) is distinct from `calibrate` (function above).
+    "Calibration": "pytyche.calibrate.artifact",
     "OracleConfig": "pytyche.calibrate.sbc",
     "ScenarioScorecard": "pytyche.calibrate.scorecard",
     "compute_scorecard": "pytyche.calibrate.scorecard",
@@ -52,9 +57,12 @@ _LAZY: dict[str, str] = {
     "CalibrationBundle": "pytyche.contracts",
     "CalibrationRecord": "pytyche.contracts",
     "CalibrationTruth": "pytyche.contracts",
+    "ChannelLift": "pytyche.contracts",
     "ClaimLevel": "pytyche.contracts",
+    "Comparison": "pytyche.contracts",
     "ComparisonResult": "pytyche.contracts",
     "Decision": "pytyche.contracts",
+    "Decomposition": "pytyche.contracts",
     "MonitoringRecommendation": "pytyche.contracts",
     "ObservedExperimentData": "pytyche.contracts",
     # GENERATE
@@ -78,6 +86,7 @@ if TYPE_CHECKING:
     # Eager imports under TYPE_CHECKING so static analyzers (pyright, mypy)
     # see the public surface. Not executed at runtime — __getattr__ resolves
     # these lazily when actually accessed.
+    from pytyche.analysis import PolicyTreeResult  # noqa: F401
     from pytyche.bcf.binary import fit_binary_bcf  # noqa: F401
     from pytyche.bcf.config import (  # noqa: F401
         BinaryBCFResult,
@@ -92,6 +101,7 @@ if TYPE_CHECKING:
     from pytyche.bcf.continuous import fit_continuous_bcf  # noqa: F401
     from pytyche.bcf.dispatch import fit  # noqa: F401
     from pytyche.bcf.hurdle import fit_hurdle_bcf  # noqa: F401
+    from pytyche.calibrate.artifact import Calibration  # noqa: F401
     from pytyche.calibrate.sbc import OracleConfig, calibrate  # noqa: F401
     from pytyche.calibrate.scorecard import ScenarioScorecard, compute_scorecard  # noqa: F401
     from pytyche.compare.variants import (  # noqa: F401
@@ -104,9 +114,12 @@ if TYPE_CHECKING:
         CalibrationBundle,
         CalibrationRecord,
         CalibrationTruth,
+        ChannelLift,
         ClaimLevel,
+        Comparison,
         ComparisonResult,
         Decision,
+        Decomposition,
         MonitoringRecommendation,
         ObservedExperimentData,
     )
@@ -187,12 +200,16 @@ __all__ = [
     "compare_variants", "monitoring_recommendation", "MonitoringThresholds",
     # GENERATE
     "generate", "TEMPLATES", "PROFILES", "build_catalog",
+    # ANALYSIS
+    "PolicyTreeResult",
     # CALIBRATE
-    "calibrate", "OracleConfig", "ScenarioScorecard", "compute_scorecard",
+    "calibrate", "Calibration", "OracleConfig", "ScenarioScorecard",
+    "compute_scorecard",
     # TARGET
     "run_sequential_targeting", "TargetingSimConfig",
     # CONTRACTS
     "ClaimLevel", "Decision", "ObservedExperimentData", "AnalysisResult",
     "CalibrationRecord", "CalibrationTruth", "CalibrationBundle",
-    "ComparisonResult", "MonitoringRecommendation",
+    "ChannelLift", "Comparison", "ComparisonResult", "Decomposition",
+    "MonitoringRecommendation",
 ]

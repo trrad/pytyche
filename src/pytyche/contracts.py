@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import math
 from datetime import datetime
 from typing import TYPE_CHECKING, ClassVar, Literal, NamedTuple
 
@@ -36,6 +37,14 @@ import pandas as pd
 
 if TYPE_CHECKING:
     from arviz import InferenceData
+
+    # bcf.config imports contracts at runtime — the reverse import MUST stay
+    # type-checking-only to avoid a runtime cycle.
+    from pytyche.bcf.config import (
+        BinaryBCFResult,
+        ContinuousBCFResult,
+        HurdleBCFResult,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -258,32 +267,79 @@ class SegmentRule:
 class DiscoveredSegment:
     """HTE discovery output.  Tight — no optional fields.
 
-    Produced by the HTE estimation pipeline (CausalForestDML, BCF, etc.).
-    The fitted estimator is NOT exposed — downstream sees only this output.
+    Produced by the HTE estimation pipeline (the embedded policy-tree fit
+    over posterior CATEs).  The fitted estimator is NOT exposed —
+    downstream sees only this output.
 
     Level: cross-cutting (segment × experiment).
 
     Fields:
+        id: Leaf id within the parent policy tree.  Identifies the
+            segment's tree position so ``PolicyTreeResult.allocation_map[id]``
+            lookups work.
         rule: The segment-defining rule.
         gate_estimate: Estimated treatment effect for this segment (metric-
             native units).
         gate_ci: 80% credible/confidence interval for the gate estimate.
-        segment_size: Number of visitors in this segment.
-        segment_pct: Fraction of total visitors in this segment.
-        stability_score: Estimator-dependent stability measure in [0, 1].
-            CausalForestDML: bootstrap replicability.
-            BCF: derived from posterior credible interval width of τ(x).
-            Segments below 0.80 threshold are flagged.
+        population_share: Fraction of the population assigned to this
+            segment, in [0, 1].
+        stability_score: Bootstrap-replicability score in [0, 1] — the
+            fraction of bootstrap tree refits in which some leaf has
+            Jaccard overlap >= 0.5 with this segment's member set.
+            0.80 is the documented default "credible enough to act on"
+            cutoff.  ``NaN`` is the documented "not computed" sentinel
+            (e.g. ``fit_policy_tree(n_bootstrap=0)``).
+        arm_best_probabilities: Per-arm posterior probability that the arm
+            is best in this segment under the shared best-arm rule.  Keyed
+            by ALL variant names INCLUDING control (control wins a draw
+            when every contrast is non-positive); values sum to 1.0 within
+            1e-6.
     """
 
-    CONTRACT_VERSION: ClassVar[int] = 1
+    CONTRACT_VERSION: ClassVar[int] = 2
 
+    id: int
     rule: SegmentRule
     gate_estimate: float
     gate_ci: tuple[float, float]
-    segment_size: int
-    segment_pct: float
+    population_share: float
     stability_score: float
+    arm_best_probabilities: dict[str, float]
+
+    def __post_init__(self) -> None:
+        if self.gate_ci[0] > self.gate_ci[1]:
+            raise ValueError(
+                f"DiscoveredSegment: gate_ci must be ordered (low, high), "
+                f"got {self.gate_ci}"
+            )
+        if not (0.0 <= self.population_share <= 1.0):
+            raise ValueError(
+                f"DiscoveredSegment: population_share must be in [0, 1], "
+                f"got {self.population_share}"
+            )
+        if not math.isnan(self.stability_score) and not (
+            0.0 <= self.stability_score <= 1.0
+        ):
+            raise ValueError(
+                f"DiscoveredSegment: stability_score must be in [0, 1] or "
+                f"NaN (not computed), got {self.stability_score}"
+            )
+        if not self.arm_best_probabilities:
+            raise ValueError(
+                "DiscoveredSegment: arm_best_probabilities must be non-empty"
+            )
+        for arm, prob in self.arm_best_probabilities.items():
+            if not (0.0 <= prob <= 1.0):
+                raise ValueError(
+                    f"DiscoveredSegment: arm_best_probabilities[{arm!r}] "
+                    f"must be in [0, 1], got {prob}"
+                )
+        total = sum(self.arm_best_probabilities.values())
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError(
+                f"DiscoveredSegment: arm_best_probabilities values must sum "
+                f"to 1.0 within 1e-6, got {total}"
+            )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -296,7 +352,7 @@ class DiscoveryProvenance:
 
     gate_estimate: float
     stability_score: float
-    segment_size: int
+    population_share: float
     discovered_at: datetime
 
 
@@ -552,6 +608,84 @@ class ComparisonResult:
 
 
 @dataclasses.dataclass(frozen=True)
+class ChannelLift:
+    """Point estimate + interval for a single hurdle channel's lift.
+
+    Level: experiment.
+
+    Fields:
+        point_estimate: Posterior mean of the channel-specific lift.
+        ci: 80% credible interval (low, high) on the channel-specific lift.
+    """
+
+    point_estimate: float
+    ci: tuple[float, float]
+
+    def __post_init__(self) -> None:
+        if self.ci[0] > self.ci[1]:
+            raise ValueError(
+                f"ChannelLift: ci must be ordered (low, high), got {self.ci}"
+            )
+
+
+@dataclasses.dataclass(frozen=True)
+class Decomposition:
+    """Conversion/severity decomposition of a hurdle-metric lift.
+
+    Lean summary counterpart of ``DecompositionSamples`` — point estimates
+    and intervals only, no posterior samples.  Populated on ``Comparison``
+    for hurdle posteriors (``posterior.has_decomposition() == True``).
+
+    Level: experiment.
+
+    Fields:
+        conversion_lift: Change in conversion probability attributable to
+            the treatment.
+        severity_lift: Change in basket size given conversion attributable
+            to the treatment.
+    """
+
+    conversion_lift: ChannelLift
+    severity_lift: ChannelLift
+
+
+@dataclasses.dataclass(frozen=True)
+class Comparison:
+    """Lean per-treatment global contrast vs the reference arm.
+
+    The v0.2 summary surface carried by ``AnalysisResult.comparisons`` —
+    point estimates and probabilities only.  The rich sample-carrying
+    ``ComparisonResult`` stays the ``compare.variants`` output; anything
+    needing posterior samples goes through ``AnalysisResult.posterior``.
+
+    Level: experiment.
+
+    Fields:
+        treatment: Treatment variant name being compared (matches a name
+            in ``posterior.observed.treatment_names``).
+        probability_positive: P(lift > 0) at the global level.
+        lift_estimate: Posterior mean of the CATE for this contrast.
+        lift_ci: 80% credible interval on the lift (10th/90th percentile
+            of ``rpv_cate_samples`` for this contrast).
+        decomposition: Conversion/severity decomposition (hurdle
+            posteriors only; ``None`` otherwise).
+    """
+
+    treatment: str
+    probability_positive: float
+    lift_estimate: float
+    lift_ci: tuple[float, float]
+    decomposition: Decomposition | None = None
+
+    def __post_init__(self) -> None:
+        if self.lift_ci[0] > self.lift_ci[1]:
+            raise ValueError(
+                f"Comparison: lift_ci must be ordered (low, high), "
+                f"got {self.lift_ci}"
+            )
+
+
+@dataclasses.dataclass(frozen=True)
 class MonitoringRecommendation:
     """Monitoring decision with supporting evidence.
 
@@ -566,6 +700,13 @@ class MonitoringRecommendation:
         probability_harmful: P(comparison meaningfully harmful).
         thresholds: Decision thresholds used (e.g.
             ``{"expected_loss_tolerance": 0.001, ...}``).
+        expected_value_of_one_more_round: Information-theoretic value of
+            running one more round of data at the same per-round n, in
+            expected-loss-reduction units (loss/visitor).  ``NaN`` means
+            the producer did not compute it (the legacy
+            ``compare.variants`` path cannot — a ``ComparisonResult``
+            carries no sample-size information).  Formula documented in
+            ``docs/concepts/decision-theoretic-inputs.md``.
     """
 
     decision: Decision
@@ -575,44 +716,62 @@ class MonitoringRecommendation:
     probability_better: float
     probability_harmful: float
     thresholds: dict[str, float]
+    expected_value_of_one_more_round: float = dataclasses.field(
+        default=float("nan"), kw_only=True
+    )
 
 
 @dataclasses.dataclass(frozen=True)
 class AnalysisResult:
-    """Complete analysis output (Layers 1+2).
+    """Summary analysis surface returned by ``posterior.analyze()``.
 
     Level: experiment.
 
-    Layer 1: Core comparison and monitoring decision.
-    Layer 2: HTE discovery (segments + per-visitor CATEs).
-
-    HTE stays on ``AnalysisResult`` because BCF produces both comparison
-    posteriors and CATEs from a single model — separating them would force
-    an artificial split.
-
-    ``InferenceData`` (PyMC internals) is NOT on this type.  It lives in
-    ``DiagnosticsBundle``, returned separately by ``analyze()``.
+    This is the SUMMARY surface — lean point estimates and probabilities
+    (``Comparison`` entries, discovered segments, the monitoring snapshot).
+    Anything needing posterior samples goes through ``posterior``
+    (e.g. ``analysis.posterior.rpv_cate_samples``); observed data is
+    reachable as ``analysis.posterior.observed``.
 
     Fields:
         experiment_id: Experiment identifier.
         metric: Metric analyzed.
-        comparisons: One ``ComparisonResult`` per pairwise comparison.
-        monitoring: Decision recommendation.
+        comparisons: One lean ``Comparison`` per non-reference treatment.
+        segments: Segments discovered by the embedded policy-tree fit.
+            Non-optional — an empty list when no segment cleared the
+            min_segment_share threshold, never ``None``.
+        monitoring: Global decision-theoretic snapshot (the extended shape
+            with ``expected_value_of_one_more_round``).  At K ≥ 3 it is
+            computed for the best challenger (largest global posterior-
+            mean contrast).
+        cate_per_visitor: Posterior-mean CATE per visitor, aligned with
+            concatenated visitor rows.  Shape ``(n,)`` at K = 2;
+            ``(n, K − 1)`` per-arm contrasts vs the reference at K ≥ 3.
         analyzed_at: Timestamp of analysis completion.
-        segments: Discovered segments (``None`` if HTE did not run).
-        cate_per_visitor: Per-visitor CATE array aligned with concatenated
-            visitor rows (``None`` if HTE did not run).
+        posterior: The fitted posterior the analysis derives from
+            (``repr=False`` — large sample arrays).
     """
 
-    CONTRACT_VERSION: ClassVar[int] = 1
+    CONTRACT_VERSION: ClassVar[int] = 2
 
     experiment_id: str
     metric: str
-    comparisons: list[ComparisonResult]
+    comparisons: list[Comparison]
+    segments: list[DiscoveredSegment]
     monitoring: MonitoringRecommendation
+    cate_per_visitor: np.ndarray
     analyzed_at: datetime
-    segments: list[DiscoveredSegment] | None = None
-    cate_per_visitor: AlignedVisitorArray | None = None
+    posterior: HurdleBCFResult | ContinuousBCFResult | BinaryBCFResult = (
+        dataclasses.field(repr=False)
+    )
+
+    @property
+    def is_calibrated(self) -> bool:
+        """Whether the underlying posterior has a calibration applied.
+
+        Delegates to ``posterior.is_calibrated``.
+        """
+        return self.posterior.is_calibrated
 
 
 class DiagnosticsBundle(NamedTuple):

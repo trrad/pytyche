@@ -374,6 +374,7 @@ def _fit_bcf_gpu(
 ) -> dict[str, Any]:
     """Fit GPU joint shared-tree hurdle BCF (JAX)."""
     from pytyche.bcf.config import GPUBCFConfig, compute_num_trees_tau
+
     # Pre-L1 internal consumer: uses the private raw-array core directly (builds arrays in its round loop).
     # Rebuilt on the public surface by sequential-experiment-api.
     from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
