@@ -264,8 +264,8 @@ min_explore_weight
 segment
    A region of feature space, typically a leaf of a policy tree.
    "Mobile-returning visitors" or "desktop-new visitors" are
-   segments discovered (or hypothesized) by the segmentation
-   pipeline. The unit of {term}`Thompson allocation`: each segment
+   segments discovered by the segmentation pipeline (or declared
+   by the caller via the rule algebra). The unit of {term}`Thompson allocation`: each segment
    receives a per-treatment allocation derived from the
    {term}`joint posterior`.
 

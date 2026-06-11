@@ -78,7 +78,7 @@ The 30% zero-density threshold is a semi-reasonable starting point pending empir
 
 Every posterior result type (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult`) SHALL expose the following analysis methods:
 
-- `analyze(hypothesized_segments=None, **kwargs) -> AnalysisResult`
+- `analyze(**kwargs) -> AnalysisResult` — kwargs forward to the embedded policy-tree fit (`max_depth`, `min_segment_share`, `n_bootstrap`, `bootstrap_seed`). Hypothesis-declared segmentation is NOT an L2 `analyze` parameter: declared segments are analyzed compositionally via `recommendation_summary(treatment, segment=...)` / `thompson_allocation(segments=[...])` with caller-constructed rules; the PM-facing hypothesized-segments convenience ships with the L1 surface (owner decision, 2026-06-11 — see design.md).
 - `fit_policy_tree(max_depth=3, min_segment_share=0.10, **kwargs) -> PolicyTreeResult`
 - `thompson_allocation(segments, epsilon=0.02) -> dict[int, dict[str, float]]` — `epsilon` is the internal Thompson safety-net floor (`ε/K` per active treatment in the per-leaf allocation). It is NOT the user-facing controls-retention dial; controls retention is `min_control_weight` / `min_explore_weight` at the L1 `pt.sequential_experiment` surface. Documented here for transparency; rarely worth overriding. See `api-design-notes` §11 three-layer reconciliation.
 - `apply_calibration(calibration: Calibration) -> <same result type>` (returns new instance with calibration applied)
@@ -91,7 +91,7 @@ The methods SHALL reach into `self.observed` for the inputs they need, through t
 
 #### Scenario: analyze returns AnalysisResult from any posterior type
 - **GIVEN** a posterior of any of the three result types (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult`)
-- **WHEN** `posterior.analyze(hypothesized_segments=["device_type"])` is called
+- **WHEN** `posterior.analyze()` is called
 - **THEN** the returned object is an `AnalysisResult` instance
 - **AND** `analysis.segments` is a `list[DiscoveredSegment]`
 - **AND** `analysis.recommendation` is a `RecommendationSummary`
@@ -216,14 +216,14 @@ The other function-form wrappers (`pt.fit_policy_tree`, `pt.thompson_allocation`
 
 #### Scenario: pt.analyze given observed data fits and analyzes
 - **GIVEN** an `ObservedExperimentData` instance
-- **WHEN** `pt.analyze(observed, hypothesized_segments=["device_type"])` is called
+- **WHEN** `pt.analyze(observed, max_depth=2)` is called
 - **THEN** the returned object is an `AnalysisResult` instance
-- **AND** the function internally invoked `pt.fit(observed)` followed by `.analyze(hypothesized_segments=["device_type"])`
+- **AND** the function internally invoked `pt.fit(observed)` followed by `.analyze(max_depth=2)`
 
 #### Scenario: pt.analyze given a posterior delegates to method
 - **GIVEN** a `HurdleBCFResult` posterior
-- **WHEN** `pt.analyze(posterior, hypothesized_segments=["device_type"])` is called
-- **THEN** the returned object equals `posterior.analyze(hypothesized_segments=["device_type"])`
+- **WHEN** `pt.analyze(posterior, max_depth=2)` is called
+- **THEN** the returned object equals `posterior.analyze(max_depth=2)`
 
 #### Scenario: pt.fit_policy_tree rejects observed data
 - **GIVEN** an `ObservedExperimentData` instance

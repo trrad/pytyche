@@ -189,9 +189,7 @@ observed data it was fit on.
 ```python
 posterior = pt.fit_hurdle_bcf(observed)
 
-analysis = posterior.analyze(
-    hypothesized_segments=['device_type', 'is_returning'],
-)
+analysis = posterior.analyze()
 
 analysis.comparisons         # list[Comparison] — per-pair effects
 analysis.recommendation          # RecommendationSummary — SHIP/STOP/CONTINUE

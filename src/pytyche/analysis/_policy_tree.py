@@ -31,6 +31,7 @@ from pytyche.analysis._contrasts import (
     contrast_samples,
     require_observed,
 )
+from pytyche.analysis._intervals import credible_interval_80
 from pytyche.analysis._thompson import arm_win_frequencies, iterative_floor_clip
 from pytyche.contracts import (
     VISITOR_SCHEMA,
@@ -127,10 +128,12 @@ def fit_policy_tree(
     - ``arm_best_probabilities`` are per-draw best-arm win frequencies over
       the leaf's per-draw mean contrasts — the same code path
       ``thompson_allocation`` uses.
-    - ``gate_estimate`` / ``gate_ci`` (mean and 10th/90th percentiles) are
+    - ``gate_estimate`` / ``gate_ci`` (mean and the 80% interval) are
       computed on the recommended arm's in-segment contrast draws; for
       control-recommended leaves, on the maximum-mean contrast (the
-      strongest challenger — non-positive by construction).
+      strongest challenger — non-positive by construction).  The interval
+      is the raw 10th/90th percentiles, or the calibrated remap when the
+      posterior carries an attached ``Calibration`` artifact.
     - ``stability_score`` is bootstrap-replicability: the fraction of
       ``n_bootstrap`` row-resampled tree refits in which some leaf has
       Jaccard overlap >= 0.5 with the segment's member set.
@@ -251,9 +254,8 @@ def fit_policy_tree(
                 id=leaf_id,
                 rule=rules[leaf_id],
                 gate_estimate=float(gate_draws.mean()),
-                gate_ci=(
-                    float(np.percentile(gate_draws, 10)),
-                    float(np.percentile(gate_draws, 90)),
+                gate_ci=credible_interval_80(
+                    gate_draws, posterior.calibration
                 ),
                 population_share=float(members.sum() / n),
                 stability_score=stability_scores[leaf_id],

@@ -443,11 +443,50 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     also: probability_better/harmful semantics differ legacy (relative
     effect) vs new (absolute metric-native) — documented contract tension,
     new semantics is the pinned one).
-- NEXT (owner-directed): 6-IV IMPLEMENTED IN MAIN THREAD (no dispatches) —
-  analyze composition (6.1/6.2: comparisons via contrast accessor +
-  CALIBRATED lift_ci/ChannelLift.ci/gate_ci via apply_layered_calibration
-  when posterior.calibration is not None; embedded fit_policy_tree segments;
-  global recommendation for best challenger; AnalysisResult assembly),
-  evaluate_against_truth (6.7), capability methods (6.8), 6.9 tests; then
-  PROGRESS REVIEW with owner to decide continuation (section 7 wrappers,
-  section 8 viz, 3a.5, 2.7-2.9, verification gate).
+- [x] **Batch 11 — owner design session + 6-IV (MAIN-THREAD, no dispatches):
+  SECTION 6 COMPLETE.** Three owner decisions reshaped the batch first:
+  - **retain_channel_samples default FLIPPED to True** (decomposition is the
+    hurdle pitch; semiparametric retention rationale discontinued
+    (bcf-calibration-at-scale.md negative result); the sweep already opted
+    IN explicitly so False protected nobody). config default + docstrings;
+    sweep keeps explicit True; target/sequential.py explicit False opt-out;
+    CONFIG snapshot updated; MODIFIED GPUBCFConfig requirement added to the
+    bcf delta w/ new default-fit-carries-draws scenario; GPU-tier
+    default-branch test now explicit-False. Numerics-neutral (baselines
+    recorded w/ explicit True); section-6 gate confirms.
+  - **hypothesized_segments DROPPED from L2 analyze** (end-user trace: the
+    motivating notes passage is the L1 Excel-PM signature; capability exists
+    compositionally via recommendation_summary(segment=)/thompson; semantics
+    were underdetermined for an unlanded consumer). Swept: deltas (analyze
+    kwargs = tree hyperparams; pt.analyze scenarios use max_depth),
+    proposal, stubs, design code blocks, tutorial (teaches the compositional
+    declared-segment path), result-objects, glossary. Declared
+    LEVEL-PARTITION design recorded in design.md for the L1 handoff +
+    12.4(d).
+  - **6-IV landed main-thread:** analysis/_intervals.py
+    (credible_interval_80 — THE one interval path: raw 10/90 or the
+    artifact's R(p) remap via a (1,S) adapter through
+    apply_layered_calibration; jnp.quantile = float32 tolerances);
+    analysis/_analyze.py (single analyze over the contrast accessor:
+    per-treatment Comparisons w/ calibrated lift_ci, channel Decomposition
+    from p/sev draws (K=2 paired or K≥3 per-arm) w/ opt-out UserWarning,
+    embedded fit_policy_tree, global recommendation = best challenger
+    field-for-field, posterior-mean cate_per_visitor squeezed at K=2);
+    analysis/_truth.py (TruthComparison frozen 6-field + evaluate_against_truth:
+    truth-None RuntimeError, K-dispatched truth contrasts, tree-policy
+    accuracy, realized-RPV trio; missing surfaces → ValueError);
+    _policy_tree gate_ci routed through the interval helper (calibrated
+    posteriors get remapped gates); 4 methods × 3 result types.
+    36 new tests (red-first, incl. internally-CONSISTENT truth fixtures —
+    cate ≡ p1·m1 − p0·m0 identity so oracle-from-surfaces agrees with
+    rule-on-contrasts). 434 CPU tests green; pyright 0; ruff clean.
+  - 4.2/4.5/3b.3 reviewed + closed (wiring asserted across the suites).
+- NEXT: PROGRESS REVIEW WITH OWNER (owner-requested) before continuing.
+  Remaining: section 7 (function wrappers + polymorphic pt.analyze —
+  NOTE pt.recommendation_summary top-level lazy-map must REPOINT from the
+  legacy compare.variants producer to the posterior-method wrapper),
+  section 8 viz, 3a.5 (sweep public migration), 3a.9 closure note, 2.7-2.9
+  (autodoc/docstrings/coverage baseline), section 10 verification gate,
+  11 docs publishing, 12 pre-archive (3a.10 alias deletion). Section-6 gate
+  (GPU fingerprints + bcf CPU contract incl. mcmcstep regression) run at
+  this commit — confirms retain-flip numerics-neutrality empirically.

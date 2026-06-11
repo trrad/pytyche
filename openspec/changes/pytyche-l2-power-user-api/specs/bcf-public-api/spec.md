@@ -31,6 +31,27 @@ Underscore-prefixed helpers consumed externally SHALL ALSO be reachable at canon
 - **THEN** every name resolves
 - **AND** each is the same object (by `is`-comparison) as the corresponding attribute on its canonical module
 
+### Requirement: GPUBCFConfig dataclass shape is locked
+
+`GPUBCFConfig` SHALL remain a frozen dataclass with the exact field inventory captured in `CONFIG_FIELDS_SNAPSHOT`: 25 fields with locked names, types, defaults, and ordering. Adding a field, removing a field, reordering fields, or changing a default is a breaking change and MUST be a separate spec change with explicit deprecation.
+
+This change flips ONE default: `retain_channel_samples` moves from `False` to `True` (owner decision, 2026-06-11). Rationale: the conversion/severity decomposition is the headline output of the hurdle approach — `analyze()`'s `Comparison.decomposition` needs the per-draw channel arrays for its credible intervals, and a default fit that cannot answer "did the treatment move conversion or basket size?" is backwards. The prior `False` default served two consumers that no longer justify it: the semiparametric-correction research path (discontinued — all four variants failed to calibrate RPV, per `docs/concepts/bcf-calibration-at-scale.md`) and sweep-scale memory (the calibration sweep already sets the flag EXPLICITLY — `scripts/calibration_sweep_v2.py` — and the pre-L1 `target/sequential.py` loop now opts out explicitly since it consumes only the composed RPV contrasts). Retention is post-sampling plumbing: the flip does not alter any sampled numerics; all fingerprint baselines (recorded with explicit `retain_channel_samples=True`) are unaffected.
+
+#### Scenario: Field inventory matches snapshot
+- **WHEN** `dataclasses.fields(GPUBCFConfig)` is collected and each field is rendered as `(name, str(field.type), repr(field.default))`
+- **THEN** the resulting list is identical to `CONFIG_FIELDS_SNAPSHOT`
+- **AND** `GPUBCFConfig.__dataclass_params__.frozen` is `True`
+
+#### Scenario: Default values reproduce
+- **WHEN** `GPUBCFConfig()` is constructed with no arguments
+- **THEN** every default-bearing field on the resulting instance equals the value captured in `CONFIG_FIELDS_SNAPSHOT` (e.g., `num_burnin=200`, `num_mcmc=200`, `num_trees_mu=200`, `num_trees_tau=50`, `alpha_mu=0.95`, `beta_mu=2.0`, `alpha_tau=0.75`, `beta_tau=3.0`, `random_seed=42`, `num_chains=1`, `gfr_backend="gpu"`, `freeze_gamma=False`, `retain_channel_samples=True`, `focal_severity=False`)
+
+#### Scenario: Default fit carries the channel draws the decomposition needs
+- **GIVEN** a K = 2 joint hurdle fit with a default-constructed config
+- **WHEN** the result's channel sample fields are inspected
+- **THEN** `p0_samples`/`p1_samples`/`sev0_samples`/`sev1_samples` are populated `(n, S_total)` arrays (not `None`)
+- **AND** an explicit `retain_channel_samples=False` fit leaves them `None` (the sweep-scale opt-out branch)
+
 ### Requirement: BCF result dataclasses preserve shape and derived properties
 
 The three result dataclasses (`ContinuousBCFResult`, `BinaryBCFResult`, `HurdleBCFResult`) SHALL remain frozen. `HurdleBCFResult.sigma2_samples` SHALL remain a `property`.
@@ -184,7 +205,7 @@ This requirement adds method contracts to the bcf-public-api locked spec so that
 #### Scenario: All three result types expose analyze method
 - **WHEN** `inspect.getattr_static(cls, "analyze")` is called for each of `HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult`
 - **THEN** the descriptor is a method (callable) on each class
-- **AND** the method signature accepts `hypothesized_segments` keyword
+- **AND** the method signature accepts the embedded policy-tree keywords (`max_depth`, `min_segment_share`, `n_bootstrap`, `bootstrap_seed`)
 
 #### Scenario: All three result types expose fit_policy_tree, thompson_allocation, apply_calibration, recommendation_summary, evaluate_against_truth methods
 - **WHEN** `inspect.getattr_static(cls, name)` is called for each of the five method names on each of the three result types
@@ -263,7 +284,7 @@ The prior shape was locked only via the contract-test suite (no standing-spec re
 `AnalysisResult` (in `pytyche.contracts`) SHALL be a frozen dataclass exposing the analysis surface that `posterior.analyze()` returns. This requirement pins the field set the tutorial and downstream consumers rely on.
 
 - `comparisons: list[Comparison]` — per-treatment global contrasts vs the reference arm (baseline / Control). Length matches the active treatment count minus 1 (the reference is not a self-comparison).
-- `segments: list[DiscoveredSegment]` — segments discovered by the embedded policy-tree fit (using `analyze`'s `hypothesized_segments` if provided, otherwise the model's discovered splits). Each segment carries the field set pinned in `l2-result-types` `DiscoveredSegment field shape is pinned`.
+- `segments: list[DiscoveredSegment]` — segments discovered by the embedded policy-tree fit. Each segment carries the field set pinned in `l2-result-types` `DiscoveredSegment field shape is pinned`.
 - `recommendation: RecommendationSummary` — the global decision-theoretic summary (the extended shape with `expected_value_of_one_more_round`). At K ≥ 3 the global snapshot is computed for the treatment with the largest global posterior-mean contrast (the best challenger); per-treatment snapshots remain available via `posterior.recommendation_summary(treatment, segment)`.
 - `cate_per_visitor: np.ndarray` — `(n,)` posterior-mean CATE per visitor; for K ≥ 3 this is `(n, K-1)` carrying per-arm contrasts vs the reference. Computed from `posterior.rpv_cate_samples`.
 - `is_calibrated: bool` — `@property` delegating to `posterior.is_calibrated` (per the `Each result type SHALL also carry an is_calibrated: bool field added by this change` requirement above).
@@ -289,7 +310,7 @@ The prior shape was locked only via the contract-test suite (no standing-spec re
 These dataclasses are all frozen. The implementer migrates `pytyche.contracts` to expose these types if they don't already exist.
 
 #### Scenario: AnalysisResult carries the documented fields
-- **GIVEN** an `AnalysisResult` from `posterior.analyze(hypothesized_segments=["device_type"])`
+- **GIVEN** an `AnalysisResult` from `posterior.analyze()`
 - **WHEN** the fields are inspected
 - **THEN** `analysis.comparisons` is a `list[Comparison]` with one entry per non-reference active treatment
 - **AND** `analysis.segments` is a `list[DiscoveredSegment]` (may be empty if no segment cleared the min_segment_share threshold)

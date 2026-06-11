@@ -1,11 +1,13 @@
 """L2 power-user analysis surface.
 
-This package owns the L2 analysis-method implementations (policy-tree
-fitting, Thompson allocation, recommendation summaries) — the methods land in
-tasks of the ``pytyche-l2-power-user-api`` change.  Currently exports the
-:class:`PolicyTreeResult` result type.
+This package owns the L2 analysis-method implementations (the canonical
+``analyze`` assembly, policy-tree fitting, Thompson allocation,
+recommendation summaries, calibration attach, sim-mode truth evaluation)
+behind the methods on the three posterior result types.  Exports the
+:class:`PolicyTreeResult` and :class:`TruthComparison` result types.
 """
 
 from pytyche.analysis._policy_tree import PolicyTreeResult
+from pytyche.analysis._truth import TruthComparison
 
-__all__ = ["PolicyTreeResult"]
+__all__ = ["PolicyTreeResult", "TruthComparison"]

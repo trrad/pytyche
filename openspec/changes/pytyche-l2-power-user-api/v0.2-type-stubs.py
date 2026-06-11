@@ -473,7 +473,6 @@ class SequentialExperiment:
         treatments: list[str],
         cells: list[Cell] | None = None,         # initial cells; default
                                                   # = Control + Explore 50/50
-        hypothesized_segments: list[str] | None = None,
         min_control_weight: float = 0.05,        # Control cell never below 5%
         min_explore_weight: float = 0.05,        # Explore cell never below 5%
         max_segment_depth: int = 3,
@@ -573,7 +572,6 @@ def sequential_experiment(
     schedule: Schedule,
     treatments: list[str],
     cells: list[Cell] | None = None,
-    hypothesized_segments: list[str] | None = None,
     min_control_weight: float = 0.05,
     min_explore_weight: float = 0.05,
     max_segment_depth: int = 3,

@@ -134,7 +134,7 @@ CONFIG_FIELDS_SNAPSHOT: list[tuple[str, str, str]] = [
     ("tau0_a_prior", "float", "1.0"),
     ("tau0_b_prior", "float", "1.0"),
     ("freeze_gamma", "bool", "False"),
-    ("retain_channel_samples", "bool", "False"),
+    ("retain_channel_samples", "bool", "True"),
     ("focal_severity", "bool", "False"),
     ("per_leaf_gamma", "bool", "False"),
     ("retain_topology_history", "bool", "False"),
@@ -5207,13 +5207,15 @@ def test_fit_joint_hurdle_bcf_k3_end_to_end() -> None:
         )
 
 
-def test_fit_joint_hurdle_bcf_k3_default_retain_channel_samples() -> None:
-    """K=3 with the DEFAULT retain_channel_samples=False runs and dispatches fields.
+def test_fit_joint_hurdle_bcf_k3_retain_channel_samples_false() -> None:
+    """K=3 with EXPLICIT retain_channel_samples=False runs and dispatches fields.
 
-    The most common user invocation (default config) takes a distinct result-
+    The opt-out invocation (sweep-scale memory) takes a distinct result-
     assembly branch at K>=3 (per-arm channel sample lists stay None while
     rpv_cate_samples is still produced); the K=3 end-to-end test above runs
-    with retain_channel_samples=True, so this branch needs its own coverage.
+    with retain_channel_samples=True (now also the config DEFAULT — the
+    decomposition is the hurdle approach's headline output), so the False
+    branch needs its own explicit coverage.
 
     Contract: rpv_cate_samples (n, S_total, K-1) populated and finite;
     p_samples/sev_samples None; legacy paired samples/means None;
@@ -5243,7 +5245,9 @@ def test_fit_joint_hurdle_bcf_k3_default_retain_channel_samples() -> None:
         num_gfr_sweeps=2,
         random_seed=42,
         diagnostic_interval=10,
-        # retain_channel_samples deliberately left at its default (False).
+        # Explicit opt-out: the default flipped to True (decomposition is
+        # the headline output); this test covers the False branch.
+        retain_channel_samples=False,
     )
     S_total = (config.num_mcmc // config.thin_factor) * config.num_chains
     K = 3

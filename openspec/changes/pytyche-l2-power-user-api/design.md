@@ -8,13 +8,13 @@ Two access surfaces for the analysis primitives:
 
 ```python
 # canonical: methods on the posterior result
-analysis = posterior.analyze(hypothesized_segments=[...])
+analysis = posterior.analyze()
 tree = posterior.fit_policy_tree(max_depth=3)
 allocation = posterior.thompson_allocation(segments=tree.segments)
 calibrated = posterior.apply_calibration(calibration)
 
 # function-form wrappers (thin delegates)
-analysis = pt.analyze(posterior, hypothesized_segments=[...])
+analysis = pt.analyze(posterior)
 tree = pt.fit_policy_tree(posterior, max_depth=3)
 ```
 
@@ -259,6 +259,16 @@ The fitted corrections are query-time remappings (`apply_layered_calibration` re
 - **`expected_value_of_one_more_round` formula** (the open decision from the doc stub): closed-form preposterior EVSI (Raiffa–Schlaifer two-action value of sample information) on the normal-approximated lift. From the scope's per-draw mean contrast draws: μ = mean, σ = sd (ddof=1); one more round at the same per-round n doubles the data, so the preposterior sd of the future mean is s = σ/√2; **EVOMR = s·(φ(z) − z·Φ(−z))** with z = |μ|/s; σ = 0 → 0.0. Chosen over Monte Carlo posterior-predictive simulation (needs refits — expensive, noisy) and draw-bootstrap heuristics (unprincipled). Properties match the pinned scenarios: strictly below the chosen side's expected loss mid-experiment (s < σ, L decreasing), → 0 at convergence, loss/visitor units. The CLT justifies the normal approximation for a mean-over-visitors lift. Formula to be documented in `docs/concepts/decision-theoretic-inputs.md` when the batch lands.
 - **`recommendation_summary` dials:** `thresholds: DecisionThresholds | None = None` and `min_practical_effect: float = 0.02` as defaulted keyword extras beyond the spec-pinned `(treatment, segment=None)` — the established `compare.variants` semantics, preserved. Zero-member segment scope raises `ValueError` (and the same loud guard is added to `thompson_allocation`, closing the 6-II carry-forward).
 
+## hypothesized_segments dropped from L2 analyze (owner decision, 2026-06-11)
+
+The `analyze(hypothesized_segments=...)` parameter was removed from the L2 surface before implementation. The end-user trace: the api-design-notes passage that motivated it ("feature names PMs want segmentation across") belongs to the **L1 entry-point signature** (the Excel-PM `rounds`/`treatments`/`schedule` surface), and the notes file hypothesis-declared segments under "validated methodology, no API yet". At L2 the capability already exists compositionally — the rule algebra is public and `recommendation_summary(treatment, segment=...)` / `thompson_allocation(segments=[...])` accept caller-declared segments — so the parameter added only feature-name→level-segment sugar, with semantics that proved underdetermined under design review (feature-restricted tree discovery vs declared level-partition vs cross-product) for a consumer (L1) that has not landed. YAGNI: dropping now is free, adding later is an additive kwarg, building it wrong now was the only expensive path.
+
+**Handoff to L1** (recorded so the design thinking isn't lost): when the L1 surface builds its `hypothesized_segments`, the worked-out candidate is the **declared level-partition** — for each named categorical feature, one segment per observed level (`EqRule(feature, level)`), computed by the existing per-segment machinery; REPLACEMENT semantics (hypotheses suppress tree discovery); `stability_score = NaN` (nothing searched, nothing to replicate); separate per-feature partitions for multi-feature lists (cross-products via the deferred predicate escape hatch); numeric features rejected until binning semantics exist. The rejected interpretation — restricting the discovery tree's feature set — fails the end-user question: a PM asking for the device breakdown must always GET a device breakdown, not "the tree declined to split".
+
+## retain_channel_samples default flips to True (owner decision, 2026-06-11)
+
+Surfaced while designing `analyze()`'s `Decomposition`: the per-draw channel arrays it needs were retained only on opt-in, so a default joint fit could not answer the hurdle approach's headline question ("did the treatment move conversion or basket size?"). Owner call: flip the default. The prior `False` rested on two justifications that no longer hold — the semiparametric-correction retention path is discontinued (all four variants failed to calibrate RPV; `bcf-calibration-at-scale.md`), and the memory argument inverts in practice: the calibration sweep already opts IN explicitly, so `False` protected nobody and starved interactive users. Sweep-scale contexts opt out per-site (`target/sequential.py` now does). Retention is post-sampling plumbing — numerics-neutral; baselines were recorded with explicit `True` and are unaffected; the GPU fingerprint gate confirms empirically. Consequence for `analyze()`: decomposition is populated on default fits; an explicit-opt-out posterior gets `decomposition=None` + a UserWarning naming the flag (analyze must not crash on a deliberate memory choice).
+
 ## RecommendationSummary rename (owner decision, 2026-06-11)
 
 `MonitoringRecommendation` → `RecommendationSummary`; method `posterior.recommendation_summary(treatment, segment=None)`; `AnalysisResult.monitoring` field → `recommendation`; v1 `compare.variants.monitoring_recommendation` → `recommendation_summary` and `MonitoringThresholds` → `DecisionThresholds` — no compatibility aliases (pre-1.0, no external consumers).
@@ -300,7 +310,7 @@ The GIF helper (`experiment_evolution_gif`) renders the round-by-round evolution
 - **Variance-forest heteroscedasticity extension.** v0.3+ scope.
 - **Persistence / serialization** of posterior, observed, PolicyTreeResult, AnalysisResult. v0.2 has no persistence surface. Tree data model representation will be reconsidered when persistence lands.
 - **Custom decision-rule helpers beyond the protocol.** v0.2 ships `ExpectedLossRule` (in `sequential-experiment-api`); the `GraduationRule` protocol is documented but additional shipped rules (value-of-information, cost-aware harm threshold) are follow-up.
-- **Hypothesis-driven segmentation** (predicate-based segments rather than feature-list-based). `hypothesized_segments` parameter accepts feature names only in v0.2; predicates / lambdas are a follow-up per `api-design-notes` §7 Q3.
+- **Hypothesis-declared segmentation on `analyze`.** Dropped from L2 entirely (owner decision, 2026-06-11 — see the dedicated section below). Declared segments are analyzed compositionally via `recommendation_summary(treatment, segment=...)` / `thompson_allocation(segments=[...])` with caller-constructed rules; the PM-facing convenience ships with the L1 surface.
 
 ## Pending decisions / review surface
 

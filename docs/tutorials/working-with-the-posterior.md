@@ -128,21 +128,28 @@ across processes, mutation guarantees).
 
 ## §2 — Inspection
 
-`posterior.analyze(hypothesized_segments=...)` produces the canonical
-analysis output — global per-treatment contrasts plus a fitted policy
-tree segmentation. This is the single call that answers "what does the
-data say about this experiment?"
+`posterior.analyze()` produces the canonical analysis output — global
+per-treatment contrasts plus a fitted policy-tree segmentation. This is
+the single call that answers "what does the data say about this
+experiment?"
 
 The `clustered_realistic` generator produces visitor DataFrames with
 five core feature columns: `session_recency`, `browse_depth`,
-`device_type`, `is_returning`, and `channel`. Those are the features
-available for hypothesized splits:
+`device_type`, `is_returning`, and `channel` — the feature space the
+embedded policy tree discovers splits over:
 
 ```{code-cell} ipython3
-analysis = posterior.analyze(
-    hypothesized_segments=["device_type", "is_returning"],
-)
+analysis = posterior.analyze()
 ```
+
+If you have a segment hypothesis of your own (say, "mobile visitors
+respond differently"), you don't need `analyze` for it — declare the
+segment with the rule algebra and ask the per-segment primitives
+directly: `posterior.recommendation_summary(treatment, segment=...)`
+gives the declared segment's decision-theoretic snapshot, and
+`posterior.thompson_allocation(segments=[...])` its allocation. The
+PM-facing convenience for hypothesis-declared segmentation ships with
+the sequential-experiment surface.
 
 ### Global contrasts
 

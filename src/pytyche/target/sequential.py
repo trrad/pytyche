@@ -397,6 +397,9 @@ def _fit_bcf_gpu(
         num_chains=config.num_chains,
         num_gfr_sweeps=config.num_gfr,
         random_seed=config.seed,
+        # Pre-L1 loop consumes only the composed RPV contrasts — skip the
+        # per-round channel-draw transfer (library default is now True).
+        retain_channel_samples=False,
     )
     result = _fit_joint_hurdle_bcf(X, Z, Y_rev, pi_train, gpu_config)
 

@@ -33,7 +33,7 @@ The change also lands closely related additions that the doc-first drafting surf
 
 **Method-canonical analysis surface on result types.**
 
-- **NEW** `posterior.analyze(hypothesized_segments=None, ...) -> AnalysisResult` — derives comparisons, the recommendation summary, discovered segments, per-visitor CATEs. Available on `HurdleBCFResult` / `ContinuousBCFResult` / `BinaryBCFResult` with shape-appropriate behavior.
+- **NEW** `posterior.analyze(...) -> AnalysisResult` — derives comparisons, the recommendation summary, discovered segments, per-visitor CATEs. Available on `HurdleBCFResult` / `ContinuousBCFResult` / `BinaryBCFResult` with shape-appropriate behavior.
 - **NEW** `posterior.fit_policy_tree(max_depth=3, min_segment_share=0.10, ...) -> PolicyTreeResult` — sklearn-backed segmentation fit on the per-visitor CATEs, with per-leaf Thompson allocation and stability scoring.
 - **NEW** `posterior.thompson_allocation(segments, epsilon=0.02) -> dict[int, dict[str, float]]` — per-segment per-treatment allocation from the joint posterior with ε-clip floor.
 - **NEW** `posterior.apply_calibration(calibration) -> <same posterior type>` — returns a new posterior with the per-segment R(p) recalibration and scale-family correction applied.

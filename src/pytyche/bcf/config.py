@@ -46,10 +46,13 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pytyche.analysis._policy_tree import PolicyTreeResult
+    from pytyche.analysis._truth import TruthComparison
     from pytyche.bcf.diagnostics.topology import TopologyHistory
     from pytyche.calibrate.artifact import Calibration
     from pytyche.compare.variants import DecisionThresholds
     from pytyche.contracts import (
+        AnalysisResult,
+        CalibrationTruth,
         DiscoveredSegment,
         ObservedExperimentData,
         RecommendationSummary,
@@ -141,7 +144,7 @@ class GPUBCFConfig:
     tau0_a_prior: float = 1.0  # Global precision shape prior
     tau0_b_prior: float = 1.0  # Global precision rate prior
     freeze_gamma: bool = False  # Debug: hold gamma at init, skip recentering
-    retain_channel_samples: bool = False  # Retain per-draw p0/p1/sev0/sev1 on CPU
+    retain_channel_samples: bool = True  # Retain per-draw channel arrays on CPU (the conversion/severity decomposition needs them; set False to skip the transfer at sweep scale)
 
     focal_severity: bool = False  # Upweight severity LML by n/n_conv so each converter contributes equally to splits
 
@@ -396,6 +399,100 @@ class ContinuousBCFResult:
             min_practical_effect=min_practical_effect,
         )
 
+    def analyze(
+        self,
+        *,
+        max_depth: int = 3,
+        min_segment_share: float = 0.10,
+        n_bootstrap: int = 50,
+        bootstrap_seed: int = 0,
+    ) -> AnalysisResult:
+        """The canonical analysis output (the L2 SUMMARY surface).
+
+        Composes per-treatment ``Comparison`` summaries, the embedded
+        policy-tree segmentation (keyword arguments forward to it), the
+        global ``RecommendationSummary`` for the best challenger, and the
+        posterior-mean per-visitor CATEs. Anything needing posterior
+        samples goes through ``analysis.posterior``.
+
+        Args:
+            max_depth: Embedded policy tree depth.
+            min_segment_share: Minimum per-leaf population share.
+            n_bootstrap: Stability bootstrap count (``0`` skips stability
+                with a ``UserWarning``).
+            bootstrap_seed: Stability bootstrap seed.
+
+        Returns:
+            ``AnalysisResult``; ``analysis.is_calibrated`` reads through
+            to this posterior's flag.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``.
+        """
+        from pytyche.analysis._analyze import analyze as _impl
+
+        return _impl(
+            self,
+            max_depth=max_depth,
+            min_segment_share=min_segment_share,
+            n_bootstrap=n_bootstrap,
+            bootstrap_seed=bootstrap_seed,
+        )
+
+    def evaluate_against_truth(
+        self,
+        tree: PolicyTreeResult,
+        truth: CalibrationTruth | None,
+    ) -> TruthComparison:
+        """Sim-mode evaluation of *tree*'s policy against ground truth.
+
+        Args:
+            tree: The fitted policy whose assignments are evaluated.
+            truth: Ground truth from the simulation path; ``None`` in
+                real-data mode (raises — nothing to evaluate against).
+
+        Returns:
+            ``TruthComparison`` (cate_rmse, policy_accuracy, and the
+            realized-RPV trio with the oracle gap).
+
+        Raises:
+            RuntimeError: When *truth* is ``None`` (real-data mode).
+            ValueError: When ``self.observed`` is ``None`` or the truth
+                lacks the K-appropriate contrast / potential-outcome
+                fields.
+        """
+        from pytyche.analysis._truth import evaluate_against_truth as _impl
+
+        return _impl(self, tree=tree, truth=truth)
+
+    def has_credible_segments(self, threshold: float = 0.80) -> bool:
+        """Whether some discovered segment clears *threshold* stability.
+
+        Runs ``fit_policy_tree`` at its defaults (deterministic given the
+        default ``bootstrap_seed``) and checks for a segment with
+        ``stability_score >= threshold``. The 0.80 default matches the
+        default graduation rule's SHIP-gate stability threshold.
+
+        Args:
+            threshold: Minimum bootstrap-replicability stability score.
+
+        Returns:
+            ``True`` iff at least one discovered segment clears it.
+        """
+        tree = self.fit_policy_tree()
+        return any(
+            score >= threshold for score in tree.stability_scores.values()
+        )
+
+    def has_decomposition(self) -> bool:
+        """Whether this posterior carries the conversion/severity split.
+
+        Returns:
+            ``False`` — only hurdle posteriors carry the
+            conversion/severity decomposition.
+        """
+        return False
+
 
 @dataclasses.dataclass(frozen=True)
 class BinaryBCFResult:
@@ -584,6 +681,100 @@ class BinaryBCFResult:
             min_practical_effect=min_practical_effect,
         )
 
+    def analyze(
+        self,
+        *,
+        max_depth: int = 3,
+        min_segment_share: float = 0.10,
+        n_bootstrap: int = 50,
+        bootstrap_seed: int = 0,
+    ) -> AnalysisResult:
+        """The canonical analysis output (the L2 SUMMARY surface).
+
+        Composes per-treatment ``Comparison`` summaries, the embedded
+        policy-tree segmentation (keyword arguments forward to it), the
+        global ``RecommendationSummary`` for the best challenger, and the
+        posterior-mean per-visitor CATEs. Anything needing posterior
+        samples goes through ``analysis.posterior``.
+
+        Args:
+            max_depth: Embedded policy tree depth.
+            min_segment_share: Minimum per-leaf population share.
+            n_bootstrap: Stability bootstrap count (``0`` skips stability
+                with a ``UserWarning``).
+            bootstrap_seed: Stability bootstrap seed.
+
+        Returns:
+            ``AnalysisResult``; ``analysis.is_calibrated`` reads through
+            to this posterior's flag.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``.
+        """
+        from pytyche.analysis._analyze import analyze as _impl
+
+        return _impl(
+            self,
+            max_depth=max_depth,
+            min_segment_share=min_segment_share,
+            n_bootstrap=n_bootstrap,
+            bootstrap_seed=bootstrap_seed,
+        )
+
+    def evaluate_against_truth(
+        self,
+        tree: PolicyTreeResult,
+        truth: CalibrationTruth | None,
+    ) -> TruthComparison:
+        """Sim-mode evaluation of *tree*'s policy against ground truth.
+
+        Args:
+            tree: The fitted policy whose assignments are evaluated.
+            truth: Ground truth from the simulation path; ``None`` in
+                real-data mode (raises — nothing to evaluate against).
+
+        Returns:
+            ``TruthComparison`` (cate_rmse, policy_accuracy, and the
+            realized-RPV trio with the oracle gap).
+
+        Raises:
+            RuntimeError: When *truth* is ``None`` (real-data mode).
+            ValueError: When ``self.observed`` is ``None`` or the truth
+                lacks the K-appropriate contrast / potential-outcome
+                fields.
+        """
+        from pytyche.analysis._truth import evaluate_against_truth as _impl
+
+        return _impl(self, tree=tree, truth=truth)
+
+    def has_credible_segments(self, threshold: float = 0.80) -> bool:
+        """Whether some discovered segment clears *threshold* stability.
+
+        Runs ``fit_policy_tree`` at its defaults (deterministic given the
+        default ``bootstrap_seed``) and checks for a segment with
+        ``stability_score >= threshold``. The 0.80 default matches the
+        default graduation rule's SHIP-gate stability threshold.
+
+        Args:
+            threshold: Minimum bootstrap-replicability stability score.
+
+        Returns:
+            ``True`` iff at least one discovered segment clears it.
+        """
+        tree = self.fit_policy_tree()
+        return any(
+            score >= threshold for score in tree.stability_scores.values()
+        )
+
+    def has_decomposition(self) -> bool:
+        """Whether this posterior carries the conversion/severity split.
+
+        Returns:
+            ``False`` — only hurdle posteriors carry the
+            conversion/severity decomposition.
+        """
+        return False
+
 
 @dataclasses.dataclass(frozen=True)
 class HurdleBCFResult:
@@ -595,7 +786,12 @@ class HurdleBCFResult:
 
     RPV CATEs are composed on-GPU (float32) and transferred to CPU for
     policy tree fitting. Channel-level per-draw arrays (p0, p1, sev0, sev1)
-    are optionally retained as JAX arrays on GPU for semiparametric correction.
+    are retained by default (``retain_channel_samples=True``) — the
+    conversion/severity decomposition is the headline output of the hurdle
+    approach and needs the per-draw channel arrays for its credible
+    intervals. Set ``retain_channel_samples=False`` to skip the GPU→CPU
+    transfer when memory matters more than the decomposition (e.g. large-n
+    sweep contexts that only consume the composed RPV contrasts).
 
     When num_chains > 1, samples are concatenated across chains:
     S_total = (num_mcmc / thin_factor) * num_chains.
@@ -868,6 +1064,100 @@ class HurdleBCFResult:
             thresholds=thresholds,
             min_practical_effect=min_practical_effect,
         )
+
+    def analyze(
+        self,
+        *,
+        max_depth: int = 3,
+        min_segment_share: float = 0.10,
+        n_bootstrap: int = 50,
+        bootstrap_seed: int = 0,
+    ) -> AnalysisResult:
+        """The canonical analysis output (the L2 SUMMARY surface).
+
+        Composes per-treatment ``Comparison`` summaries, the embedded
+        policy-tree segmentation (keyword arguments forward to it), the
+        global ``RecommendationSummary`` for the best challenger, and the
+        posterior-mean per-visitor CATEs. Anything needing posterior
+        samples goes through ``analysis.posterior``.
+
+        Args:
+            max_depth: Embedded policy tree depth.
+            min_segment_share: Minimum per-leaf population share.
+            n_bootstrap: Stability bootstrap count (``0`` skips stability
+                with a ``UserWarning``).
+            bootstrap_seed: Stability bootstrap seed.
+
+        Returns:
+            ``AnalysisResult``; ``analysis.is_calibrated`` reads through
+            to this posterior's flag.
+
+        Raises:
+            ValueError: When ``self.observed`` is ``None``.
+        """
+        from pytyche.analysis._analyze import analyze as _impl
+
+        return _impl(
+            self,
+            max_depth=max_depth,
+            min_segment_share=min_segment_share,
+            n_bootstrap=n_bootstrap,
+            bootstrap_seed=bootstrap_seed,
+        )
+
+    def evaluate_against_truth(
+        self,
+        tree: PolicyTreeResult,
+        truth: CalibrationTruth | None,
+    ) -> TruthComparison:
+        """Sim-mode evaluation of *tree*'s policy against ground truth.
+
+        Args:
+            tree: The fitted policy whose assignments are evaluated.
+            truth: Ground truth from the simulation path; ``None`` in
+                real-data mode (raises — nothing to evaluate against).
+
+        Returns:
+            ``TruthComparison`` (cate_rmse, policy_accuracy, and the
+            realized-RPV trio with the oracle gap).
+
+        Raises:
+            RuntimeError: When *truth* is ``None`` (real-data mode).
+            ValueError: When ``self.observed`` is ``None`` or the truth
+                lacks the K-appropriate contrast / potential-outcome
+                fields.
+        """
+        from pytyche.analysis._truth import evaluate_against_truth as _impl
+
+        return _impl(self, tree=tree, truth=truth)
+
+    def has_credible_segments(self, threshold: float = 0.80) -> bool:
+        """Whether some discovered segment clears *threshold* stability.
+
+        Runs ``fit_policy_tree`` at its defaults (deterministic given the
+        default ``bootstrap_seed``) and checks for a segment with
+        ``stability_score >= threshold``. The 0.80 default matches the
+        default graduation rule's SHIP-gate stability threshold.
+
+        Args:
+            threshold: Minimum bootstrap-replicability stability score.
+
+        Returns:
+            ``True`` iff at least one discovered segment clears it.
+        """
+        tree = self.fit_policy_tree()
+        return any(
+            score >= threshold for score in tree.stability_scores.values()
+        )
+
+    def has_decomposition(self) -> bool:
+        """Whether this posterior carries the conversion/severity split.
+
+        Returns:
+            ``True`` — the hurdle posterior decomposes into the
+            conversion and severity channels.
+        """
+        return True
 
 
 # ---------------------------------------------------------------------------
