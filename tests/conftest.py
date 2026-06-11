@@ -89,6 +89,14 @@ def _gpu_backend_available() -> bool:
 
 
 def pytest_collection_modifyitems(items):
+    # Marker-taxonomy enforcement: pyproject defines `integration` as a subset
+    # of `statistical`, but a bare @pytest.mark.integration would slip MCMC
+    # work past the fast tier's `-m "not statistical"` filter. Make the
+    # implication mechanical.
+    for item in items:
+        if "integration" in item.keywords and "statistical" not in item.keywords:
+            item.add_marker(pytest.mark.statistical)
+
     if _gpu_backend_available():
         return
 

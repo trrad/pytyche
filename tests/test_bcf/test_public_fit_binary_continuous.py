@@ -48,6 +48,10 @@ from pytyche.bcf.continuous import (
 )
 from pytyche.contracts import ObservedExperimentData, VariantData
 
+# Every test in this module runs real (small-budget) MCMC fits — statistical
+# tier by definition; keeps the fast tier MCMC-free.
+pytestmark = pytest.mark.statistical
+
 # ----------------------------------------------------------------------------
 # Small-budget configuration (mirrors _record_baselines._SMALL_FIT_KWARGS)
 # ----------------------------------------------------------------------------

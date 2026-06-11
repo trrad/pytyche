@@ -39,6 +39,9 @@ from pytyche.bcf.dispatch import _dispatch_fit, fit  # noqa: F401  — not yet i
 from pytyche.bcf.hurdle import fit_hurdle_bcf
 from pytyche.contracts import ObservedExperimentData, VariantData
 
+# Module-scope fixtures fit real posteriors (MCMC) — statistical tier.
+pytestmark = pytest.mark.statistical
+
 # ----------------------------------------------------------------------------
 # Small-budget MCMC configuration (mirrors _record_baselines._SMALL_FIT_KWARGS)
 # ----------------------------------------------------------------------------

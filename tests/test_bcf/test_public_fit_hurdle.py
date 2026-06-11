@@ -42,6 +42,10 @@ from pytyche.bcf.hurdle import fit_hurdle_bcf  # noqa: F401  — not yet importa
 from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf  # noqa: F401  — not yet importable
 from pytyche.contracts import ObservedExperimentData, VariantData
 
+# Every test in this module runs real (small-budget) MCMC fits — statistical
+# tier by definition; keeps the fast tier MCMC-free.
+pytestmark = pytest.mark.statistical
+
 # ----------------------------------------------------------------------------
 # Small-budget configuration (mirrors _record_baselines._SMALL_FIT_KWARGS)
 # ----------------------------------------------------------------------------

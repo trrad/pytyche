@@ -7,7 +7,7 @@
 # Tiers:
 #   lint         ruff check src tests — the exact CI lint invocation (< 2s)
 #   docs         sphinx -W html build — the exact CI docs-build gate (needs [docs] extra)
-#   fast         Unit logic only — no statistical/MCMC/GPU (< 30s)
+#   fast         Unit logic only — no statistical/MCMC/GPU (~1 min single-proc)
 #   standard     Default — includes statistical, excludes slow/calibration/gpu
 #   full         Everything including slow + calibration
 #   calibration  Calibration scorecard tests only

@@ -2287,6 +2287,7 @@ def _build_mv_step_inputs(
     }
 
 
+@pytest.mark.statistical
 def test_hurdle_step_forest_scalar_dispatch_preserved_1d_basis() -> None:
     """GUARD: `_hurdle_step_forest` with a 1-D (scalar) basis returns scalar-shaped leaves.
 
@@ -2399,6 +2400,7 @@ def test_hurdle_step_forest_scalar_dispatch_preserved_1d_basis() -> None:
         )
 
 
+@pytest.mark.statistical
 def test_hurdle_step_forest_mv_output_shapes_and_finite_k3() -> None:
     """RED: `_hurdle_step_forest` with a 2-D (K=3) basis returns MV-shaped leaves.
 
@@ -2505,6 +2507,7 @@ def test_hurdle_step_forest_mv_output_shapes_and_finite_k3() -> None:
             )
 
 
+@pytest.mark.statistical
 def test_hurdle_step_forest_mv_empty_leaves_are_zero_k3() -> None:
     """RED: MV path zeros leaf vectors of leaves never reached by the structure.
 
@@ -2589,6 +2592,7 @@ def test_hurdle_step_forest_mv_empty_leaves_are_zero_k3() -> None:
     )
 
 
+@pytest.mark.statistical
 def test_hurdle_step_forest_mv_recovers_posterior_mean_on_stump_k3() -> None:
     """RED: MV leaf draw recovers the conjugate posterior mean on a forced-stump forest.
 
@@ -2752,6 +2756,7 @@ def test_hurdle_step_forest_mv_recovers_posterior_mean_on_stump_k3() -> None:
 # ALL tests run CPU-only (JAX_PLATFORMS=cpu).  No `@pytest.mark.gpu`.
 
 
+@pytest.mark.statistical
 def test_gfr_level_split_logps_mv_reduces_to_scalar_at_k2() -> None:
     """KILLER ANCHOR (RED on import): MV split scorer reproduces the scalar at K-1=1.
 
@@ -2899,6 +2904,7 @@ def test_gfr_level_split_logps_mv_reduces_to_scalar_at_k2() -> None:
     )
 
 
+@pytest.mark.statistical
 def test_gfr_level_split_logps_mv_shapes_and_finite_k3() -> None:
     """RED on import: MV split scorer output shapes and finiteness at K=3.
 
@@ -2992,6 +2998,7 @@ def test_gfr_level_split_logps_mv_shapes_and_finite_k3() -> None:
     )
 
 
+@pytest.mark.statistical
 def test_gfr_sample_leaves_mv_k3() -> None:
     """RED on import: MV leaf draw output shapes, empty-leaf zeroing, and posterior recovery.
 
@@ -3148,6 +3155,7 @@ def test_gfr_sample_leaves_mv_k3() -> None:
         )
 
 
+@pytest.mark.statistical
 def test_gfr_sweep_forest_mv_smoke_and_dispatch_k3() -> None:
     """RED (MV branch) on import: `_gfr_sweep_forest` dispatches correctly for K=3.
 
@@ -3433,6 +3441,7 @@ def test_contract_tau_basis_k2_and_k3() -> None:
     )
 
 
+@pytest.mark.statistical
 def test_single_chain_step_k3_runs_and_keeps_tau0_scalar() -> None:
     """RED: K=3 `_single_chain_step` crashes today on the un-contracted residual.
 
@@ -4968,6 +4977,7 @@ def test_compose_rpv_cate_mv_k3_properties() -> None:
 #   (2) `test_fit_joint_hurdle_bcf_k2_integration_regression` — GUARD;  GREEN before and after
 
 
+@pytest.mark.statistical
 def test_fit_joint_hurdle_bcf_k3_end_to_end() -> None:
     """MILESTONE (RED before 6b impl): fit_joint_hurdle_bcf runs to completion for K=3.
 
@@ -5141,6 +5151,7 @@ def test_fit_joint_hurdle_bcf_k3_end_to_end() -> None:
         )
 
 
+@pytest.mark.statistical
 def test_fit_joint_hurdle_bcf_k3_retain_channel_samples_false() -> None:
     """K=3 with EXPLICIT retain_channel_samples=False runs and dispatches fields.
 
@@ -5210,6 +5221,7 @@ def test_fit_joint_hurdle_bcf_k3_retain_channel_samples_false() -> None:
     )
 
 
+@pytest.mark.statistical
 def test_fit_joint_hurdle_bcf_k2_integration_regression() -> None:
     """GUARD (GREEN before and after 6b): K=2 fit_joint_hurdle_bcf contract is unchanged.
 
