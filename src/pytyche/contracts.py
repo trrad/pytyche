@@ -726,6 +726,39 @@ class Comparison:
 
 
 @dataclasses.dataclass(frozen=True)
+class DecisionThresholds:
+    """Decision thresholds for recommendation summaries.
+
+    All values are probabilities in (0, 1) except ``expected_loss_tolerance``
+    which is a positive metric-native value.
+    """
+
+    expected_loss_tolerance: float = 0.01
+    p_positive_threshold: float = 0.95
+    p_better_threshold: float = 0.80
+    futility_threshold: float = 0.05
+    harm_threshold: float = 0.90
+
+    def __post_init__(self) -> None:
+        for name in (
+            "p_positive_threshold",
+            "p_better_threshold",
+            "futility_threshold",
+            "harm_threshold",
+        ):
+            val = getattr(self, name)
+            if not (0.0 < val < 1.0):
+                raise ValueError(
+                    f"{name} must be in (0, 1), got {val}"
+                )
+        if self.expected_loss_tolerance <= 0.0:
+            raise ValueError(
+                f"expected_loss_tolerance must be positive, "
+                f"got {self.expected_loss_tolerance}"
+            )
+
+
+@dataclasses.dataclass(frozen=True)
 class RecommendationSummary:
     """Recommended decision with its decision-theoretic evidence.
 

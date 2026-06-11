@@ -23,8 +23,12 @@ from pytyche.analysis._contrasts import (
     require_observed,
     segment_member_mask,
 )
-from pytyche.compare.variants import DecisionThresholds
-from pytyche.contracts import Decision, DiscoveredSegment, RecommendationSummary
+from pytyche.contracts import (
+    Decision,
+    DecisionThresholds,
+    DiscoveredSegment,
+    RecommendationSummary,
+)
 
 
 def recommendation_summary(

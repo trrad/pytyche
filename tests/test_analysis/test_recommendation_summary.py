@@ -59,8 +59,13 @@ from pytyche.bcf.config import (
     ContinuousBCFResult,
     HurdleBCFResult,
 )
-from pytyche.compare.variants import DecisionThresholds
-from pytyche.contracts import Decision, EqRule, RecommendationSummary, SegmentRule
+from pytyche.contracts import (
+    Decision,
+    DecisionThresholds,
+    EqRule,
+    RecommendationSummary,
+    SegmentRule,
+)
 from tests.test_analysis._builders import (
     K2_DRAW_OFFSETS,
     K2_VARIANT_NAMES,

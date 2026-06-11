@@ -9,13 +9,13 @@ import numpy as np
 import pytest
 
 from pytyche.compare.variants import (
-    DecisionThresholds,
     compare_variants,
     recommendation_summary,
 )
 from pytyche.contracts import (
     ComparisonResult,
     Decision,
+    DecisionThresholds,
     DecompositionSamples,
     RecommendationSummary,
 )

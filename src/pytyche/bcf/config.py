@@ -43,10 +43,10 @@ if TYPE_CHECKING:
     from pytyche.analysis._truth import TruthComparison
     from pytyche.bcf.diagnostics.topology import TopologyHistory
     from pytyche.calibrate.artifact import Calibration
-    from pytyche.compare.variants import DecisionThresholds
     from pytyche.contracts import (
         AnalysisResult,
         CalibrationTruth,
+        DecisionThresholds,
         DiscoveredSegment,
         ObservedExperimentData,
         RecommendationSummary,

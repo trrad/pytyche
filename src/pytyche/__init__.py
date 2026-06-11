@@ -53,7 +53,7 @@ _LAZY: dict[str, str] = {
     "compute_scorecard": "pytyche.calibrate.scorecard",
     # COMPARE
     "compare_variants": "pytyche.compare.variants",
-    "DecisionThresholds": "pytyche.compare.variants",
+    "DecisionThresholds": "pytyche.contracts",
     # CONTRACTS
     "AnalysisResult": "pytyche.contracts",
     "CalibrationBundle": "pytyche.contracts",
@@ -104,10 +104,7 @@ if TYPE_CHECKING:
     from pytyche.calibrate.artifact import Calibration  # noqa: F401
     from pytyche.calibrate.sbc import OracleConfig, calibrate  # noqa: F401
     from pytyche.calibrate.scorecard import ScenarioScorecard, compute_scorecard  # noqa: F401
-    from pytyche.compare.variants import (  # noqa: F401
-        DecisionThresholds,
-        compare_variants,
-    )
+    from pytyche.compare.variants import compare_variants  # noqa: F401
     from pytyche.contracts import (  # noqa: F401
         AnalysisResult,
         CalibrationBundle,
@@ -118,6 +115,7 @@ if TYPE_CHECKING:
         Comparison,
         ComparisonResult,
         Decision,
+        DecisionThresholds,
         Decomposition,
         ObservedExperimentData,
         RecommendationSummary,
