@@ -109,6 +109,12 @@ explicitly follow-up beyond even that change.
 - 14 drafting-tier docs are drift-flagged (warn-only): `quickstart`,
   `installation`, `first-hurdle-bcf-fit`, `overview`, etc. likely show
   pre-L2 API in places. Doc-review cadence; non-blocking but real.
+- **Local GPU GitLab CI runner is PLAN OF RECORD, post-L1** (owner
+  2026-06-11): the tutorials' `JAX_PLATFORMS=cpu` pin is a disliked
+  stopgap, and the free-plan CI minutes are running out. The runner
+  decision also settles the `run-tests.sh gpu` container-tier
+  retire-or-rebuild question and may take over executed docs builds
+  (seq-exp-api handoff (g)).
 - How-to quadrant is stubs: `build-your-own-decision-rule`,
   `single-round-analysis`, `apply-shipped-correction` — fill alongside
   L1/calibration work (recipe forms of the tutorials).

@@ -112,7 +112,15 @@ Fast-forward through artifact creation - generate everything needed to start imp
     With file path: openspec/changes/<name>/specs/<cap>/spec.md]
    ```
 
-   **Target: under 2K tokens.** This is a compression of the full artifact chain. The subagent reads the full specs/design/tasks from disk — the orchestrator only needs this brief for dispatch decisions.
+   **Target: under 2K tokens at ff time.** This is a compression of the full artifact chain. The subagent reads the full specs/design/tasks from disk — the orchestrator only needs this brief for dispatch decisions.
+
+   **During apply the brief stays CURATED, not chronological:** it
+   accumulates owner decisions (with rationale in the owner's terms),
+   constraints, and implementation learnings — the dispatch-context that
+   future batches and subagents must know. Batch-by-batch progress and the
+   `NEXT:` line live in a separate `progress.md` with a rolling window
+   (full detail for the last ~2 batches, one-liners older — detail lives
+   in commits). See `opsx:apply`'s batch-close protocol.
 
 **Output**
 
@@ -141,7 +149,7 @@ The section should include:
 - Interface/type signatures for each requirement that introduces or modifies a contract
 - The mapping: "Requirement X → produces interface Y with these input/output types"
 - Any existing types being modified (reference standing specs)
-- For non-TypeScript areas: column schemas (dbt), data contracts (pytyche), etc.
+- For pytyche: data contracts — frozen dataclass field sets, array shapes/dtypes, reserved column names — rather than interface signatures
 
 This section is the bridge between spec intent and compiler enforcement. A good design artifact makes it clear what types the compiler will reject if the implementer deviates from the spec.
 

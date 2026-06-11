@@ -107,7 +107,7 @@ Common artifact patterns for **spec-driven schema** (proposal → specs → desi
 - **proposal.md**: Ask user about the change if not clear. Fill in Why, What Changes, Capabilities, Impact.
   - The Capabilities section is critical — each capability listed will need a spec file.
 - **specs/<capability>/spec.md**: Create one spec per capability listed in the proposal's Capabilities section (use the capability name, not the change name).
-- **design.md**: Document technical decisions, architecture, and implementation approach. Include a "Key Type Contracts" section linking requirements to their type expressions (interface signatures, input/output types, existing types being modified). This makes the spec→type translation visible for review. For non-TypeScript areas: column schemas (dbt), data contracts (pytyche), etc.
+- **design.md**: Document technical decisions, architecture, and implementation approach. Include a "Key Type Contracts" section linking requirements to their type expressions (frozen dataclass field sets, array shapes/dtypes, reserved column names, function signatures — existing types being modified reference standing specs). This makes the spec→type translation visible for review.
 - **tasks.md**: Break down implementation into checkboxed tasks.
 
 For other schemas, follow the `instruction` field from the CLI output.
@@ -128,7 +128,7 @@ When creating `tasks.md`, follow the `rules` from project config (`openspec/conf
 
 - **Behavior-oriented tasks**: Name tasks after behaviors (from spec requirements), not files. Each task is a testable behavior, not "Create X.ts".
 - **Test → Implementation phasing**: Group tasks into alternating "Tests" and "Implementation" sections per module. Test-phase tasks write failing tests (RED). Implementation-phase tasks make tests pass (GREEN). This enforces TDD structurally.
-- **Phase exceptions**: Setup, integration/wiring, pure config, dbt, and verification tasks don't need test/implementation splitting — group them standalone.
+- **Phase exceptions**: Setup, integration/wiring, pure config, docs, and verification tasks don't need test/implementation splitting — group them standalone.
 - Read the `rules` field from `openspec instructions tasks --json` for the full format specification with examples.
 
 **Context Brief — Write After Tasks Are Complete**

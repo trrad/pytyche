@@ -71,7 +71,7 @@ Do NOT guess. Do NOT implement both paths. Return what you've completed and the 
 
 ## Test-Driven Development
 
-See `docs/concepts/testing-philosophy.md` for the full rationale and philosophy.
+See `docs/concepts/testing-philosophy.md` for the full rationale and philosophy — including the **Named Patterns** section (identity-pin for thin wrappers, bridge tests transfer fingerprints, GPU gate cadence, content-not-format for presentation surfaces, parametrize over modes). Use those patterns by name when they fit; don't reinvent heavier test designs for shapes they already cover.
 
 Write the test first. Watch it fail. Write minimal code to pass.
 
