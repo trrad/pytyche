@@ -39,8 +39,18 @@ _LAZY: dict[str, str] = {
     "BinaryGPUBCFResult": "pytyche.bcf.config",
     "JointGPUBCFResult": "pytyche.bcf.config",
     "compute_num_trees_tau": "pytyche.bcf.config",
-    # ANALYSIS
+    # ANALYSIS — function forms are the pytyche.analysis impls (the
+    # posterior methods delegate to the same objects). `analyze` is the
+    # polymorphic form; `recommendation_summary` REPOINTED here from the
+    # legacy compare.variants producer (which stays importable at its
+    # module path).
     "PolicyTreeResult": "pytyche.analysis",
+    "analyze": "pytyche.analysis",
+    "fit_policy_tree": "pytyche.analysis",
+    "thompson_allocation": "pytyche.analysis",
+    "apply_calibration": "pytyche.analysis",
+    "recommendation_summary": "pytyche.analysis",
+    "evaluate_against_truth": "pytyche.analysis",
     # CALIBRATE
     "calibrate": "pytyche.calibrate.sbc",
     # NOTE: `Calibration` (class) is distinct from `calibrate` (function above).
@@ -50,7 +60,6 @@ _LAZY: dict[str, str] = {
     "compute_scorecard": "pytyche.calibrate.scorecard",
     # COMPARE
     "compare_variants": "pytyche.compare.variants",
-    "recommendation_summary": "pytyche.compare.variants",
     "DecisionThresholds": "pytyche.compare.variants",
     # CONTRACTS
     "AnalysisResult": "pytyche.contracts",
@@ -86,7 +95,15 @@ if TYPE_CHECKING:
     # Eager imports under TYPE_CHECKING so static analyzers (pyright, mypy)
     # see the public surface. Not executed at runtime — __getattr__ resolves
     # these lazily when actually accessed.
-    from pytyche.analysis import PolicyTreeResult  # noqa: F401
+    from pytyche.analysis import (  # noqa: F401
+        PolicyTreeResult,
+        analyze,
+        apply_calibration,
+        evaluate_against_truth,
+        fit_policy_tree,
+        recommendation_summary,
+        thompson_allocation,
+    )
     from pytyche.bcf.binary import fit_binary_bcf  # noqa: F401
     from pytyche.bcf.config import (  # noqa: F401
         BinaryBCFResult,
@@ -107,7 +124,6 @@ if TYPE_CHECKING:
     from pytyche.compare.variants import (  # noqa: F401
         DecisionThresholds,
         compare_variants,
-        recommendation_summary,
     )
     from pytyche.contracts import (  # noqa: F401
         AnalysisResult,
@@ -197,11 +213,15 @@ __all__ = [
     "ContinuousGPUBCFResult", "BinaryGPUBCFResult", "JointGPUBCFResult",
     "compute_num_trees_tau",
     # COMPARE
-    "compare_variants", "recommendation_summary", "DecisionThresholds",
+    "compare_variants", "DecisionThresholds",
     # GENERATE
     "generate", "TEMPLATES", "PROFILES", "build_catalog",
-    # ANALYSIS
+    # ANALYSIS (function forms; recommendation_summary is the
+    # posterior-first analysis impl, not the legacy compare producer)
     "PolicyTreeResult",
+    "analyze", "fit_policy_tree", "thompson_allocation",
+    "apply_calibration", "recommendation_summary",
+    "evaluate_against_truth",
     # CALIBRATE
     "calibrate", "Calibration", "OracleConfig", "ScenarioScorecard",
     "compute_scorecard",

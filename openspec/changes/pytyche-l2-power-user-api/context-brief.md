@@ -481,12 +481,41 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     cate ≡ p1·m1 − p0·m0 identity so oracle-from-surfaces agrees with
     rule-on-contrasts). 434 CPU tests green; pyright 0; ruff clean.
   - 4.2/4.5/3b.3 reviewed + closed (wiring asserted across the suites).
-- NEXT: PROGRESS REVIEW WITH OWNER (owner-requested) before continuing.
-  Remaining: section 7 (function wrappers + polymorphic pt.analyze —
-  NOTE pt.recommendation_summary top-level lazy-map must REPOINT from the
-  legacy compare.variants producer to the posterior-method wrapper),
-  section 8 viz, 3a.5 (sweep public migration), 3a.9 closure note, 2.7-2.9
-  (autodoc/docstrings/coverage baseline), section 10 verification gate,
-  11 docs publishing, 12 pre-archive (3a.10 alias deletion). Section-6 gate
-  (GPU fingerprints + bcf CPU contract incl. mcmcstep regression) run at
-  this commit — confirms retain-flip numerics-neutrality empirically.
+- [x] **Batch 12 — section 7 COMPLETE (7.1–7.4): function forms +
+  polymorphic pt.analyze (MAIN-THREAD, no dispatches — owner trimmed the
+  test design as "excessive for extremely thin wrappers"; same logic
+  applied to dispatch overhead).** Progress review delivered; owner
+  approved sequencing 7 → 3a.5 → 8 → docs/verification tail.
+  - **Function forms = the `pytyche.analysis` impls re-exported** (the
+    posterior methods are lazy delegates to the SAME objects →
+    function≡method by construction; no third signature copy).
+    `analysis/__init__.py` exports all six + PolicyTreeResult /
+    TruthComparison.
+  - **Wrong-type TypeError moved into the shared `require_observed`
+    guard** (names the three posterior types) — all five primitives
+    reject non-posteriors uniformly; the spec rejection scenario
+    previously died as AttributeError.
+  - **`analysis/_functions.py` hosts ONLY the polymorphic `analyze`**:
+    observed → lazy in-branch `bcf.dispatch.fit` import (fit defaults; no
+    kwargs leak — pinned), then `.analyze(**kwargs)`; posterior → method;
+    else TypeError naming the four accepted types. Explicit
+    tree-hyperparameter signature; forwarding pinned via the
+    n_bootstrap=0 NaN-stability warning observable.
+  - **REPOINT done**: top-level `recommendation_summary` lazy-map row →
+    `pytyche.analysis` (was the legacy compare.variants producer; legacy
+    stays importable at its module path — pinned by test; no in-repo
+    top-level import sites existed). compare_variants/DecisionThresholds
+    untouched.
+  - tests/test_analysis/test_functions.py: 11 tests red-first —
+    delegation pinned by IDENTITY (same function object) + ONE behavioral
+    smoke per owner trim (five output-equality suites dropped as
+    tautological under re-export); wiring/__all__/repoint; rejection ×2;
+    polymorphic ×4. test_analysis+test_compare 207 green; __all__ pin +
+    test_internal green; fresh-interpreter import smoke +
+    bare-import-no-jax invariant verified; pyright src 0; ruff clean.
+- NEXT: 3a.5 (sweep migration to public fit_hurdle_bcf — pipeline
+  verification involves GPU; NOT concurrent with other JAX work) + 3a.9
+  closure note, then section 8 viz (decide section-9 GIF deferral with
+  owner at the 8/9 boundary), then 2.7-2.9 (autodoc/docstrings/coverage
+  baseline), section 10 verification gate, 11 docs publishing, 12
+  pre-archive (3a.10 alias deletion).

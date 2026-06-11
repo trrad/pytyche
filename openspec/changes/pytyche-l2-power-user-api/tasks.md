@@ -78,10 +78,10 @@ Forcing-function docs are drafted (`docs/concepts/result-objects.md`, `docs/tuto
 
 ## 7. Function-form wrappers + polymorphic `pt.analyze`
 
-- [ ] 7.1 Implement top-level wrappers in `src/pytyche/analysis/_functions.py`: `fit_policy_tree(posterior, **kwargs)`, `thompson_allocation(posterior, **kwargs)`, `apply_calibration(posterior, calibration)`, `recommendation_summary(posterior, **kwargs)`, `evaluate_against_truth(posterior, **kwargs)`. Each delegates to the underlying method on `posterior`.
-- [ ] 7.2 Implement `pt.analyze(data, **kwargs)` polymorphic wrapper. `isinstance(data, ObservedExperimentData)` → fit + analyze; otherwise delegate to `data.analyze(**kwargs)`.
-- [ ] 7.3 Re-export all wrappers from `src/pytyche/__init__.py`.
-- [ ] 7.4 Layer 0 tests per `l2-analysis-primitives/spec.md` `Function-form wrappers for analysis primitives` and `pt.analyze is polymorphic over data type` scenarios.
+- [x] 7.1 Implement top-level wrappers in `src/pytyche/analysis/_functions.py`: `fit_policy_tree(posterior, **kwargs)`, `thompson_allocation(posterior, **kwargs)`, `apply_calibration(posterior, calibration)`, `recommendation_summary(posterior, **kwargs)`, `evaluate_against_truth(posterior, **kwargs)`. Each delegates to the underlying method on `posterior`. [Landed as re-exports of the `pytyche.analysis` impls (the methods are lazy delegates to the SAME objects — function≡method by construction; no third signature copy). Wrong-type TypeError moved into the shared `require_observed` guard, so all five primitives reject non-posteriors uniformly. `_functions.py` hosts only the polymorphic `analyze`.]
+- [x] 7.2 Implement `pt.analyze(data, **kwargs)` polymorphic wrapper. `isinstance(data, ObservedExperimentData)` → fit + analyze; otherwise delegate to `data.analyze(**kwargs)`. [`analysis/_functions.py`: observed → lazy-import `bcf.dispatch.fit` (defaults, no kwargs leak), then `.analyze(**kwargs)`; posterior → method; else TypeError naming the four accepted types. Explicit tree-hyperparameter signature.]
+- [x] 7.3 Re-export all wrappers from `src/pytyche/__init__.py`. [Six lazy-map rows → `pytyche.analysis`; `recommendation_summary` REPOINTED from the legacy compare.variants producer (stays importable at its module path); `__all__` + TYPE_CHECKING updated.]
+- [x] 7.4 Layer 0 tests per `l2-analysis-primitives/spec.md` `Function-form wrappers for analysis primitives` and `pt.analyze is polymorphic over data type` scenarios. [tests/test_analysis/test_functions.py — 11 tests, red-first; delegation pinned by IDENTITY (same function object) + one behavioral smoke, per owner trim of redundant output-equality suites; repoint pin; fresh-interpreter import smoke run manually.]
 
 ## 8. Visualization primitives implementation
 

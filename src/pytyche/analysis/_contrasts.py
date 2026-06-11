@@ -81,7 +81,10 @@ def require_observed(posterior: AnyBCFResult) -> ObservedExperimentData:
 
     The shared guard for every analysis method: private raw-array helpers
     construct posteriors without observed data, and those posteriors cannot
-    be analyzed (no visitor rows to route rules over).
+    be analyzed (no visitor rows to route rules over).  Also the shared
+    wrong-type boundary — the function-form wrappers accept only fitted
+    posteriors, and raw observed data (or anything else) must fail with a
+    ``TypeError`` naming the accepted types, not an ``AttributeError``.
 
     Args:
         posterior: One of the three posterior result types.
@@ -90,8 +93,20 @@ def require_observed(posterior: AnyBCFResult) -> ObservedExperimentData:
         The non-``None`` ``ObservedExperimentData`` stashed on the posterior.
 
     Raises:
+        TypeError: When *posterior* is not one of the three posterior
+            result types.
         ValueError: When ``posterior.observed`` is ``None``.
     """
+    if not isinstance(
+        posterior, (HurdleBCFResult, ContinuousBCFResult, BinaryBCFResult)
+    ):
+        raise TypeError(
+            "expected a posterior result type (HurdleBCFResult, "
+            "ContinuousBCFResult, or BinaryBCFResult), got "
+            f"{type(posterior).__name__}. Analysis primitives accept only "
+            "fitted posteriors — fit first (pt.fit or a fit_*_bcf entry "
+            "point)."
+        )
     observed = posterior.observed
     if observed is None:
         raise ValueError(
