@@ -31,8 +31,8 @@ _VALID_COPY_MODES: tuple[str, ...] = ("view", "deep", "ref")
 def fit_hurdle_bcf(
     observed: ObservedExperimentData,
     *,
-    pooling: str = "joint",
-    observed_copy: str = "view",
+    pooling: Literal["joint", "independent"] = "joint",
+    observed_copy: Literal["view", "deep", "ref"] = "view",
     calibration: object = None,
     seed: int = 0,
     **kwargs,

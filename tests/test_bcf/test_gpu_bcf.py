@@ -17,14 +17,14 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
-from pytyche.bcf.binary import fit_binary_bcf
+from pytyche.bcf.binary import _fit_binary_bcf
 from pytyche.bcf.config import (
     BinaryBCFResult,
     ContinuousBCFResult,
     GPUBCFConfig,
     HurdleBCFResult,
 )
-from pytyche.bcf.continuous import fit_continuous_bcf
+from pytyche.bcf.continuous import _fit_continuous_bcf
 from pytyche.bcf.hurdle.compose import _fit_independent_hurdle_bcf
 from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 from pytyche.bcf.kernels import _fused_scatter_add
@@ -117,7 +117,7 @@ def continuous_bcf_fit():
         num_trees_tau=30,
         random_seed=42,
     )
-    result = fit_continuous_bcf(X, Z, y, propensity, config)
+    result = _fit_continuous_bcf(X, Z, y, propensity, config)
     return SimpleNamespace(
         result=result, X=X, Z=Z, y=y, propensity=propensity,
         tau_true=tau_true, config=config,
@@ -175,7 +175,7 @@ class TestBinaryGPUBCF:
             num_trees_tau=30,
             random_seed=42,
         )
-        result = fit_binary_bcf(X, Z, y_binary, propensity, config)
+        result = _fit_binary_bcf(X, Z, y_binary, propensity, config)
 
         assert isinstance(result, BinaryBCFResult)
 

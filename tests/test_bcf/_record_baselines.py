@@ -175,13 +175,13 @@ def _print_baseline_dict(
 
 
 def record_continuous() -> None:
-    """Record BASELINE_CONTINUOUS — fit_continuous_bcf fingerprint."""
+    """Record BASELINE_CONTINUOUS — _fit_continuous_bcf fingerprint."""
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.continuous import fit_continuous_bcf
+    from pytyche.bcf.continuous import _fit_continuous_bcf
 
     X, Z, y, propensity = _generate_continuous_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_continuous_bcf(X, Z, y, propensity, config)
+    result = _fit_continuous_bcf(X, Z, y, propensity, config)
 
     entries = {
         "tau_mean": float(result.tau_samples.mean()),
@@ -193,13 +193,13 @@ def record_continuous() -> None:
 
 
 def record_binary() -> None:
-    """Record BASELINE_BINARY — fit_binary_bcf fingerprint."""
-    from pytyche.bcf.binary import fit_binary_bcf
+    """Record BASELINE_BINARY — _fit_binary_bcf fingerprint."""
+    from pytyche.bcf.binary import _fit_binary_bcf
     from pytyche.bcf.config import GPUBCFConfig
 
     X, Z, y_binary, propensity = _generate_binary_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_binary_bcf(X, Z, y_binary, propensity, config)
+    result = _fit_binary_bcf(X, Z, y_binary, propensity, config)
 
     entries = {
         "tau_mean": float(result.tau_samples.mean()),

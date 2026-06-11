@@ -327,21 +327,18 @@ _POSTRENAME_PUBLIC_SYMBOLS: tuple[str, ...] = (
 )
 
 # Signature snapshots keyed by suffix-stripped callable names. Updated for
-# l2-power-user-api: fit_continuous_bcf, fit_binary_bcf, fit_joint_hurdle_bcf
-# now return the new canonical class names (GPU suffix removed from return types).
+# l2-power-user-api (task 3.3): fit_continuous_bcf and fit_binary_bcf are now
+# observed-based wrappers (observed_copy/calibration/seed/kwargs); fit_hurdle_bcf
+# is unchanged; return types use canonical (non-GPU-suffix) class names.
 _POSTRENAME_SIGNATURE_SNAPSHOTS: dict[str, str] = {
     "fit_continuous_bcf": (
-        "(X: 'np.ndarray', Z: 'np.ndarray', y: 'np.ndarray', "
-        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'ContinuousBCFResult'"
+        '(observed: \'ObservedExperimentData\', *, observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'object\' = None, seed: \'int\' = 0, **kwargs) -> \'ContinuousBCFResult\''
     ),
     "fit_binary_bcf": (
-        "(X: 'np.ndarray', Z: 'np.ndarray', y_binary: 'np.ndarray', "
-        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'BinaryBCFResult'"
+        '(observed: \'ObservedExperimentData\', *, observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'object\' = None, seed: \'int\' = 0, **kwargs) -> \'BinaryBCFResult\''
     ),
     "fit_hurdle_bcf": (
-        "(observed: 'ObservedExperimentData', *, pooling: 'str' = 'joint', "
-        "observed_copy: 'str' = 'view', calibration: 'object' = None, "
-        "seed: 'int' = 0, **kwargs) -> 'HurdleBCFResult'"
+        '(observed: \'ObservedExperimentData\', *, pooling: "Literal[\'joint\', \'independent\']" = \'joint\', observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'object\' = None, seed: \'int\' = 0, **kwargs) -> \'HurdleBCFResult\''
     ),
     "compute_num_trees_tau": (
         "(n: 'int', d_tau: 'float' = 3.0, sigma_tau: 'float' = 0.5, "
@@ -3808,16 +3805,16 @@ def test_compute_basis_rejects_constant_z() -> None:
 
 
 def test_binary_and_continuous_bcf_reject_multi_arm_z() -> None:
-    """fit_binary_bcf / fit_continuous_bcf with K>=3 Z must raise NotImplementedError.
+    """_fit_binary_bcf / _fit_continuous_bcf with K>=3 Z must raise NotImplementedError.
 
     Per bcf-public-api spec scenario "Binary and continuous fits reject
     multi-arm Z": these estimators are binary-treatment-only; without the guard
     the (n, K-1) basis from the shared _compute_basis propagates into a
     confusing shape error deep inside the fit.
     """
-    from pytyche.bcf.binary import fit_binary_bcf
+    from pytyche.bcf.binary import _fit_binary_bcf
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.continuous import fit_continuous_bcf
+    from pytyche.bcf.continuous import _fit_continuous_bcf
 
     rng = np.random.default_rng(20260610_02)
     n = 60
@@ -3828,11 +3825,11 @@ def test_binary_and_continuous_bcf_reject_multi_arm_z() -> None:
 
     y_binary = (rng.random(n) < 0.5).astype(np.float32)
     with pytest.raises(NotImplementedError, match=r"fit_hurdle_bcf"):
-        fit_binary_bcf(X, Z, y_binary, propensity, config)
+        _fit_binary_bcf(X, Z, y_binary, propensity, config)
 
     y_cont = rng.standard_normal(n).astype(np.float32)
     with pytest.raises(NotImplementedError, match=r"fit_hurdle_bcf"):
-        fit_continuous_bcf(X, Z, y_cont, propensity, config)
+        _fit_continuous_bcf(X, Z, y_cont, propensity, config)
 
 
 # ============== Layer 2: End-to-End Numerical Fingerprints ==============
@@ -3872,7 +3869,7 @@ def test_continuous_bcf_fingerprint() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.continuous import fit_continuous_bcf
+    from pytyche.bcf.continuous import _fit_continuous_bcf
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
@@ -3881,7 +3878,7 @@ def test_continuous_bcf_fingerprint() -> None:
 
     X, Z, y, propensity = _generate_continuous_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_continuous_bcf(X, Z, y, propensity, config)
+    result = _fit_continuous_bcf(X, Z, y, propensity, config)
 
     actual_tau_mean = float(result.tau_samples.mean())
     expected_tau_mean = BASELINE_CONTINUOUS["tau_mean"]
@@ -3938,7 +3935,7 @@ def test_binary_bcf_fingerprint() -> None:
 
     import numpy as np
 
-    from pytyche.bcf.binary import fit_binary_bcf
+    from pytyche.bcf.binary import _fit_binary_bcf
     from pytyche.bcf.config import GPUBCFConfig
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
@@ -3948,7 +3945,7 @@ def test_binary_bcf_fingerprint() -> None:
 
     X, Z, y_binary, propensity = _generate_binary_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_binary_bcf(X, Z, y_binary, propensity, config)
+    result = _fit_binary_bcf(X, Z, y_binary, propensity, config)
 
     actual_tau_mean = float(result.tau_samples.mean())
     expected_tau_mean = BASELINE_BINARY["tau_mean"]

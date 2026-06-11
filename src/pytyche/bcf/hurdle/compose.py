@@ -14,8 +14,8 @@ Import graph (canonical paths, post-Stage I):
 
 - ``pytyche.bcf.config`` → ``GPUBCFConfig``, ``BinaryBCFResult``,
   ``ContinuousBCFResult``.
-- ``pytyche.bcf.continuous`` → ``fit_continuous_bcf``.
-- ``pytyche.bcf.binary`` → ``fit_binary_bcf``.
+- ``pytyche.bcf.continuous`` → ``_fit_continuous_bcf``.
+- ``pytyche.bcf.binary`` → ``_fit_binary_bcf``.
 - ``jax``, ``jax.numpy`` → GPU composition.
 - ``numpy``, ``scipy`` → CPU composition.
 """
@@ -27,13 +27,13 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.stats import norm as sp_norm
 
-from pytyche.bcf.binary import fit_binary_bcf
+from pytyche.bcf.binary import _fit_binary_bcf
 from pytyche.bcf.config import (
     BinaryBCFResult,
     ContinuousBCFResult,
     GPUBCFConfig,
 )
-from pytyche.bcf.continuous import fit_continuous_bcf
+from pytyche.bcf.continuous import _fit_continuous_bcf
 
 
 def _fit_independent_hurdle_bcf(
@@ -72,7 +72,7 @@ def _fit_independent_hurdle_bcf(
     converter_mask = Y_conv
 
     # 1. Binary BCF on all visitors
-    binary_result = fit_binary_bcf(X, Z, Y_conv, propensity, config)
+    binary_result = _fit_binary_bcf(X, Z, Y_conv, propensity, config)
 
     # 2. Continuous BCF on converters only (log-revenue)
     mask = converter_mask
@@ -80,7 +80,7 @@ def _fit_independent_hurdle_bcf(
     Z_conv = Z[mask]
     prop_conv = propensity[mask]
     Y_log = np.log(np.clip(Y_rev[mask], 1e-10, None)).astype(np.float32)
-    continuous_result = fit_continuous_bcf(
+    continuous_result = _fit_continuous_bcf(
         X_conv, Z_conv, Y_log, prop_conv, config,
     )
 

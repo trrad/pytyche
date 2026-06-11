@@ -22,7 +22,7 @@ Forcing-function docs are drafted (`docs/concepts/result-objects.md`, `docs/tuto
 
 - [x] 3.1 Move `docs/scratch/v0.2-type-stubs.py` into the change folder; rename `DataSource` → `Generator`; remove references to `pt.discover_segments` (superseded by `pt.analyze` polymorphic dispatch).
 - [x] 3.2 Add `observed: ObservedExperimentData` field to `HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult` in `src/pytyche/bcf/config.py`. Update `RESULT_FIELDS_SNAPSHOTS_V3` baseline.
-- [ ] 3.3 Add `observed_copy: Literal["view", "deep", "ref"] = "view"` keyword-only parameter to all four fit functions (`fit`, `fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`).
+- [ ] 3.3 Add `observed_copy: Literal["view", "deep", "ref"] = "view"` keyword-only parameter to all four fit functions (`fit`, `fit_continuous_bcf`, `fit_binary_bcf`, `fit_hurdle_bcf`). [3 of 4 done: hurdle/binary/continuous public wrappers carry it with Literal annotations + 11 contract tests; `fit` lands in section 5.]
 
 ## 3a. Hurdle-fit unification
 

@@ -266,5 +266,20 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
   (alias deletion pre-archive), 3.3 (observed_copy on fit_binary/fit_continuous —
   sub-batch B2: same wrapper move, raw forms privatize), 3.4/3.5 (PolicyTreeResult
   + DiscoveredSegment — section 6 batch), 3b.3 (complete when B2 + pt.fit land).
-- NEXT: B2 (binary/continuous observed-based wrappers + bridges + guards), then
-  3a.5, then section 5 (pt.fit dispatch).
+- [x] **Batch 6 — B2: binary/continuous observed-based wrappers (3.3 ×2).**
+  Same recipe as the hurdle wrapper: privatize raw cores (_fit_binary_bcf /
+  _fit_continuous_bcf), public wrappers with guards (binary: extracted Y must be
+  ⊆ {0,1} else ValueError naming the metric — a revenue observed fails loudly;
+  continuous: trusts caller, no shape guard), bridge tests bit-identical,
+  stash semantics, 11 contract tests green + hurdle suite (13) + CPU contract
+  suites re-green. compose._fit_independent_hurdle_bcf rewired to privates
+  (BASELINE_HURDLE preserved). ORCHESTRATOR REVIEW CATCH: implementers used
+  `str` annotations where tasks pin Literal — fixed observed_copy on all three
+  wrappers + pooling on hurdle to Literal[...] forms; signature snapshots in
+  test_contract regenerated from live signatures. pyright clean (3 remaining
+  test_contract errors are the documented pre-existing benign trio:
+  __dataclass_params__, pytyche.v2 negative-import, correction negative-import).
+- NEXT: 3a.5 (calibration_sweep_v2 → public fit_hurdle_bcf + small seeded
+  pipeline-equivalence verification — do NOT run concurrent with GPU gates,
+  JAX preallocates device memory), 3a.9 closure review, then section 5
+  (pt.fit auto-dispatch — completes 3.3 and 3b.3).

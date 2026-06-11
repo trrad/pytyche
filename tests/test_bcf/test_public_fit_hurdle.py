@@ -297,6 +297,37 @@ def independent_public(small_hurdle_observed: ObservedExperimentData) -> HurdleB
 # ----------------------------------------------------------------------------
 
 
+def test_independent_wrapper_is_bit_identical_to_private_composer(
+    small_hurdle_observed: ObservedExperimentData,
+    independent_public: HurdleBCFResult,
+) -> None:
+    """Pins spec scenario 'pooling=independent matches prior independent-composer fingerprint'.
+
+    The independent-path bridge: the public wrapper's assembled HurdleBCFResult
+    must carry rpv_cate_samples bit-identical to the private composer dict's,
+    completing the fingerprint-transfer chain (BASELINE_HURDLE validates the
+    private composer; this test pins that the public assembly adds no numerics).
+
+    The assembly performs exactly ONE representation change: the composer dict
+    is float64, the HurdleBCFResult field convention is float32 (matching the
+    joint path's native dtype) — so the comparison is bit-exact AFTER that
+    documented cast. Anything beyond the cast fails this test.
+    """
+    from pytyche.bcf.hurdle.compose import _fit_independent_hurdle_bcf
+
+    arrays = extract_fit_arrays(small_hurdle_observed)
+    config = GPUBCFConfig(**_SMALL_FIT_KWARGS, random_seed=42)
+    private_dict = _fit_independent_hurdle_bcf(
+        arrays.X, arrays.Z, arrays.Y, arrays.propensity, config
+    )
+
+    assert independent_public.rpv_cate_samples.dtype == np.float32
+    assert np.array_equal(
+        independent_public.rpv_cate_samples,
+        np.asarray(private_dict["rpv_cate_samples"]).astype(np.float32),
+    ), "independent-path rpv_cate_samples differ from the cast private composer output"
+
+
 def test_wrapper_is_bit_identical_to_private_helper(
     joint_public: HurdleBCFResult,
     joint_private: HurdleBCFResult,

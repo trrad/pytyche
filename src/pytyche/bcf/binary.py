@@ -14,10 +14,13 @@ is the latent-z step.
 
 Public API
 ----------
-``fit_binary_bcf`` — entry point returning ``BinaryBCFResult``.
+``fit_binary_bcf`` — observed-based entry point returning ``BinaryBCFResult``.
 
 Internal helpers
 ----------------
+``_fit_binary_bcf``         — raw-array private core (called by the public
+                              wrapper and by internal callers such as
+                              ``pytyche.bcf.hurdle.compose``).
 ``_init_mu_forest_binary``  — initialize prognostic forest state on float32
                               latent z (bartz disallows ``error_scale`` on
                               bool y, so we drive z ourselves).
@@ -42,9 +45,11 @@ module top with no circular dependency.
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from dataclasses import replace
 from functools import partial
+from typing import TYPE_CHECKING, Literal
 
 import jax
 import jax.numpy as jnp
@@ -59,15 +64,123 @@ from bartz.mcmcstep import (
 )
 from jax import lax, random
 
+from pytyche._internal.extraction import extract_fit_arrays
+from pytyche._internal.observed import freeze_observed
 from pytyche.bcf.config import BinaryBCFResult, GPUBCFConfig
 from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
 
+if TYPE_CHECKING:
+    from pytyche.contracts import ObservedExperimentData
+
+_VALID_COPY_MODES: tuple[str, ...] = ("view", "deep", "ref")
+
 # ---------------------------------------------------------------------------
-# Phase 2: Binary (probit) BCF
+# Phase 2: Binary (probit) BCF — public observed-based wrapper
 # ---------------------------------------------------------------------------
 
 
 def fit_binary_bcf(
+    observed: ObservedExperimentData,
+    *,
+    observed_copy: Literal["view", "deep", "ref"] = "view",
+    calibration: object = None,
+    seed: int = 0,
+    **kwargs,
+) -> BinaryBCFResult:
+    """Fit binary BCF (Albert-Chib probit) on observed experiment data.
+
+    Accepts an :class:`~pytyche.contracts.ObservedExperimentData` and
+    dispatches to the private raw-array core ``_fit_binary_bcf``.
+
+    Args:
+        observed: Observed experiment data.  Must have a binary outcome column
+            (metric ``'conversion_rate'``); all outcome values must be in
+            ``{0, 1}`` after float cast.
+        observed_copy: Copy mode for stashing the observed data on the result.
+            ``'view'`` (default) — zero-copy read-only view; ``'deep'`` —
+            independent deep copy; ``'ref'`` — identity (no copy).
+        calibration: Reserved for ``apply_calibration``.  Must be ``None``
+            until that capability lands — raises ``NotImplementedError``
+            if non-None.
+        seed: Random seed forwarded to :class:`~pytyche.bcf.config.GPUBCFConfig`
+            as ``random_seed``.
+        **kwargs: Additional keyword arguments forwarded to
+            :class:`~pytyche.bcf.config.GPUBCFConfig`.
+
+    Returns:
+        :class:`~pytyche.bcf.config.BinaryBCFResult` with
+        ``is_calibrated=False`` and ``observed`` set to the stashed snapshot.
+
+    Raises:
+        NotImplementedError: If ``calibration`` is not ``None``.
+        ValueError: If any variant contributes zero rows (missing treatment
+            level).
+        ValueError: If the extracted outcome contains values outside ``{0, 1}``.
+        NotImplementedError: If K >= 3 (use ``fit_hurdle_bcf`` for multi-arm).
+        TypeError: If ``**kwargs`` contains unknown
+            :class:`~pytyche.bcf.config.GPUBCFConfig` field names.
+    """
+    # --- Calibration guard ---
+    if calibration is not None:
+        raise NotImplementedError(
+            "calibration is not yet supported at the fit boundary. "
+            "Pass the result to apply_calibration() after fitting."
+        )
+
+    # --- Extract arrays from observed ---
+    extract = extract_fit_arrays(observed)
+    K = len(observed.variants)
+
+    # --- Missing-level guard (before config construction) ---
+    observed_levels = sorted(int(v) for v in np.unique(extract.Z.astype(int)).tolist())
+    expected_range = list(range(K))
+    if observed_levels != expected_range:
+        raise ValueError(
+            f"Every treatment level 0..{K - 1} must appear in the observed data. "
+            f"Observed levels: {observed_levels}; expected range: 0..{K - 1}. "
+            "A missing level means a variant contributed zero rows — "
+            "re-index or remove empty variants."
+        )
+
+    # --- Binary outcome guard (after extraction) ---
+    y_float = extract.Y.astype(float)
+    unique_vals = set(np.unique(y_float).tolist())
+    if not unique_vals.issubset({0.0, 1.0}):
+        raise ValueError(
+            f"fit_binary_bcf requires a binary outcome: all extracted Y values "
+            f"must be in {{0, 1}}. Got values outside this set "
+            f"(unique values: {sorted(unique_vals)!r}). "
+            "Use fit_continuous_bcf for continuous outcomes or fit_hurdle_bcf "
+            "for zero-inflated (hurdle) outcomes."
+        )
+
+    # --- Validate observed_copy ---
+    if observed_copy not in _VALID_COPY_MODES:
+        raise ValueError(
+            f"observed_copy must be one of {_VALID_COPY_MODES!r}; got {observed_copy!r}."
+        )
+    _copy_mode = observed_copy  # pyright: ignore[reportAssignmentType]
+    copy_mode_lit: Literal["view", "deep", "ref"] = _copy_mode  # type: ignore[assignment]
+
+    # --- Build config ---
+    config = GPUBCFConfig(random_seed=seed, **kwargs)
+
+    # --- Freeze observed snapshot ---
+    frozen = freeze_observed(observed, copy_mode_lit)
+
+    # --- Dispatch to private raw-array core ---
+    result = _fit_binary_bcf(extract.X, extract.Z, extract.Y, extract.propensity, config)
+
+    # --- Attach stash ---
+    return dataclasses.replace(result, observed=frozen)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Binary (probit) BCF — private raw-array core
+# ---------------------------------------------------------------------------
+
+
+def _fit_binary_bcf(
     X: np.ndarray,
     Z: np.ndarray,
     y_binary: np.ndarray,
@@ -75,6 +188,9 @@ def fit_binary_bcf(
     config: GPUBCFConfig,
 ) -> BinaryBCFResult:
     """Fit binary BCF (Albert-Chib probit) on GPU via bartz.
+
+    Private raw-array core.  Public surface is
+    :func:`fit_binary_bcf` (observed-based wrapper).
 
     Parameters
     ----------
@@ -88,7 +204,7 @@ def fit_binary_bcf(
     K = int(np.asarray(Z).max()) + 1
     if K >= 3:
         raise NotImplementedError(
-            "fit_binary_bcf supports only binary treatment (Z in {0, 1}); "
+            "_fit_binary_bcf supports only binary treatment (Z in {0, 1}); "
             f"got K={K} treatment levels. Multi-arm (K>=3) is available via "
             "fit_hurdle_bcf(pooling='joint')."
         )
