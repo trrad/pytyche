@@ -67,9 +67,21 @@ Carry-forwards:
 - Install copy tasks 2.10 (install.md) / 2.11 (README) pair with this
   batch's surface — first up in §2.
 
-NEXT: Batch 4 — §2 doc-first: 2.10/2.11 install copy (leads with
-`uv add 'pytyche[gpu]'`, auto-warn + suppression documented), then 2.2/2.3
-stubs rebase, 2.1 tutorial re-audit, reference pages, 2.12
-scope-and-assumptions. Then §4 calibration wiring (skip sentinel 4.1,
-fit-kwarg sugar 4.2 removing the NotImplementedError guards, engine wiring
-4.3, K=2 tests 4.4).
+## Batch 4a (2026-06-11) — §2 install copy [tasks 2.10, 2.11]
+
+Main-thread (small, encodes the just-settled D14). installation.md:
+GPU-recommended lead (`uv add 'pytyche[gpu]'`), CPU-only section with
+warn-once + suppression, check_setup() verify section, not-on-PyPI-yet
+admonition, frontmatter depends-on += src/pytyche/setup.py. README:
+uv-led GPU-first install block + check_setup verify line. Docs gates 68
+passed. Carry-forward: README Quick start still shows folded-away
+fit_joint_hurdle_bcf + non-runnable unpack placeholder — fix with the
+2.1 tutorial/quickstart re-audit.
+
+NEXT: Batch 4b — §2 doc-first remainder: 2.2/2.3 stubs rebase into the
+change folder, 2.1 tutorial re-audit (judgment-heavy, main-thread; owner
+reviews via tailscale-served HTML), 2.4 reference pages + 2.8/2.9 stubs
+(first dispatch candidates — mechanical, separate files), 2.5–2.7
+index/concept updates, 2.12 scope-and-assumptions. Then §4 calibration
+wiring (skip sentinel 4.1, fit-kwarg sugar 4.2 removing the
+NotImplementedError guards, engine wiring 4.3, K=2 tests 4.4).

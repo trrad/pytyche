@@ -29,12 +29,14 @@ GPU BCF makes that loop cheap enough to run routinely. **Speed isn't the contrib
 ## Install
 
 ```bash
-# Library only — CPU JAX
-pip install pytyche
+# Recommended — GPU JAX (CUDA 12)
+uv add 'pytyche[gpu]'
 
-# With GPU JAX (CUDA 12)
-pip install pytyche[gpu]
+# CPU-only (fully functional; the first fit warns once when no CUDA device is found)
+uv add pytyche
 ```
+
+Verify the runtime with `python -c "import pytyche as pt; pt.check_setup()"`.
 
 For a development checkout (editable, all extras, bartz fork as a submodule):
 
