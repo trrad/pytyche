@@ -40,7 +40,7 @@ def analyze(
     Dispatches on the type of *data*:
 
     - ``ObservedExperimentData`` — the one-shot path: ``pt.fit(data)``
-      with fit defaults (customize the fit by calling :func:`pytyche.fit`
+      with fit defaults (customize the fit by calling :func:`~pytyche.bcf.dispatch.fit`
       explicitly), then ``.analyze(**kwargs)`` on the fitted posterior.
     - A posterior result type — delegates to ``data.analyze(**kwargs)``
       directly.

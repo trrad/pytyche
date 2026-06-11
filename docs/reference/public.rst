@@ -8,19 +8,90 @@ lives under :doc:`internal`.
 Start here
 ----------
 
-pytyche.bcf.hurdle.compose
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+pytyche.fit (pytyche.bcf.dispatch)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-**Most users only need this.** ``fit_hurdle_bcf`` composes the binary
-participation channel and the continuous magnitude channel into a
-single joint hurdle posterior over the per-visitor CATE — the
-canonical entry point for zero-inflated outcomes.
+**Most users only need ``pt.fit``.** Auto-selects the BCF entry point
+from the observed data's outcome shape and arm count, stashes the
+observed data on the result, and returns a posterior whose methods
+(``analyze``, ``fit_policy_tree``, ``thompson_allocation``, …) carry
+the whole analysis surface.
 
 .. autosummary::
    :toctree: _autosummary
    :recursive:
 
-   pytyche.bcf.hurdle.compose
+   pytyche.bcf.dispatch
+
+pytyche.bcf.hurdle
+~~~~~~~~~~~~~~~~~~
+
+``fit_hurdle_bcf`` — the canonical entry point for zero-inflated
+outcomes. Dispatches on ``pooling``: ``"joint"`` (default) fits the
+shared-tree joint MCMC over both channels; ``"independent"`` composes
+separately fit participation and magnitude channels.
+
+.. autosummary::
+   :toctree: _autosummary
+
+   pytyche.bcf.hurdle
+
+Result types and analysis methods
+---------------------------------
+
+pytyche.bcf.config
+~~~~~~~~~~~~~~~~~~
+
+The three posterior result types (``HurdleBCFResult``,
+``ContinuousBCFResult``, ``BinaryBCFResult``) and the sampling
+configuration. The result types carry the L2 analysis methods —
+``analyze``, ``fit_policy_tree``, ``thompson_allocation``,
+``apply_calibration``, ``recommendation_summary``,
+``evaluate_against_truth``, and the capability probes.
+
+.. autosummary::
+   :toctree: _autosummary
+   :recursive:
+
+   pytyche.bcf.config
+
+pytyche.analysis
+~~~~~~~~~~~~~~~~
+
+Function forms of the analysis methods (each takes the posterior as
+its first argument), the polymorphic one-shot ``analyze``, and the
+analysis result types.
+
+.. autosummary::
+   :toctree: _autosummary
+
+   pytyche.analysis.analyze
+   pytyche.analysis.fit_policy_tree
+   pytyche.analysis.thompson_allocation
+   pytyche.analysis.apply_calibration
+   pytyche.analysis.recommendation_summary
+   pytyche.analysis.evaluate_against_truth
+   pytyche.analysis.PolicyTreeResult
+   pytyche.analysis.TruthComparison
+
+Visualization
+-------------
+
+pytyche.viz
+~~~~~~~~~~~
+
+Static matplotlib primitives over the result objects. Each accepts an
+optional ``ax`` for subplot composition; matplotlib loads lazily on
+first use.
+
+.. autosummary::
+   :toctree: _autosummary
+
+   pytyche.viz.plot_cells
+   pytyche.viz.plot_policy_tree
+   pytyche.viz.plot_segment_intervals
+   pytyche.viz.plot_calibration
+   pytyche.viz.experiment_evolution_gif
 
 Multi-round / adaptive enrichment
 ---------------------------------
@@ -58,6 +129,7 @@ machinery used to evaluate calibration quality — what makes "we're
    pytyche.calibrate.sbc
    pytyche.calibrate.layered
    pytyche.calibrate.scorecard
+   pytyche.calibrate.artifact
 
 DGP generators (for power, SBC, and methodology)
 ------------------------------------------------

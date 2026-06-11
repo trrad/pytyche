@@ -115,7 +115,7 @@ def fit_policy_tree(
 ) -> PolicyTreeResult:
     """Fit a policy tree over per-visitor posterior-mean contrasts.
 
-    Labels are the shared best-arm rule (:func:`pytyche.analysis._contrasts.best_arms`)
+    Labels are the shared best-arm rule (``best_arms``)
     applied to each visitor's posterior-MEAN contrast vector; a multiclass
     ``DecisionTreeClassifier`` is fit on the extraction-adapter feature
     matrix (the SAME encoding the fit entry points use).  Each leaf becomes

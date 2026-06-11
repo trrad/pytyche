@@ -155,19 +155,19 @@ def fit(
     Dispatches to :func:`~pytyche.bcf.binary.fit_binary_bcf`,
     :func:`~pytyche.bcf.continuous.fit_continuous_bcf`, or
     :func:`~pytyche.bcf.hurdle.fit_hurdle_bcf` based on the outcome array
-    extracted from *observed* (see :func:`_dispatch_fit` for the full decision
+    extracted from *observed* (see ``_dispatch_fit`` for the full decision
     table).
 
     ``**kwargs`` are forwarded verbatim to the selected fit function.
     This means:
 
-    - ``pooling=`` reaches :func:`fit_hurdle_bcf` without issue.
+    - ``pooling=`` reaches :func:`~pytyche.bcf.hurdle.fit_hurdle_bcf` without issue.
     - ``pooling=`` passed when binary or continuous is dispatched raises
       :class:`TypeError` from :class:`~pytyche.bcf.config.GPUBCFConfig`
       (that is a caller error; the error is loud and intentional).
 
     Implementation note: ``fit`` calls ``_dispatch_fit``, which runs
-    :func:`~pytyche._internal.extraction.extract_fit_arrays` to inspect Y;
+    the ``extract_fit_arrays`` adapter to inspect Y;
     then the selected wrapper runs ``extract_fit_arrays`` again internally.
     That double extraction is deliberate for v0.2 — extraction is cheap
     relative to MCMC and one-correct-path beats plumbing an extraction bypass.

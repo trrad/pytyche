@@ -17,7 +17,7 @@ def plot_calibration(
 
     Args:
         calibrated_posterior: A posterior carrying a
-            :class:`~pytyche.calibrate.Calibration` artifact.
+            :class:`~pytyche.calibrate.artifact.Calibration` artifact.
         reference: Optional posterior to plot alongside — its own R(p)
             curve when calibrated, else the nominal identity diagonal
             (raw claimed coverage).

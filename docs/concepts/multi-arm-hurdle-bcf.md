@@ -1,8 +1,9 @@
 ---
 title: Multi-arm hurdle BCF
 review-state: drafting
-last-human-review: "2026-06-10"
+last-human-review: "2026-06-11"
 depends-on:
+  - src/pytyche/bcf/hurdle/__init__.py
   - src/pytyche/bcf/hurdle/model.py
   - src/pytyche/bcf/hurdle/compose.py
   - src/pytyche/bcf/preprocess.py
@@ -12,15 +13,15 @@ quadrant: concept
 
 # Multi-arm hurdle BCF
 
-Pytyche's `fit_joint_hurdle_bcf` began as a binary-arm estimator (one
-treatment vs. one control). This page explains how the estimator
+Pytyche's joint hurdle estimator (`fit_hurdle_bcf(pooling="joint")`)
+began as a binary-arm estimator (one treatment vs. one control). This page explains how the estimator
 generalizes to K = 3..10 arms, why the generalization takes the form
 it does, and what the resulting result shapes look like.
 
-> **Naming note.** This change ships under `fit_joint_hurdle_bcf` and
-> `JointGPUBCFResult`. A later change (L2 power-user API) renames these
-> to `fit_hurdle_bcf(pooling="joint")` and `HurdleBCFResult`. All
-> examples here use the current names.
+> **Naming note.** The joint estimator is `fit_hurdle_bcf(pooling="joint")`
+> returning `HurdleBCFResult`. Earlier pre-release names
+> (`fit_joint_hurdle_bcf`, `JointGPUBCFResult`) are retired; the old
+> fit name raises an `ImportError` pointing here.
 
 ## How a multi-arm fit is structured
 
@@ -235,7 +236,7 @@ That joint structure is what makes `P(arm_k best)` calibrated.
 ## Result shapes
 
 Sample arrays follow the visitor-major, chains-concatenated convention at
-every K. At K ≥ 3, `JointGPUBCFResult` carries:
+every K. At K ≥ 3, `HurdleBCFResult` carries:
 
 ```
 rpv_cate_samples  (n, S_total, K−1)   float32, CPU — always populated;
@@ -272,16 +273,17 @@ contract the implementation must satisfy.
 
 ```{testcode}
 import numpy as np
-from pytyche import fit_joint_hurdle_bcf, GPUBCFConfig
+import pandas as pd
+from pytyche import fit_hurdle_bcf
+from pytyche.contracts import ObservedExperimentData, VariantData
 
 rng = np.random.default_rng(42)
 n = 300
 
 # Three arms: 0 = control, 1 = free_shipping, 2 = promo_10pct.
-# K = 3 is inferred as int(Z.max()) + 1 — no K argument is passed.
+# K is the number of variants in the observed data — no K argument is passed.
 Z = rng.integers(0, 3, size=n)
 X = rng.standard_normal((n, 5)).astype(np.float32)
-propensity = np.full(n, 1 / 3, dtype=np.float32)  # uniform three-arm assignment
 
 # Zero-inflated revenue: arm-specific conversion + log-normal severity.
 logit = -0.5 + 0.4 * X[:, 0] + np.array([0.0, 0.5, 1.0])[Z]  # treatments lift conversion
@@ -290,7 +292,41 @@ converted = rng.random(n) < p_convert
 log_rev = np.array([3.4, 3.5, 3.6])[Z] + 0.3 * rng.standard_normal(n)  # + severity
 Y = np.where(converted, np.exp(log_rev), 0.0).astype(np.float32)
 
-config = GPUBCFConfig(
+# Package the arrays as observed experiment data: one VariantData per arm,
+# visitor frames carrying the schema columns plus the five features.
+# (Assignment is uniform, so the adapter's constant 1/K multi-arm
+# propensity placeholder matches the design.)
+arm_names = ("control", "free_shipping", "promo_10pct")
+variants = []
+for code, name in enumerate(arm_names):
+    mask = Z == code
+    m = int(mask.sum())
+    frame = pd.DataFrame({
+        "visitor_id": [f"{name}_v{i}" for i in range(m)],
+        "experiment_id": "multi-arm-demo",
+        "variant": name,
+        "converted": converted[mask],
+        "revenue": Y[mask].astype(np.float64),
+        "orders_count": converted[mask].astype(np.int64),
+        "sessions_count": np.ones(m, dtype=np.int64),
+    })
+    for j in range(X.shape[1]):
+        frame[f"f{j}"] = X[mask, j].astype(np.float64)
+    variants.append(VariantData(
+        name=name,
+        visitors=frame,
+        n_visitors=m,
+        n_conversions=int(converted[mask].sum()),
+        total_revenue=float(Y[mask].sum()),
+    ))
+observed = ObservedExperimentData(
+    experiment_id="multi-arm-demo",
+    metric="revenue_per_visitor",
+    variants=variants,
+)
+
+result = fit_hurdle_bcf(
+    observed,
     num_trees_mu=20,
     num_trees_tau=10,
     num_gfr_sweeps=2,
@@ -298,7 +334,6 @@ config = GPUBCFConfig(
     num_mcmc=30,
     retain_channel_samples=True,
 )
-result = fit_joint_hurdle_bcf(X, Z, Y, propensity, config)
 S = result.rpv_cate_samples.shape[1]  # S_total = (num_mcmc / thin) * num_chains
 
 # --- The K = 3 contract (these assertions are the acceptance target) ---
@@ -352,7 +387,7 @@ engine (the `sequential-experiment-api` change).
 
 ## GPU GFR warm-start
 
-`fit_joint_hurdle_bcf` runs five GPU GFR warm-start sweeps before MCMC
+`fit_hurdle_bcf(pooling="joint")` runs five GPU GFR warm-start sweeps before MCMC
 by default (`num_gfr_sweeps=5`, `gfr_backend="gpu"`). The GPU GFR path
 is the production warm-start — skipping it (`num_gfr_sweeps=0`) causes
 a real degradation in posterior quality, not a graceful fallback.
@@ -400,7 +435,7 @@ capture is deferred. The raw artifact lives at `bench/multi_arm_baseline.json`.
 ## Related concepts
 
 - {doc}`overview` — what pytyche does and who it's for
-- {doc}`result-objects` — the full result-object hierarchy (`JointGPUBCFResult` / `HurdleBCFResult`, `AnalysisResult`, `Experiment`)
+- {doc}`result-objects` — the full result-object hierarchy (`HurdleBCFResult`, `AnalysisResult`, `Experiment`)
 - {doc}`sequential-targeting` — the segment-based enrichment loop that consumes the multi-arm posterior
 - {doc}`bcf-calibration-at-scale` — calibration methodology and the documented negative result for `compute_channel_correction`
 - {doc}`glossary` — definitions of CATE, GATE, RPV, tau forest, and other terms used here

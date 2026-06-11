@@ -5,8 +5,8 @@ The canonical public surface is ``fit_hurdle_bcf``, which accepts an
 appropriate private raw-array core based on the ``pooling`` argument.
 
 Private cores (raw-array, no observed stashing):
-    - :func:`_fit_joint_hurdle_bcf` — joint shared-tree MCMC (model.py)
-    - :func:`_fit_independent_hurdle_bcf` — two-stage binary+continuous (compose.py)
+    - ``_fit_joint_hurdle_bcf`` — joint shared-tree MCMC (model.py)
+    - ``_fit_independent_hurdle_bcf`` — two-stage binary+continuous (compose.py)
 """
 
 from __future__ import annotations

@@ -568,6 +568,32 @@ Forcing-function docs (both drafted): `docs/concepts/result-objects.md`,
     pyright src 0; ruff clean.
   - Section 9 (tutorial GIF asset) deferred to seq-exp-api — needs
     exp.history; recorded as 12.4 handoff note (e); 10.4 narrows.
-- NEXT: 2.7-2.9 (autodoc reference pages, docstring extensions, coverage
-  baseline), then section 10 verification gate, 11 docs publishing, 12
-  pre-archive (3a.10 alias deletion).
+- [x] **Batch 15 — 2.7/2.8/2.9 reference docs + coverage baseline
+  (MAIN-THREAD).** The proposal's per-symbol .md page list predates the
+  autosummary structure; realized there instead:
+  - public.rst: Start-here → bcf.dispatch (pt.fit) + bcf.hurdle package
+    (REPLACES stale hurdle.compose block — the public fit moved);
+    "Result types and analysis methods" → bcf.config (recursive) +
+    PER-SYMBOL autosummary entries for the eight pytyche.analysis
+    exports (package-page autosummary renders EMPTY for re-export
+    packages under autosummary_ignore_module_all — definitions live in
+    underscore impl modules); Visualization → five per-symbol pt.viz
+    entries (PEP 562 lazy names resolve via getattr); calibrate +=
+    artifact module.
+  - sphinx-build 0 warnings after fixing 8 docstring cross-refs
+    (privates demoted to literals; pytyche.fit/Calibration refs
+    qualified; matplotlib added to the nitpick external-type regex) and
+    REWRITING docs/concepts/multi-arm-hurdle-bcf.md's testcode block
+    onto the public observed-based fit_hurdle_bcf (it still imported
+    the tombstoned fit_joint_hurdle_bcf — a 3a.7 rename miss the full
+    docs suite caught; naming note flipped to post-rename form;
+    frontmatter bumped).
+  - Coverage: PUBLIC_MODULES extended (+dispatch, +config, +analysis,
+    +viz; hurdle.compose → hurdle package); measured 84/85 = 0.9882 ≥
+    0.98 floor (sole gap pre-existing SimulationResult); baseline note
+    refreshed. tests/test_docs 270 green (incl. executed MCMC example);
+    pyright src 0; ruff clean.
+- NEXT: section 10 verification gate (10.4 narrows per section-9
+  deferral), 11 docs publishing (11.1 effectively pre-run — keep for
+  the formal gate), 12 pre-archive (3a.10 alias deletion, 12.4 handoff
+  notes incl. (e) GIF asset).

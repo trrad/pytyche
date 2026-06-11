@@ -132,6 +132,8 @@ nitpick_ignore_regex: list[tuple[str, str]] = [
     # sklearn types in annotations (DecisionTreeClassifier in sequential
     # targeting signatures).
     (r"py:class", r"sklearn\..*"),
+    # matplotlib types in annotations (Axes on every pt.viz primitive).
+    (r"py:class", r"matplotlib\..*"),
     # stdlib typing / pathlib / datetime / collections / enum — annotated
     # types that need intersphinx to resolve to the Python docs.
     (r"py:class", r"pathlib\..*"),
