@@ -38,8 +38,7 @@ consumer GPU. That is the point of the library — production-scale
 Bayesian causal inference on hardware you already have.
 
 This is the loop you're about to run — per round, the cell
-allocation that served traffic and the policy tree it shipped
-(five seconds per round):
+allocation that served traffic and the policy tree it shipped:
 
 ![Round-by-round evolution of cell allocations and the policy tree, animated](../_static/first-adaptive-experiment-evolution.gif)
 
@@ -328,9 +327,7 @@ Each entry carries the round's posterior, comparisons, summary
 recommendation, discovered segments, cells shipped, per-cell
 observations, and recommendation for the next round.
 
-The same evolution visually — each panel is one round's cell
-allocation alongside the policy tree it shipped (open an image in
-its own tab for full size):
+The same evolution visually, one panel per round:
 
 ![Round 1: cold-start Control/Explore split and the first fitted policy tree](../_static/first-adaptive-experiment-round-1.png)
 
