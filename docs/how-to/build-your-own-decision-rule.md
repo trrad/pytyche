@@ -1,22 +1,21 @@
 ---
 title: Build your own decision rule
 review-state: drafting
-last-human-review: 2026-06-10
+last-human-review: "2026-06-10"
 depends-on:
-  - src/pytyche/compare/variants.py
+  - src/pytyche/experiment/recommendation.py
 owner: tradcliffe
 quadrant: how-to
 ---
 
 # Build your own decision rule
 
-:::{admonition} Reserved slot — content lands with the L1 sequential surface
+:::{admonition} Placeholder — not yet written
 :class: note
 
-This how-to is a placeholder. The full recipe — implementing a custom
-`GraduationRule` to replace the default `ExpectedLossRule` in sequential
-experiments — will be written in the follow-up change that ships the L1
-sequential API surface.
+The full recipe — implementing a custom `GraduationRule` to replace
+the default `ExpectedLossRule` in sequential experiments — is coming
+in a future release.
 :::
 
 This guide will cover how to implement the `GraduationRule` protocol so you
@@ -27,11 +26,11 @@ the built-in `ExpectedLossRule` does not express.
 
 ## What exists today
 
-The current decision surface lives in
-`pytyche.compare.variants.recommendation_summary`, which applies a
-five-threshold SHIP / STOP / CONTINUE decision against the posterior
-computed by `fit_hurdle_bcf`. That function is the exit point a custom
-`GraduationRule` will plug into once the protocol is stabilised.
+`GraduationRule` implementations are passed to
+`pt.sequential_experiment(graduation_rule=...)`; the default is
+`ExpectedLossRule`. The decision-theoretic quantities a custom rule
+consumes come from `posterior.recommendation_summary(...)` and the
+per-segment fields on `DiscoveredSegment`.
 
 For the decision-theoretic foundations — what each input means and when to
 trust it — see the [decision-theoretic inputs](../concepts/decision-theoretic-inputs.md)

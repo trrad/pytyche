@@ -1,7 +1,7 @@
 ---
 title: Your First Hurdle BCF Fit
 review-state: drafting
-last-human-review: 2026-06-04
+last-human-review: "2026-06-04"
 depends-on:
   - src/pytyche/bcf/hurdle/model.py
   - src/pytyche/generators/api.py
@@ -11,8 +11,9 @@ quadrant: tutorial
 
 # Your First Hurdle BCF Fit
 
-*Context: see [overview](../concepts/overview.md) for the
-design-target framing every tutorial inherits.*
+*Context: this tutorial assumes the [overview](../concepts/overview.md),
+which explains what pytyche is for and the kind of experiment it is
+designed around.*
 
 This tutorial walks you from install through fitting a joint hurdle BCF
 on a small synthetic adaptive-enrichment dataset and reading the posterior
@@ -231,16 +232,15 @@ artifacts in `bench/` rather than trusting prose.
 
 ## Where to go next
 
+- **[Your first adaptive experiment](first-adaptive-experiment.md)**
+  — run the full multi-round design with Thompson allocation and
+  controls retention; the product's main loop, end to end.
+- **[Working with the posterior](working-with-the-posterior.md)** —
+  the reference companion for everything a fitted posterior can do:
+  segmentation, allocation, decision support.
 - **[Calibrate, then trust your intervals](calibrate-then-trust.md)** —
   apply a shipped calibration correction and see what calibration buys
-  you on top of the raw posterior. Coming with
-  `pytyche-calibration-architecture` (wave-1).
-- **[End-to-end adaptive enrichment loop](adaptive-enrichment-loop.md)**
-  — run a BATTLE-style multi-round design with Thompson allocation and
-  controls retention. Coming with a later change.
-- **[Apply a shipped calibration correction](../how-to/apply-shipped-correction.md)**
-  — task-focused recipe for taking a calibration artifact and applying
-  it to a fresh fit. Coming with `pytyche-calibration-architecture`
-  (wave-1).
+  you on top of the raw posterior. Not yet written — coming in a
+  future release.
 - **[Intended use](../concepts/overview.md)** — if you haven't read
-  the design-target anchor doc yet, this is the right time.
+  the overview yet, this is the right time.

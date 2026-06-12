@@ -24,12 +24,7 @@ kernelspec:
 
 # Working with the posterior
 
-:::{note}
-An executable version of this tutorial is hosted on Colab
-[here](TODO).
-:::
-
-A topic-organized walk through the L2 posterior surface — fitting,
+A topic-organized walk through the posterior's analysis surface — fitting,
 inspecting, allocating, deciding, verifying. The narrative
 "day in the life" of a data scientist running a real adaptive
 experiment lives in [first adaptive experiment](first-adaptive-experiment.md);
@@ -51,8 +46,8 @@ os.environ.setdefault("JAX_PLATFORMS", "cpu")  # delete this line to run on your
 import pytyche as pt
 ```
 
-Environment checking (to confirm JAX platform, GPU availability, and
-library versions) arrives with the sequential-surface work.
+To confirm your JAX platform, GPU availability, and library versions,
+run `pt.check_setup()`.
 
 The runnable examples use pytyche's `clustered_realistic` generator
 so the tutorial is self-contained:
@@ -153,9 +148,10 @@ respond differently"), you don't need `analyze` for it — declare the
 segment with the rule algebra and ask the per-segment primitives
 directly: `posterior.recommendation_summary(treatment, segment=...)`
 gives the declared segment's decision-theoretic snapshot, and
-`posterior.thompson_allocation(segments=[...])` its allocation. The
-PM-facing convenience for hypothesis-declared segmentation ships with
-the sequential-experiment surface.
+`posterior.thompson_allocation(segments=[...])` its allocation. A
+higher-level convenience for declaring segment hypotheses up front is
+planned but not yet available; the compositional path above is the
+supported route today.
 
 ### Global contrasts
 
@@ -296,13 +292,14 @@ for segment_id, weights in allocation.items():
     print(f"  segment {segment_id}: {weights}")
 ```
 
-The `epsilon` kwarg is the internal Thompson safety-net floor (each
-active treatment gets at least `ε/K` of the leaf's allocation). It is
-NOT the operator-facing controls-retention dial — controls retention
-lives at the L1 cell-blend layer via `min_control_weight` and
+The `epsilon` kwarg is a safety-net floor inside the Thompson
+computation (each arm keeps at least `ε/K` of the leaf's allocation,
+so no arm is starved to zero). It is NOT the dial for how much traffic
+stays on control — controls retention is a property of the
+experiment's cell structure, set with `min_control_weight` and
 `min_explore_weight` on `pt.sequential_experiment(...)`. See
-[sequential targeting](../concepts/sequential-targeting.md) §3 for
-the cell-blend framing.
+[sequential targeting](../concepts/sequential-targeting.md) for how
+the control, exploration, and optimized cells compose.
 
 The allocation basis is `segment_mean` — every visitor in a segment
 gets the same allocation. Per-visitor allocation is not exposed at
@@ -331,7 +328,7 @@ treatment_name = posterior.observed.treatment_names[0]
 posterior.recommendation_summary(treatment_name)
 ```
 
-`expected_value_of_one_more_round` is the v0.2 addition: the
+`expected_value_of_one_more_round` is the
 information-theoretic value of running one more round at the same
 per-round n, in outcome units (expected-loss-reduction per visitor).
 Near-zero means the experiment has effectively converged and additional

@@ -209,6 +209,12 @@ exclude_patterns = [
     "scratch",
     "_schemas",
     "**/.ipynb_checkpoints",
+    # Internal concept drafts: valid concept docs kept under version
+    # control and doc-health tracking, but off the published site until
+    # the dev/main branch publishing split lands. Full file paths so
+    # the orphan-check test can mirror this list verbatim.
+    "concepts/severity-calibration-decision-framework.md",
+    "concepts/synthetic-pre-optimization.md",
 ]
 
 # Default role lets bare `backtick` references render as cross-refs.

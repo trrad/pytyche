@@ -1,10 +1,10 @@
 ---
 title: "Decision-theoretic inputs"
 review-state: drafting
-last-human-review: 2026-06-11
+last-human-review: "2026-06-11"
 depends-on:
   - src/pytyche/contracts.py
-  - src/pytyche/target/sequential.py
+  - src/pytyche/experiment/recommendation.py
   - src/pytyche/analysis/_recommendation.py
   - src/pytyche/analysis/_thompson.py
 owner: unowned
@@ -14,11 +14,10 @@ quadrant: concept
 # Decision-theoretic inputs
 
 > :::{note}
-> The v0.2 inputs below (`expected_value_of_one_more_round`,
-> `arm_best_probabilities`) are implemented and their computations
-> pinned. The worked custom-`GraduationRule` examples and the
-> threshold-calibration guidance remain follow-up content (see the
-> list at the end of this page).
+> All four inputs below are available today. Worked examples of custom
+> `GraduationRule` implementations and guidance on calibrating loss
+> thresholds are planned additions to this page (see the list at the
+> end).
 > :::
 
 Pytyche's stance: **the library surfaces decision-theoretic inputs;
@@ -29,13 +28,10 @@ lets the operator wire them into whatever rule fits their business.
 
 ## The inputs
 
-The v0.2 public surface carries four decision-theoretic quantities
+The public surface carries four decision-theoretic quantities
 across two types:
 
-**On `RecommendationSummary`** (extended from the v0.1 shape in
-`pytyche-l2-power-user-api/specs/bcf-public-api/spec.md` —
-"RecommendationSummary field set extends with
-expected_value_of_one_more_round"):
+**On `RecommendationSummary`:**
 
 - `expected_loss_baseline: float` — per-visitor regret of choosing
   the baseline arm when the comparison would have been better.
@@ -74,13 +70,11 @@ expected_value_of_one_more_round"):
   it falls to ~0 once the decision is unambiguous — "more data will
   not change the call" is readable directly from this number.
   Monte-Carlo simulation over posterior-predictive next rounds was
-  considered and rejected for v0.2: it requires refits per simulated
+  considered and rejected: it requires refits per simulated
   round, is noisy at practical budgets, and the closed form already
   has the correct limits.
 
-**On `DiscoveredSegment`** (per
-`pytyche-l2-power-user-api/specs/l2-result-types/spec.md` —
-"DiscoveredSegment field shape is pinned"):
+**On `DiscoveredSegment`:**
 
 - `arm_best_probabilities: dict[str, float]` — per-arm posterior
   probability that this arm is best in this segment, under the shared
@@ -93,10 +87,8 @@ expected_value_of_one_more_round"):
 
 ## The default graduation rule
 
-Pytyche ships `ExpectedLossRule` as the default graduation rule (per
-`sequential-experiment-api/specs/experiment-recommendation/spec.md`
-— "GraduationRule protocol with default ExpectedLossRule"). The rule
-fires for a (treatment, segment) pair when ALL of:
+Pytyche ships `ExpectedLossRule` as the default graduation rule. The
+rule fires for a (treatment, segment) pair when ALL of:
 
 - `expected_loss_comparison < expected_loss_max` (operator-set
   tolerance, outcome units)
@@ -109,13 +101,13 @@ AND the per-round condition has held across `sustained_rounds`
 consecutive rounds in the experiment's history.
 
 `expected_value_of_one_more_round` and `arm_best_probabilities`
-are NOT inputs to the v0.2 default rule. They land on the surface as
-fields for operator-defined rules that want to consume them.
-Operators pass a custom `GraduationRule` implementation to
+are NOT inputs to the default rule. They are surfaced as fields for
+operator-defined rules that want to consume them: pass a custom
+`GraduationRule` implementation to
 `pt.sequential_experiment(graduation_rule=...)` to act on the
 extended inputs.
 
-## What this doc will still cover (follow-up)
+## Planned additions to this page
 
 - Worked examples of custom `GraduationRule` implementations that
   consume the extended inputs (cost-aware stopping, per-segment
@@ -128,12 +120,8 @@ extended inputs.
 
 - [Sequential targeting](sequential-targeting.md) — why Thompson
   allocation + per-round refits is the substrate.
-- [Severity-calibration decision framework](severity-calibration-decision-framework.md)
-  — adjacent concept.
 - [Statistical honesty](statistical-honesty.md) — why surfacing
   decision-theoretic inputs is the honest alternative to shipping a
   verdict.
-- API reference (post-implementation):
-  `pytyche.contracts.RecommendationSummary`,
-  `pytyche.contracts.DiscoveredSegment`,
-  `pytyche.target.sequential.ExpectedLossRule`.
+- API reference: `pytyche.contracts.RecommendationSummary`,
+  `pytyche.contracts.DiscoveredSegment`, `pytyche.ExpectedLossRule`.

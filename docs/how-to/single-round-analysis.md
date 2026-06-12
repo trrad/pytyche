@@ -1,22 +1,14 @@
 ---
 title: Analyze a single round of observed data
 review-state: drafting
-last-human-review: 2026-06-10
+last-human-review: "2026-06-10"
 depends-on:
-  - src/pytyche/compare/variants.py
+  - src/pytyche/analysis/_functions.py
 owner: tradcliffe
 quadrant: how-to
 ---
 
 # Analyze a single round of observed data
-
-:::{admonition} Reserved slot — content lands with the L2 power-user API
-:class: note
-
-This how-to is a placeholder. The full recipe for single-round analysis
-will be written in the follow-up change that ships the `pt.analyze()` API
-surface (`pytyche-l2-power-user-api`).
-:::
 
 This guide covers the use case where you already have one round of A/B/n
 data from your own platform and do not need pytyche's sequential allocation

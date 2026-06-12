@@ -1,7 +1,7 @@
 ---
 title: Advanced experimental design
 review-state: drafting
-last-human-review: 2026-06-11
+last-human-review: "2026-06-11"
 depends-on:
   - src/pytyche/experiment/schedule.py
   - src/pytyche/experiment/cells.py
@@ -11,11 +11,10 @@ quadrant: how-to
 
 # Advanced experimental design
 
-:::{admonition} Reserved slot — content lands once the sequential experiment loop ships
+:::{admonition} Placeholder — not yet written
 :class: note
 
-This how-to is a placeholder. The full recipes will be written once
-the sequential experiment loop is complete.
+The full recipes are coming in a future release.
 :::
 
 This guide will cover the design choices beyond the defaults: custom

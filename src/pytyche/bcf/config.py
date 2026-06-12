@@ -130,7 +130,7 @@ class GPUBCFConfig:
     thin_factor: int = 1
     num_gfr_sweeps: int = 5
     min_samples_leaf: int = 5
-    gfr_backend: str = "gpu"  # "gpu" = JAX GFR, "cpu" = StochTree GFR
+    gfr_backend: str = "gpu"  # grow-from-root (GFR) warm start: "gpu" = JAX, "cpu" = StochTree
     trace_path: str | None = None  # If set, write raw channel .npz per chunk
     # Heteroscedastic severity (per-leaf precision) hyperparameters
     var_tau_sev: float = 0.5  # Signal-to-noise for gamma prior moment-matching (Linero default)
@@ -216,9 +216,10 @@ class ContinuousBCFResult:
     wall_clock_seconds:
         Wall-clock time for the fit in seconds.
     observed:
-        The ``ObservedExperimentData`` the fit consumed (stash-on-posterior,
-        per the l2-result-types capability). ``None`` when constructed by
-        private raw-array helpers; populated by the public fit wrappers.
+        The ``ObservedExperimentData`` the fit consumed, attached to the
+        result so the analysis methods can reach the visitor rows and
+        variant metadata. ``None`` when constructed by private raw-array
+        helpers; populated by the public fit wrappers.
     is_calibrated:
         ``True`` only after ``apply_calibration`` has been called on this
         result. Defaults to ``False``.
@@ -260,10 +261,9 @@ class ContinuousBCFResult:
                 ``epsilon / K`` are raised to the floor and the rest
                 rescaled, so no arm's traffic is starved to zero; inert
                 when every arm is already above it.  NOT the
-                operator-facing controls-retention dial (that is
-                ``min_control_weight`` / ``min_explore_weight`` at the L1
-                ``pt.sequential_experiment`` surface); rarely worth
-                overriding.
+                dial for how much traffic stays on control — that is
+                ``min_control_weight`` / ``min_explore_weight`` on
+                ``pt.sequential_experiment``; rarely worth overriding.
 
         Returns:
             ``{segment.id: {variant_name: weight}}`` — inner dicts in
@@ -284,14 +284,16 @@ class ContinuousBCFResult:
         n_bootstrap: int = 50,
         bootstrap_seed: int = 0,
     ) -> PolicyTreeResult:
-        """Fit a policy tree over per-visitor posterior-mean contrasts.
+        """Discover interpretable segments from the posterior's
+        per-visitor treatment effects, by fitting a shallow decision tree.
 
-        Labels are the shared best-arm rule applied to each visitor's
-        posterior-mean contrast vector; a multiclass decision tree is fit
-        on the extraction-adapter feature matrix, and each leaf becomes a
-        ``DiscoveredSegment`` carrying an exact membership rule, gate
-        estimate/CI, per-arm best probabilities, Thompson allocation, and
-        bootstrap-replicability stability.
+        Each visitor is labeled with the arm the posterior expects to be
+        best for them (largest posterior-mean lift, or control when no
+        lift is positive); a multiclass decision tree is fit on the
+        visitors' features, and each leaf becomes a ``DiscoveredSegment``
+        carrying an exact membership rule, gate estimate/CI, per-arm best
+        probabilities, Thompson allocation, and bootstrap-replicability
+        stability.
 
         Args:
             max_depth: Maximum tree depth.
@@ -324,10 +326,11 @@ class ContinuousBCFResult:
 
         Attach, don't transform: the artifact is stashed on the returned
         copy (``is_calibrated=True``); every sample array is shared with
-        this posterior by identity. v0.2 corrects intervals only —
-        probabilities and expected losses stay raw; corrected CIs land
-        where interval summaries are built. K = 2 only (per-contrast
-        recalibration ships with the sequential-experiment-api work).
+        this posterior by identity. The correction currently applies to
+        intervals only — probabilities and expected losses stay raw;
+        corrected CIs appear where interval summaries are built. K = 2
+        experiments only (per-contrast recalibration for K >= 3 is not
+        yet implemented).
 
         Args:
             calibration: SBC-fitted ``Calibration`` whose regime (metric,
@@ -405,7 +408,7 @@ class ContinuousBCFResult:
         n_bootstrap: int = 50,
         bootstrap_seed: int = 0,
     ) -> AnalysisResult:
-        """The canonical analysis output (the L2 SUMMARY surface).
+        """The canonical one-call analysis summary for this posterior.
 
         Composes per-treatment ``Comparison`` summaries, the embedded
         policy-tree segmentation (keyword arguments forward to it), the
@@ -505,9 +508,10 @@ class BinaryBCFResult:
     wall_clock_seconds:
         Wall-clock time for the fit in seconds.
     observed:
-        The ``ObservedExperimentData`` the fit consumed (stash-on-posterior,
-        per the l2-result-types capability). ``None`` when constructed by
-        private raw-array helpers; populated by the public fit wrappers.
+        The ``ObservedExperimentData`` the fit consumed, attached to the
+        result so the analysis methods can reach the visitor rows and
+        variant metadata. ``None`` when constructed by private raw-array
+        helpers; populated by the public fit wrappers.
     is_calibrated:
         ``True`` only after ``apply_calibration`` has been called on this
         result. Defaults to ``False``.
@@ -546,10 +550,9 @@ class BinaryBCFResult:
                 ``epsilon / K`` are raised to the floor and the rest
                 rescaled, so no arm's traffic is starved to zero; inert
                 when every arm is already above it.  NOT the
-                operator-facing controls-retention dial (that is
-                ``min_control_weight`` / ``min_explore_weight`` at the L1
-                ``pt.sequential_experiment`` surface); rarely worth
-                overriding.
+                dial for how much traffic stays on control — that is
+                ``min_control_weight`` / ``min_explore_weight`` on
+                ``pt.sequential_experiment``; rarely worth overriding.
 
         Returns:
             ``{segment.id: {variant_name: weight}}`` — inner dicts in
@@ -570,14 +573,16 @@ class BinaryBCFResult:
         n_bootstrap: int = 50,
         bootstrap_seed: int = 0,
     ) -> PolicyTreeResult:
-        """Fit a policy tree over per-visitor posterior-mean contrasts.
+        """Discover interpretable segments from the posterior's
+        per-visitor treatment effects, by fitting a shallow decision tree.
 
-        Labels are the shared best-arm rule applied to each visitor's
-        posterior-mean contrast vector; a multiclass decision tree is fit
-        on the extraction-adapter feature matrix, and each leaf becomes a
-        ``DiscoveredSegment`` carrying an exact membership rule, gate
-        estimate/CI, per-arm best probabilities, Thompson allocation, and
-        bootstrap-replicability stability.
+        Each visitor is labeled with the arm the posterior expects to be
+        best for them (largest posterior-mean lift, or control when no
+        lift is positive); a multiclass decision tree is fit on the
+        visitors' features, and each leaf becomes a ``DiscoveredSegment``
+        carrying an exact membership rule, gate estimate/CI, per-arm best
+        probabilities, Thompson allocation, and bootstrap-replicability
+        stability.
 
         Args:
             max_depth: Maximum tree depth.
@@ -610,10 +615,11 @@ class BinaryBCFResult:
 
         Attach, don't transform: the artifact is stashed on the returned
         copy (``is_calibrated=True``); every sample array is shared with
-        this posterior by identity. v0.2 corrects intervals only —
-        probabilities and expected losses stay raw; corrected CIs land
-        where interval summaries are built. K = 2 only (per-contrast
-        recalibration ships with the sequential-experiment-api work).
+        this posterior by identity. The correction currently applies to
+        intervals only — probabilities and expected losses stay raw;
+        corrected CIs appear where interval summaries are built. K = 2
+        experiments only (per-contrast recalibration for K >= 3 is not
+        yet implemented).
 
         Args:
             calibration: SBC-fitted ``Calibration`` whose regime (metric,
@@ -691,7 +697,7 @@ class BinaryBCFResult:
         n_bootstrap: int = 50,
         bootstrap_seed: int = 0,
     ) -> AnalysisResult:
-        """The canonical analysis output (the L2 SUMMARY surface).
+        """The canonical one-call analysis summary for this posterior.
 
         Composes per-treatment ``Comparison`` summaries, the embedded
         policy-tree segmentation (keyword arguments forward to it), the
@@ -859,9 +865,10 @@ class HurdleBCFResult:
         Topology retention trace; populated only when the producing fit set
         ``GPUBCFConfig.retain_topology_history=True``. ``None`` otherwise.
     observed:
-        The ``ObservedExperimentData`` the fit consumed (stash-on-posterior,
-        per the l2-result-types capability). ``None`` when constructed by
-        private raw-array helpers; populated by the public fit wrappers.
+        The ``ObservedExperimentData`` the fit consumed, attached to the
+        result so the analysis methods can reach the visitor rows and
+        variant metadata. ``None`` when constructed by private raw-array
+        helpers; populated by the public fit wrappers.
     is_calibrated:
         ``True`` only after ``apply_calibration`` has been called on this
         result. Defaults to ``False``.
@@ -898,7 +905,6 @@ class HurdleBCFResult:
     # Optional retained topology trace, populated only when the producing fit
     # set ``GPUBCFConfig.retain_topology_history=True``. ``None`` otherwise.
     topology_history: "TopologyHistory | None" = None  # noqa: UP037 — string form pinned by RESULT_FIELDS_SNAPSHOTS contract
-    # New fields (pytyche-l2-power-user-api, tasks 3a.8 + 3.2)
     observed: ObservedExperimentData | None = dataclasses.field(default=None, kw_only=True)
     is_calibrated: bool = dataclasses.field(default=False, kw_only=True)
     calibration: Calibration | None = dataclasses.field(default=None, kw_only=True, repr=False)
@@ -934,10 +940,9 @@ class HurdleBCFResult:
                 ``epsilon / K`` are raised to the floor and the rest
                 rescaled, so no arm's traffic is starved to zero; inert
                 when every arm is already above it.  NOT the
-                operator-facing controls-retention dial (that is
-                ``min_control_weight`` / ``min_explore_weight`` at the L1
-                ``pt.sequential_experiment`` surface); rarely worth
-                overriding.
+                dial for how much traffic stays on control — that is
+                ``min_control_weight`` / ``min_explore_weight`` on
+                ``pt.sequential_experiment``; rarely worth overriding.
 
         Returns:
             ``{segment.id: {variant_name: weight}}`` — inner dicts in
@@ -958,14 +963,16 @@ class HurdleBCFResult:
         n_bootstrap: int = 50,
         bootstrap_seed: int = 0,
     ) -> PolicyTreeResult:
-        """Fit a policy tree over per-visitor posterior-mean contrasts.
+        """Discover interpretable segments from the posterior's
+        per-visitor treatment effects, by fitting a shallow decision tree.
 
-        Labels are the shared best-arm rule applied to each visitor's
-        posterior-mean contrast vector; a multiclass decision tree is fit
-        on the extraction-adapter feature matrix, and each leaf becomes a
-        ``DiscoveredSegment`` carrying an exact membership rule, gate
-        estimate/CI, per-arm best probabilities, Thompson allocation, and
-        bootstrap-replicability stability.
+        Each visitor is labeled with the arm the posterior expects to be
+        best for them (largest posterior-mean lift, or control when no
+        lift is positive); a multiclass decision tree is fit on the
+        visitors' features, and each leaf becomes a ``DiscoveredSegment``
+        carrying an exact membership rule, gate estimate/CI, per-arm best
+        probabilities, Thompson allocation, and bootstrap-replicability
+        stability.
 
         Args:
             max_depth: Maximum tree depth.
@@ -998,10 +1005,11 @@ class HurdleBCFResult:
 
         Attach, don't transform: the artifact is stashed on the returned
         copy (``is_calibrated=True``); every sample array is shared with
-        this posterior by identity. v0.2 corrects intervals only —
-        probabilities and expected losses stay raw; corrected CIs land
-        where interval summaries are built. K = 2 only (per-contrast
-        recalibration ships with the sequential-experiment-api work).
+        this posterior by identity. The correction currently applies to
+        intervals only — probabilities and expected losses stay raw;
+        corrected CIs appear where interval summaries are built. K = 2
+        experiments only (per-contrast recalibration for K >= 3 is not
+        yet implemented).
 
         Args:
             calibration: SBC-fitted ``Calibration`` whose regime (metric,
@@ -1079,7 +1087,7 @@ class HurdleBCFResult:
         n_bootstrap: int = 50,
         bootstrap_seed: int = 0,
     ) -> AnalysisResult:
-        """The canonical analysis output (the L2 SUMMARY surface).
+        """The canonical one-call analysis summary for this posterior.
 
         Composes per-treatment ``Comparison`` summaries, the embedded
         policy-tree segmentation (keyword arguments forward to it), the

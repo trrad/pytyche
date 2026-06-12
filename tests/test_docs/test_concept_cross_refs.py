@@ -18,6 +18,7 @@ reachability check, not as a forced link to one specific anchor doc.
 
 from __future__ import annotations
 
+import functools
 import re
 from pathlib import Path
 
@@ -38,8 +39,32 @@ _EXCLUDED_PREFIXES = (
 _INDEX_FILENAMES = frozenset({"index.md"})
 
 
+@functools.cache
+def _conf_excluded_files() -> frozenset[str]:
+    """File-path entries of ``exclude_patterns`` in ``docs/conf.py``.
+
+    The orphan contract covers docs *built into the site*; pages Sphinx
+    excludes (e.g. internal concept drafts held off the published site)
+    are not built and so are not subject to it. Only plain file-path
+    entries are honored here — the directory/glob entries are already
+    covered by the static exclusions above.
+    """
+    namespace: dict = {"__file__": str(DOCS_ROOT / "conf.py")}
+    exec(  # noqa: S102 — our own conf.py, not external input
+        (DOCS_ROOT / "conf.py").read_text(encoding="utf-8"),
+        namespace,
+    )
+    return frozenset(
+        pattern
+        for pattern in namespace["exclude_patterns"]
+        if pattern.endswith((".md", ".rst")) and "*" not in pattern
+    )
+
+
 def _is_excluded(rel: Path) -> bool:
     if any(part in _EXCLUDED_PATH_PARTS for part in rel.parts):
+        return True
+    if rel.as_posix() in _conf_excluded_files():
         return True
     return any(rel.parts[: len(prefix)] == prefix for prefix in _EXCLUDED_PREFIXES)
 

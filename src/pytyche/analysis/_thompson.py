@@ -7,8 +7,7 @@ frequency of the shared best-arm rule
 (:func:`pytyche.analysis._contrasts.best_arms`) over draws of the
 segment-mean contrast vector, control included.  The epsilon floor is an
 exact iterative floor-clip — inert when no raw frequency is below
-``epsilon / K`` (see the ``pytyche-l2-power-user-api`` design, "Clip
-mechanic").
+``epsilon / K``.
 """
 
 from __future__ import annotations
@@ -50,18 +49,19 @@ def thompson_allocation(
             observed data (raises otherwise).
         segments: Segments to allocate over — typically
             ``fit_policy_tree(...).segments``.  Only ``id`` and ``rule``
-            are consumed.  Membership is ``apply_rule`` over the
-            concatenated visitor rows (variant-list order — the pinned
-            extraction contract).
+            are consumed.  Membership is each segment's rule applied to
+            the concatenated visitor rows (all of ``variants[0]``'s rows,
+            then ``variants[1]``'s, and so on — the same row order every
+            per-visitor sample array uses).
         epsilon: Safety-net exploration floor: arms whose win frequency
             falls below ``epsilon / K`` are raised to exactly
             ``epsilon / K`` and the rest rescaled to preserve sum-to-1,
             iterating until stable — so no arm's traffic is starved to
             zero.  Inert when every arm is already above the floor;
             ``0.0`` returns raw win frequencies verbatim.  This is NOT
-            the operator-facing controls-retention dial — that is
-            ``min_control_weight`` / ``min_explore_weight`` on the L1
-            ``pt.sequential_experiment`` surface.  In the canonical
+            the dial for how much traffic stays on control — that is
+            ``min_control_weight`` / ``min_explore_weight`` on
+            ``pt.sequential_experiment``.  In the canonical
             Control + Explore + Optimized cell structure this floor is
             mostly redundant; rarely worth overriding.
 
@@ -134,7 +134,7 @@ def iterative_floor_clip(raw: np.ndarray, epsilon: float) -> np.ndarray:
     unfixed arm is below the floor (converges in <= K passes for
     ``epsilon <= 1``).  INERT when nothing is below the floor — *raw* is
     returned unchanged (no mixing toward uniform; exploration belongs to
-    the L1 Explore cell, not this safety net).
+    the experiment's Explore cell, not this safety net).
     """
     k = raw.shape[0]
     floor = epsilon / k

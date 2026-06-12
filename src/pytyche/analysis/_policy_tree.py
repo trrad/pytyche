@@ -1,10 +1,9 @@
 """Policy-tree segmentation: ``fit_policy_tree`` and its ``PolicyTreeResult``.
 
-The v0.2 tree data model is sklearn-direct: ``PolicyTreeResult.tree`` is a
+The tree data model is sklearn-direct: ``PolicyTreeResult.tree`` is a
 ``sklearn.tree.DecisionTreeClassifier``.  A future change may swap this for
-a pytyche wrapper preserving the same predict / decision_path surface; until
-persistence lands, sklearn-direct holds (see the l2-power-user-api design,
-"PolicyTreeResult and the tree data model").
+a pytyche wrapper preserving the same predict / decision_path surface;
+until tree persistence is needed, sklearn-direct holds.
 
 :func:`fit_policy_tree` is the implementation behind
 ``posterior.fit_policy_tree(...)`` on the three posterior result types.
@@ -53,17 +52,15 @@ _ALLOCATION_EPSILON = 0.02
 
 @dataclasses.dataclass(frozen=True)
 class PolicyTreeResult:
-    """Policy-tree segmentation output.  Tight — no optional fields.
+    """Policy-tree segmentation output.
 
     Produced by ``posterior.fit_policy_tree(...)``.  The tree partitions
     feature space; treatment metadata (allocations, stability) is per-leaf
     data layered on top, keyed by sklearn leaf id.
 
-    Level: experiment.
-
     Fields:
-        tree: The fitted policy tree partitioning feature space
-            (sklearn-direct for v0.2).
+        tree: The fitted policy tree partitioning feature space (an
+            sklearn ``DecisionTreeClassifier``).
         segments: One ``DiscoveredSegment`` per leaf, ordered by leaf id —
             ``segments[i].id == sorted(allocation_map.keys())[i]``.
         allocation_map: Leaf id → per-variant Thompson weight dict; each
@@ -121,13 +118,16 @@ def fit_policy_tree(
     n_bootstrap: int = 50,
     bootstrap_seed: int = 0,
 ) -> PolicyTreeResult:
-    """Fit a policy tree over per-visitor posterior-mean contrasts.
+    """Discover interpretable segments from the posterior's per-visitor
+    treatment effects, by fitting a shallow decision tree.
 
-    Labels are the shared best-arm rule (``best_arms``)
-    applied to each visitor's posterior-MEAN contrast vector; a multiclass
-    ``DecisionTreeClassifier`` is fit on the extraction-adapter feature
-    matrix (the SAME encoding the fit entry points use).  Each leaf becomes
-    a :class:`~pytyche.contracts.DiscoveredSegment`:
+    Each visitor is labeled with the arm the posterior expects to be best
+    for them: their posterior-mean contrast vector, reduced to the
+    largest-lift treatment — or control, when no lift is positive.  A
+    multiclass ``DecisionTreeClassifier`` is then fit on the visitors'
+    features (the same feature encoding the fit entry points use), so each
+    leaf groups visitors the model treats alike.  Each leaf becomes a
+    :class:`~pytyche.contracts.DiscoveredSegment`:
 
     - ``rule`` reproduces the leaf's membership exactly through
       :func:`pytyche.summarize.apply_rule` (verified; mismatch raises

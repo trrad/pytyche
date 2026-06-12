@@ -1,6 +1,6 @@
-"""L2 power-user analysis surface.
+"""Post-fit analysis surface.
 
-This package owns the L2 analysis-method implementations (the canonical
+This package owns the analysis-method implementations (the canonical
 ``analyze`` assembly, policy-tree fitting, Thompson allocation,
 recommendation summaries, calibration attach, sim-mode truth evaluation)
 behind the methods on the three posterior result types, and exports them

@@ -7,10 +7,9 @@ posteriors), the embedded policy-tree segmentation, the global
 :class:`~pytyche.contracts.RecommendationSummary` for the best challenger,
 and the posterior-mean per-visitor CATEs.  Keyword arguments are the
 embedded policy tree's hyperparameters — hypothesis-declared segmentation
-is NOT an L2 ``analyze`` parameter (declared segments are analyzed
-compositionally via ``recommendation_summary(treatment, segment=...)`` /
-``thompson_allocation(segments=[...])``; the PM-facing convenience ships
-with the L1 surface).
+is deliberately NOT an ``analyze`` parameter: declared segments are
+analyzed compositionally via ``recommendation_summary(treatment,
+segment=...)`` / ``thompson_allocation(segments=[...])``.
 """
 
 from __future__ import annotations

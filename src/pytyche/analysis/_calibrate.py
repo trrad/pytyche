@@ -37,13 +37,11 @@ def apply_calibration(
     ``is_calibrated=True`` and ``calibration`` changed) — no array is
     copied or re-derived, and the original posterior is untouched.
 
-    v0.2 correction scope is intervals only: probabilities and expected
-    losses are computed on the raw draws and are identical pre/post
-    calibration; corrected CIs land where the interval summaries are
-    built (``analyze``).  K = 2 only — per-contrast R(p) recalibration at
-    K >= 3 requires the per-contrast SBC machinery, which ships with the
-    ``sequential-experiment-api`` calibration-artifact work (the L1
-    handoff).
+    The correction currently applies to intervals only: probabilities and
+    expected losses are computed on the raw draws and are identical
+    pre/post calibration; corrected CIs appear where the interval
+    summaries are built (``analyze``).  K = 2 experiments only —
+    per-contrast recalibration for K >= 3 is not yet implemented.
 
     Args:
         posterior: One of the three posterior result types, carrying
@@ -110,9 +108,8 @@ def apply_calibration(
     if len(observed.variants) >= 3:
         raise NotImplementedError(
             "apply_calibration supports K = 2 only: per-contrast R(p) "
-            "recalibration at K >= 3 requires the per-contrast SBC "
-            "machinery, which ships with the sequential-experiment-api "
-            "calibration-artifact work."
+            "recalibration at K >= 3 requires per-contrast SBC machinery "
+            "that is not yet implemented."
         )
     return dataclasses.replace(
         posterior, is_calibrated=True, calibration=calibration
