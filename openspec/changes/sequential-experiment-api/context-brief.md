@@ -156,6 +156,18 @@ loop is DELETED, not migrated.
   effect_scale=0.3, K=3, seed=42, **template_kwargs) -> Generator`.
   This IS the tutorial's generator-construction cell shape (owner
   approved the preview verbatim).
+- **Generator truth MUST be round-concat-ordered (§8 reviewer
+  CRITICAL, fixed 2026-06-12).** `build_bundle` emits truth in
+  GENERATION order; `assign_and_observe` partitions observed rows by
+  arm — a generator that assigns after sampling must permute its
+  per-visitor truth arrays through the arm partition or every
+  downstream `truth_comparison` silently scores other visitors'
+  potential outcomes (reviewer probe: 393/400 rows mislabeled; all
+  type/range pins still passed). Now a Generator-contract requirement
+  in the loop delta; the adapter permutes via `_permute_truth`; pinned
+  content-wise by the severity-degenerate test (revenue ==
+  m_per_visitor[realized arm] row-for-row). Custom sim generators
+  carry the same obligation — it rides the Generator alias docstring.
 - **§8 TreePolicy routing encoding (Phase A resolution):** sklearn
   trees route positionally, and `PolicyTreeResult`/`TreePolicy` carry
   no feature names — the adapter derives the training encoding via

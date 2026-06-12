@@ -119,6 +119,19 @@ class TestAdapterApi:
                 seed=0,
             )
 
+    def test_template_silently_ignoring_k_is_rejected_at_construction(self):
+        # Most templates absorb K via **kwargs and build a K=2 paired
+        # config; that must fail loudly at construction, not rounds later
+        # inside assign_and_observe.
+        with pytest.raises(ValueError, match="did not honor K"):
+            pt.simulated_experiment_generator(
+                template="constant",
+                metric="revenue_per_visitor",
+                effect_scale=0.3,
+                K=3,
+                seed=0,
+            )
+
     def test_plan_without_n_visitors_raises(self):
         generator = _adapter()
         plan = dataclasses.replace(_cold_plan(), n_visitors=None)
@@ -159,6 +172,7 @@ class TestRoundData:
 
     def test_truth_carries_k3_fields(self):
         _, truth = _adapter()(0, _cold_plan(600))
+        assert truth is not None
         assert truth.cate_per_visitor is None
         assert truth.contrast_cate_per_visitor is not None
         assert len(truth.contrast_cate_per_visitor) == 2
@@ -230,6 +244,38 @@ class TestAssignmentAndPropensities:
         total = sum(len(v.visitors) for v in data.variants)
         control_share = len(data.variants[0].visitors) / total
         assert control_share == pytest.approx(0.8, abs=0.10)
+
+
+# ---------------------------------------------------------------------------
+# Truth alignment (reviewer-found CRITICAL: generation-order truth)
+# ---------------------------------------------------------------------------
+
+
+class TestTruthAlignment:
+    def test_truth_arrays_ride_with_their_visitors(self):
+        # With a near-degenerate severity, a converter's observed revenue
+        # IS its true per-arm severity mean — so each concatenated row's
+        # revenue must match truth.m_per_visitor[its realized arm] at the
+        # SAME position. Truth left in generation order pairs rows with
+        # other visitors' surfaces and fails on most converted rows.
+        generator = _adapter(seed=3, severity_sigma=1e-9, baseline_rate=0.4)
+        data, truth = generator(0, _cold_plan(600))
+        assert truth is not None and truth.m_per_visitor is not None
+
+        combined = _concat(data)
+        arm_of_row = np.concatenate(
+            [np.full(len(v.visitors), j) for j, v in enumerate(data.variants)]
+        )
+        revenue = combined["revenue"].to_numpy(dtype=np.float64)
+        converted = combined["converted"].to_numpy(dtype=bool)
+        assert converted.sum() >= 100
+
+        m_at_arm = np.stack(
+            [m.values for m in truth.m_per_visitor], axis=1
+        )[np.arange(len(combined)), arm_of_row]
+        np.testing.assert_allclose(
+            revenue[converted], m_at_arm[converted], rtol=1e-3
+        )
 
 
 # ---------------------------------------------------------------------------

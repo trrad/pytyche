@@ -32,10 +32,12 @@ from pytyche.experiment.schedule import (
     Schedule,
 )
 from pytyche.experiment.sequential import (
+    Generator,
     SequentialExperiment,
     UncalibratedWarning,
     sequential_experiment,
 )
+from pytyche.experiment.simulate import simulated_experiment_generator
 
 __all__ = [
     "BaselinePolicy",
@@ -45,6 +47,7 @@ __all__ = [
     "Experiment",
     "ExplicitSchedule",
     "FixedSchedule",
+    "Generator",
     "GeometricSchedule",
     "GraduationCandidate",
     "GraduationRule",
@@ -56,5 +59,6 @@ __all__ = [
     "UncalibratedWarning",
     "UniformPolicy",
     "sequential_experiment",
+    "simulated_experiment_generator",
     "validate_cell_weights",
 ]

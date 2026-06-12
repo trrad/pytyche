@@ -81,6 +81,8 @@ _LAZY: dict[str, str] = {
     "ExplicitSchedule": "pytyche.experiment.schedule",
     "SequentialExperiment": "pytyche.experiment.sequential",
     "sequential_experiment": "pytyche.experiment.sequential",
+    "Generator": "pytyche.experiment.sequential",
+    "simulated_experiment_generator": "pytyche.experiment.simulate",
     "Experiment": "pytyche.experiment.experiment",
     "CellObservation": "pytyche.experiment.experiment",
     "NextRoundPlan": "pytyche.experiment.recommendation",
@@ -163,8 +165,12 @@ if TYPE_CHECKING:
         GeometricSchedule,
     )
     from pytyche.experiment.sequential import (  # noqa: F401
+        Generator,
         SequentialExperiment,
         sequential_experiment,
+    )
+    from pytyche.experiment.simulate import (  # noqa: F401
+        simulated_experiment_generator,
     )
     from pytyche.generators.api import generate  # noqa: F401
     from pytyche.generators.scenarios import PROFILES, TEMPLATES, build_catalog  # noqa: F401
@@ -239,6 +245,7 @@ __all__ = [
     "Cell", "BaselinePolicy", "UniformPolicy", "TreePolicy",
     "GeometricSchedule", "FixedSchedule", "ExplicitSchedule",
     "SequentialExperiment", "sequential_experiment",
+    "Generator", "simulated_experiment_generator",
     "Experiment", "CellObservation",
     "NextRoundPlan", "GraduationCandidate",
     "GraduationRule", "ExpectedLossRule",

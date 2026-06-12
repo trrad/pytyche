@@ -81,6 +81,13 @@ The `generator` parameter on `pt.sequential_experiment(...)` SHALL be a callable
 
 The generator's two return values distinguish sim mode from real-data mode by the truth value: sim mode returns `(data, truth)` with `truth` non-None; real-data mode returns `(data, None)`. The library does not branch on mode; the truth-comparison fields on the Experiment populate when `truth is not None`.
 
+The returned truth's per-visitor arrays SHALL align with the ROUND's concatenated visitor rows — `pd.concat([v.visitors for v in data.variants])` in variant-list order, the same `AlignedVisitorArray` convention the rest of the library uses. A generator that assigns visitors to arms after sampling (the sim adapter does) must permute its truth arrays from generation order into that concat order before returning; truth left in generation order silently pairs visitors with other visitors' potential outcomes downstream.
+
+#### Scenario: Sim-adapter truth arrays ride with their visitors
+- **GIVEN** a sim-adapter round generated with a near-degenerate severity (`severity_sigma` ≈ 0), so a converter's observed revenue equals its true per-arm severity mean
+- **WHEN** each converted row's observed `revenue` is compared against `truth.m_per_visitor[realized arm]` at that row's position
+- **THEN** the values agree within floating-point tolerance for every converted row (any truth mis-permutation pairs rows with other visitors' surfaces and fails this on most rows)
+
 #### Scenario: Generator is invoked at round start with the prior plan
 - **GIVEN** a SequentialExperiment with a generator that records its inputs to a list
 - **WHEN** `next(exp)` is called for round 0

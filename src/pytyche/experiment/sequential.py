@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import warnings
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -49,7 +50,7 @@ from pytyche.experiment.recommendation import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
     from pytyche.analysis import TruthComparison
     from pytyche.calibrate.artifact import Calibration
@@ -57,9 +58,24 @@ if TYPE_CHECKING:
     from pytyche.experiment.schedule import Schedule
 
 __all__ = [
+    "Generator",
     "SequentialExperiment",
     "UncalibratedWarning",
     "sequential_experiment",
+]
+
+#: The single data-source contract. The loop invokes
+#: ``generator(round_idx, plan)`` at the start of each round and receives
+#: ``(observed, truth)`` — ``truth`` is non-None in sim mode and ``None``
+#: in real-data mode (the mode may not flip between rounds). Every
+#: returned visitors frame must carry the reserved ``cell`` column
+#: recording each visitor's allocated cell id, and generators assigning
+#: adaptively record per-visitor propensities in the reserved propensity
+#: columns (``propensity`` at K = 2, ``propensity_1..propensity_{K-1}``
+#: at K >= 3).
+Generator = Callable[
+    [int, NextRoundPlan],
+    tuple[ObservedExperimentData, CalibrationTruth | None],
 ]
 
 #: Cell-assignment sentinel for prior rounds' rows — matches no plan cell,
@@ -131,10 +147,7 @@ class SequentialExperiment:
     def __init__(
         self,
         *,
-        generator: Callable[
-            [int, NextRoundPlan],
-            tuple[ObservedExperimentData, CalibrationTruth | None],
-        ],
+        generator: Generator,
         schedule: Schedule,
         treatments: Sequence[str],
         cells: list[Cell] | None = None,
@@ -542,10 +555,7 @@ class SequentialExperiment:
 
 def sequential_experiment(
     *,
-    generator: Callable[
-        [int, NextRoundPlan],
-        tuple[ObservedExperimentData, CalibrationTruth | None],
-    ],
+    generator: Generator,
     schedule: Schedule,
     treatments: Sequence[str],
     cells: list[Cell] | None = None,

@@ -123,50 +123,15 @@ post-fit (bit-identical equivalence pinned on dev GPU, 121s); fast
 tier 1058/20s. 4.3/4.4 engine scenarios deferred to §6/§7 (closed in
 Batch 7).
 
-## Batch 6 (2026-06-11) — §6 recommendation engine [6.1–6.5, 6.7–6.11; 6.6→§7]
+## Batch 6 (2026-06-11) — §6 recommendation engine [6.1–6.5, 6.7–6.11] — compressed
 
-Phase-A approved (owner: "(1) is fine"; rule evidence = RECOMPUTE from
-stored posteriors). 24 contract tests written main-thread red-first
-(tests/test_experiment/test_recommendation.py; red = ModuleNotFoundError,
-verified) — all fast-tier via tests/test_analysis/_builders hand-built
-posteriors. Key design points pinned in the tests: engine CONSUMES
-fit_policy_tree's allocation_map (no parallel Thompson; equality pin);
-GraduationRule history view = prior rounds + provisional current
-Experiment LAST (next_recommendation: NextRoundPlan | None — None only
-on the provisional; §7 finalizes via dataclasses.replace);
-n_visitors: int | None (None at schedule exhaustion — delta amended
-pre-sync); rounds_completed = len(history)+1; seed → bootstrap_seed;
-6.5 CIs corrected 90→80% (D6, delta wins; task text fixed);
-CellObservation conditioning pinned only at the constant-draw
-degenerate point + structural conventions. 6.6 (truth wire) → §7.
-
-Three-phase dispatch ran end-to-end: worktree implementer (merge gate
-clean — footprint = allowlist, contract test byte-identical; NOTE: my
-shell cwd drifted into the worktree mid-gate and briefly faked a
-violation — re-ran from real main, isolation held) + skeptical
-reviewer. Reviewer findings, ALL fixed main-thread same session:
-- HIGH-1 compute_cell_observations only ran on synthetic 2-D level
-  draws violating the HurdleBCFResult contract → now REALIZED-ARM
-  selection (K=2: p0/p1×sev0/sev1 channel by extraction Z; K>=3:
-  (n,S,K) take_along_axis at the row's arm); contract-test fixture
-  reworked to the real K=2 channel shape (pins p_samples stays None).
-- HIGH-2 control was droppable → excluded (permanent lift reference).
-- HIGH-3 Explore UniformPolicy lacked treatments= universe →
-  index-misassignment after any drop; fixed.
-- M4 GraduationCandidate.sustained_rounds now the ACTUAL
-  consecutive-held count (ExpectedLossRule.consecutive_held +
-  _SupportsConsecutiveHeld runtime protocol; fired-streak fallback).
-- M5 cell CIs route through the calibration-aware interval path.
-- M6 prose keyed on confidence AND decision (SHIP/CONTINUE/STOP
-  fragments). LOWs: graduation enumerates active (no candidate∩dropped
-  overlap); docstring wording.
-- OWNER (mid-batch): credible_interval_80's digits-in-name design
-  challenged → renamed credible_interval(draws, calibration, *,
-  coverage=0.80) — convention as defaulted parameter; all L2 call
-  sites updated (private module, no public-surface change).
-Gates: experiment+analysis 255/5s; fast tier 1097/21s; pyright 0;
-ruff clean (+2 cache-masked pre-existing findings fixed). Not
-numerics-adjacent: no GPU fingerprint re-run.
+First full three-phase dispatch. Engine = pure composition over L2
+(allocation_map equality-pinned; graduation evidence recomputed via
+recommendation_summary; provisional-Experiment-last history view).
+Reviewer caught 3 HIGHs (realized-arm cell-observation conditioning;
+droppable control; Explore missing treatments= universe) — all fixed
+main-thread. Owner mid-batch: credible_interval_80 → parameterized
+credible_interval(..., coverage=0.80). Fast tier 1097/21s.
 
 ## Batch 7 (2026-06-12) — §7 state machine [7.1–7.9, 4.3, 4.4, 6.6, 3.5 carry-forward, 2.12a]
 
@@ -229,11 +194,59 @@ What landed (commit fbbe8d1 = Phase A; this commit = implementation):
   (Calibration over a correction literal), not from_directory — same
   frozen type/regime contract; loader I/O is the calibrate suite's.
 
-NEXT: §8 generator integration — sim-mode adapter (8.2: assign per the
-plan's cells via policy.assign + treatment_assignment hook, no
-fixed-probabilities fallback; 8.2a blended propensity recording; cell
-column recording per D17), Generator alias confirm/re-export (8.1),
-reference-page doc (8.3), tests incl. the deferred K=3 loop e2e (8.4).
-Dispatch candidate per plan; Phase A with owner first (adapter API
-shape decides the tutorial's generator-construction cell). 2.4
-public.rst sections for the §6/§7 types ride the §9 doc pass.
+## Batch 8 (2026-06-12) — §8 sim adapter [8.1, 8.2, 8.2a, 8.4; 8.3→§9 doc pass]
+
+Phase A (owner-ruled): **D18** adapter is K≥3-only (the core's
+treatment_assignment hook exists only for multi-arm truth; K=2 paired
+path bit-identical-pinned + generator-core surgery forbidden; K=2 loop
+usage stays supported via custom generators) — loop-delta K=2 clause
+amended. **D19** one-call API `pt.simulated_experiment_generator(
+template=, metric=, effect_scale=, K=, seed=, **template_kwargs)` —
+the owner approved the tutorial cell preview verbatim. TreePolicy
+routing encoding resolved without new fields: feature_names from
+extract_fit_arrays(plan.tree.observed), same get_dummies recipe +
+reindex (brief entry).
+
+Landed (Phase A commit 8c1f17f; this commit = impl + review fixes):
+- experiment/simulate.py via worktree dispatch (merge gate clean;
+  footprint = allowlist; sequential.py touched ONLY for the Generator
+  alias). Per-round SeedSequence((seed, round_idx)); cell allocation
+  by weight; per-visitor policy.assign loop driving
+  assign_and_observe(treatment_assignment=...) — no
+  fixed-probabilities fallback (pinned by an 80/20-vs-uniform share
+  test); D17 cell column + 8.2a blended propensities recorded
+  partition-aligned (reviewer independently derived the arm
+  partition); Generator alias re-exported top-level.
+- **Reviewer CRITICAL, fixed main-thread:** truth arrays returned in
+  GENERATION order vs the loop's round-concat contract — 393/400 rows
+  carried another visitor's truth in the reviewer's probe; every
+  sim-mode truth_comparison silently corrupted while all type/range
+  pins passed. Fix: adapter permutes all per-visitor truth arrays
+  through the arm partition; the Generator-contract requirement now
+  pins truth ordering (delta amended + scenario); contract test pins
+  it content-wise (severity_sigma≈0 ⇒ converter revenue ==
+  m_per_visitor[realized arm] row-for-row; red against the bug).
+  Spec gap, not implementer negligence — the §8 artifacts never
+  stated truth ordering.
+- Reviewer MEDIUM fixed: 8/9 templates swallow K via **kwargs and
+  fail rounds later with a misleading core error → construction-time
+  `config.metric_mode.n_treatments == K` check (test red-first).
+  LOWs: cell-weight renormalization before rng.choice (1e-6 contract
+  vs numpy's tighter sum demand); blend computed before the
+  assignment loop so curated unmapped-leaf/custom-policy errors
+  surface first; error-message wording.
+- Evidence: experiment fast suites 137 passed/9.5s; K=3 two-round
+  loop e2e 4 passed (459s pre-fix; re-run post-fix at batch close);
+  pyright 0; ruff --no-cache clean; openspec validate green. NOT
+  numerics-adjacent (data-surface only; no BCF/fit-path edits; §7
+  boundary fingerprint just ran) — no GPU fingerprint re-run.
+- A tutorial-shaped artifact is now runnable E2E: the K=3 e2e IS the
+  tutorial path (adapter → pt.sequential_experiment → rounds).
+
+NEXT: §9/§9a tutorial gate — 9.1/9.2 empirical build sizes, 9.4
+execution wiring (drop from nb_execution_excludepatterns), §9a reprs
+(_repr_html_/tqdm/Colab/GIF per tasks), then the 2.1 remainder (15→12
+cells, 27 print→bare-expression, generator cell now writable per D19)
++ the consolidated doc pass (8.3 Generator reference + 2.4 §6/§7-type
+public.rst sections + coverage-test sync). §10 deletion follows (13.2
+parity smoke BEFORE 10.2). Owner planned compaction at this boundary.
