@@ -17,7 +17,7 @@ The kernel SHALL be reusable by sibling sweep scripts via in-directory import (`
 - **THEN** each imports `generate_and_fit` from `run_bcf_diagnostics` (sibling import)
 - **AND** neither reimplements the generate→fit chain inline
 
-(Note: `scripts/calibration_sweep_v2.py` does its own inline BCF fit because it uses the variable-DGP `SweepConfig` / `build_generator_config` machinery instead of the fixed-template `generate_and_fit` interface; with the targeting-eval scripts retired by `sequential-experiment-api`, those helpers are hosted with the calibration sweep itself rather than imported from `run_dgp_sweep.py`. The two sweep scripts answer different DGP-variation questions and use distinct kernels.)
+(Note: `scripts/calibration_sweep_v2.py` does its own inline BCF fit because it uses the variable-DGP `SweepConfig` / `build_generator_config` machinery instead of the fixed-template `generate_and_fit` interface; with the targeting-eval scripts retired by `sequential-experiment-api`, those helpers are hosted in `scripts/sweep_dgp.py` — the variable-DGP-class module owned by the calibration-sweep family, imported by `calibration_sweep_v2.py` and the `oracle_bias_test.py` research script — rather than imported from `run_dgp_sweep.py`. The two sweep scripts answer different DGP-variation questions and use distinct kernels.)
 
 ### Requirement: Three sweep families, each canonical for its own question
 

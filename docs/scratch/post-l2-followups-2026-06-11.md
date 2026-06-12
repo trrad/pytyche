@@ -193,3 +193,14 @@ explicitly follow-up beyond even that change.
   rpv-trio regret per round) is already the instrument the
   empirical program needs — including the late-emerging-split probe
   via the generators grammar.
+
+## uniplot is an undeclared dependency of the raw-BCF sweep family (found at L1 verify, 2026-06-12)
+
+`scripts/run_bcf_diagnostics.py:28` and `scripts/run_hte_calibration.py:24`
+import `uniplot` module-top, but it has never been in `pyproject.toml` — so
+`python scripts/run_bcf_sweep.py --help` (a power-loop standing-spec
+scenario: "Canonical scripts exist and are executable") crashes in any
+clean environment. Pre-existing; unrelated to the L1 change (family
+untouched). Fix options for the owner: add `uniplot` to the dev group, or
+lazy-import it behind the terminal-rendering path so `--help` works
+without it.
