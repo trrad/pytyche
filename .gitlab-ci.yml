@@ -214,7 +214,12 @@ docs-build:
   script:
     - sphinx-build -W -b html docs/ docs/_build/html
   rules:
-    - if: $CI_COMMIT_BRANCH
+    # Skipped until the local GPU CI runner exists: the executed canonical
+    # tutorial (first-adaptive-experiment) fits on GPU at semi-real sizes,
+    # and this image is CPU-only. Docs build + review happen locally on the
+    # dev GPU meanwhile. Re-enable with `if: $CI_COMMIT_BRANCH` once the
+    # GPU runner is registered.
+    - when: never
 
 # ── Docs: pytest (test_docs/ tier) ─────────────────────────────────────
 # Runs the four doc-coverage tests plus the frontmatter + drift checks.
@@ -275,4 +280,7 @@ pages:
     paths:
       - public
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    # Skipped with docs-build (same reason): the executed canonical
+    # tutorial needs the GPU runner; this image is CPU-only. Re-enable
+    # with `if: $CI_COMMIT_BRANCH == "main"` once the runner exists.
+    - when: never

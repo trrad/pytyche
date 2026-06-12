@@ -153,36 +153,12 @@ the round-concat contract (delta requirement + severity-degenerate
 content test); MEDIUM: construction-time template-honored-K check.
 K=3 two-round loop e2e green — the tutorial path runs E2E.
 
-## Batch 9 (2026-06-12) — consolidated reference pass [8.3 + 2.4 remainder] + 9.1 measurement
+## Batch 9 (2026-06-12) — reference pass [8.3 + 2.4 rem.] + CPU 9.1 — compressed
 
-Main-thread. public.rst gains four 'Sequential experiments' sections
-(experiment.sequential/.experiment/.recommendation/.simulate); the
-sequential section carries the 8.3 Generator-contract prose (sim vs
-real-data shapes; real-data operators record cell ids + platform
-propensities into the reserved columns; truth ordering → alias
-docstring). Coverage PUBLIC_MODULES +4; re-measured 113/114 = 0.9912
-(baseline note updated; floor 0.98 unchanged; sole gap stays
-target.SimulationResult, dies at §10). Autosummary surfaced four
-broken docstring cross-refs in §7/§8 modules — fixed (private-module
-ref → literal; unqualified Experiment/NextRoundPlan + wrong-path
-Calibration refs qualified). Evidence: sphinx -W exit 0 (pipefail-
-checked — earlier "exit 0" was tail's), docs suite 70 passed +
-1 xfailed (dormant pre-L2 _XFAIL_DOCS entry), pyright 0, ruff clean.
-Doc/wiring-only — provably no numerics; no fingerprint run.
-
-**9.1 measurement recorded (docs-build budget):** 3-round K=3 loop
-through the D19 adapter, JAX_PLATFORMS=cpu, seed=42, GeometricSchedule
-initial=1000 growth=2.0 → round walls 244s (cum 1k) / 276s (cum 3k) /
-363s (cum 7k), total 883s. Every advance fits the existing
-nb_execution_timeout=900 per cell with ≥2.5× headroom on rounds 0–1.
-Scaling strongly sublinear (2k→4k→8k extrapolates to ~480–550s worst
-cell). Narrative at seed 42 lands the tutorial arc: CONTINUE
-P(lift>0)=0.52 → CONTINUE 0.93 → SHIP 'treatment_1' P=1.00, 6–7
-segments/round. Also confirmed live: GFR sweep timings record 0.0s
-after sweep 1 (async-dispatch artifact — the 9a.3 honest-timing item)
-and the fit path prints unconditionally from four sites (model.py
-banners, gfr.py sweeps, cpu_gfr.py chains, convergence.py [i/N]
-chunk lines).
+public.rst +4 experiment.* sections incl. the Generator-contract prose;
+coverage modules +4 (113/114 = 0.9912); autosummary-surfaced docstring
+cross-refs fixed. CPU sizing characterized (1k/2k/4k → 244/276/363s,
+seed-42 SHIP arc) — superseded as the budget by D20's GPU ruling.
 
 ## Batch 10 (2026-06-12) — 9a.3 interactive-UX bundle [9a.3; D20–D23 recorded]
 
@@ -227,11 +203,71 @@ Owner question set answered four ways (brief D20–D23):
   fingerprint run at this boundary (conservative — model.py/gfr.py
   touched; edits are barrier+presentation, provably non-numeric).
 
-NEXT: Batch 11 — tutorial rewrite: D21 treatment_names= kwarg + delta
-amendment + tests; effect_scale recalibration at the GPU sizes (the
-narrative arc); 2.1 remainder (15→12 cells, print→bare-expression on
-the new reprs, D19 generator cell, GPU-scale prose); 9.3/9.4 wiring
-(conf.py excludepatterns drop + CI docs-build/pages skip per D20) +
-docs gates. Then Batch 12: 9.5 URLs + 9a.1 GIF + 9a.2 Colab + 9.6
-owner review (tailscale). §10 deletion follows (13.2 parity smoke
-BEFORE 10.2).
+## Batch 11 (2026-06-12) — tutorial gate [2.1, 9.1–9.4, D21; + README quickstart]
+
+The executed-tutorial contract is CLOSED: the canonical tutorial runs
+end-to-end at docs-build time on the dev GPU at semi-real scale.
+
+- **D21 treatment_names=** on the adapter (red-first, 4 contract tests
+  incl. truth-arrays-identical-under-rename; delta scenario): renames
+  bundle variants + the frames' `variant` column post-generation
+  (truth positional → presentation-only). The tutorial keeps its
+  low_promo/free_ship story.
+- **Effect-scale calibration (GPU probes, seed 42, round 0 @50k):**
+  0.3 → SHIP P=1.00 (no arc); 0.05 → CONTINUE P=0.63, unstable
+  segments, too slow to mature by 350k; **0.1 chosen** — full confirm
+  run: CONTINUE 0.93 (no graduation) → SHIP 0.98 (first candidate,
+  mobile deep-browsers) → SHIP 1.00 (3 candidates, one sustained 3;
+  policy RPV 2.80 vs uniform 2.54 vs oracle 2.86 ≈ 81% of
+  oracle-over-uniform captured; truth rmse 0.83→0.47→0.28); rounds
+  132/242/472s = 846s.
+- **2.1 rewrite landed:** ~14 cells on the design's 12-cell map;
+  bare-expression cells on the 9a.3 reprs; D19+D21 generator cell; GPU
+  prose ("about fifteen minutes on a single consumer GPU"); narrative
+  trued to the confirm run, hedged against GPU nondeterminism.
+  CellObservation rendering now labels intervals `model [..]`
+  (empirical point vs posterior interval are different sources — an
+  uncalibrated interval can sit away from the point; unlabeled it read
+  as a bug in the first rendered dashboard).
+- **9.3/9.4 wiring:** conf.py excludepatterns → [] (+ NEW
+  tests/test_docs/test_execution_wiring.py pinning mode=cache and
+  empty excludes); CI docs-build + pages → `when: never` with
+  re-enable comments (docs-tests stays); timeout 900 untouched.
+  CLAUDE.md executed-tutorial conventions updated to the D20 reality.
+- **First executed build failed — three durable traps recorded in the
+  brief:** (1) sphinx's autodoc imports reach import-time jnp
+  constants → backend init + 75% preallocation IN THE SPHINX PROCESS
+  → the tutorial kernel OOM'd at round 2; fix:
+  `XLA_PYTHON_CLIENT_PREALLOCATE=false` set in conf.py (verified
+  live: sphinx 132MiB, kernel ~2GiB, zero CUDA errors). Follow-up
+  candidate: lazy/host-side import constants (numerics-adjacent).
+  (2) myst-nb caches FAILED executions and silently re-renders the
+  traceback page with exit 0 — recovery = delete the nbproject row +
+  touch the .md (doctree cache skips unchanged sources). (3) GPU fits
+  are not bit-reproducible at fixed seed (P 0.93 vs 0.92; 6 vs 3
+  segments across runs) — prose never pins exact decimals.
+- **README quickstart** rewritten to the live surface (pt.generate →
+  pt.fit → .analyze(); snippet executed-verified) + adaptive-loop
+  pitch line. CARRY-FORWARD finding for the owner:
+  first-hurdle-bcf-fit.md still demonstrates the DEAD raw-array
+  fit_hurdle_bcf signature — its strict-xfail _XFAIL_DOCS entry claims
+  it's waiting on L2, but L2 landed and REMOVED that signature, so the
+  blocks fail for the wrong reason and the gate never forces the
+  rewrite. L2 doc-polish scope; needs its own pass.
+- Evidence: build 4 = sphinx -W exit 0 with fresh execution (zero
+  CUDA errors, no traceback, all rounds rendered incl. round-2 SHIP,
+  UncalibratedWarning + SetupReport + labeled scoreboard visible,
+  low_promo throughout); docs suite 72 passed + 1 xfailed; fast tier
+  1292/20.32s; ruff clean; pyright 0 (touched files); validate green.
+  Adapter rename + repr labeling are presentation-only — no numerics;
+  no fingerprint re-run (the 9a.3-boundary run just passed).
+
+NEXT: Batch 12 — 9a.1 GIF (pt.viz.experiment_evolution_gif from the
+seeded run, embed) + 9a.2 Colab companion (jupytext MyST→ipynb; GPU
+scale; hosting question for the owner — Colab opens GitHub/Drive, not
+GitLab) + 9.5 TODO URLs (Colab link; cross-tutorial links already
+real) + 9.6 owner review via tailscale (review-state bump is the
+OWNER's). Then §10 deletion (13.2 parity smoke BEFORE 10.2), §11–§14,
+verify → sync → archive. Owner findings queue: stale
+first-hurdle-bcf-fit (dead API + backwards xfail), 4.4 from_directory
+deviation, 9a.4 viz polish coordination.

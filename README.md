@@ -48,29 +48,27 @@ uv sync --all-extras
 
 ## Quick start
 
-Walk through the canonical fit on a 800-visitor synthetic adaptive-enrichment dataset in ~20 seconds on JAX-CPU:
+Fit the canonical model on an 800-visitor synthetic dataset in ~20 seconds on JAX-CPU:
 
 ```python
 import os; os.environ["JAX_PLATFORMS"] = "cpu"  # omit for GPU
-from pytyche import generate, GPUBCFConfig, fit_joint_hurdle_bcf
+import pytyche as pt
 
-bundle = generate(n_visitors=800, segments={
+bundle = pt.generate(n_visitors=800, segments={
     "responders":     {"pct": 0.4, "base_conv": 0.08, "treatment_effect": 0.10,
                        "aov_mu": 3.5, "aov_sigma": 0.5, "treatment_aov_mu_shift": 0.15},
     "non_responders": {"pct": 0.6, "base_conv": 0.06, "treatment_effect": 0.0,
                        "aov_mu": 3.3, "aov_sigma": 0.5, "treatment_aov_mu_shift": 0.0},
 }, metric="revenue_per_visitor", seed=0)
 
-# ... unpack visitors/treatment/outcome from bundle.observed ...
-
-result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, GPUBCFConfig(
-    num_burnin=40, num_mcmc=80, num_trees_mu=30, num_trees_tau=15,
-    max_depth=4, num_gfr_sweeps=2, random_seed=0,
-))
+result = pt.fit(bundle.observed, num_burnin=40, num_mcmc=80, num_trees_mu=30,
+                num_trees_tau=15, max_depth=4, num_gfr_sweeps=2,
+                diagnostic_interval=20, seed=0)
+result.analyze()  # comparisons, discovered segments, recommendation
 # result.rpv_cate_samples → (n_visitors, 80) posterior draws of the per-visitor CATE
 ```
 
-Full walk-through (data unpacking, posterior interpretation at segment level, ground-truth comparison) in the **[first-fit tutorial](https://tradcliffe2.gitlab.io/tyche/tutorials/first-hurdle-bcf-fit.html)**.
+The full product is the adaptive loop on top of that fit — `pt.sequential_experiment(...)` runs a realistically-sized multi-round experiment (350,000 visitors) in about fifteen minutes on a consumer GPU; the **[adaptive-experiment tutorial](https://tradcliffe2.gitlab.io/tyche/tutorials/first-adaptive-experiment.html)** walks it end to end. For the single-fit on-ramp (posterior interpretation at segment level, ground-truth comparison) see the **[first-fit tutorial](https://tradcliffe2.gitlab.io/tyche/tutorials/first-hurdle-bcf-fit.html)**.
 
 ## What pytyche is and isn't
 

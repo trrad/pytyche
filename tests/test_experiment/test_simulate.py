@@ -247,6 +247,48 @@ class TestAssignmentAndPropensities:
 
 
 # ---------------------------------------------------------------------------
+# treatment_names renaming (D21 — presentation-only)
+# ---------------------------------------------------------------------------
+
+NARRATIVE_NAMES = ["control", "low_promo", "free_ship"]
+
+
+class TestTreatmentNames:
+    def test_renames_variants_in_template_arm_order(self):
+        generator = _adapter(treatment_names=NARRATIVE_NAMES)
+        data, truth = generator(0, cold_start_plan(NARRATIVE_NAMES, n_visitors=300))
+        assert [v.name for v in data.variants] == NARRATIVE_NAMES
+        assert truth is not None
+
+    def test_renaming_leaves_truth_untouched(self):
+        plan_default = cold_start_plan(K3, n_visitors=300)
+        plan_renamed = cold_start_plan(NARRATIVE_NAMES, n_visitors=300)
+        _, truth_default = _adapter(seed=5)(0, plan_default)
+        _, truth_renamed = _adapter(seed=5, treatment_names=NARRATIVE_NAMES)(
+            0, plan_renamed
+        )
+        assert truth_default is not None and truth_renamed is not None
+        assert truth_default.m_per_visitor is not None
+        assert truth_renamed.m_per_visitor is not None
+        for default_arm, renamed_arm in zip(
+            truth_default.m_per_visitor,
+            truth_renamed.m_per_visitor,
+            strict=True,
+        ):
+            np.testing.assert_array_equal(
+                default_arm.values, renamed_arm.values
+            )
+
+    def test_wrong_length_raises_naming_k(self):
+        with pytest.raises(ValueError, match="3"):
+            _adapter(treatment_names=["control", "low_promo"])
+
+    def test_duplicate_names_raise(self):
+        with pytest.raises(ValueError, match="unique"):
+            _adapter(treatment_names=["control", "promo", "promo"])
+
+
+# ---------------------------------------------------------------------------
 # Truth alignment (reviewer-found CRITICAL: generation-order truth)
 # ---------------------------------------------------------------------------
 

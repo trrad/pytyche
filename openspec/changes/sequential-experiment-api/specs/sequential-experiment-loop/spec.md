@@ -124,7 +124,9 @@ The returned truth's per-visitor arrays SHALL align with the ROUND's concatenate
 
 ### Requirement: The sim-mode generator adapter assigns per the plan's cells and records realized propensities
 
-The shipped sim-mode adapter (the wrapper exposing `pytyche.generators` templates as a `Generator`-conforming callable) SHALL be exposed as `pt.simulated_experiment_generator(*, template, metric, effect_scale, K, seed=0, **template_kwargs) -> Generator` (owner-approved shape 2026-06-12 — this one call is the tutorial's generator-construction cell). It SHALL assign each synthetic visitor per the plan's cell structure: visitors are allocated to cells by cell weight, then each visitor's treatment is drawn from that cell's `policy.assign(features, rng)` — `TreePolicy` routing happens at data-generation time, driving the template's `assign_and_observe` through its external `treatment_assignment` hook. The adapter SHALL NOT fall back to the templates' fixed `treatment_probabilities` path when a plan carries policy-routed cells.
+The shipped sim-mode adapter (the wrapper exposing `pytyche.generators` templates as a `Generator`-conforming callable) SHALL be exposed as `pt.simulated_experiment_generator(*, template, metric, effect_scale, K, seed=0, treatment_names=None, **template_kwargs) -> Generator` (owner-approved shape 2026-06-12 — this one call is the tutorial's generator-construction cell; `treatment_names=` added by owner ruling 2026-06-12). It SHALL assign each synthetic visitor per the plan's cell structure: visitors are allocated to cells by cell weight, then each visitor's treatment is drawn from that cell's `policy.assign(features, rng)` — `TreePolicy` routing happens at data-generation time, driving the template's `assign_and_observe` through its external `treatment_assignment` hook. The adapter SHALL NOT fall back to the templates' fixed `treatment_probabilities` path when a plan carries policy-routed cells.
+
+`treatment_names=` renames the template's variants for the experiment's narrative (position 0 is the baseline; positions follow the template's arm order). It is presentation-only: truth arrays are positional and SHALL be unchanged by renaming. The adapter SHALL validate the list carries exactly K unique names.
 
 The shipped adapter is K ≥ 3 only (owner decision 2026-06-12): the generator core's external `treatment_assignment` hook exists only for multi-arm truth, and the K = 2 paired sampling path is bit-identical-pinned — extending it is generator-core work outside this change's boundary. At K = 2 the adapter constructor SHALL raise a clear error pointing at K ≥ 3 or a custom generator; K = 2 sequential experiments remain fully supported through custom/real-data generators, and the reserved K = 2 `propensity` column remains the documented recording channel for them.
 
@@ -159,6 +161,13 @@ The adapter SHALL likewise record each visitor's cell membership — the id of t
 - **WHEN** the adapter returns the round's `ObservedExperimentData`
 - **THEN** every visitors row carries a `cell` value equal to the id of the plan cell that allocated it
 - **AND** the set of distinct `cell` values is a subset of the plan's cell ids
+
+#### Scenario: treatment_names renames variants without touching truth
+- **GIVEN** two adapters constructed identically except one passes `treatment_names=['control', 'low_promo', 'free_ship']` at K = 3
+- **WHEN** both generate the same round from the same plan (cells routing over the respective name universes)
+- **THEN** the renamed adapter's variant names are exactly `['control', 'low_promo', 'free_ship']` in template arm order
+- **AND** both rounds' truth arrays are numerically identical (renaming is presentation-only)
+- **AND** a `treatment_names` list whose length is not K, or with duplicate names, raises `ValueError`
 
 ### Requirement: Schedule protocol drives per-round visitor counts
 

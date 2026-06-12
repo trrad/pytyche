@@ -15,6 +15,7 @@ path).
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -56,6 +57,7 @@ def simulated_experiment_generator(
     effect_scale: float,
     K: int,
     seed: int = 0,
+    treatment_names: Sequence[str] | None = None,
     **template_kwargs: object,
 ) -> Generator:
     """Wrap a registered DGP template as a sim-mode ``Generator`` callable.
@@ -69,11 +71,14 @@ def simulated_experiment_generator(
     ``(seed, round_idx)``: replaying a round with the same plan reproduces
     it exactly, while distinct rounds draw fresh visitors.
 
-    Variant naming is fixed by the generator core: index 0 is
+    Variant naming defaults to the generator core's: index 0 is
     ``"control"`` and indices 1..K-1 are ``"treatment_1"`` ..
-    ``"treatment_{K-1}"``. A ``pt.sequential_experiment(...)`` driven by
-    this adapter must pass exactly those names as its ``treatments=``
-    universe, control first.
+    ``"treatment_{K-1}"``. ``treatment_names=`` renames the variants for
+    the experiment's narrative (position 0 is the baseline; positions
+    follow the template's arm order) — presentation-only, the positional
+    truth arrays are untouched. A ``pt.sequential_experiment(...)``
+    driven by this adapter must pass the effective names as its
+    ``treatments=`` universe, baseline first.
 
     Each returned visitors frame carries the reserved recording columns:
 
@@ -104,6 +109,8 @@ def simulated_experiment_generator(
             >= 3.
         seed: Master seed. Round ``r`` draws from
             ``np.random.default_rng(np.random.SeedSequence((seed, r)))``.
+        treatment_names: Optional K unique variant names replacing the
+            template's, in template arm order (position 0 = baseline).
         **template_kwargs: Extra keyword arguments forwarded to the
             template (e.g. ``n_nuisance=``, ``baseline_rate=``).
 
@@ -112,7 +119,8 @@ def simulated_experiment_generator(
 
     Raises:
         ValueError: When ``template`` is not a registered template name,
-            or when ``K < 3``.
+            when ``K < 3``, or when ``treatment_names`` is not exactly K
+            unique names.
     """
     if template not in TEMPLATES:
         registered = ", ".join(sorted(TEMPLATES))
@@ -126,6 +134,16 @@ def simulated_experiment_generator(
             "only for multi-arm truth — for a K = 2 sequential experiment, "
             "write a custom generator instead."
         )
+
+    names = list(treatment_names) if treatment_names is not None else None
+    if names is not None:
+        if len(names) != K:
+            raise ValueError(
+                f"treatment_names must carry exactly K={K} names; "
+                f"got {len(names)}"
+            )
+        if len(set(names)) != K:
+            raise ValueError("treatment_names must be unique")
 
     config, _metadata = TEMPLATES[template](
         metric, effect_scale, K=K, seed=seed, **template_kwargs
@@ -192,6 +210,16 @@ def simulated_experiment_generator(
             experiment_id=config.experiment_id,
         )
 
+        observed = bundle.observed
+        if names is not None:
+            renamed = []
+            for variant, new_name in zip(
+                observed.variants, names, strict=True
+            ):
+                variant.visitors["variant"] = new_name
+                renamed.append(dataclasses.replace(variant, name=new_name))
+            observed = dataclasses.replace(observed, variants=renamed)
+
         # assign_and_observe partitions visitors by arm, keeping each arm's
         # rows in original feature-frame order — the same index partition
         # aligns the recorded columns and re-orders the truth arrays from
@@ -199,7 +227,7 @@ def simulated_experiment_generator(
         # contract: truth rides with its visitor's concatenated row).
         cell_ids = np.array([cell.id for cell in plan.cells], dtype=object)
         partition: list[np.ndarray] = []
-        for k, variant in enumerate(bundle.observed.variants):
+        for k, variant in enumerate(observed.variants):
             idx = np.flatnonzero(treatment_assignment == k)
             partition.append(idx)
             variant.visitors[RESERVED_CELL_COLUMN] = cell_ids[cell_index[idx]]
@@ -209,7 +237,7 @@ def simulated_experiment_generator(
                 ]
         concat_order = np.concatenate(partition)
 
-        return bundle.observed, _permute_truth(bundle.truth, concat_order)
+        return observed, _permute_truth(bundle.truth, concat_order)
 
     return generator
 

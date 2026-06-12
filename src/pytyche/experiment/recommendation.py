@@ -180,7 +180,9 @@ class GraduationCandidate:
             f", sustained {self.sustained_rounds} round(s)\n"
             f"  expected loss if shipped: "
             f"{evidence.expected_loss_comparison:.4f}/visitor"
-            f"   P(lift > 0) = {evidence.probability_positive:.2f}"
+            f"   P(lift > 0) = {evidence.probability_positive:.2f}\n"
+            f"  value of one more round: "
+            f"{evidence.expected_value_of_one_more_round:.4f}/visitor"
         )
 
 

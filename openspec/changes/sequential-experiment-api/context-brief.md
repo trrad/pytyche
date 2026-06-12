@@ -272,6 +272,36 @@ loop is DELETED, not migrated.
   `NoCudaWarning(UserWarning)` — pin category/once-semantics, never
   message text. §7 wired `_fit_round` transitively (it calls
   fit_hurdle_bcf); the loop path is pinned in test_sequential_e2e.py.
+- **GPU docs builds: the sphinx process must not preallocate the
+  device (learned 2026-06-12, first executed-tutorial build).** Autodoc
+  imports reach modules with import-time `jnp` constants
+  (`bcf/diagnostics/topology.py` P_LO/P_HI, `bcf/hurdle/step.py`
+  `_DEFAULT_MIN_SAMPLES_LEAF`, `research/partial_pool.py`) — creating a
+  JAX scalar initializes the backend, and under JAX's default 75%
+  preallocation the SPHINX process grabbed ~12 GiB, starving the
+  executed-tutorial kernel (its round-2 fit died
+  CUDA_ERROR_OUT_OF_MEMORY even though actual usage is ~2.3 GiB).
+  Fix encoded in `docs/conf.py`:
+  `os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")` —
+  inherited by the kernel; both processes then allocate on demand and
+  coexist (plus whatever else holds the card — a resident llama-server
+  holds ~1.5 GiB on this machine). FOLLOW-UP CANDIDATE (post-L1):
+  make the import-time jnp constants lazy/host-side so importing
+  pytyche modules never initializes an accelerator — numerics-adjacent
+  (dtype/tracing), needs its own fingerprint run.
+  TWO MORE TRAPS from the same incident: (1) myst-nb stores a FAILED
+  notebook execution in the build cache (an `nbproject` row carrying a
+  traceback in `docs/_build/.jupyter_cache/global.db`) and subsequent
+  builds silently re-render the failed page — exit 0, no warning,
+  traceback embedded in the published HTML. After any failed
+  executed-tutorial build: delete that row AND touch the .md (sphinx's
+  doctree cache otherwise skips re-reading an unchanged source, so the
+  cleared record never re-stages). (2) GPU fits are not
+  bit-reproducible across runs at a fixed seed (scatter-add atomics):
+  the same seed-42 round 0 printed P(lift>0)=0.93 in one run and 0.92
+  in another. Tutorial prose must not pin exact decimals; design.md's
+  "seed-pinned narrative claims" future direction is approximate-only
+  on GPU.
 - **Worktree dispatch on this repo needs the PYTHONPATH recipe.**
   `vendor/bartz` is a git SUBMODULE — `git worktree add` leaves it
   unpopulated, so `uv sync`/`uv run` FAIL inside worktrees (the §6

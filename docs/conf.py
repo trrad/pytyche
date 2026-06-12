@@ -5,6 +5,7 @@ See https://www.sphinx-doc.org/en/master/usage/configuration.html
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -13,6 +14,16 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT / "src"))
 sys.path.insert(0, str(_REPO_ROOT))
+
+# JAX allocates GPU memory on demand throughout the build. Two processes
+# touch JAX here: the sphinx process (autodoc imports reach modules with
+# import-time jnp constants, which initialize the backend) and the
+# executed-tutorial kernel (real GPU fits). With JAX's default 75%
+# preallocation the first one starves the second — observed as a
+# CUDA_ERROR_OUT_OF_MEMORY in the tutorial's largest fit. The kernel
+# inherits this env var from the build process. setdefault so a caller
+# can still override.
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
 project = "pytyche"
 author = "Tim Radcliffe"
@@ -54,14 +65,13 @@ source_suffix = {
 # build (a fresh checkout pays once). Outputs in the built site are
 # always real executions — never hand-written.
 #
-# The L1 tutorial is excluded: its `pt.sequential_experiment` surface
-# ships with sequential-experiment-api; its cells are illustrative
-# until then.
 nb_execution_mode = "cache"
-nb_execution_excludepatterns = ["tutorials/first-adaptive-experiment*"]
-# Generous per-cell ceiling: the L2 tutorial's two hurdle fits
-# (2 chains x (200 burn-in + 200 MCMC) at n=2000 / n=1000) run minutes
-# on CPU.
+nb_execution_excludepatterns = []
+# Generous per-cell ceiling. The canonical adaptive tutorial fits on GPU
+# at semi-real sizes — its largest round (350k cumulative visitors)
+# measures ~600s on the dev RTX 5000; the L2 tutorial's CPU fits run
+# minutes. Building this site requires a CUDA-capable machine until the
+# GPU CI runner exists.
 nb_execution_timeout = 900
 nb_merge_streams = True
 

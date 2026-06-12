@@ -88,17 +88,24 @@ class CellObservation:
         )
 
     def _row(self) -> str:
-        """One scoreboard line; shared by this repr and Experiment's."""
+        """One scoreboard line; shared by this repr and Experiment's.
+
+        Point estimates are empirical means; the intervals are the joint
+        posterior's — two different sources, so the rendering labels the
+        interval (an uncalibrated model interval can sit away from the
+        empirical mean; unlabeled juxtaposition would read as a bug).
+        """
         text = (
             f"{self.id:<12} n={self.n_visitors:>7,}  "
             f"RPV {self.observed_rpv:.4f} "
-            f"[{self.observed_rpv_ci[0]:.4f}, {self.observed_rpv_ci[1]:.4f}]"
+            f"(model [{self.observed_rpv_ci[0]:.4f}, "
+            f"{self.observed_rpv_ci[1]:.4f}])"
         )
         if not self._is_reference():
             text += (
                 f"  lift vs control {self.lift_vs_control:+.4f} "
-                f"[{self.lift_vs_control_ci[0]:+.4f}, "
-                f"{self.lift_vs_control_ci[1]:+.4f}]"
+                f"(model [{self.lift_vs_control_ci[0]:+.4f}, "
+                f"{self.lift_vs_control_ci[1]:+.4f}])"
             )
         return text
 
@@ -136,8 +143,8 @@ class CellObservation:
 
 
 _CELL_TABLE_HEADER = (
-    "<tr><th>cell</th><th>n</th><th>RPV (80% CI)</th>"
-    "<th>lift vs control (80% CI)</th><th>policy</th></tr>"
+    "<tr><th>cell</th><th>n</th><th>RPV (model 80% CI)</th>"
+    "<th>lift vs control (model 80% CI)</th><th>policy</th></tr>"
 )
 
 
