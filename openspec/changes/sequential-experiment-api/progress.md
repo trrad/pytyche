@@ -133,66 +133,15 @@ droppable control; Explore missing treatments= universe) — all fixed
 main-thread. Owner mid-batch: credible_interval_80 → parameterized
 credible_interval(..., coverage=0.80). Fast tier 1097/21s.
 
-## Batch 7 (2026-06-12) — §7 state machine [7.1–7.9, 4.3, 4.4, 6.6, 3.5 carry-forward, 2.12a]
+## Batch 7 (2026-06-12) — §7 state machine [7.1–7.9, 4.3, 4.4, 6.6] — compressed
 
-Phase A surfaced two spec gaps, both owner-ruled:
-- **D17** cell membership travels via a reserved `cell` column in the
-  visitors frame (propensity-columns pattern; not derivable post hoc —
-  an Explore-cell visitor can draw control). bcf-public-api delta
-  gained a MODIFIED extraction requirement (cell excluded from
-  features); loop delta gained adapter-records-cell + missing-column
-  scenarios; extraction.py + contracts.RESERVED_CELL_COLUMN landed
-  red-first.
-- **D16** NextRoundPlan carries the round's PolicyTreeResult ("obviously
-  the plan needs the optimized-cell information"); None only on the
-  cold-start plan. Recommendation delta amended; recommend() passes
-  tree=tree_result; loop consumes plan.tree for the truth wire and
-  num_trees_tau sizing — no duplicate 50-bootstrap tree refit.
-- Test seam (owner-approved): fast tier monkeypatches
-  `SequentialExperiment._fit_round(self, cumulative, round_idx)` with a
-  builder-backed fake constructed FROM the loop's cumulative data
-  (alignment/row-count invariants stay real); real fits at statistical
-  tier. Harness smoke-validated against the real engine pre-dispatch
-  (§6 HIGH-1 lesson).
-
-What landed (commit fbbe8d1 = Phase A; this commit = implementation):
-- `src/pytyche/experiment/sequential.py` via three-phase worktree
-  dispatch: SequentialExperiment (locked kw-only constructor),
-  atomic advance() (plan resolution/overrides → generator → loud
-  validation [cell column, unknown cell ids, out-of-universe variants,
-  identity/mode flips] → cumulative variant-major build + position map
-  → _fit_round → cell observations (past rows sentinel) → recommend
-  (full universe) → cumulative-truth realignment + evaluate_against_truth
-  via plan.tree → commit-at-end), run_to_completion (ValueError naming
-  n_rounds; graduation early-stop), defensive-copy accessors,
-  capability methods, summary/confidence, UncalibratedWarning
-  warn-once-per-instance in advance(); sequential_experiment function
-  form with the 2.12a scope paragraph (current-API observational
-  boundary per owner note). Re-exports: package + top-level lazy (7.8).
-- _fit_round: fit_hurdle_bcf imported by name (spy-able), calibration=
-  explicit every round, round 0 omits num_trees_tau, round ≥1 sizes via
-  next_fit_num_trees_tau(prev.posterior, prev.plan.tree, cumulative_n),
-  SeedSequence per-round fit seeds, then analyze(...).
-- Tests: 44 fast contract (stub seam; incl. cumulative-truth rmse==0
-  alignment pin on unequal rounds + position-coded cell-leak pin), 9
-  statistical e2e (real fits 254s: cumulative rows, uncalibrated
-  warn+label, K=2 artifact on-path, regime-mismatch propagation with
-  empty history, loop-path NoCudaWarning, num_trees_tau spy), 5
-  implementer internals tests (position map, weighted truth scalars).
-- Reviewer: no CRITICAL/HIGH. MEDIUMs fixed main-thread: unknown cell
-  ids now raise (delta scenario added); out-of-universe variant names
-  now raise (delta scenario added). LOWs: sentinel id rejected as plan
-  cell id; constructor cells weight-validated; warn moved after round
-  validation. Implementer BLOCKED once on a genuine harness off-by-one
-  (MY `_k2_exp(round_sizes=...)` calls missing n_rounds=2) — fixed
-  orchestrator-side, assertions untouched.
-- Evidence: fast tier 1257/20s; experiment fast suites 121 passed;
-  e2e 9 passed (254s) re-run on merged main; pyright 0; ruff --no-cache
-  clean; openspec validate green; **GPU fingerprint at the §6/§7
-  boundary: tests/test_bcf/test_contract.py -m gpu → 14 passed (604s)**.
-- 4.4 deviation noted in the tick: e2e artifact constructed directly
-  (Calibration over a correction literal), not from_directory — same
-  frozen type/regime contract; loader I/O is the calibrate suite's.
+Three-phase worktree dispatch; D16 (plan carries PolicyTreeResult) +
+D17 (reserved `cell` column) owner-ruled in Phase A; `_fit_round` stub
+seam + fit_hurdle_bcf-by-name spy seam established (context-brief);
+44 fast contract + 9 statistical e2e + 5 internals tests; reviewer
+MEDIUMs (unknown cell ids, out-of-universe variants now raise) fixed
+with delta scenarios. §6/§7-boundary GPU fingerprint: 14 passed (604s).
+4.4 deviation recorded: e2e artifact built directly, not from_directory.
 
 ## Batch 8 (2026-06-12) — §8 sim adapter [8.1, 8.2, 8.2a, 8.4; 8.3→§9 doc pass]
 
@@ -243,10 +192,43 @@ Landed (Phase A commit 8c1f17f; this commit = impl + review fixes):
 - A tutorial-shaped artifact is now runnable E2E: the K=3 e2e IS the
   tutorial path (adapter → pt.sequential_experiment → rounds).
 
-NEXT: §9/§9a tutorial gate — 9.1/9.2 empirical build sizes, 9.4
-execution wiring (drop from nb_execution_excludepatterns), §9a reprs
-(_repr_html_/tqdm/Colab/GIF per tasks), then the 2.1 remainder (15→12
-cells, 27 print→bare-expression, generator cell now writable per D19)
-+ the consolidated doc pass (8.3 Generator reference + 2.4 §6/§7-type
-public.rst sections + coverage-test sync). §10 deletion follows (13.2
-parity smoke BEFORE 10.2). Owner planned compaction at this boundary.
+## Batch 9 (2026-06-12) — consolidated reference pass [8.3 + 2.4 remainder] + 9.1 measurement
+
+Main-thread. public.rst gains four 'Sequential experiments' sections
+(experiment.sequential/.experiment/.recommendation/.simulate); the
+sequential section carries the 8.3 Generator-contract prose (sim vs
+real-data shapes; real-data operators record cell ids + platform
+propensities into the reserved columns; truth ordering → alias
+docstring). Coverage PUBLIC_MODULES +4; re-measured 113/114 = 0.9912
+(baseline note updated; floor 0.98 unchanged; sole gap stays
+target.SimulationResult, dies at §10). Autosummary surfaced four
+broken docstring cross-refs in §7/§8 modules — fixed (private-module
+ref → literal; unqualified Experiment/NextRoundPlan + wrong-path
+Calibration refs qualified). Evidence: sphinx -W exit 0 (pipefail-
+checked — earlier "exit 0" was tail's), docs suite 70 passed +
+1 xfailed (dormant pre-L2 _XFAIL_DOCS entry), pyright 0, ruff clean.
+Doc/wiring-only — provably no numerics; no fingerprint run.
+
+**9.1 measurement recorded (docs-build budget):** 3-round K=3 loop
+through the D19 adapter, JAX_PLATFORMS=cpu, seed=42, GeometricSchedule
+initial=1000 growth=2.0 → round walls 244s (cum 1k) / 276s (cum 3k) /
+363s (cum 7k), total 883s. Every advance fits the existing
+nb_execution_timeout=900 per cell with ≥2.5× headroom on rounds 0–1.
+Scaling strongly sublinear (2k→4k→8k extrapolates to ~480–550s worst
+cell). Narrative at seed 42 lands the tutorial arc: CONTINUE
+P(lift>0)=0.52 → CONTINUE 0.93 → SHIP 'treatment_1' P=1.00, 6–7
+segments/round. Also confirmed live: GFR sweep timings record 0.0s
+after sweep 1 (async-dispatch artifact — the 9a.3 honest-timing item)
+and the fit path prints unconditionally from four sites (model.py
+banners, gfr.py sweeps, cpu_gfr.py chains, convergence.py [i/N]
+chunk lines).
+
+NEXT: owner question set for the §9 gate (build sizes from the 9.1
+numbers; tutorial treatment naming — template names vs small adapter
+treatment_names= kwarg, reopens D19; 9a.3 progress-API design —
+progress= kwarg on fit_hurdle_bcf + the loop gating all fit-path
+prints, tqdm base dep, vs silence+honest-timing-only). Then Batch 10:
+9a.3 reprs (+progress per ruling) red-first main-thread; Batch 11:
+tutorial rewrite (2.1 remainder at chosen sizes/names) + 9.3/9.4
+wiring + docs gates; Batch 12: 9.5 URLs + 9a.1 GIF + 9a.2 Colab.
+§10 deletion follows (13.2 parity smoke BEFORE 10.2).

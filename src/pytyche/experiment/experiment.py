@@ -147,7 +147,7 @@ def compute_cell_observations(
     indicator; K >= 3: the ``p_samples``/``sev_samples`` ``(n, S, K)``
     slice at the realized arm), each cell's per-draw member mean is
     reduced through the calibration-aware 80% interval path
-    (:func:`pytyche.analysis._intervals.credible_interval`).
+    (``pytyche.analysis._intervals.credible_interval``).
 
     Args:
         posterior: The round's hurdle posterior, carrying observed data

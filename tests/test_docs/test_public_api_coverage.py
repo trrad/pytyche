@@ -63,6 +63,10 @@ PUBLIC_MODULES: tuple[str, ...] = (
     "pytyche.diagnostics.run_monitor",
     "pytyche.experiment.schedule",
     "pytyche.experiment.cells",
+    "pytyche.experiment.sequential",
+    "pytyche.experiment.experiment",
+    "pytyche.experiment.recommendation",
+    "pytyche.experiment.simulate",
     "pytyche.setup",
 )
 

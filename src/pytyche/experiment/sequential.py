@@ -1,7 +1,8 @@
 """The ``SequentialExperiment`` state machine — the L1 round-by-round loop.
 
 Each ``advance()`` (equivalently ``next(exp)``) runs one round: size the
-round from the schedule, hand the current :class:`NextRoundPlan` to the
+round from the schedule, hand the current
+:class:`~pytyche.experiment.recommendation.NextRoundPlan` to the
 generator, fit the joint hurdle BCF on the CUMULATIVE data, analyze,
 score the round's cells, ask the recommendation engine for the next
 plan, and (sim mode) evaluate against the cumulative ground truth. All
@@ -88,7 +89,7 @@ class UncalibratedWarning(UserWarning):
 
     Fires on the first ``advance()`` when the instance was constructed
     with ``calibration=None``. Supply an SBC-fitted
-    :class:`~pytyche.calibrate.Calibration` artifact via the
+    :class:`~pytyche.calibrate.artifact.Calibration` artifact via the
     ``calibration=`` constructor parameter to correct interval coverage
     and silence the warning.
     """
@@ -197,7 +198,8 @@ class SequentialExperiment:
         return self.advance()
 
     def advance(self, cells: list[Cell] | None = None) -> Experiment:
-        """Run one round and return its :class:`Experiment` snapshot.
+        """Run one round and return its
+        :class:`~pytyche.experiment.experiment.Experiment` snapshot.
 
         ``cells`` overrides this round's cell structure only; subsequent
         rounds revert to the recommendation engine's proposals. Overrides
