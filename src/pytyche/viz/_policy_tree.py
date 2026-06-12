@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import matplotlib.pyplot as plt
 import sklearn.tree
 from matplotlib.axes import Axes
+from matplotlib.patches import FancyBboxPatch, Patch, Rectangle
 
 from pytyche._internal.extraction import extract_fit_arrays
 
@@ -23,9 +24,11 @@ def plot_policy_tree(
     names — the encoding the tree was fit on). Leaves show the policy
     content: the leading treatment with its Thompson allocation weight,
     the remaining allocation, and the segment's population share and
-    stability score. Leaf boxes are tinted by the leading treatment
-    (one color per arm, consistent across leaves); sklearn's
-    classifier-style ``samples``/``value`` arrays never appear.
+    stability score. Each leaf box is filled as a stacked bar — one
+    band per arm, width proportional to that arm's Thompson share,
+    one color per arm consistent across leaves (legend on the axes);
+    sklearn's classifier-style ``samples``/``value`` arrays never
+    appear.
 
     Args:
         tree_policy: A fitted :class:`~pytyche.analysis.PolicyTreeResult`.
@@ -72,6 +75,7 @@ def plot_policy_tree(
         )
     segment_by_leaf = {seg.id: seg for seg in tree_policy.segments}
 
+    leaf_fills: list[tuple[FancyBboxPatch, list[tuple[str, float]]]] = []
     for node_id, annotation in enumerate(node_annotations):
         if internals.children_left[node_id] >= 0:
             # Split node: keep the condition line, drop the class noise.
@@ -94,5 +98,47 @@ def plot_policy_tree(
         annotation.set_text("\n".join(lines))
         bbox = annotation.get_bbox_patch()
         if bbox is not None:
-            bbox.set(facecolor=arm_colors[leader], alpha=0.25)
+            bbox.set(facecolor="none")
+            leaf_fills.append((bbox, ordered))
+
+    # Each leaf box doubles as its own allocation bar: stacked bands,
+    # leader first, widths proportional to the Thompson shares. Band
+    # placement needs the realized text-box geometry, which only exists
+    # after a draw lays the labels out. The rounded-box clip is frozen
+    # into data coordinates: clipping by the live patch breaks under
+    # ``savefig(bbox_inches="tight")``, where the axes' pixel origin
+    # shifts after the bands (zorder 1) have already been clipped
+    # against the patch's pre-shift display geometry.
+    fig = ax.figure
+    fig.canvas.draw()
+    to_data = ax.transData.inverted()
+    for bbox, ordered in leaf_fills:
+        box_path = bbox.get_path().transformed(bbox.get_transform())
+        clip_path = box_path.transformed(to_data)
+        extent = clip_path.get_extents()
+        left = extent.xmin
+        for arm, weight in ordered:
+            if weight <= 0:
+                continue
+            band = Rectangle(
+                (left, extent.ymin),
+                extent.width * weight,
+                extent.height,
+                facecolor=arm_colors[arm],
+                alpha=0.3,
+                linewidth=0,
+            )
+            band.set_clip_path(clip_path, ax.transData)
+            ax.add_patch(band)
+            left += extent.width * weight
+
+    ax.legend(
+        handles=[
+            Patch(facecolor=color, alpha=0.3, label=name)
+            for name, color in arm_colors.items()
+        ],
+        loc="upper right",
+        frameon=False,
+        fontsize=8,
+    )
     return ax

@@ -34,6 +34,7 @@ import matplotlib.pyplot as plt
 import pytest
 from matplotlib.axes import Axes
 from matplotlib.container import ErrorbarContainer
+from matplotlib.patches import Rectangle
 
 import pytyche.viz as viz
 from pytyche.calibrate.artifact import Calibration
@@ -166,6 +167,41 @@ class TestPlotPolicyTree:
         assert "value = [" not in rendered
         assert "samples = " not in rendered
         assert "class = " not in rendered
+
+    def test_leaves_fill_as_stacked_allocation_bars(self, tree_result):
+        """Each leaf box is tiled by one band per positive-weight arm,
+        widths proportional to the Thompson shares (owner viz ruling,
+        2026-06-12: the leaf IS the bar graph). Bands land on
+        ``ax.patches`` in leaf-node order, leader first — the same
+        order the leaf text lists arms."""
+        ax = viz.plot_policy_tree(tree_result)
+        bands = [p for p in ax.patches if isinstance(p, Rectangle)]
+        idx = 0
+        for leaf_id in sorted(tree_result.allocation_map):
+            weights = sorted(
+                (
+                    w
+                    for w in tree_result.allocation_map[leaf_id].values()
+                    if w > 0
+                ),
+                reverse=True,
+            )
+            leaf_bands = bands[idx : idx + len(weights)]
+            idx += len(weights)
+            total = sum(b.get_width() for b in leaf_bands)
+            shares = [b.get_width() / total for b in leaf_bands]
+            assert shares == pytest.approx(
+                [w / sum(weights) for w in weights]
+            )
+        assert idx == len(bands)
+
+    def test_legend_maps_every_arm(self, tree_result):
+        ax = viz.plot_policy_tree(tree_result)
+        legend = ax.get_legend()
+        assert legend is not None
+        observed = tree_result.observed
+        labels = [t.get_text() for t in legend.get_texts()]
+        assert labels == [observed.control_name, *observed.treatment_names]
 
 
 class TestPlotSegmentIntervals:
