@@ -1,7 +1,7 @@
 ---
 title: "Testing Philosophy"
 review-state: drafting
-last-human-review: 2026-06-11
+last-human-review: "2026-06-11"
 depends-on:
   - tests
   - CLAUDE-AGENT.md
