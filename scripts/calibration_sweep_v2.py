@@ -5,11 +5,11 @@ fraction, effect contrast, signal complexity, cluster weights), fits BCF
 (4ch GPU), then computes both individual-level AND segment-level diagnostics
 for SBC R(p) correction training.
 
-This is the RunPod default sweep script (calibration_sweep_v2.py). It
-produces the R(p) artifact consumed by pytyche.target.sequential at deployment
-time via TargetingSimConfig.sbc_correction_path.
+This is the production default sweep script (calibration_sweep_v2.py). It
+produces the R(p) artifact consumed as a pytyche Calibration
+(``pt.sequential_experiment(calibration=...)`` / ``apply_calibration``).
 
-Unlike calibration_sweep.py (fixed templates), this uses run_dgp_sweep.py's
+Unlike calibration_sweep.py (fixed templates), this uses sweep_dgp.py's
 random DGP generation — variable-DGP topology sampling is the
 methodologically correct sampling for SBC theory, avoiding overfit to known
 DGP shapes. It also adds segment-level diagnostics on top of
@@ -68,7 +68,7 @@ if TYPE_CHECKING:
 from pytyche.experiments.manifest import build_manifest, write_manifest
 from pytyche.generators.core import compute_potential_outcomes, sample_features
 
-from run_dgp_sweep import (
+from sweep_dgp import (
     SweepConfig,
     build_generator_config,
     sample_calibration_config,
@@ -76,7 +76,7 @@ from run_dgp_sweep import (
 
 #: Generator-family identifier surfaced in dvclive params and in
 #: ``manifest.json``'s ``pytyche.calibration.generator_family`` field.
-#: This script uses the variable-DGP v2 family from ``run_dgp_sweep``.
+#: This script uses the variable-DGP v2 family from ``sweep_dgp``.
 _GENERATOR_FAMILY: str = "v2"
 
 from pytyche.calibrate._coverage_levels import COVERAGE_LEVELS, level_suffix

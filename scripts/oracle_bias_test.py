@@ -59,7 +59,7 @@ class OracleTestConfig:
 
 
 # ---------------------------------------------------------------------------
-# Data generation — reuses run_dgp_sweep infrastructure
+# Data generation — reuses sweep_dgp infrastructure
 # ---------------------------------------------------------------------------
 
 def generate_data(
@@ -69,7 +69,7 @@ def generate_data(
 
     Returns (X, Z, Y_rev, pi, true_tau, features_df_encoded).
     """
-    from run_dgp_sweep import build_generator_config, sample_config
+    from sweep_dgp import build_generator_config, sample_config
 
     rng_cfg = np.random.default_rng(seed)
     sc = sample_config(0, rng_cfg)

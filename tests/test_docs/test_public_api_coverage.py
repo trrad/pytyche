@@ -57,7 +57,6 @@ PUBLIC_MODULES: tuple[str, ...] = (
     "pytyche.analysis",
     "pytyche.viz",
     "pytyche.calibrate",
-    "pytyche.target.sequential",
     "pytyche.generators",
     "pytyche.contracts",
     "pytyche.diagnostics.run_monitor",

@@ -94,9 +94,6 @@ _LAZY: dict[str, str] = {
     "PROFILES": "pytyche.generators.scenarios",
     "TEMPLATES": "pytyche.generators.scenarios",
     "build_catalog": "pytyche.generators.scenarios",
-    # TARGET
-    "run_sequential_targeting": "pytyche.target.sequential",
-    "TargetingSimConfig": "pytyche.target.sequential",
 }
 
 if TYPE_CHECKING:
@@ -175,10 +172,6 @@ if TYPE_CHECKING:
     from pytyche.generators.api import generate  # noqa: F401
     from pytyche.generators.scenarios import PROFILES, TEMPLATES, build_catalog  # noqa: F401
     from pytyche.setup import SetupReport, check_setup  # noqa: F401
-    from pytyche.target.sequential import (  # noqa: F401
-        TargetingSimConfig,
-        run_sequential_targeting,
-    )
 
 
 def __getattr__(name: str):
@@ -249,8 +242,6 @@ __all__ = [
     "Experiment", "CellObservation",
     "NextRoundPlan", "GraduationCandidate",
     "GraduationRule", "ExpectedLossRule",
-    # TARGET
-    "run_sequential_targeting", "TargetingSimConfig",
     # CONTRACTS
     "ClaimLevel", "Decision", "ObservedExperimentData", "AnalysisResult",
     "CalibrationRecord", "CalibrationTruth", "CalibrationBundle",

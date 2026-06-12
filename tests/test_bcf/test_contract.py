@@ -331,7 +331,6 @@ def test_postrename_top_level_public_imports_resolve() -> None:
         OracleConfig,
         RecommendationSummary,
         ScenarioScorecard,
-        TargetingSimConfig,
         build_catalog,
         calibrate,
         compare_variants,
@@ -342,7 +341,6 @@ def test_postrename_top_level_public_imports_resolve() -> None:
         fit_hurdle_bcf,
         generate,
         recommendation_summary,
-        run_sequential_targeting,
     )
 
 
@@ -542,8 +540,6 @@ def test_postrename_top_level_dunder_all_matches_d6() -> None:
         "generate", "TEMPLATES", "PROFILES", "build_catalog",
         # CALIBRATE
         "calibrate", "OracleConfig", "ScenarioScorecard", "compute_scorecard",
-        # TARGET
-        "run_sequential_targeting", "TargetingSimConfig",
         # CONTRACTS
         "ClaimLevel", "Decision", "ObservedExperimentData", "AnalysisResult",
         "CalibrationRecord", "CalibrationTruth", "CalibrationBundle",

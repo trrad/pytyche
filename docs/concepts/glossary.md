@@ -5,7 +5,7 @@ last-human-review: "2026-06-11"
 depends-on:
   - src/pytyche/contracts.py
   - src/pytyche/compare/variants.py
-  - src/pytyche/target/sequential.py
+  - src/pytyche/experiment
   - src/pytyche/bcf
   - src/pytyche/calibrate
 owner: tradcliffe

@@ -203,24 +203,6 @@ planted truth.
 
    pytyche.experiment.simulate
 
-Multi-round / adaptive enrichment
----------------------------------
-
-pytyche.target.sequential
-~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Sequential targeting via Thompson allocation — the multi-round loop
-driver. Consumes a fitted BCF posterior plus a policy-tree
-segmentation, recalibrates per the SBC corrections, and produces the
-next round's per-segment propensities (clipped for controls
-retention). The interpretability surface stakeholders read off.
-
-.. autosummary::
-   :toctree: _autosummary
-   :recursive:
-
-   pytyche.target.sequential
-
 Calibration
 -----------
 

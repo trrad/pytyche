@@ -344,3 +344,79 @@ class TestCalibrationOnPath:
         with pytest.raises(ValueError):
             next(exp)
         assert exp.history == []
+
+
+def _real_data_generator(n_per_variant: int):
+    """Production real-data shape: ``(observed, None)`` — no planted truth."""
+
+    def generate(round_idx, plan):
+        pattern = tuple(c.id for c in plan.cells)
+        data = _fit_round_data(
+            round_idx, n_per_variant=n_per_variant, cell_pattern=pattern
+        )
+        return data, None
+
+    return generate
+
+
+class TestRealDataMode:
+    """Real-data-mode integration: generator returns ``(data, None)``."""
+
+    @pytest.fixture(scope="class")
+    def calibrated_real_run(self):
+        exp = SequentialExperiment(
+            generator=_real_data_generator(N_PER_VARIANT),
+            schedule=FixedSchedule(per_round=2 * N_PER_VARIANT, n_rounds=2),
+            treatments=list(K2_NAMES),
+            calibration=_tiny_artifact(n_treatments=2),
+            seed=3,
+        )
+        per_round_warnings = []
+        for _ in range(2):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                next(exp)
+            per_round_warnings.append(list(caught))
+        return exp, per_round_warnings
+
+    def test_runs_end_to_end_with_no_truth_comparison(
+        self, calibrated_real_run
+    ):
+        exp, _ = calibrated_real_run
+        assert len(exp.history) == 2
+        for r in exp.history:
+            assert r.truth_comparison is None
+            assert r.next_recommendation is not None
+            assert [o.id for o in r.cell_observations] == [
+                c.id for c in r.cells_shipped
+            ]
+
+    def test_artifact_applied_with_no_calibration_warning(
+        self, calibrated_real_run
+    ):
+        exp, per_round_warnings = calibrated_real_run
+        assert all(r.posterior.is_calibrated for r in exp.history)
+        assert not [
+            w
+            for ws in per_round_warnings
+            for w in ws
+            if issubclass(w.category, UncalibratedWarning)
+        ]
+
+    def test_one_warning_when_calibration_skipped(self):
+        exp = SequentialExperiment(
+            generator=_real_data_generator(N_PER_VARIANT),
+            schedule=FixedSchedule(per_round=2 * N_PER_VARIANT, n_rounds=1),
+            treatments=list(K2_NAMES),
+            seed=4,
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = next(exp)
+        assert r.truth_comparison is None
+        uncalibrated = [
+            w
+            for w in caught
+            if issubclass(w.category, UncalibratedWarning)
+        ]
+        assert len(uncalibrated) == 1

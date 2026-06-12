@@ -372,8 +372,53 @@ Owner re-review rounds (live, three iterations):
   design notes — never stage those here); that doc may also embed the
   GIF — it's a shared _static reference, no move needed.
 
-NEXT: owner re-review (page on :8800 — pandas-styled tables w/ furo
-CSS, figures, GIF, trimmed prose; live notebook on :8899). 9.6
-review-state is the OWNER's. Then §10 deletion (13.2 parity smoke
-BEFORE 10.2), §11–§14, verify → sync → archive. Owner findings queue:
-stale first-hurdle-bcf-fit, 4.4 from_directory deviation.
+## Batch 13a (2026-06-12) — policy-tree stacked-leaf fill + legend [owner idea]
+
+plot_policy_tree leaves now fill as stacked per-arm bands proportional
+to Thompson shares (leader first) + arm legend; flat leader tint
+replaced. Real bug found by LOOKING: clipping bands by the live text
+patch breaks under savefig(bbox_inches="tight") (axes origin shifts
+after zorder-1 bands clip against pre-shift geometry) — fixed by
+freezing the rounded clip path into data coords. Band-proportionality
++ legend tests added (viz 19 passed); GIF + 3 panels re-rendered from
+the pickled extracts; site rebuilt. Commit f78b2d6.
+
+## Batch 13b (2026-06-12) — §10 deletion + §13 verification [10.1–10.4, 13.2, 13.3]
+
+- **13.2 parity smoke RAN PRE-DELETION (the gate for 10.2):**
+  clustered_realistic K=2, effect_scale 1.0, 2 rounds × 2k, seeds
+  11/23/47, matched BCF settings; public side via custom K=2
+  plan-driven generator mirroring the legacy realization; legacy
+  scored like-for-like (shipped tree applied deterministically to
+  cumulative visitors). Ranges interleave: rmse 9.09–9.61 vs
+  9.52–9.87; acc 0.695–0.801 vs 0.705–0.799; rpv_policy 11.08–11.83
+  vs 11.11–11.89; DGP-only uniform/oracle agree as predicted. Both
+  capture ~87–97% of oracle-over-uniform. PASS.
+- **10.1 relocation:** scripts/sweep_dgp.py carries the verbatim
+  DGP-class closure (oracle_bias_test.py is a second surviving
+  consumer beyond calibration_sweep_v2 — shared module over inline);
+  stream-identity pinned (5 draws/sampler asdict-equal vs original).
+- **10.2 deletion total:** target/ package + 3 scripts; __init__
+  lazy-map/TYPE_CHECKING/__all__; test_contract + coverage-list
+  touchpoints; public.rst legacy section, internal.rst section,
+  glossary depends-on → src/pytyche/experiment, research docstring;
+  stale autosummary stubs. 10.3 ran as red-first SCAFFOLDING then was
+  removed (owner ruling: no permanent we-deleted-it test; it caught a
+  __pycache__ namespace-package leftover en route). 10.4: dvc/params
+  grep clean, CLI surface unchanged.
+- **13.3:** TestRealDataMode (3 statistical tests, 178s) — calibrated
+  (data, None) e2e: truth_comparison None, artifact applied, zero
+  warnings; uncalibrated 1-round: exactly one UncalibratedWarning.
+- **Pre-existing breakage fixed:** yesterday's validator hardening
+  (unquoted-date rejection, 1892bf1) landed without its sweep — 18
+  fast-tier docs tests failed on fixture/live-corpus unquoted dates.
+  Quoted 4 test fixtures + 12 live docs; added the missing rejection
+  test (test_unquoted_yaml_date_fails). Fast tier 1300 passed.
+
+NEXT: 13.1/13.4 formalization (map executed-build + contract-suite
+evidence; run the L1 contract layers once), 12.2 performance section
+in sequential-targeting.md from the 9.1 GPU numbers (+12.1 remainder
+note), §11 gate runs, then §14 (validate, /opsx:verify, wheel check,
+uv sync check, 14.5 sweep) → sync → archive. OWNER items: 9.6 + 14.6
+review-state bumps, 11.5 glossary bump, 4.4 deviation acceptance.
+Owner findings queue: stale first-hurdle-bcf-fit doc.
