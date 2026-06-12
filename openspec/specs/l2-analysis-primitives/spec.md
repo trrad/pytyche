@@ -86,7 +86,7 @@ The 30% zero-density threshold is a semi-reasonable starting point pending empir
 
 Every posterior result type (`HurdleBCFResult`, `ContinuousBCFResult`, `BinaryBCFResult`) SHALL expose the following analysis methods:
 
-- `analyze(**kwargs) -> AnalysisResult` — kwargs forward to the embedded policy-tree fit (`max_depth`, `min_segment_share`, `n_bootstrap`, `bootstrap_seed`). Hypothesis-declared segmentation is NOT an L2 `analyze` parameter: declared segments are analyzed compositionally via `recommendation_summary(treatment, segment=...)` / `thompson_allocation(segments=[...])` with caller-constructed rules; the PM-facing hypothesized-segments convenience ships with the L1 surface (owner decision, 2026-06-11 — see design.md).
+- `analyze(**kwargs) -> AnalysisResult` — kwargs forward to the embedded policy-tree fit (`max_depth`, `min_segment_share`, `n_bootstrap`, `bootstrap_seed`). Hypothesis-declared segmentation is NOT an L2 `analyze` parameter: declared segments are analyzed compositionally via `recommendation_summary(treatment, segment=...)` / `thompson_allocation(segments=[...])` with caller-constructed rules. The PM-facing hypothesized-segments convenience was subsequently dropped from the L1 v0.2 constructor as well (owner decision 2026-06-11) — it ships as a follow-up change building on the declared level-partition design recorded in the archived `pytyche-l2-power-user-api` design.md.
 - `fit_policy_tree(max_depth=3, min_segment_share=0.10, **kwargs) -> PolicyTreeResult`
 - `thompson_allocation(segments, epsilon=0.02) -> dict[int, dict[str, float]]` — `epsilon` is the internal Thompson safety-net floor (`ε/K` per active treatment in the per-leaf allocation). It is NOT the user-facing controls-retention dial; controls retention is `min_control_weight` / `min_explore_weight` at the L1 `pt.sequential_experiment` surface. Documented here for transparency; rarely worth overriding. See `api-design-notes` §11 three-layer reconciliation.
 - `apply_calibration(calibration: Calibration) -> <same result type>` (returns new instance with calibration applied)
@@ -277,7 +277,7 @@ At K = 2 the rule reduces to the existing `δ > 0` decision, so the binary-arm b
 
 ### Requirement: Calibration artifact carries the v0.2 minimal contract
 
-`apply_calibration(calibration)` consumes a `Calibration` instance; this change SHALL own the type's v0.2 minimal shape (the `sequential-experiment-api` change adds the `from_sweep(name_or_path)` / `skip()` registry constructors and the shipped artifact on top of it — they are NOT part of this change).
+`apply_calibration(calibration)` consumes a `Calibration` instance; this capability SHALL own the type's v0.2 minimal shape. (Constructor split per owner decisions 2026-06-11: this change adds NO constructor — the no-calibration choice is spelled `None` everywhere (a drafted `Calibration.skip()` sentinel was dropped by a second owner ruling the same day); the `from_sweep(name_or_path)` registry constructor, the artifact JSON schema, and the shipped artifact are owned by the parallel calibration-track change.)
 
 `Calibration` SHALL be a frozen dataclass at canonical home `pytyche.calibrate.Calibration`, re-exported as `pt.Calibration`, carrying:
 
@@ -286,6 +286,8 @@ At K = 2 the rule reduces to the existing `δ > 0` decision, so the binary-arm b
 - `applies_to(observed: ObservedExperimentData) -> bool` — `True` iff the observed data's regime matches the artifact's metadata (`observed.metric` equals `metric` and `len(observed.variants)` equals `n_treatments`)
 
 `posterior.apply_calibration(calibration)` SHALL raise `ValueError` naming the mismatched dimension(s) when `calibration.applies_to(posterior.observed)` is `False`. The regime check fires before the K ≥ 3 `NotImplementedError` guard is relevant (a K = 2 artifact applied to a K = 3 posterior fails the regime check first).
+
+The no-calibration choice SHALL be spelled `None`: the L1 `pt.sequential_experiment(calibration=...)` parameter defaults to `None` (see the `experiment-recommendation` capability for the engine semantics: warn-once + `is_calibrated == False` labeling), matching the fit entry points' `calibration: Calibration | None = None` keyword. `Calibration` SHALL NOT grow a skip constructor. `posterior.apply_calibration(None)` SHALL raise `TypeError` — `None` is the absence of a calibration choice, not an artifact; an uncalibrated posterior is one you never applied a calibration to. One enforcement point — the fit entry points' kwarg only delegates when non-None, so it never produces this error on the default path.
 
 #### Scenario: Calibration is importable at the canonical path
 - **WHEN** `from pytyche.calibrate import Calibration` and `from pytyche import Calibration` are executed in a fresh interpreter
@@ -301,3 +303,8 @@ At K = 2 the rule reduces to the existing `δ > 0` decision, so the binary-arm b
 - **GIVEN** a K = 2 posterior fit on `metric="conversion_rate"` and a `Calibration` fitted on `metric="revenue_per_visitor"` at `n_treatments=2`
 - **WHEN** `posterior.apply_calibration(calibration)` is called
 - **THEN** `ValueError` is raised naming the mismatched metric
+
+#### Scenario: apply_calibration rejects None
+- **GIVEN** any posterior result type
+- **WHEN** `posterior.apply_calibration(None)` is called
+- **THEN** `TypeError` is raised (an artifact is required; an uncalibrated posterior is one you never applied a calibration to)

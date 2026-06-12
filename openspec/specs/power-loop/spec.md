@@ -25,24 +25,32 @@ The kernel SHALL be reusable by sibling sweep scripts via in-directory import (`
 - **THEN** each imports `generate_and_fit` from `run_bcf_diagnostics` (sibling import)
 - **AND** neither reimplements the generate→fit chain inline
 
-(Note: `scripts/calibration_sweep_v2.py` does its own inline BCF fit because it consumes `SweepConfig`/`build_generator_config` from `run_dgp_sweep.py` instead of the fixed-template `generate_and_fit` interface. The two sweep scripts answer different DGP-variation questions and use distinct kernels.)
+(Note: `scripts/calibration_sweep_v2.py` does its own inline BCF fit because it uses the variable-DGP `SweepConfig` / `build_generator_config` machinery instead of the fixed-template `generate_and_fit` interface; with the targeting-eval scripts retired, those helpers live in `scripts/sweep_dgp.py` — the variable-DGP-class module owned by the calibration-sweep family, imported by `calibration_sweep_v2.py` and the `oracle_bias_test.py` research script — rather than imported from `run_dgp_sweep.py`. The two sweep scripts answer different DGP-variation questions and use distinct kernels.)
 
 ### Requirement: Three sweep families, each canonical for its own question
 
 The pytyche sweep landscape SHALL contain three distinct families, each canonical for its question:
 
-| Family | Canonical script | Question |
+| Family | Canonical entry | Question |
 |---|---|---|
 | Raw BCF capability | `scripts/run_bcf_sweep.py` | "Does GPU BCF recover effects across (N, effect_scale, baseline_rate)?" |
 | SBC calibration training | `scripts/calibration_sweep_v2.py` (variable-DGP, default) and `scripts/calibration_sweep.py` (fixed-template, prior-sensitivity specialist via `--sweep-hyperparams`) | "What's R(p) for the BCF posterior?" |
-| Targeting policy evaluation | `scripts/run_dgp_sweep.py` (variable-DGP) and `scripts/run_targeting_sweep.py` (fixed-template) | "How does Thompson allocation perform end-to-end?" |
+| Targeting policy evaluation | `pt.sequential_experiment` in sim mode — the per-run primitive; `TruthComparison` carries the policy-vs-oracle metrics (`rpv_policy`/`rpv_uniform`/`rpv_oracle`, `policy_accuracy`, `oracle_gap_rpv`) | "How does Thompson allocation perform end-to-end?" |
+
+The targeting-policy-evaluation family's legacy script harness (`scripts/run_sequential_targeting.py`, `scripts/run_targeting_sweep.py`, `scripts/run_dgp_sweep.py` on `pytyche.target.sequential`) was retired by the `sequential-experiment-api` change — its validation role concluded (decision-quality metrics validated at K = 2 under the adaptive regime), and the public L1 loop is now the canonical surface for the question. A many-seed sweep harness over the public loop (multi-round adaptive-regime SBC) lands with the parallel calibration-track change.
 
 Each family has stable named entry points; consolidating across families is out of scope (per design D11 each answers a different question, and the shape isn't usefully shared across families).
 
 #### Scenario: Canonical scripts exist and are executable
-- **WHEN** `python scripts/run_bcf_sweep.py --help`, `python scripts/calibration_sweep_v2.py --help`, `python scripts/calibration_sweep.py --help`, `python scripts/run_dgp_sweep.py --help`, and `python scripts/run_targeting_sweep.py --help` are invoked
+- **WHEN** `python scripts/run_bcf_sweep.py --help`, `python scripts/calibration_sweep_v2.py --help`, and `python scripts/calibration_sweep.py --help` are invoked
 - **THEN** each prints usage without crashing
 - **AND** each documents its purpose in the docstring
+
+#### Scenario: Targeting evaluation runs through the public loop
+- **GIVEN** a sim-mode `pt.sequential_experiment` over a truth-returning generator
+- **WHEN** rounds advance
+- **THEN** each round's `Experiment.truth_comparison` carries the policy-vs-oracle evaluation the retired scripts used to produce (`rpv_policy`, `rpv_uniform`, `rpv_oracle`, `policy_accuracy`, `oracle_gap_rpv`, `cate_rmse`)
+- **AND** no script under `scripts/` imports `pytyche.target`
 
 ### Requirement: SBC sweep produces aggregate.csv consumable by fit_sbc_correction
 
@@ -80,23 +88,23 @@ A successful run of `calibration_sweep[_v2].py` SHALL produce an `aggregate.csv`
 The end-to-end power loop SHALL traverse three stages with stable artifact schemas: `sweep → corrections → apply`:
 
 1. `runpod_sweep.py launch / collect` produces `runs/cal_sweep_*/aggregate.csv`
-2. `fit_sbc_correction.py runs/cal_sweep_*/aggregate.csv` produces `corrections/{ptau_correction.json, coverage_correction.json}`
-3. `TargetingSimConfig(sbc_correction_path=...)` consumes the corrections at deployment time via `pytyche.target.sequential._load_sbc_corrections / _apply_ptau_correction / _apply_coverage_correction`
+2. `fit_sbc_correction.py runs/cal_sweep_*/aggregate.csv` produces `corrections/{coverage_correction.json, scale_family_correction.json, ptau_correction.json}`
+3. Deployment-time consumption goes through the calibration artifact surface: `LayeredCalibrationCorrection.from_directory(corrections_dir, mode=...)` (`pytyche.calibrate.layered`) wrapped with regime metadata as a `pytyche.calibrate.Calibration`, applied via `posterior.apply_calibration(calibration)` (equivalently the fit entry points' `calibration=` kwarg)
+
+The legacy in-loop consumers (`pytyche.target.sequential._load_sbc_corrections` / `_apply_ptau_correction` / `_apply_coverage_correction`) were deleted with `target/sequential.py` (`sequential-experiment-api`). The `ptau_correction.json` artifact remains produced: its consumer is the p-curve extension of the `Calibration` artifact landing with the parallel calibration-track change (the v0.2 correction scope is intervals-only, so nothing consumes the p-curve in between — a deliberate, documented gap).
 
 The artifact at each stage MUST have a stable schema across changes that don't explicitly modify it. Schema changes require an explicit spec amendment.
 
 #### Scenario: ptau_correction.json schema
 - **WHEN** `fit_sbc_correction.py` produces `ptau_correction.json`
-- **THEN** the JSON contains the isotonic step function as `{"x": [...], "y": [...], "n_observations": int}` (or equivalent serialization that `_apply_ptau_correction` consumes)
-- **AND** the file is consumable by `pytyche.target.sequential._load_sbc_corrections` without raising
+- **THEN** the JSON contains the isotonic step function as `{"x": [...], "y": [...], "n_observations": int}` (the serialization the calibration-track p-curve extension consumes)
 
-#### Scenario: coverage_correction.json schema
-- **WHEN** `fit_sbc_correction.py` produces `coverage_correction.json`
-- **THEN** the JSON contains a step function mapping nominal coverage levels to actual empirical coverage
-- **AND** the file is consumable by `pytyche.target.sequential._apply_coverage_correction`
+#### Scenario: coverage corrections load through the calibration surface
+- **WHEN** `fit_sbc_correction.py` has produced a `corrections/` directory over a real sweep
+- **THEN** `LayeredCalibrationCorrection.from_directory("corrections/", mode="layered")` loads it without raising
+- **AND** the loaded correction carries the coverage step function and the scale-family parameters
 
-#### Scenario: end-to-end pipeline survives the path migration
-- **GIVEN** a complete pipeline run (sweep → corrections → targeting eval) at the post-migration paths
-- **WHEN** every step is invoked with the canonical pytyche.* paths
-- **THEN** every step succeeds at its expected exit code
-- **AND** the final targeting evaluation's calibration metrics are within the same range as a pre-migration baseline run on the same seeds (no behavioral drift introduced by the rename)
+#### Scenario: end-to-end pipeline applies at the public surface
+- **GIVEN** a complete `sweep → corrections` run
+- **WHEN** the loaded `LayeredCalibrationCorrection` is wrapped in a regime-matching `Calibration` and applied to a matching posterior via `posterior.apply_calibration(calibration)`
+- **THEN** every step succeeds and the calibrated posterior carries `is_calibrated == True` with interval summaries consulting the correction (per the `bcf-public-api` result-dataclass requirement)

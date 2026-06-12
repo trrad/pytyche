@@ -120,18 +120,17 @@ When `n_records_used == 0`, all metric fields except `n_records_total`, `n_recor
 - **THEN** `mean` is `float | None` and `median` is `float | None`
 - **AND** `mean is None` iff `median is None` (defined-together invariant)
 
-### Requirement: SBC corrections produced by `fit_sbc_correction.py` are consumed by sequential targeting
+### Requirement: SBC correction artifacts feed the calibration artifact surface
 
-The `fit_sbc_correction.py` script SHALL produce `ptau_correction.json` and `coverage_correction.json` artifacts whose schemas are the boundary contract between sweeps and deployment. `pytyche.target.sequential._load_sbc_corrections(path)` SHALL load these artifacts; `_apply_ptau_correction(p, corrections)` and `_apply_coverage_correction(level, corrections)` SHALL apply them inside `run_sequential_targeting`.
+The `fit_sbc_correction.py` script SHALL produce `coverage_correction.json`, `scale_family_correction.json`, and `ptau_correction.json` artifacts whose schemas are the boundary contract between sweeps and deployment. The coverage + scale-family pair SHALL load through `LayeredCalibrationCorrection.from_directory(path, mode=...)` (`pytyche.calibrate.layered`) — the payload the `pytyche.calibrate.Calibration` artifact wraps for application via `posterior.apply_calibration`. The `ptau_correction.json` probability-curve artifact remains produced for the p-curve extension of the `Calibration` artifact (parallel calibration-track change); the v0.2 correction scope is intervals-only, so it has no in-library consumer until then.
 
-#### Scenario: ptau_correction.json round-trips through load
-- **GIVEN** a `ptau_correction.json` produced by `fit_sbc_correction.py` over a real sweep
-- **WHEN** `_load_sbc_corrections(path)` is invoked
+#### Scenario: corrections directory round-trips through from_directory
+- **GIVEN** a `corrections/` directory produced by `fit_sbc_correction.py` over a real sweep
+- **WHEN** `LayeredCalibrationCorrection.from_directory("corrections/", mode="layered")` is invoked
 - **THEN** the load succeeds without raising
-- **AND** the returned dict has the keys consumed by `_apply_ptau_correction`
+- **AND** the returned correction carries the coverage step function and scale-family parameters the JSON files encode
 
-#### Scenario: Sequential targeting respects sbc_correction_path
-- **GIVEN** a `TargetingSimConfig(sbc_correction_path="corrections/")` and a real generated DGP
-- **WHEN** `run_sequential_targeting(config)` runs
-- **THEN** the per-round metrics include the corrected coverage rates (i.e., `_apply_coverage_correction` was invoked) and corrected p(τ>0) values (`_apply_ptau_correction` was invoked)
-- **AND** when `sbc_correction_path is None`, no correction is applied (falls back to the raw posterior calibration)
+#### Scenario: ptau artifact remains produced with a stable schema
+- **WHEN** `fit_sbc_correction.py` completes over a real sweep
+- **THEN** `ptau_correction.json` exists with the isotonic step-function serialization (`{"x": [...], "y": [...], "n_observations": int}`)
+- **AND** schema changes require an explicit spec amendment (the calibration-track p-curve work consumes this schema)
