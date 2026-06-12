@@ -1,7 +1,7 @@
 ---
 title: "Testing Philosophy"
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-11"
 depends-on:
   - tests
   - CLAUDE-AGENT.md
@@ -46,12 +46,14 @@ Tests are organized by **when the feedback is needed**, not just by type. Pytych
 
 | Tier | Speed Target | What Runs | Marker |
 |------|--------------|-----------|--------|
-| Fast | <5s | Pure data transforms, contract tests, non-MCMC unit tests | (no marker) |
-| Standard | <60s | sklearn fits, lightweight stats, JAX CPU compile-and-fit | (no marker) |
-| GPU | minutes | MCMC fits, end-to-end BCF, GPU JAX | `@pytest.mark.gpu` |
-| Calibration | hours | SBC sweeps, parameter recovery validation | on-demand |
+| Fast | ~20s (parallel, CPU JAX) | Pure data transforms, contract tests, non-MCMC unit tests | (no marker — unmarked means cheap) |
+| Standard | minutes | MCMC sampling, ML model fits, JAX CPU compile-and-fit | `@pytest.mark.statistical` |
+| GPU | minutes | GPU-required fits, end-to-end BCF fingerprints | `@pytest.mark.gpu` |
+| Calibration | hours | SBC sweeps, parameter recovery validation | `@pytest.mark.calibration` |
 
 Entry point: `./scripts/run-tests.sh [tier]` (see `CLAUDE.md` for tier definitions). The agent runs Fast/Standard on the inner write-modify-test cycle. GPU and Calibration tiers gate at logical checkpoints (subagent return, MR, manual). The agent is never blocked waiting for slow tests during implementation.
+
+The tier filter is marker-driven, so **markers are the tier's contract**: an unmarked MCMC test silently lands in the fast tier and degrades it for everyone. Two mechanical guards back the convention (`tests/conftest.py`): `integration` implies `statistical` at collection time, and a duration tripwire fails any unmarked test exceeding `PYTYCHE_TIER_TRIPWIRE_SECONDS` (default 20s) in a single phase — setup included, which is what catches fit-running module-scope fixtures.
 
 For per-test-cost profiling before running broader suites, see `CLAUDE.md` § "Running tests during development".
 
@@ -150,6 +152,53 @@ Statistical code requires a different testing approach. The tolerance IS the des
 | BUSINESS | Context-dependent | Decision-relevant effect sizes |
 
 The assertion `abs(posterior_mean - true_value) < RECOVERY` means "the model must recover the true parameter within 0.1." This is a testable contract, not a vague aspiration.
+
+---
+
+## Named Patterns
+
+Patterns that earned their place across the multi-arm and L2 changes.
+Use them by name in test designs.
+
+### Identity-pin for thin wrappers
+
+When a public symbol is a re-export or a delegate to the same function
+object, equality of outputs is true by construction — output-equality
+suites test the test. Pin the delegation by identity
+(`pt.fit_policy_tree is pytyche.analysis.fit_policy_tree`) plus ONE
+behavioral smoke through the public name. Five output-equality suites
+for five re-exports is the anti-pattern.
+
+### Bridge tests transfer fingerprints
+
+Expensive numerical fingerprints (GPU MCMC baselines) stay pinned on the
+private raw-array cores. A cheap bridge test pins the public wrapper
+bit-identical to its core on the same inputs. The composition transfers
+the baseline guarantee to the public surface without re-recording
+baselines every time the wrapper plumbing changes — and pure
+name-surface or wiring changes provably can't touch numerics.
+
+### GPU gate cadence
+
+GPU fingerprints re-run at numerics-adjacent section boundaries only —
+never per batch, never to confirm a rename, never concurrent with any
+other JAX process. The task tick states which it was ("not
+numerics-adjacent: no GPU re-run").
+
+### Content-not-format for presentation surfaces
+
+Reprs, prose summaries, and printed output are presentation, not
+contract. Tests assert key CONTENT is present (the decision, the
+numbers, the treatment name) and the rough shape (multi-line vs row) —
+never exact formatting. The format can be polished without breaking
+tests; a NaN-bearing input must repr without raising.
+
+### Parametrize over modes, don't duplicate suites
+
+When one surface has modes (`pooling="joint" | "independent"`), the
+behavioral suite parametrizes over the mode; mode-specific behavior
+gets targeted tests. Copy-pasted per-mode suites drift apart and double
+the maintenance surface.
 
 ---
 

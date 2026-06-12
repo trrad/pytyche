@@ -180,23 +180,31 @@ def _parse_frontmatter(path: Path) -> dict[str, Any]:
             "frontmatter must be a YAML mapping; "
             f"got {type(parsed).__name__}",
         )
-    return _normalize_for_schema(parsed)
+    try:
+        return _normalize_for_schema(parsed)
+    except ValueError as e:
+        raise FrontmatterError(path, str(e)) from e
 
 
 def _normalize_for_schema(data: dict[str, Any]) -> dict[str, Any]:
-    """Coerce YAML-native types into schema-friendly forms.
+    """Reject YAML-native dates rather than coercing them.
 
-    YAML's safe_load parses ISO dates as `datetime.date`. Our schema
-    declares `last-human-review` as a string with format=date and an ISO
-    regex pattern; convert any date object back to its ISO string so the
-    pattern check fires. We do not invent dates that weren't in the
-    source — `not-a-date` stays the string `not-a-date` and the pattern
-    check rejects it.
+    YAML's safe_load parses an UNQUOTED ISO date as `datetime.date`.
+    The earlier behavior silently coerced it back to a string for the
+    schema check — which masked a real failure: myst-nb cannot
+    JSON-serialize a date object in notebook metadata, so any doc with
+    `{code-cell}` blocks crashes the sphinx build (observed 2026-06-12
+    on a freshly drafted concept doc). The source must quote the date.
     """
     out = dict(data)
     raw = out.get("last-human-review")
     if isinstance(raw, datetime.date):
-        out["last-human-review"] = raw.isoformat()
+        raise ValueError(
+            "last-human-review must be a quoted string "
+            f'("{raw.isoformat()}"), not a bare YAML date — unquoted '
+            "dates break myst-nb's notebook-metadata serialization for "
+            "docs with executed code cells"
+        )
     return out
 
 

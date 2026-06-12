@@ -30,6 +30,7 @@ import jax
 import jax.numpy as jnp
 from bartz.jaxext import truncated_normal_onesided
 from jax import lax, random
+from tqdm import tqdm
 
 from pytyche.bcf.kernels import (
     _contract_tau_basis,
@@ -1076,7 +1077,8 @@ def _gfr_single_chain_sweep(
 
 
 def _gfr_warmstart(carry, shared, num_sweeps, n,
-                    alpha_mu, beta_mu, alpha_tau, beta_tau, max_depth):
+                    alpha_mu, beta_mu, alpha_tau, beta_tau, max_depth,
+                    *, progress: bool = False):
     """Run GFR warm-start sweeps across all chains.
 
     Uses a Python loop over sweeps (each sweep is JIT'd). Each chain
@@ -1090,6 +1092,7 @@ def _gfr_warmstart(carry, shared, num_sweeps, n,
     n : number of observations
     alpha_mu, beta_mu, alpha_tau, beta_tau : tree prior hyperparameters
     max_depth : maximum tree depth
+    progress : render a tqdm sweep bar on stderr; fully silent when False
     """
     (X_binned, max_split, y_log, basis, conv_mask,
      mu_pnt, tau_pnt, _msl) = shared
@@ -1114,15 +1117,27 @@ def _gfr_warmstart(carry, shared, num_sweeps, n,
         return jax.vmap(per_chain)(carry)
 
     sweep_times: list[dict[str, Any]] = []
-    for sweep in range(num_sweeps):
-        t_sweep = time.time()
-        carry = one_gfr_sweep(carry)
-        # Quick tau_0 diagnostic (index 13 in new carry)
-        tau0_vals = carry[13]  # tau_0 per chain
-        sweep_sec = time.time() - t_sweep
-        sweep_times.append({"sweep": sweep + 1, "seconds": round(sweep_sec, 2)})
-        print(f"  GFR sweep {sweep + 1}/{num_sweeps}: "
-              f"sigma2={float(jnp.mean(1.0 / jnp.maximum(tau0_vals, 1e-10))):.4f} ({sweep_sec:.1f}s)",
-              flush=True)
+    bar = tqdm(
+        total=num_sweeps, desc="GFR warm-start", disable=not progress,
+        leave=False,
+    )
+    try:
+        for sweep in range(num_sweeps):
+            t_sweep = time.time()
+            carry = one_gfr_sweep(carry)
+            # Async dispatch returns before the device finishes — block so
+            # the recorded per-sweep time measures completed work.
+            carry = jax.block_until_ready(carry)
+            sweep_sec = time.time() - t_sweep
+            sweep_times.append(
+                {"sweep": sweep + 1, "seconds": round(sweep_sec, 2)}
+            )
+            if progress:
+                tau0_vals = carry[13]  # tau_0 per chain
+                sigma2 = float(jnp.mean(1.0 / jnp.maximum(tau0_vals, 1e-10)))
+                bar.set_postfix(sigma2=f"{sigma2:.4f}")
+            bar.update(1)
+    finally:
+        bar.close()
 
     return carry, sweep_times

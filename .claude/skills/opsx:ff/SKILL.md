@@ -112,7 +112,15 @@ Fast-forward through artifact creation - generate everything needed to start imp
     With file path: openspec/changes/<name>/specs/<cap>/spec.md]
    ```
 
-   **Target: under 2K tokens.** This is a compression of the full artifact chain. The subagent reads the full specs/design/tasks from disk — the orchestrator only needs this brief for dispatch decisions.
+   **Target: under 2K tokens at ff time.** This is a compression of the full artifact chain. The subagent reads the full specs/design/tasks from disk — the orchestrator only needs this brief for dispatch decisions.
+
+   **During apply the brief stays CURATED, not chronological:** it
+   accumulates owner decisions (with rationale in the owner's terms),
+   constraints, and implementation learnings — the dispatch-context that
+   future batches and subagents must know. Batch-by-batch progress and the
+   `NEXT:` line live in a separate `progress.md` with a rolling window
+   (full detail for the last ~2 batches, one-liners older — detail lives
+   in commits). See `opsx:apply`'s batch-close protocol.
 
 **Output**
 
@@ -141,7 +149,7 @@ The section should include:
 - Interface/type signatures for each requirement that introduces or modifies a contract
 - The mapping: "Requirement X → produces interface Y with these input/output types"
 - Any existing types being modified (reference standing specs)
-- For non-TypeScript areas: column schemas (dbt), data contracts (pytyche), etc.
+- For pytyche: data contracts — frozen dataclass field sets, array shapes/dtypes, reserved column names — rather than interface signatures
 
 This section is the bridge between spec intent and compiler enforcement. A good design artifact makes it clear what types the compiler will reject if the implementer deviates from the spec.
 
@@ -154,6 +162,14 @@ When creating delta specs, check if a standing spec already exists for the capab
 - Use `## MODIFIED Requirements` to extend existing requirements with new scenarios
 - Use `## ADDED Requirements` only for genuinely new requirements
 - This prevents "ADDED" requirements that already exist in standing specs
+- **The inverse error is worse and validates silently**: a `MODIFIED`
+  requirement with NO standing-spec counterpart passes `openspec validate`
+  but fails at sync time. For every MODIFIED requirement, confirm the
+  EXACT requirement heading exists in the standing spec — if not, it's
+  ADDED. (Hit twice during pytyche-l2-power-user-api.)
+- **Doc frontmatter `depends-on` must never reference `openspec/changes/...`
+  paths** — they vanish at archive and break the frontmatter validator.
+  Depend on the durable source paths instead.
 
 **Tasks Artifact — TDD-Phase Grouping**
 
@@ -161,7 +177,7 @@ When creating `tasks.md`, follow the `rules` from project config (`openspec/conf
 
 - **Behavior-oriented tasks**: Name tasks after behaviors (from spec requirements), not files. Each task is a testable behavior, not "Create X.ts".
 - **Test → Implementation phasing**: Group tasks into alternating "Tests" and "Implementation" sections per module. Test-phase tasks write failing tests (RED). Implementation-phase tasks make tests pass (GREEN). This enforces TDD structurally.
-- **Phase exceptions**: Setup, integration/wiring, pure config, dbt, and verification tasks don't need test/implementation splitting — group them standalone.
+- **Phase exceptions**: Setup, integration/wiring, pure config, docs, and verification tasks don't need test/implementation splitting — group them standalone.
 - Read the `rules` field from `openspec instructions tasks --json` for the full format specification with examples.
 
 **Guardrails**

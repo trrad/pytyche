@@ -1,7 +1,7 @@
 ---
 title: pytyche
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on:
   - README.md
 owner: tradcliffe
@@ -75,8 +75,8 @@ drift list, and the per-doc `last-human-review` audit.
 
 ## Project status
 
-Pre-v0.1. The public API is the curated Reference surface; internal
-modules may change without notice. MIT licensed; source on
+Alpha (v0.1.0.dev). The public API is the curated Reference surface
+and is stabilizing; internal modules may change without notice. MIT licensed; source on
 [GitLab](https://gitlab.com/tradcliffe2/tyche).
 
 ```{toctree}

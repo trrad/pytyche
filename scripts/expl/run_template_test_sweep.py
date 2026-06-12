@@ -51,7 +51,7 @@ def _short_sha() -> str:
 def run_one(template_name: str, seed: int, out_root: Path) -> dict:
     """Generate data, fit BCF, save artifacts. Return summary dict."""
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     t0 = time.perf_counter()
     tmpl_fn = TEMPLATES[template_name]
@@ -109,7 +109,7 @@ def run_one(template_name: str, seed: int, out_root: Path) -> dict:
         num_chains=NUM_CHAINS,
     )
 
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
     fit_time = time.perf_counter() - t0 - data_gen_time
 
     # Save artifacts. Mirror calibration_sweep_v2's layout so the existing

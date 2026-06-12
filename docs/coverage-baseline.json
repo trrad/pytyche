@@ -1,4 +1,4 @@
 {
   "public_api_docstring_coverage": 0.98,
-  "note": "Measured 2026-06-03 at change-application time (72/73 = 0.9863 across the curated D3 modules + their non-private submodules). Floor at 2dp so the measured ratio stays at or above the baseline; stable-or-increasing thereafter."
+  "note": "Re-measured 2026-06-12 by sequential-experiment-api (113/114 = 0.9912 across the extended curated surface: + experiment.sequential, experiment.experiment, experiment.recommendation, experiment.simulate). Floor at 2dp stays 0.98; stable-or-increasing thereafter. Sole undocumented symbol: pytyche.target.sequential.SimulationResult (pre-existing; retires with the section-10 deletion)."
 }

@@ -75,7 +75,7 @@ def _doc(title: str, last_review: str, depends_on: list[str]) -> str:
         "---\n"
         f"title: {title}\n"
         "review-state: drafting\n"
-        f"last-human-review: {last_review}\n"
+        f"last-human-review: \"{last_review}\"\n"
         f"{deps_block}\n"
         "owner: tradcliffe\n"
         "---\n\n"

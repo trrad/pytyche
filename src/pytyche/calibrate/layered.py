@@ -26,7 +26,7 @@ from pytyche.calibrate._correction_io import invert_correction
 class _HasCateDraws(Protocol):
     """Structural type for the result argument of :func:`apply_layered_calibration`.
 
-    Both ``JointGPUBCFResult`` and ad-hoc test/eval stubs (``SimpleNamespace``)
+    Both ``HurdleBCFResult`` and ad-hoc test/eval stubs (``SimpleNamespace``)
     that carry the posterior CATE draws satisfy this protocol.
     """
 

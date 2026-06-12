@@ -11,10 +11,13 @@ Python dispatch between iterations.
 
 Public API
 ----------
-- ``fit_continuous_bcf`` — entry point returning ``ContinuousGPUBCFResult``.
+- ``fit_continuous_bcf`` — observed-based entry point returning ``ContinuousBCFResult``.
 
 Internal helpers
 ----------------
+- ``_fit_continuous_bcf`` — raw-array private core (called by the public
+  wrapper and by internal callers such as
+  ``pytyche.bcf.hurdle.compose``).
 - ``_sigma2_prior_params`` — inverse-gamma prior for σ² (df=3, scale=df).
 - ``_init_mu_forest`` — initialize prognostic forest state.
 - ``_init_tau_forest`` — initialize treatment-effect forest state with
@@ -34,9 +37,11 @@ both helpers are imported at module top and there is no circular dependency.
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from dataclasses import replace
 from functools import partial
+from typing import TYPE_CHECKING, Literal
 
 import jax
 import jax.numpy as jnp
@@ -51,22 +56,122 @@ from bartz.mcmcstep import (
 )
 from jax import lax, random
 
-from pytyche.bcf.config import ContinuousGPUBCFResult, GPUBCFConfig
+from pytyche._internal.extraction import extract_fit_arrays, require_feature_columns
+from pytyche._internal.observed import freeze_observed
+from pytyche.bcf.config import ContinuousBCFResult, GPUBCFConfig
 from pytyche.bcf.preprocess import _compute_basis, _preprocess_covariates
+from pytyche.setup import _warn_if_no_cuda
+
+if TYPE_CHECKING:
+    from pytyche.calibrate.artifact import Calibration
+    from pytyche.contracts import ObservedExperimentData
+
+_VALID_COPY_MODES: tuple[str, ...] = ("view", "deep", "ref")
 
 # ---------------------------------------------------------------------------
-# Phase 1: Continuous BCF
+# Phase 1: Continuous BCF — public observed-based wrapper
 # ---------------------------------------------------------------------------
 
 
 def fit_continuous_bcf(
+    observed: ObservedExperimentData,
+    *,
+    observed_copy: Literal["view", "deep", "ref"] = "view",
+    calibration: Calibration | None = None,
+    seed: int = 0,
+    **kwargs,
+) -> ContinuousBCFResult:
+    """Fit continuous-outcome BCF on observed experiment data.
+
+    Accepts an :class:`~pytyche.contracts.ObservedExperimentData` and
+    dispatches to the private raw-array core ``_fit_continuous_bcf``.
+
+    Args:
+        observed: Observed experiment data.
+        observed_copy: Copy mode for stashing the observed data on the result.
+            ``'view'`` (default) — zero-copy read-only view; ``'deep'`` —
+            independent deep copy; ``'ref'`` — identity (no copy).
+        calibration: Optional SBC-fitted artifact applied post-fit —
+            sugar for ``.apply_calibration(calibration)`` on the returned
+            result (one application path; the kwarg adds no numerics).
+            ``None`` (default) returns the raw posterior.
+        seed: Random seed forwarded to :class:`~pytyche.bcf.config.GPUBCFConfig`
+            as ``random_seed``.
+        **kwargs: Additional keyword arguments forwarded to
+            :class:`~pytyche.bcf.config.GPUBCFConfig`.
+
+    Returns:
+        :class:`~pytyche.bcf.config.ContinuousBCFResult` with ``observed``
+        set to the stashed snapshot; calibrated iff ``calibration`` was
+        supplied.
+
+    Raises:
+        ValueError: If any variant contributes zero rows (missing treatment
+            level), or — propagated from ``apply_calibration`` — if a
+            supplied ``calibration``'s fitted regime does not match the
+            observed data.
+        NotImplementedError: If K >= 3 (use ``fit_hurdle_bcf`` for multi-arm).
+        TypeError: If ``**kwargs`` contains unknown
+            :class:`~pytyche.bcf.config.GPUBCFConfig` field names.
+    """
+    _warn_if_no_cuda()
+
+    # --- Extract arrays from observed ---
+    extract = extract_fit_arrays(observed)
+    require_feature_columns(extract)
+    K = len(observed.variants)
+
+    # --- Missing-level guard (before config construction) ---
+    observed_levels = sorted(int(v) for v in np.unique(extract.Z.astype(int)).tolist())
+    expected_range = list(range(K))
+    if observed_levels != expected_range:
+        raise ValueError(
+            f"Every treatment level 0..{K - 1} must appear in the observed data. "
+            f"Observed levels: {observed_levels}; expected range: 0..{K - 1}. "
+            "A missing level means a variant contributed zero rows — "
+            "re-index or remove empty variants."
+        )
+
+    # --- Validate observed_copy ---
+    if observed_copy not in _VALID_COPY_MODES:
+        raise ValueError(
+            f"observed_copy must be one of {_VALID_COPY_MODES!r}; got {observed_copy!r}."
+        )
+    _copy_mode = observed_copy  # pyright: ignore[reportAssignmentType]
+    copy_mode_lit: Literal["view", "deep", "ref"] = _copy_mode  # type: ignore[assignment]
+
+    # --- Build config ---
+    config = GPUBCFConfig(random_seed=seed, **kwargs)
+
+    # --- Freeze observed snapshot ---
+    frozen = freeze_observed(observed, copy_mode_lit)
+
+    # --- Dispatch to private raw-array core ---
+    result = _fit_continuous_bcf(extract.X, extract.Z, extract.Y, extract.propensity, config)
+
+    # --- Attach stash ---
+    result = dataclasses.replace(result, observed=frozen)
+    if calibration is not None:
+        result = result.apply_calibration(calibration)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: Continuous BCF — private raw-array core
+# ---------------------------------------------------------------------------
+
+
+def _fit_continuous_bcf(
     X: np.ndarray,
     Z: np.ndarray,
     y: np.ndarray,
     propensity: np.ndarray,
     config: GPUBCFConfig,
-) -> ContinuousGPUBCFResult:
+) -> ContinuousBCFResult:
     """Fit continuous-outcome BCF on GPU via bartz.
+
+    Private raw-array core.  Public surface is
+    :func:`fit_continuous_bcf` (observed-based wrapper).
 
     Two-forest MCMC: mu (prognostic) + tau (treatment effect) with
     basis-weighted sufficient statistics via prec_scale.
@@ -83,9 +188,9 @@ def fit_continuous_bcf(
     K = int(np.asarray(Z).max()) + 1
     if K >= 3:
         raise NotImplementedError(
-            "fit_continuous_bcf supports only binary treatment (Z in {0, 1}); "
-            f"got K={K} treatment levels. Multi-arm (K>=3) is available for "
-            "the joint hurdle estimator only (fit_joint_hurdle_bcf)."
+            "_fit_continuous_bcf supports only binary treatment (Z in {0, 1}); "
+            f"got K={K} treatment levels. Multi-arm (K>=3) is available via "
+            "fit_hurdle_bcf(pooling='joint')."
         )
     basis = _compute_basis(Z)
 
@@ -109,7 +214,7 @@ def fit_continuous_bcf(
     )
 
     elapsed = time.time() - start
-    return ContinuousGPUBCFResult(
+    return ContinuousBCFResult(
         mu_samples=mu_samples,
         tau_samples=tau_samples,
         sigma2_samples=sigma2_samples,

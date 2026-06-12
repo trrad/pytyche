@@ -23,7 +23,7 @@ def _doc(
         "---\n"
         f"title: {title}\n"
         f"review-state: {state}\n"
-        "last-human-review: 2026-06-03\n"
+        "last-human-review: \"2026-06-03\"\n"
         "depends-on: []\n"
         f"owner: {owner}\n"
         f"{quad}"

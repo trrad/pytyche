@@ -1,7 +1,7 @@
 ---
 title: Apply a shipped calibration correction
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on: []
 owner: unowned
 quadrant: how-to
@@ -9,11 +9,11 @@ quadrant: how-to
 
 # Apply a shipped calibration correction
 
-:::{admonition} Coming with `pytyche-calibration-architecture` (wave-1)
+:::{admonition} Placeholder — not yet written
 :class: warning
 
-This how-to slot is reserved. The wave-1 calibration-architecture
-change authors the full recipe. Intended outline:
+This how-to slot is reserved; the full recipe arrives with the
+shipped-calibration workflow in a future release. Intended outline:
 
 - Load a shipped R(p) calibration table for the DGP family closest
   to your trial.

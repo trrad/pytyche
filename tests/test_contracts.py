@@ -7,6 +7,7 @@ and structural invariants.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime
 
 import numpy as np
@@ -31,8 +32,8 @@ from pytyche.contracts import (
     EqRule,
     InRule,
     MetricFamily,
-    MonitoringRecommendation,
     ObservedExperimentData,
+    RecommendationSummary,
     RegisteredSegment,
     SegmentRule,
     VariantData,
@@ -185,9 +186,12 @@ class TestSegmentRule:
         assert rule.description == "Mobile users"
         assert len(rule.clauses) == 1
 
-    def test_empty_clauses_rejected(self):
-        with pytest.raises(ValueError, match="at least one clause"):
-            SegmentRule(description="empty", clauses=())
+    def test_empty_clauses_is_the_catch_all_rule(self):
+        """clauses=() is the catch-all rule matching every visitor —
+        produced by fit_policy_tree for a root-only (single-leaf) tree.
+        apply_rule's AND-fold over zero clauses is vacuously all-True."""
+        rule = SegmentRule(description="all visitors", clauses=())
+        assert rule.clauses == ()
 
     def test_canonical_sort_by_feature(self):
         """Clauses are sorted by feature name for deterministic equality."""
@@ -245,18 +249,22 @@ class TestSegmentRule:
 class TestDiscoveredSegment:
     def test_construction(self):
         seg = DiscoveredSegment(
+            id=3,
             rule=SegmentRule("High-value mobile", (EqRule("device", "mobile"),)),
             gate_estimate=0.05,
             gate_ci=(0.02, 0.08),
-            segment_size=500,
-            segment_pct=0.25,
+            population_share=0.25,
             stability_score=0.85,
+            arm_best_probabilities={"control": 0.25, "treatment": 0.75},
         )
+        assert seg.id == 3
         assert seg.gate_estimate == 0.05
+        assert seg.population_share == 0.25
         assert seg.stability_score == 0.85
+        assert seg.arm_best_probabilities == {"control": 0.25, "treatment": 0.75}
 
     def test_has_contract_version(self):
-        assert DiscoveredSegment.CONTRACT_VERSION == 1
+        assert DiscoveredSegment.CONTRACT_VERSION == 2
 
 
 class TestRegisteredSegment:
@@ -264,7 +272,7 @@ class TestRegisteredSegment:
         prov = DiscoveryProvenance(
             gate_estimate=0.05,
             stability_score=0.85,
-            segment_size=500,
+            population_share=0.25,
             discovered_at=datetime(2026, 1, 15),
         )
         seg = RegisteredSegment(
@@ -443,13 +451,14 @@ class TestComparisonResult:
 
 
 # ---------------------------------------------------------------------------
-# MonitoringRecommendation tests
+# RecommendationSummary tests
 # ---------------------------------------------------------------------------
 
 
-class TestMonitoringRecommendation:
+class TestRecommendationSummary:
     def test_uses_decision_enum(self):
-        rec = MonitoringRecommendation(
+        rec = RecommendationSummary(
+            treatment="promo",
             decision=Decision.SHIP,
             expected_loss_baseline=0.001,
             expected_loss_comparison=0.05,
@@ -461,6 +470,12 @@ class TestMonitoringRecommendation:
         assert rec.decision == Decision.SHIP
         assert rec.decision.value == "ship"
 
+    def test_expected_value_of_one_more_round_field_exists(self):
+        """Extended shape (pytyche-l2-power-user-api): the decision-theoretic
+        value-of-information field is part of the inventory."""
+        names = {f.name for f in dataclasses.fields(RecommendationSummary)}
+        assert "expected_value_of_one_more_round" in names
+
 
 # ---------------------------------------------------------------------------
 # AnalysisResult tests
@@ -468,46 +483,65 @@ class TestMonitoringRecommendation:
 
 
 class TestAnalysisResult:
+    @staticmethod
+    def _make_result(**overrides):
+        """Build an AnalysisResult in the v0.2 pinned shape (lean Comparison
+        entries, non-optional segments list, raw ndarray cate_per_visitor,
+        posterior backing the is_calibrated property)."""
+        from pytyche.bcf.config import BinaryBCFResult
+        from pytyche.contracts import Comparison
+
+        posterior = BinaryBCFResult(
+            mu_samples=np.zeros((4, 8), dtype=np.float32),
+            tau_samples=np.zeros((4, 8), dtype=np.float32),
+            wall_clock_seconds=0.0,
+        )
+        kwargs = {
+            "experiment_id": "exp-1",
+            "metric": "revenue_per_visitor",
+            "comparisons": [
+                Comparison(
+                    treatment="treatment",
+                    probability_positive=0.95,
+                    lift_estimate=0.05,
+                    lift_ci=(0.01, 0.09),
+                )
+            ],
+            "segments": [],
+            "recommendation": RecommendationSummary(
+            treatment="promo",
+                decision=Decision.CONTINUE,
+                expected_loss_baseline=0.01,
+                expected_loss_comparison=0.02,
+                probability_positive=0.6,
+                probability_better=0.4,
+                probability_harmful=0.05,
+                thresholds={},
+            ),
+            "cate_per_visitor": np.zeros(4, dtype=np.float64),
+            "analyzed_at": datetime(2026, 2, 26),
+            "posterior": posterior,
+        }
+        kwargs.update(overrides)
+        return AnalysisResult(**kwargs)
+
     def test_no_inference_data_field(self):
         """InferenceData lives in DiagnosticsBundle, not AnalysisResult."""
-        result = AnalysisResult(
-            experiment_id="exp-1",
-            metric="revenue_per_visitor",
-            comparisons=[],
-            monitoring=MonitoringRecommendation(
-                decision=Decision.CONTINUE,
-                expected_loss_baseline=0.01,
-                expected_loss_comparison=0.02,
-                probability_positive=0.6,
-                probability_better=0.4,
-                probability_harmful=0.05,
-                thresholds={},
-            ),
-            analyzed_at=datetime(2026, 2, 26),
-        )
+        result = self._make_result()
         assert not hasattr(result, "inference_data")
 
-    def test_hte_fields_optional(self):
-        result = AnalysisResult(
-            experiment_id="exp-1",
-            metric="conversion_rate",
-            comparisons=[],
-            monitoring=MonitoringRecommendation(
-                decision=Decision.CONTINUE,
-                expected_loss_baseline=0.01,
-                expected_loss_comparison=0.02,
-                probability_positive=0.6,
-                probability_better=0.4,
-                probability_harmful=0.05,
-                thresholds={},
-            ),
-            analyzed_at=datetime(2026, 2, 26),
-        )
-        assert result.segments is None
-        assert result.cate_per_visitor is None
+    def test_segments_is_required_and_may_be_empty(self):
+        """segments is non-optional in the v0.2 shape — an empty list, never
+        None."""
+        result = self._make_result()
+        assert result.segments == []
+
+    def test_cate_per_visitor_is_raw_ndarray(self):
+        result = self._make_result()
+        assert isinstance(result.cate_per_visitor, np.ndarray)
 
     def test_has_contract_version(self):
-        assert AnalysisResult.CONTRACT_VERSION == 1
+        assert AnalysisResult.CONTRACT_VERSION == 2
 
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import math
 from datetime import datetime
 from typing import TYPE_CHECKING, ClassVar, Literal, NamedTuple
 
@@ -36,6 +37,14 @@ import pandas as pd
 
 if TYPE_CHECKING:
     from arviz import InferenceData
+
+    # bcf.config imports contracts at runtime — the reverse import MUST stay
+    # type-checking-only to avoid a runtime cycle.
+    from pytyche.bcf.config import (
+        BinaryBCFResult,
+        ContinuousBCFResult,
+        HurdleBCFResult,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -55,7 +64,7 @@ class MetricFamily(enum.StrEnum):
 
 
 class Decision(enum.StrEnum):
-    """Monitoring decision outcome.
+    """Recommendation decision outcome.
 
     ``SHIP``: deploy the treatment.
     ``CONTINUE``: keep collecting data.
@@ -109,6 +118,64 @@ VISITOR_SCHEMA: dict[str, str] = {
     "orders_count": "int64",         # number of orders placed
     "sessions_count": "int64",       # number of sessions observed
 }
+
+#: Reserved per-visitor column name for binary-arm propensity scores.
+#:
+#: At K=2 this column carries ``P(Z=1 | x)`` — the probability of assignment
+#: to the treatment variant given visitor covariates.  At K≥3 the multi-arm
+#: equivalents are ``propensity_1 … propensity_{K-1}`` (``P(Z=k | x)``),
+#: following the ``RESERVED_PROPENSITY_PREFIX`` pattern.
+#:
+#: These columns are NEVER features — the fit-boundary adapter excludes them
+#: from the feature matrix ``X`` at every K.  Use ``is_reserved_propensity_column``
+#: to test any column name against the full reserved set.
+RESERVED_PROPENSITY_COLUMN: str = "propensity"
+
+#: Prefix for multi-arm propensity columns (``propensity_0``, ``propensity_1``, …).
+#:
+#: Any column whose name is exactly ``RESERVED_PROPENSITY_COLUMN`` or matches
+#: ``RESERVED_PROPENSITY_PREFIX + <digits>`` is reserved and excluded from the
+#: feature matrix.  The ``propensity_0`` form is included as a deliberate
+#: fail-safe — it is not a standard K≥3 propensity column, but admitting it
+#: prevents accidental leakage of propensity-like columns into HTE discovery.
+RESERVED_PROPENSITY_PREFIX: str = "propensity_"
+
+#: Reserved per-visitor column name for sequential-experiment cell membership.
+#:
+#: Carries the id of the cell (Control / Explore / Optimized / operator
+#: hypothesis cell) that allocated the visitor.  Recorded at data-generation
+#: time — membership is not derivable from the treatment received, since
+#: e.g. an Explore-cell visitor can draw control.  Never a feature: the
+#: fit-boundary adapter excludes it from ``X``; the single-shot fit path
+#: otherwise ignores it.  Consumed by ``pt.sequential_experiment`` to
+#: compute per-cell observations.
+RESERVED_CELL_COLUMN: str = "cell"
+
+
+def is_reserved_propensity_column(name: str) -> bool:
+    """Return True if *name* is a reserved propensity column name.
+
+    Reserved names:
+
+    - exactly ``"propensity"``  (K=2: ``P(Z=1 | x)``)
+    - ``"propensity_<digits>"`` (K≥3: ``P(Z=k | x)``; also matches
+      ``propensity_0`` as a deliberate fail-safe superset)
+
+    Any column matching this predicate is excluded from the feature matrix
+    by the fit-boundary extraction adapter.
+
+    Args:
+        name: Column name to test.
+
+    Returns:
+        True when the column is reserved; False otherwise.
+    """
+    if name == RESERVED_PROPENSITY_COLUMN:
+        return True
+    if name.startswith(RESERVED_PROPENSITY_PREFIX):
+        suffix = name[len(RESERVED_PROPENSITY_PREFIX):]
+        return suffix.isdigit()
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -189,6 +256,10 @@ class SegmentRule:
     deterministic equality, hashing, and serialization regardless of
     input order.
 
+    ``clauses=()`` is the catch-all rule matching every visitor
+    (``apply_rule``'s AND-fold over zero clauses is vacuously all-True),
+    produced by ``fit_policy_tree`` for a root-only (single-leaf) tree.
+
     Level: cross-cutting (applied over visitor sets).
     """
 
@@ -196,8 +267,6 @@ class SegmentRule:
     clauses: tuple[RuleClause, ...]
 
     def __post_init__(self) -> None:
-        if not self.clauses:
-            raise ValueError("SegmentRule must have at least one clause")
         # Enforce canonical sort: primary by feature name, secondary by
         # clause type name for deterministic ordering of same-feature clauses
         # (e.g. ComparisonRule("age", "gt", 18) before EqRule("age", "senior")).
@@ -212,32 +281,96 @@ class SegmentRule:
 class DiscoveredSegment:
     """HTE discovery output.  Tight — no optional fields.
 
-    Produced by the HTE estimation pipeline (CausalForestDML, BCF, etc.).
-    The fitted estimator is NOT exposed — downstream sees only this output.
+    Produced by the HTE estimation pipeline (the embedded policy-tree fit
+    over posterior CATEs).  The fitted estimator is NOT exposed —
+    downstream sees only this output.
 
     Level: cross-cutting (segment × experiment).
 
     Fields:
+        id: Leaf id within the parent policy tree.  Identifies the
+            segment's tree position so ``PolicyTreeResult.allocation_map[id]``
+            lookups work.
         rule: The segment-defining rule.
         gate_estimate: Estimated treatment effect for this segment (metric-
             native units).
         gate_ci: 80% credible/confidence interval for the gate estimate.
-        segment_size: Number of visitors in this segment.
-        segment_pct: Fraction of total visitors in this segment.
-        stability_score: Estimator-dependent stability measure in [0, 1].
-            CausalForestDML: bootstrap replicability.
-            BCF: derived from posterior credible interval width of τ(x).
-            Segments below 0.80 threshold are flagged.
+        population_share: Fraction of the population assigned to this
+            segment, in [0, 1].
+        stability_score: Bootstrap-replicability score in [0, 1] — the
+            fraction of bootstrap tree refits in which some leaf has
+            Jaccard overlap >= 0.5 with this segment's member set.
+            0.80 is the documented default "credible enough to act on"
+            cutoff.  ``NaN`` is the documented "not computed" sentinel
+            (e.g. ``fit_policy_tree(n_bootstrap=0)``).
+        arm_best_probabilities: Per-arm posterior probability that the arm
+            is best in this segment under the shared best-arm rule.  Keyed
+            by ALL variant names INCLUDING control (control wins a draw
+            when every contrast is non-positive); values sum to 1.0 within
+            1e-6.
     """
 
-    CONTRACT_VERSION: ClassVar[int] = 1
+    CONTRACT_VERSION: ClassVar[int] = 2
 
+    id: int
     rule: SegmentRule
     gate_estimate: float
     gate_ci: tuple[float, float]
-    segment_size: int
-    segment_pct: float
+    population_share: float
     stability_score: float
+    arm_best_probabilities: dict[str, float]
+
+    def __post_init__(self) -> None:
+        if self.gate_ci[0] > self.gate_ci[1]:
+            raise ValueError(
+                f"DiscoveredSegment: gate_ci must be ordered (low, high), "
+                f"got {self.gate_ci}"
+            )
+        if not (0.0 <= self.population_share <= 1.0):
+            raise ValueError(
+                f"DiscoveredSegment: population_share must be in [0, 1], "
+                f"got {self.population_share}"
+            )
+        if not math.isnan(self.stability_score) and not (
+            0.0 <= self.stability_score <= 1.0
+        ):
+            raise ValueError(
+                f"DiscoveredSegment: stability_score must be in [0, 1] or "
+                f"NaN (not computed), got {self.stability_score}"
+            )
+        if not self.arm_best_probabilities:
+            raise ValueError(
+                "DiscoveredSegment: arm_best_probabilities must be non-empty"
+            )
+        for arm, prob in self.arm_best_probabilities.items():
+            if not (0.0 <= prob <= 1.0):
+                raise ValueError(
+                    f"DiscoveredSegment: arm_best_probabilities[{arm!r}] "
+                    f"must be in [0, 1], got {prob}"
+                )
+        total = sum(self.arm_best_probabilities.values())
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError(
+                f"DiscoveredSegment: arm_best_probabilities values must sum "
+                f"to 1.0 within 1e-6, got {total}"
+            )
+
+    def _row(self) -> str:
+        """Single-line summary; embedded by AnalysisResult / PolicyTreeResult."""
+        leader, leader_p = max(
+            self.arm_best_probabilities.items(), key=lambda item: item[1]
+        )
+        return (
+            f"{self.rule.description}"
+            f" | gate {self.gate_estimate:+.4f}"
+            f" [{self.gate_ci[0]:+.4f}, {self.gate_ci[1]:+.4f}]"
+            f" | share {self.population_share:.0%}"
+            f" | stability {self.stability_score:.2f}"
+            f" | leader {leader} P={leader_p:.2f}"
+        )
+
+    def __repr__(self) -> str:
+        return f"DiscoveredSegment({self._row()})"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -250,7 +383,7 @@ class DiscoveryProvenance:
 
     gate_estimate: float
     stability_score: float
-    segment_size: int
+    population_share: float
     discovered_at: datetime
 
 
@@ -345,6 +478,11 @@ class ObservedExperimentData:
         metric: Canonical metric name (e.g. ``"revenue_per_visitor"``).
         variants: List of variant data, minimum 2.  The first variant is
             conventionally the control/baseline.
+
+    Derived accessors (read-only properties, not dataclass fields):
+    ``control_name`` — the first variant's name (the control/reference
+    variant); ``treatment_names`` — names of all non-control variants,
+    in variant-list order.
     """
 
     CONTRACT_VERSION: ClassVar[int] = 1
@@ -364,6 +502,20 @@ class ObservedExperimentData:
             raise ValueError(
                 f"Duplicate variant names: {names}"
             )
+
+    @property
+    def control_name(self) -> str:
+        """Name of the reference/control variant (``variants[0].name``)."""
+        return self.variants[0].name
+
+    @property
+    def treatment_names(self) -> tuple[str, ...]:
+        """Names of the non-control variants in variant-list order.
+
+        Returns a tuple of ``variants[1:].name`` values.  At K=2 this is a
+        single-element tuple; at K≥3 it carries all treatment variant names.
+        """
+        return tuple(v.name for v in self.variants[1:])
 
 
 # ---------------------------------------------------------------------------
@@ -487,12 +639,152 @@ class ComparisonResult:
 
 
 @dataclasses.dataclass(frozen=True)
-class MonitoringRecommendation:
-    """Monitoring decision with supporting evidence.
+class ChannelLift:
+    """Point estimate + interval for a single hurdle channel's lift.
 
     Level: experiment.
 
     Fields:
+        point_estimate: Posterior mean of the channel-specific lift.
+        ci: 80% credible interval (low, high) on the channel-specific lift.
+    """
+
+    point_estimate: float
+    ci: tuple[float, float]
+
+    def __post_init__(self) -> None:
+        if self.ci[0] > self.ci[1]:
+            raise ValueError(
+                f"ChannelLift: ci must be ordered (low, high), got {self.ci}"
+            )
+
+
+@dataclasses.dataclass(frozen=True)
+class Decomposition:
+    """Conversion/severity decomposition of a hurdle-metric lift.
+
+    Lean summary counterpart of ``DecompositionSamples`` — point estimates
+    and intervals only, no posterior samples.  Populated on ``Comparison``
+    for hurdle posteriors (``posterior.has_decomposition() == True``).
+
+    Level: experiment.
+
+    Fields:
+        conversion_lift: Change in conversion probability attributable to
+            the treatment.
+        severity_lift: Change in basket size given conversion attributable
+            to the treatment.
+    """
+
+    conversion_lift: ChannelLift
+    severity_lift: ChannelLift
+
+    def __repr__(self) -> str:
+        conv, sev = self.conversion_lift, self.severity_lift
+        return (
+            f"conversion: {conv.point_estimate:+.4f} "
+            f"[{conv.ci[0]:+.4f}, {conv.ci[1]:+.4f}]"
+            f"   severity: {sev.point_estimate:+.4f} "
+            f"[{sev.ci[0]:+.4f}, {sev.ci[1]:+.4f}]"
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class Comparison:
+    """Lean per-treatment global contrast vs the reference arm.
+
+    The v0.2 summary surface carried by ``AnalysisResult.comparisons`` —
+    point estimates and probabilities only.  The rich sample-carrying
+    ``ComparisonResult`` stays the ``compare.variants`` output; anything
+    needing posterior samples goes through ``AnalysisResult.posterior``.
+
+    Level: experiment.
+
+    Fields:
+        treatment: Treatment variant name being compared (matches a name
+            in ``posterior.observed.treatment_names``).
+        probability_positive: P(lift > 0) at the global level.
+        lift_estimate: Posterior mean of the CATE for this contrast.
+        lift_ci: 80% credible interval on the lift (10th/90th percentile
+            of ``rpv_cate_samples`` for this contrast).
+        decomposition: Conversion/severity decomposition (hurdle
+            posteriors only; ``None`` otherwise).
+    """
+
+    treatment: str
+    probability_positive: float
+    lift_estimate: float
+    lift_ci: tuple[float, float]
+    decomposition: Decomposition | None = None
+
+    def __post_init__(self) -> None:
+        if self.lift_ci[0] > self.lift_ci[1]:
+            raise ValueError(
+                f"Comparison: lift_ci must be ordered (low, high), "
+                f"got {self.lift_ci}"
+            )
+
+    def __repr__(self) -> str:
+        text = (
+            f"Comparison — {self.treatment} vs control\n"
+            f"  lift: {self.lift_estimate:+.4f}"
+            f"   80% CI [{self.lift_ci[0]:+.4f}, {self.lift_ci[1]:+.4f}]"
+            f"   P(lift > 0) = {self.probability_positive:.2f}"
+        )
+        if self.decomposition is not None:
+            text += f"\n  decomposition — {self.decomposition!r}"
+        return text
+
+
+@dataclasses.dataclass(frozen=True)
+class DecisionThresholds:
+    """Decision thresholds for recommendation summaries.
+
+    All values are probabilities in (0, 1) except ``expected_loss_tolerance``
+    which is a positive metric-native value.
+    """
+
+    expected_loss_tolerance: float = 0.01
+    p_positive_threshold: float = 0.95
+    p_better_threshold: float = 0.80
+    futility_threshold: float = 0.05
+    harm_threshold: float = 0.90
+
+    def __post_init__(self) -> None:
+        for name in (
+            "p_positive_threshold",
+            "p_better_threshold",
+            "futility_threshold",
+            "harm_threshold",
+        ):
+            val = getattr(self, name)
+            if not (0.0 < val < 1.0):
+                raise ValueError(
+                    f"{name} must be in (0, 1), got {val}"
+                )
+        if self.expected_loss_tolerance <= 0.0:
+            raise ValueError(
+                f"expected_loss_tolerance must be positive, "
+                f"got {self.expected_loss_tolerance}"
+            )
+
+
+@dataclasses.dataclass(frozen=True)
+class RecommendationSummary:
+    """Recommended decision with its decision-theoretic evidence.
+
+    The act-now risk assessment for one treatment-vs-control contrast:
+    what committing to either side costs in expectation, how confident
+    the posterior is, what one more round of data is worth — and the
+    default rule's resulting SHIP / CONTINUE / STOP call.  A pure summary
+    of the posterior (no sample arrays); recomputable from any posterior,
+    globally or per-segment.
+
+    Level: experiment.
+
+    Fields:
+        treatment: The treatment variant this summary is for (the
+            contrast's non-control side).
         decision: Ship, continue, or stop.
         expected_loss_baseline: Expected loss of choosing baseline.
         expected_loss_comparison: Expected loss of choosing comparison.
@@ -501,8 +793,16 @@ class MonitoringRecommendation:
         probability_harmful: P(comparison meaningfully harmful).
         thresholds: Decision thresholds used (e.g.
             ``{"expected_loss_tolerance": 0.001, ...}``).
+        expected_value_of_one_more_round: Information-theoretic value of
+            running one more round of data at the same per-round n, in
+            expected-loss-reduction units (loss/visitor).  ``NaN`` means
+            the producer did not compute it (the legacy
+            ``compare.variants`` path cannot — a ``ComparisonResult``
+            carries no sample-size information).  Formula documented in
+            ``docs/concepts/decision-theoretic-inputs.md``.
     """
 
+    treatment: str
     decision: Decision
     expected_loss_baseline: float
     expected_loss_comparison: float
@@ -510,44 +810,152 @@ class MonitoringRecommendation:
     probability_better: float
     probability_harmful: float
     thresholds: dict[str, float]
+    expected_value_of_one_more_round: float = dataclasses.field(
+        default=float("nan"), kw_only=True
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"RecommendationSummary — {self.treatment} vs control\n"
+            f"  decision: {self.decision.name}\n"
+            f"  expected loss — ship now: {self.expected_loss_comparison:.4f}"
+            f"   keep control: {self.expected_loss_baseline:.4f}\n"
+            f"  P(lift > 0) = {self.probability_positive:.2f}"
+            f"   P(better) = {self.probability_better:.2f}"
+            f"   P(harmful) = {self.probability_harmful:.2f}\n"
+            f"  value of one more round: "
+            f"{self.expected_value_of_one_more_round:.4f}"
+        )
 
 
 @dataclasses.dataclass(frozen=True)
 class AnalysisResult:
-    """Complete analysis output (Layers 1+2).
+    """Summary analysis surface returned by ``posterior.analyze()``.
 
     Level: experiment.
 
-    Layer 1: Core comparison and monitoring decision.
-    Layer 2: HTE discovery (segments + per-visitor CATEs).
-
-    HTE stays on ``AnalysisResult`` because BCF produces both comparison
-    posteriors and CATEs from a single model — separating them would force
-    an artificial split.
-
-    ``InferenceData`` (PyMC internals) is NOT on this type.  It lives in
-    ``DiagnosticsBundle``, returned separately by ``analyze()``.
+    This is the SUMMARY surface — lean point estimates and probabilities
+    (``Comparison`` entries, discovered segments, the global
+    ``RecommendationSummary``).  Anything needing posterior samples goes
+    through ``posterior``
+    (e.g. ``analysis.posterior.rpv_cate_samples``); observed data is
+    reachable as ``analysis.posterior.observed``.
 
     Fields:
         experiment_id: Experiment identifier.
         metric: Metric analyzed.
-        comparisons: One ``ComparisonResult`` per pairwise comparison.
-        monitoring: Decision recommendation.
+        comparisons: One lean ``Comparison`` per non-reference treatment.
+        segments: Segments discovered by the embedded policy-tree fit.
+            Non-optional — an empty list when no segment cleared the
+            min_segment_share threshold, never ``None``.
+        recommendation: Global ``RecommendationSummary`` (the extended
+            shape with ``expected_value_of_one_more_round``).  At K ≥ 3 it
+            is computed for the best challenger (largest global posterior-
+            mean contrast).
+        cate_per_visitor: Posterior-mean CATE per visitor, aligned with
+            concatenated visitor rows.  Shape ``(n,)`` at K = 2;
+            ``(n, K − 1)`` per-arm contrasts vs the reference at K ≥ 3.
         analyzed_at: Timestamp of analysis completion.
-        segments: Discovered segments (``None`` if HTE did not run).
-        cate_per_visitor: Per-visitor CATE array aligned with concatenated
-            visitor rows (``None`` if HTE did not run).
+        posterior: The fitted posterior the analysis derives from
+            (``repr=False`` — large sample arrays).
     """
 
-    CONTRACT_VERSION: ClassVar[int] = 1
+    CONTRACT_VERSION: ClassVar[int] = 2
 
     experiment_id: str
     metric: str
-    comparisons: list[ComparisonResult]
-    monitoring: MonitoringRecommendation
+    comparisons: list[Comparison]
+    segments: list[DiscoveredSegment]
+    recommendation: RecommendationSummary
+    cate_per_visitor: np.ndarray
     analyzed_at: datetime
-    segments: list[DiscoveredSegment] | None = None
-    cate_per_visitor: AlignedVisitorArray | None = None
+    posterior: HurdleBCFResult | ContinuousBCFResult | BinaryBCFResult = (
+        dataclasses.field(repr=False)
+    )
+
+    @property
+    def is_calibrated(self) -> bool:
+        """Whether the underlying posterior has a calibration applied.
+
+        Delegates to ``posterior.is_calibrated``.
+        """
+        return self.posterior.is_calibrated
+
+    def __repr__(self) -> str:
+        lines = [
+            f"AnalysisResult — {self.experiment_id} · {self.metric}"
+            f" · analyzed {self.analyzed_at:%Y-%m-%d %H:%M}"
+            + ("  [calibrated]" if self.is_calibrated else ""),
+            "  comparisons:",
+        ]
+        for c in self.comparisons:
+            lines.append(
+                f"    {c.treatment} vs control: {c.lift_estimate:+.4f}"
+                f" [{c.lift_ci[0]:+.4f}, {c.lift_ci[1]:+.4f}]"
+                f"   P(lift > 0) = {c.probability_positive:.2f}"
+            )
+        lines.append(f"  segments ({len(self.segments)}):")
+        for seg in self.segments:
+            lines.append(f"    {seg._row()}")
+        lines.append(
+            f"  recommendation: {self.recommendation.decision.name}"
+            f" — {self.recommendation.treatment}"
+        )
+        lines.append(
+            f"  cate_per_visitor: posterior-mean CATE,"
+            f" shape {self.cate_per_visitor.shape}"
+        )
+        return "\n".join(lines)
+
+    def _repr_html_(self) -> str:
+        import html as _html
+
+        # Rendering through pandas keeps the `dataframe` CSS class, which
+        # Jupyter, Colab, and the doc theme all style.
+        # Point and interval share a column as one non-breaking token —
+        # split columns wrap mid-bracket at narrow viewports.
+        comparisons = pd.DataFrame(
+            [
+                {
+                    "comparison": f"{c.treatment} vs control",
+                    "lift (80% CI)": (
+                        f"{c.lift_estimate:+.4f} "
+                        f"[{c.lift_ci[0]:+.4f}, {c.lift_ci[1]:+.4f}]"
+                    ).replace(" ", "\u00a0"),
+                    "P(lift > 0)": f"{c.probability_positive:.2f}",
+                }
+                for c in self.comparisons
+            ]
+        )
+        segment_rows = []
+        for seg in self.segments:
+            leader, leader_p = max(
+                seg.arm_best_probabilities.items(), key=lambda item: item[1]
+            )
+            segment_rows.append(
+                {
+                    "segment": seg.rule.description,
+                    "share": f"{seg.population_share:.0%}",
+                    "GATE (80% CI)": (
+                        f"{seg.gate_estimate:+.4f} "
+                        f"[{seg.gate_ci[0]:+.4f}, {seg.gate_ci[1]:+.4f}]"
+                    ).replace(" ", "\u00a0"),
+                    "stability": f"{seg.stability_score:.2f}",
+                    "leader": f"{leader} P={leader_p:.2f}".replace(
+                        " ", "\u00a0"
+                    ),
+                }
+            )
+        header = _html.escape(
+            f"AnalysisResult — {self.experiment_id} · {self.metric}"
+        ) + ("  <i>[calibrated]</i>" if self.is_calibrated else "")
+        return (
+            f"<div><b>{header}</b>"
+            + comparisons.to_html(index=False, border=0)
+            + pd.DataFrame(segment_rows).to_html(index=False, border=0)
+            + f"<p>recommendation: {self.recommendation.decision.name}"
+            + f" — {_html.escape(self.recommendation.treatment)}</p></div>"
+        )
 
 
 class DiagnosticsBundle(NamedTuple):
@@ -699,7 +1107,7 @@ class CalibrationRecord:
         probability_harmful: P(baseline > comparison + threshold).
         expected_loss_baseline: Expected loss of choosing baseline.
         expected_loss_comparison: Expected loss of choosing treatment.
-        decision: Monitoring decision made.
+        decision: Recommended decision made.
         oracle_decision: The decision the oracle would have made given the
             true effect.  Always a concrete ``Decision`` value — never
             ``None``.  Persisted directly from ``_oracle_decision()`` so

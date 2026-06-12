@@ -105,9 +105,16 @@ Verify that an implementation matches the change artifacts (specs, tasks, design
       - If unwired: Add WARNING: "Implementation exists but not wired: <details>"
 
    3. **Functional** — Tests actually pass
-      - Run the relevant test suite via `run_tests` tool
+      - Prefer EVIDENCE-MAPPING over wholesale re-runs: cite green runs
+        already recorded in the change's progress log / commit messages
+        (suite, scope, commit). Re-run only suites whose covered surface
+        changed since their last green run — `./scripts/run-tests.sh [tier]`
+        or targeted `uv run pytest <paths>` — per CLAUDE.md's test-cadence
+        rules (the full bartz regression alone is 4–7 min; don't re-pay it
+        to confirm what a recorded green run already proves)
       - If tests fail: Add CRITICAL: "Tests failing: <summary of failures>"
-      - If no test command available: Add WARNING: "Cannot verify functionality — no test runner for this area"
+      - If a requirement has neither green evidence nor a runnable suite:
+        Add WARNING: "Cannot verify functionality: <requirement>"
 
     This catches the gap where all tasks are checked off but the feature doesn't actually work end-to-end.
 
@@ -253,7 +260,7 @@ Verify that an implementation matches the change artifacts (specs, tasks, design
 - **Completeness**: Focus on objective checklist items (checkboxes, requirements list)
 - **Correctness**: Use keyword search, file path analysis, reasonable inference - don't require perfect certainty
 - **Test Integrity**: Contract tests must be unmodified. Test quality must follow testing philosophy.
-- **Wiring**: Check substantive (not stubs), wired (imported/called), functional (tests pass). Run tests via `run_tests` — don't infer from code alone
+- **Wiring**: Check substantive (not stubs), wired (imported/called), functional (tests pass). Evidence-map to recorded green runs at named commits; re-run only what changed since — don't infer from code alone, and don't re-pay expensive suites to confirm recorded evidence
 - **Doc Health**: Frontmatter validity is a CRITICAL gate on any doc the change modified. Drift is a CRITICAL gate only when the count of drifted polished-tier docs increased; lower-tier drift is WARNING. Skip both checks when neither `docs/` nor `src/` is touched.
 - **Coherence**: Look for glaring inconsistencies, don't nitpick style
 - **False Positives**: When uncertain, prefer SUGGESTION over WARNING, WARNING over CRITICAL

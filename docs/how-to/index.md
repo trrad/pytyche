@@ -1,7 +1,7 @@
 ---
 title: How-to guides
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on: []
 owner: tradcliffe
 quadrant: how-to
@@ -21,5 +21,8 @@ will land them.
 ```{toctree}
 :maxdepth: 1
 
+advanced-experimental-design
 apply-shipped-correction
+build-your-own-decision-rule
+single-round-analysis
 ```

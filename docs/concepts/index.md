@@ -1,7 +1,7 @@
 ---
 title: Concepts
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on: []
 owner: tradcliffe
 quadrant: concept
@@ -24,10 +24,9 @@ result-objects
 multi-arm-hurdle-bcf
 bcf-calibration-at-scale
 experiment-tracking
+experiment-structure
 sequential-targeting
-severity-calibration-decision-framework
 decision-theoretic-inputs
 statistical-honesty
-synthetic-pre-optimization
 testing-philosophy
 ```

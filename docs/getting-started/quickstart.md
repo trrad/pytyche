@@ -1,7 +1,7 @@
 ---
 title: Quickstart
 review-state: drafting
-last-human-review: 2026-06-04
+last-human-review: "2026-06-04"
 depends-on:
   - src/pytyche/bcf/hurdle/compose.py
   - src/pytyche/generators/api.py

@@ -44,9 +44,12 @@ Archive a completed change in the experimental workflow.
    Count tasks marked with `- [ ]` (incomplete) vs `- [x]` (complete).
 
    **If incomplete tasks found:**
-   - Display warning showing count of incomplete tasks
-   - Use **AskUserQuestion tool** to confirm user wants to proceed
-   - Proceed if user confirms
+   - If every incomplete task carries an owner-approved deferral
+     annotation in tasks.md (e.g. "DEFERRED ... (owner-approved <date>)")
+     AND the user just instructed the archive knowing that state, do NOT
+     re-prompt — note the deferrals in the summary and proceed.
+   - Otherwise: display warning showing count of incomplete tasks and
+     use **AskUserQuestion tool** to confirm user wants to proceed.
 
    **If no tasks file exists:** Proceed without task-related warning.
 

@@ -71,7 +71,7 @@ Do NOT guess. Do NOT implement both paths. Return what you've completed and the 
 
 ## Test-Driven Development
 
-See `docs/concepts/testing-philosophy.md` for the full rationale and philosophy.
+See `docs/concepts/testing-philosophy.md` for the full rationale and philosophy — including the **Named Patterns** section (identity-pin for thin wrappers, bridge tests transfer fingerprints, GPU gate cadence, content-not-format for presentation surfaces, parametrize over modes). Use those patterns by name when they fit; don't reinvent heavier test designs for shapes they already cover.
 
 Write the test first. Watch it fail. Write minimal code to pass.
 
@@ -111,6 +111,8 @@ Write code before the test? Delete it. Start over.
 Implement fresh from tests. Period.
 
 **Statistical code and tolerances:** The Iron Law applies to statistical tests too — tolerance-based assertions are the mechanism, not an exception. The tolerance IS the design contract (e.g., `abs(result - expected) < RECOVERY` means the posterior must recover the true parameter within 0.1). Choose the tightest tolerance that reliably passes. See `docs/concepts/testing-philosophy.md` for the tolerance hierarchy.
+
+**Tier markers are mandatory on expensive tests.** Any test that runs MCMC or fits a model — directly, through a module-scope fixture, or by executing doc code blocks — carries `@pytest.mark.statistical` (or `slow`/`gpu`). Unmarked tests must stay cheap: a conftest tripwire fails the run when an unmarked test exceeds 20s in any phase. If your new test trips it, mark the test — never raise the threshold to make it pass.
 
 ### RED — Write Failing Test
 

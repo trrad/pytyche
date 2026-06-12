@@ -175,13 +175,13 @@ def _print_baseline_dict(
 
 
 def record_continuous() -> None:
-    """Record BASELINE_CONTINUOUS — fit_continuous_bcf fingerprint."""
+    """Record BASELINE_CONTINUOUS — _fit_continuous_bcf fingerprint."""
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.continuous import fit_continuous_bcf
+    from pytyche.bcf.continuous import _fit_continuous_bcf
 
     X, Z, y, propensity = _generate_continuous_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_continuous_bcf(X, Z, y, propensity, config)
+    result = _fit_continuous_bcf(X, Z, y, propensity, config)
 
     entries = {
         "tau_mean": float(result.tau_samples.mean()),
@@ -193,13 +193,13 @@ def record_continuous() -> None:
 
 
 def record_binary() -> None:
-    """Record BASELINE_BINARY — fit_binary_bcf fingerprint."""
-    from pytyche.bcf.binary import fit_binary_bcf
+    """Record BASELINE_BINARY — _fit_binary_bcf fingerprint."""
+    from pytyche.bcf.binary import _fit_binary_bcf
     from pytyche.bcf.config import GPUBCFConfig
 
     X, Z, y_binary, propensity = _generate_binary_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_binary_bcf(X, Z, y_binary, propensity, config)
+    result = _fit_binary_bcf(X, Z, y_binary, propensity, config)
 
     entries = {
         "tau_mean": float(result.tau_samples.mean()),
@@ -216,11 +216,11 @@ def record_hurdle() -> None:
     `rpv_cate_samples` (not a dataclass); we read the samples directly.
     """
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
+    from pytyche.bcf.hurdle.compose import _fit_independent_hurdle_bcf
 
     X, Z, Y_rev, propensity = _generate_hurdle_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_independent_hurdle_bcf(X, Z, Y_rev, propensity, config)
     rpv_samples = np.asarray(result["rpv_cate_samples"])
 
     entries = {
@@ -233,7 +233,7 @@ def record_hurdle() -> None:
 
 def _record_joint_single(name: str, per_leaf_gamma: bool) -> None:
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     X, Z, Y_rev, propensity = _generate_hurdle_data()
     config = GPUBCFConfig(
@@ -246,7 +246,7 @@ def _record_joint_single(name: str, per_leaf_gamma: bool) -> None:
         retain_channel_samples=True,
         per_leaf_gamma=per_leaf_gamma,
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
     # This recorder runs the K=2 joint fit, where the paired means are always
     # populated (typed Optional only because they are None on the K>=3 path).
@@ -269,7 +269,7 @@ def _record_joint_single(name: str, per_leaf_gamma: bool) -> None:
 
 def _record_joint_multi(name: str, per_leaf_gamma: bool) -> None:
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     X, Z, Y_rev, propensity = _generate_hurdle_data()
     config = GPUBCFConfig(
@@ -282,7 +282,7 @@ def _record_joint_multi(name: str, per_leaf_gamma: bool) -> None:
         retain_channel_samples=True,
         per_leaf_gamma=per_leaf_gamma,
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     rpv_samples = np.asarray(result.rpv_cate_samples)
 
     entries = {

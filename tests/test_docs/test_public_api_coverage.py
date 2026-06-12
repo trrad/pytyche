@@ -43,17 +43,30 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASELINE_PATH = REPO_ROOT / "docs" / "coverage-baseline.json"
 
-# D3 — the curated Public surface. This list is load-bearing; do not edit
-# it without a corresponding spec delta on `documentation-site`.
+# D3 — the curated Public surface (extended by pytyche-l2-power-user-api
+# tasks 2.7/2.9: pt.fit dispatch, result types + methods, the analysis
+# package, viz; hurdle.compose widened to the bcf.hurdle package whose
+# __init__ now hosts the public fit_hurdle_bcf). This list is
+# load-bearing; do not edit it without a corresponding change delta.
 PUBLIC_MODULES: tuple[str, ...] = (
     "pytyche.bcf.continuous",
     "pytyche.bcf.binary",
-    "pytyche.bcf.hurdle.compose",
+    "pytyche.bcf.hurdle",
+    "pytyche.bcf.dispatch",
+    "pytyche.bcf.config",
+    "pytyche.analysis",
+    "pytyche.viz",
     "pytyche.calibrate",
-    "pytyche.target.sequential",
     "pytyche.generators",
     "pytyche.contracts",
     "pytyche.diagnostics.run_monitor",
+    "pytyche.experiment.schedule",
+    "pytyche.experiment.cells",
+    "pytyche.experiment.sequential",
+    "pytyche.experiment.experiment",
+    "pytyche.experiment.recommendation",
+    "pytyche.experiment.simulate",
+    "pytyche.setup",
 )
 
 # Minimum docstring length (chars) for a symbol to count as documented.

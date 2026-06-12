@@ -134,7 +134,7 @@ CONFIG_FIELDS_SNAPSHOT: list[tuple[str, str, str]] = [
     ("tau0_a_prior", "float", "1.0"),
     ("tau0_b_prior", "float", "1.0"),
     ("freeze_gamma", "bool", "False"),
-    ("retain_channel_samples", "bool", "False"),
+    ("retain_channel_samples", "bool", "True"),
     ("focal_severity", "bool", "False"),
     ("per_leaf_gamma", "bool", "False"),
     ("retain_topology_history", "bool", "False"),
@@ -145,30 +145,32 @@ CONFIG_FIELDS_SNAPSHOT: list[tuple[str, str, str]] = [
 # `dataclasses.fields()` returns them. Convention: fields without a default get
 # the literal string `"<no_default>"` (cleaner than `repr(dataclasses.MISSING)`,
 # whose representation includes a process-specific memory address).
-RESULT_FIELDS_SNAPSHOTS: dict[str, list[tuple[str, str, str]]] = {
-    "ContinuousGPUBCFResult": [
+# V4 snapshot: all three result classes with their canonical names and the
+# fields added by pytyche-l2-power-user-api (tasks 3a.8 + 3.2 + 6.5).
+# ``observed``, ``is_calibrated``, and ``calibration`` are kw_only on all
+# three (``calibration`` also repr=False — the apply_calibration artifact
+# attach); ``pooling`` is kw_only with NO default on HurdleBCFResult only.
+RESULT_FIELDS_SNAPSHOTS_V4: dict[str, list[tuple[str, str, str]]] = {
+    "ContinuousBCFResult": [
         ("mu_samples", "np.ndarray", "<no_default>"),
         ("tau_samples", "np.ndarray", "<no_default>"),
         ("sigma2_samples", "np.ndarray", "<no_default>"),
         ("y_bar", "float", "<no_default>"),
         ("y_std", "float", "<no_default>"),
         ("wall_clock_seconds", "float", "<no_default>"),
+        ("observed", "ObservedExperimentData | None", "None"),
+        ("is_calibrated", "bool", "False"),
+        ("calibration", "Calibration | None", "None"),
     ],
-    "BinaryGPUBCFResult": [
+    "BinaryBCFResult": [
         ("mu_samples", "np.ndarray", "<no_default>"),
         ("tau_samples", "np.ndarray", "<no_default>"),
         ("wall_clock_seconds", "float", "<no_default>"),
+        ("observed", "ObservedExperimentData | None", "None"),
+        ("is_calibrated", "bool", "False"),
+        ("calibration", "Calibration | None", "None"),
     ],
-}
-
-
-# JointGPUBCFResult's field inventory grew for the multi-arm change (per-arm
-# ``p_samples``/``sev_samples`` added; the paired means retyped Optional). It is
-# pinned in a SEPARATE V2 snapshot so the Continuous/Binary loop above asserts only
-# the unchanged original inventories, while the Joint inventory is checked against
-# this updated entry (per the bcf-public-api spec: two distinct scenarios).
-RESULT_FIELDS_SNAPSHOTS_V2: dict[str, list[tuple[str, str, str]]] = {
-    "JointGPUBCFResult": [
+    "HurdleBCFResult": [
         ("rpv_cate_samples", "np.ndarray", "<no_default>"),
         ("p0_mean", "np.ndarray | None", "<no_default>"),
         ("p1_mean", "np.ndarray | None", "<no_default>"),
@@ -188,6 +190,10 @@ RESULT_FIELDS_SNAPSHOTS_V2: dict[str, list[tuple[str, str, str]]] = {
         ("p_samples", "Any | None", "None"),
         ("sev_samples", "Any | None", "None"),
         ("topology_history", "'TopologyHistory | None'", "None"),
+        ("observed", "ObservedExperimentData | None", "None"),
+        ("is_calibrated", "bool", "False"),
+        ("calibration", "Calibration | None", "None"),
+        ("pooling", "Literal['joint', 'independent']", "<no_default>"),
     ],
 }
 
@@ -258,41 +264,21 @@ LOG_MARGINAL_LEAVES_SNAPSHOT: float = -5.236022472381592
 # isn't blocked by the missing post-rename shape — xfail catches the ImportError
 # at run time, marking the test as expected-to-fail (i.e., suite-passing).
 
-# Suffix-stripped public-symbol set (per D5). Callable names have `_gpu` removed;
-# result/config dataclasses retain their `GPU` qualifier (snapshot types — D5).
-_POSTRENAME_PUBLIC_SYMBOLS: tuple[str, ...] = (
-    # Configuration and result dataclasses (retain GPU per D5)
-    "GPUBCFConfig",
-    "ContinuousGPUBCFResult",
-    "BinaryGPUBCFResult",
-    "JointGPUBCFResult",
-    # Public callables (suffix-stripped per D5)
-    "compute_num_trees_tau",
-    "fit_continuous_bcf",
-    "fit_binary_bcf",
-    "fit_hurdle_bcf",
-    "fit_joint_hurdle_bcf",
-)
-
-# Signature snapshots keyed by suffix-stripped names. Bodies are bit-identical
-# to the `_gpu`-suffixed originals (per D5: rename is name-only); same string
-# snapshots, just rekeyed.
+# Signature snapshots keyed by suffix-stripped callable names. Updated for
+# l2-power-user-api (task 3.3): fit_continuous_bcf and fit_binary_bcf are now
+# observed-based wrappers (observed_copy/calibration/seed/kwargs); fit_hurdle_bcf
+# is unchanged; return types use canonical (non-GPU-suffix) class names.
+# Updated for sequential-experiment-api (task 4.2): calibration is typed
+# 'Calibration | None' — the kwarg is wired as sugar over apply_calibration.
 _POSTRENAME_SIGNATURE_SNAPSHOTS: dict[str, str] = {
     "fit_continuous_bcf": (
-        "(X: 'np.ndarray', Z: 'np.ndarray', y: 'np.ndarray', "
-        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'ContinuousGPUBCFResult'"
+        '(observed: \'ObservedExperimentData\', *, observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'Calibration | None\' = None, seed: \'int\' = 0, **kwargs) -> \'ContinuousBCFResult\''
     ),
     "fit_binary_bcf": (
-        "(X: 'np.ndarray', Z: 'np.ndarray', y_binary: 'np.ndarray', "
-        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'BinaryGPUBCFResult'"
+        '(observed: \'ObservedExperimentData\', *, observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'Calibration | None\' = None, seed: \'int\' = 0, **kwargs) -> \'BinaryBCFResult\''
     ),
     "fit_hurdle_bcf": (
-        "(X: 'np.ndarray', Z: 'np.ndarray', Y_rev: 'np.ndarray', "
-        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'dict'"
-    ),
-    "fit_joint_hurdle_bcf": (
-        "(X: 'np.ndarray', Z: 'np.ndarray', Y_rev: 'np.ndarray', "
-        "propensity: 'np.ndarray', config: 'GPUBCFConfig') -> 'JointGPUBCFResult'"
+        '(observed: \'ObservedExperimentData\', *, pooling: "Literal[\'joint\', \'independent\']" = \'joint\', observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'Calibration | None\' = None, seed: \'int\' = 0, progress: \'bool\' = False, **kwargs) -> \'HurdleBCFResult\''
     ),
     "compute_num_trees_tau": (
         "(n: 'int', d_tau: 'float' = 3.0, sigma_tau: 'float' = 0.5, "
@@ -322,29 +308,29 @@ def test_postrename_top_level_public_imports_resolve() -> None:
 
     Anchors on `pytyche` (not the dead `pytyche.v2.gpu_bcf` orchestrator) per
     bcf-public-api/spec.md scenario "Top-level package imports succeed" and
-    design D6's `__init__.py` shape. After the rename lands, this is the
-    primary public-surface lock.
+    design D6's `__init__.py` shape. Updated for l2-power-user-api: new canonical
+    result class names are the primary exports; legacy aliases are exercised in
+    tests/test_bcf/test_result_type_renames.py.
     """
     from pytyche import (  # noqa: F401  # pyright: ignore[reportAttributeAccessIssue]
         PROFILES,
         TEMPLATES,
         AnalysisResult,
-        BinaryGPUBCFResult,
+        BinaryBCFResult,
         CalibrationBundle,
         CalibrationRecord,
         CalibrationTruth,
         ClaimLevel,
         ComparisonResult,
-        ContinuousGPUBCFResult,
+        ContinuousBCFResult,
         Decision,
+        DecisionThresholds,
         GPUBCFConfig,
-        JointGPUBCFResult,
-        MonitoringRecommendation,
-        MonitoringThresholds,
+        HurdleBCFResult,
         ObservedExperimentData,
         OracleConfig,
+        RecommendationSummary,
         ScenarioScorecard,
-        TargetingSimConfig,
         build_catalog,
         calibrate,
         compare_variants,
@@ -353,10 +339,8 @@ def test_postrename_top_level_public_imports_resolve() -> None:
         fit_binary_bcf,
         fit_continuous_bcf,
         fit_hurdle_bcf,
-        fit_joint_hurdle_bcf,
         generate,
-        monitoring_recommendation,
-        run_sequential_targeting,
+        recommendation_summary,
     )
 
 
@@ -427,22 +411,23 @@ def test_per_leaf_gamma_default_and_construction() -> None:
 
 
 def test_postrename_result_dataclass_field_inventories() -> None:
-    """Continuous + Binary result dataclasses keep their original field inventories.
+    """All three result dataclasses match the V4 field inventory snapshots.
 
-    Anchored on `pytyche` (top-level). The Joint dataclass inventory grew for the
-    multi-arm change and is pinned separately against ``RESULT_FIELDS_SNAPSHOTS_V2``
-    in ``test_postrename_joint_result_field_inventory_matches_v2`` (so this loop
-    asserts only the unchanged Continuous/Binary inventories). The
-    ``sigma2_samples`` property check below stays here (Layer-0: it must remain a
+    Updated for l2-power-user-api (tasks 3a.8 + 3.2): checks the new canonical
+    names (ContinuousBCFResult, BinaryBCFResult, HurdleBCFResult) with the
+    new fields (observed, is_calibrated, calibration; pooling on HurdleBCFResult).
+
+    The ``sigma2_samples`` property check stays here (Layer-0: it must remain a
     ``property`` computing the scalar inverse; the Layer-3 ``1/tau0`` identity is
     asserted on the actual K=2/K=3 fits in the Phase-6b end-to-end tests).
     """
     import pytyche
 
-    assert set(RESULT_FIELDS_SNAPSHOTS) == {
-        "ContinuousGPUBCFResult", "BinaryGPUBCFResult",
-    }, "The shared snapshot must cover only the unchanged Continuous/Binary classes."
-    for cls_name, expected_fields in RESULT_FIELDS_SNAPSHOTS.items():
+    assert set(RESULT_FIELDS_SNAPSHOTS_V4) == {
+        "ContinuousBCFResult", "BinaryBCFResult", "HurdleBCFResult",
+    }, "V4 snapshot must cover exactly the three renamed result classes."
+
+    for cls_name, expected_fields in RESULT_FIELDS_SNAPSHOTS_V4.items():
         cls = getattr(pytyche, cls_name)
         dc_params = cls.__dataclass_params__
         assert dc_params.frozen is True, f"{cls_name} must remain frozen=True."
@@ -456,11 +441,11 @@ def test_postrename_result_dataclass_field_inventories() -> None:
             for f in dataclasses.fields(cls)
         ]
         assert actual == expected_fields, (
-            f"{cls_name} field inventory drifted from change-start snapshot."
+            f"{cls_name} field inventory drifted from the V4 snapshot."
         )
 
     sigma2_descriptor = inspect.getattr_static(
-        pytyche.JointGPUBCFResult, "sigma2_samples"
+        pytyche.HurdleBCFResult, "sigma2_samples"
     )
     assert isinstance(sigma2_descriptor, property)
     assert sigma2_descriptor.fget is not None
@@ -468,22 +453,19 @@ def test_postrename_result_dataclass_field_inventories() -> None:
     assert "tau0_samples" in src
 
 
-def test_postrename_joint_result_field_inventory_matches_v2() -> None:
-    """JointGPUBCFResult field inventory matches the updated V2 snapshot.
+def test_postrename_hurdle_result_field_inventory_matches_v4() -> None:
+    """HurdleBCFResult field inventory matches the updated V4 snapshot.
 
-    Per bcf-public-api spec scenario "JointGPUBCFResult field inventory matches
-    updated snapshot": the Joint dataclass carries the legacy fields AND the new
-    per-arm fields (``p_samples``/``sev_samples``), with the paired means retyped
-    ``np.ndarray | None``. Pinned against ``RESULT_FIELDS_SNAPSHOTS_V2`` so the
-    Continuous/Binary loop above does not re-assert the (changed) Joint inventory.
+    Per pytyche-l2-power-user-api spec: the hurdle dataclass carries the legacy
+    fields AND the new per-arm fields AND the three new kw_only fields
+    (observed, is_calibrated, calibration, pooling). Pinned against ``RESULT_FIELDS_SNAPSHOTS_V4``.
     """
     import pytyche
 
-    # getattr (-> Any) mirrors the Continuous/Binary loop and avoids a pyright
-    # false-positive on the dataclass-injected ``__dataclass_params__`` attribute.
-    cls = getattr(pytyche, "JointGPUBCFResult")  # noqa: B009 (intentional — see comment above)
+    # getattr (-> Any) avoids a pyright false-positive on __dataclass_params__.
+    cls = getattr(pytyche, "HurdleBCFResult")  # noqa: B009
     assert cls.__dataclass_params__.frozen is True, (
-        "JointGPUBCFResult must remain frozen=True."
+        "HurdleBCFResult must remain frozen=True."
     )
     actual = [
         (
@@ -493,8 +475,8 @@ def test_postrename_joint_result_field_inventory_matches_v2() -> None:
         )
         for f in dataclasses.fields(cls)
     ]
-    assert actual == RESULT_FIELDS_SNAPSHOTS_V2["JointGPUBCFResult"], (
-        "JointGPUBCFResult field inventory drifted from the updated V2 snapshot."
+    assert actual == RESULT_FIELDS_SNAPSHOTS_V4["HurdleBCFResult"], (
+        "HurdleBCFResult field inventory drifted from the updated V4 snapshot."
     )
 
 
@@ -535,30 +517,33 @@ def test_postrename_v2_namespace_is_gone() -> None:
 
 
 def test_postrename_top_level_dunder_all_matches_d6() -> None:
-    """`pytyche.__all__` matches the D6 export list with no orphan entries.
+    """`pytyche.__all__` matches the D6 export list (updated for l2-power-user-api).
 
     Every name in `__all__` MUST also be a real attribute on the `pytyche`
     module (no orphan entries pointing nowhere). Per design D6 + tasks 13.1/13.2.
+    Updated for l2-power-user-api: new canonical result names required in __all__;
+    the GPU-qualified aliases were deleted pre-archive (task 3a.10) and must
+    NOT reappear.
     """
     import pytyche
 
     expected_in_all = {
         # FIT
         "fit_continuous_bcf", "fit_binary_bcf", "fit_hurdle_bcf",
-        "fit_joint_hurdle_bcf", "GPUBCFConfig", "ContinuousGPUBCFResult",
-        "BinaryGPUBCFResult", "JointGPUBCFResult", "compute_num_trees_tau",
+        "GPUBCFConfig",
+        # Canonical result class names (l2-power-user-api)
+        "ContinuousBCFResult", "BinaryBCFResult", "HurdleBCFResult",
+        "compute_num_trees_tau",
         # COMPARE
-        "compare_variants", "monitoring_recommendation", "MonitoringThresholds",
+        "compare_variants", "recommendation_summary", "DecisionThresholds",
         # GENERATE
         "generate", "TEMPLATES", "PROFILES", "build_catalog",
         # CALIBRATE
         "calibrate", "OracleConfig", "ScenarioScorecard", "compute_scorecard",
-        # TARGET
-        "run_sequential_targeting", "TargetingSimConfig",
         # CONTRACTS
         "ClaimLevel", "Decision", "ObservedExperimentData", "AnalysisResult",
         "CalibrationRecord", "CalibrationTruth", "CalibrationBundle",
-        "ComparisonResult", "MonitoringRecommendation",
+        "ComparisonResult", "RecommendationSummary",
     }
     actual = set(pytyche.__all__)
     missing = expected_in_all - actual
@@ -577,6 +562,8 @@ def test_postrename_top_level_dunder_all_matches_d6() -> None:
         "CellRegretStats must NOT be in pytyche.__all__ — submodule-only per D6."
     )
     # Every entry in __all__ must resolve as a module attribute.
+    # Note: the deprecated GPU-qualified names are in __all__ but route through
+    # __getattr__ — hasattr() is sufficient here (it calls __getattr__).
     orphan = [name for name in pytyche.__all__ if not hasattr(pytyche, name)]
     assert not orphan, f"`__all__` entries with no corresponding attribute: {orphan}"
 
@@ -2298,6 +2285,7 @@ def _build_mv_step_inputs(
     }
 
 
+@pytest.mark.statistical
 def test_hurdle_step_forest_scalar_dispatch_preserved_1d_basis() -> None:
     """GUARD: `_hurdle_step_forest` with a 1-D (scalar) basis returns scalar-shaped leaves.
 
@@ -2410,6 +2398,7 @@ def test_hurdle_step_forest_scalar_dispatch_preserved_1d_basis() -> None:
         )
 
 
+@pytest.mark.statistical
 def test_hurdle_step_forest_mv_output_shapes_and_finite_k3() -> None:
     """RED: `_hurdle_step_forest` with a 2-D (K=3) basis returns MV-shaped leaves.
 
@@ -2516,6 +2505,7 @@ def test_hurdle_step_forest_mv_output_shapes_and_finite_k3() -> None:
             )
 
 
+@pytest.mark.statistical
 def test_hurdle_step_forest_mv_empty_leaves_are_zero_k3() -> None:
     """RED: MV path zeros leaf vectors of leaves never reached by the structure.
 
@@ -2600,6 +2590,7 @@ def test_hurdle_step_forest_mv_empty_leaves_are_zero_k3() -> None:
     )
 
 
+@pytest.mark.statistical
 def test_hurdle_step_forest_mv_recovers_posterior_mean_on_stump_k3() -> None:
     """RED: MV leaf draw recovers the conjugate posterior mean on a forced-stump forest.
 
@@ -2763,6 +2754,7 @@ def test_hurdle_step_forest_mv_recovers_posterior_mean_on_stump_k3() -> None:
 # ALL tests run CPU-only (JAX_PLATFORMS=cpu).  No `@pytest.mark.gpu`.
 
 
+@pytest.mark.statistical
 def test_gfr_level_split_logps_mv_reduces_to_scalar_at_k2() -> None:
     """KILLER ANCHOR (RED on import): MV split scorer reproduces the scalar at K-1=1.
 
@@ -2910,6 +2902,7 @@ def test_gfr_level_split_logps_mv_reduces_to_scalar_at_k2() -> None:
     )
 
 
+@pytest.mark.statistical
 def test_gfr_level_split_logps_mv_shapes_and_finite_k3() -> None:
     """RED on import: MV split scorer output shapes and finiteness at K=3.
 
@@ -3003,6 +2996,7 @@ def test_gfr_level_split_logps_mv_shapes_and_finite_k3() -> None:
     )
 
 
+@pytest.mark.statistical
 def test_gfr_sample_leaves_mv_k3() -> None:
     """RED on import: MV leaf draw output shapes, empty-leaf zeroing, and posterior recovery.
 
@@ -3159,6 +3153,7 @@ def test_gfr_sample_leaves_mv_k3() -> None:
         )
 
 
+@pytest.mark.statistical
 def test_gfr_sweep_forest_mv_smoke_and_dispatch_k3() -> None:
     """RED (MV branch) on import: `_gfr_sweep_forest` dispatches correctly for K=3.
 
@@ -3444,6 +3439,7 @@ def test_contract_tau_basis_k2_and_k3() -> None:
     )
 
 
+@pytest.mark.statistical
 def test_single_chain_step_k3_runs_and_keeps_tau0_scalar() -> None:
     """RED: K=3 `_single_chain_step` crashes today on the un-contracted residual.
 
@@ -3651,7 +3647,7 @@ def test_fit_joint_hurdle_bcf_cpu_gfr_raises_at_k3() -> None:
     Per multi-arm-joint-hurdle-bcf change, batch 5d spec.
     """
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     rng = np.random.default_rng(20260609_5403)
     n = 60
@@ -3677,7 +3673,7 @@ def test_fit_joint_hurdle_bcf_cpu_gfr_raises_at_k3() -> None:
     )
 
     with pytest.raises(NotImplementedError, match=r"K=2|K>=3|multi-arm|cpu"):
-        fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
 
 def _make_tiny_joint_inputs(
@@ -3706,14 +3702,14 @@ def test_fit_joint_hurdle_bcf_rejects_missing_treatment_level() -> None:
     by the prior — silently returning numbers for a treatment that has no data.
     """
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     Z = np.tile(np.array([0, 2], dtype=int), 30)  # level 1 absent; K inferred = 3
     X, Y_rev, propensity = _make_tiny_joint_inputs(Z)
     config = GPUBCFConfig(num_burnin=2, num_mcmc=2, num_chains=1, diagnostic_interval=2)
 
     with pytest.raises(ValueError, match=r"every treatment level"):
-        fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
 
 def test_fit_joint_hurdle_bcf_rejects_per_leaf_gamma_at_k3() -> None:
@@ -3726,7 +3722,7 @@ def test_fit_joint_hurdle_bcf_rejects_per_leaf_gamma_at_k3() -> None:
     (NG mu forest, NN tau forest).
     """
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     Z = np.tile(np.array([0, 1, 2], dtype=int), 20)
     X, Y_rev, propensity = _make_tiny_joint_inputs(Z)
@@ -3736,7 +3732,7 @@ def test_fit_joint_hurdle_bcf_rejects_per_leaf_gamma_at_k3() -> None:
     )
 
     with pytest.raises(NotImplementedError, match=r"per_leaf_gamma"):
-        fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
 
 def test_compute_basis_rejects_constant_z() -> None:
@@ -3753,16 +3749,16 @@ def test_compute_basis_rejects_constant_z() -> None:
 
 
 def test_binary_and_continuous_bcf_reject_multi_arm_z() -> None:
-    """fit_binary_bcf / fit_continuous_bcf with K>=3 Z must raise NotImplementedError.
+    """_fit_binary_bcf / _fit_continuous_bcf with K>=3 Z must raise NotImplementedError.
 
     Per bcf-public-api spec scenario "Binary and continuous fits reject
     multi-arm Z": these estimators are binary-treatment-only; without the guard
     the (n, K-1) basis from the shared _compute_basis propagates into a
     confusing shape error deep inside the fit.
     """
-    from pytyche.bcf.binary import fit_binary_bcf
+    from pytyche.bcf.binary import _fit_binary_bcf
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.continuous import fit_continuous_bcf
+    from pytyche.bcf.continuous import _fit_continuous_bcf
 
     rng = np.random.default_rng(20260610_02)
     n = 60
@@ -3772,12 +3768,12 @@ def test_binary_and_continuous_bcf_reject_multi_arm_z() -> None:
     config = GPUBCFConfig(num_burnin=2, num_mcmc=2, num_chains=1, diagnostic_interval=2)
 
     y_binary = (rng.random(n) < 0.5).astype(np.float32)
-    with pytest.raises(NotImplementedError, match=r"fit_joint_hurdle_bcf"):
-        fit_binary_bcf(X, Z, y_binary, propensity, config)
+    with pytest.raises(NotImplementedError, match=r"fit_hurdle_bcf"):
+        _fit_binary_bcf(X, Z, y_binary, propensity, config)
 
     y_cont = rng.standard_normal(n).astype(np.float32)
-    with pytest.raises(NotImplementedError, match=r"fit_joint_hurdle_bcf"):
-        fit_continuous_bcf(X, Z, y_cont, propensity, config)
+    with pytest.raises(NotImplementedError, match=r"fit_hurdle_bcf"):
+        _fit_continuous_bcf(X, Z, y_cont, propensity, config)
 
 
 # ============== Layer 2: End-to-End Numerical Fingerprints ==============
@@ -3817,7 +3813,7 @@ def test_continuous_bcf_fingerprint() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.continuous import fit_continuous_bcf
+    from pytyche.bcf.continuous import _fit_continuous_bcf
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
@@ -3826,7 +3822,7 @@ def test_continuous_bcf_fingerprint() -> None:
 
     X, Z, y, propensity = _generate_continuous_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_continuous_bcf(X, Z, y, propensity, config)
+    result = _fit_continuous_bcf(X, Z, y, propensity, config)
 
     actual_tau_mean = float(result.tau_samples.mean())
     expected_tau_mean = BASELINE_CONTINUOUS["tau_mean"]
@@ -3883,7 +3879,7 @@ def test_binary_bcf_fingerprint() -> None:
 
     import numpy as np
 
-    from pytyche.bcf.binary import fit_binary_bcf
+    from pytyche.bcf.binary import _fit_binary_bcf
     from pytyche.bcf.config import GPUBCFConfig
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
@@ -3893,7 +3889,7 @@ def test_binary_bcf_fingerprint() -> None:
 
     X, Z, y_binary, propensity = _generate_binary_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_binary_bcf(X, Z, y_binary, propensity, config)
+    result = _fit_binary_bcf(X, Z, y_binary, propensity, config)
 
     actual_tau_mean = float(result.tau_samples.mean())
     expected_tau_mean = BASELINE_BINARY["tau_mean"]
@@ -3934,7 +3930,7 @@ def test_hurdle_bcf_composed_fingerprint() -> None:
 
     `fit_hurdle_bcf_gpu` returns a `dict` (the composed Phase-3 path, distinct
     from the joint-tree Phase-4 `fit_joint_hurdle_bcf_gpu` which returns a
-    `JointGPUBCFResult` dataclass), so we access `result["rpv_cate_samples"]`
+    `HurdleBCFResult` dataclass), so we access `result["rpv_cate_samples"]`
     via dict subscript rather than attribute access.
     """
     if not BASELINE_HURDLE:
@@ -3948,7 +3944,7 @@ def test_hurdle_bcf_composed_fingerprint() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
+    from pytyche.bcf.hurdle.compose import _fit_independent_hurdle_bcf
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
@@ -3957,7 +3953,7 @@ def test_hurdle_bcf_composed_fingerprint() -> None:
 
     X, Z, Y_rev, propensity = _generate_hurdle_data()
     config = GPUBCFConfig(**_SMALL_FIT_KWARGS)
-    result = fit_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_independent_hurdle_bcf(X, Z, Y_rev, propensity, config)
     rpv_samples = np.asarray(result["rpv_cate_samples"])
 
     actual_mean = float(rpv_samples.mean())
@@ -4016,7 +4012,7 @@ def test_joint_hurdle_bcf_single_chain_fingerprint() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
@@ -4027,7 +4023,7 @@ def test_joint_hurdle_bcf_single_chain_fingerprint() -> None:
     config = GPUBCFConfig(
         **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
     rpv_samples = np.asarray(result.rpv_cate_samples)
 
@@ -4114,7 +4110,7 @@ def test_joint_hurdle_bcf_multi_chain_fingerprint() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
@@ -4125,7 +4121,7 @@ def test_joint_hurdle_bcf_multi_chain_fingerprint() -> None:
     config = GPUBCFConfig(
         **_SMALL_FIT_KWARGS, num_chains=4, retain_channel_samples=True
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
     rpv_samples = np.asarray(result.rpv_cate_samples)
 
@@ -4188,7 +4184,7 @@ def test_joint_hurdle_bcf_legacy_per_leaf_gamma_single_chain() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
@@ -4200,7 +4196,7 @@ def test_joint_hurdle_bcf_legacy_per_leaf_gamma_single_chain() -> None:
         **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True,
         per_leaf_gamma=True,
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     rpv_samples = np.asarray(result.rpv_cate_samples)
 
     assert abs(float(rpv_samples.mean()) - BASELINE_JOINT_SINGLE_NG["rpv_cate_mean"]) < 1e-3
@@ -4234,7 +4230,7 @@ def test_joint_hurdle_bcf_legacy_per_leaf_gamma_multi_chain() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
@@ -4246,7 +4242,7 @@ def test_joint_hurdle_bcf_legacy_per_leaf_gamma_multi_chain() -> None:
         **_SMALL_FIT_KWARGS, num_chains=4, retain_channel_samples=True,
         per_leaf_gamma=True,
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     rpv_samples = np.asarray(result.rpv_cate_samples)
 
     assert tuple(rpv_samples.shape) == tuple(BASELINE_JOINT_MULTI_NG["rpv_cate_shape"])
@@ -4289,7 +4285,7 @@ def test_chunk_function_cache_hits_on_identical_config() -> None:
     """
     import pytyche.bcf.hurdle.orchestration as _orch
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
@@ -4301,10 +4297,10 @@ def test_chunk_function_cache_hits_on_identical_config() -> None:
         **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
     )
 
-    fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     size_after_first = len(_orch._chunk_fn_cache)
 
-    fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     size_after_second = len(_orch._chunk_fn_cache)
 
     assert size_after_second == size_after_first, (
@@ -4333,12 +4329,12 @@ def test_chunk_function_cache_hits_on_identical_config() -> None:
 def _joint_hurdle_with_channels():  # pyright: ignore  # pytest fixture discovered by name
     """One joint-hurdle fit shared across Layer 3 invariant tests 5.2/5.3/5.4.
 
-    Returns a `JointGPUBCFResult` with `retain_channel_samples=True` so callers
+    Returns a `HurdleBCFResult` with `retain_channel_samples=True` so callers
     can assert on `p0_samples`, `p1_samples`, `sev0_samples`, `sev1_samples` in
     addition to `rpv_cate_samples` and `tau0_samples`.
     """
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     from ._record_baselines import (  # pyright: ignore[reportMissingImports]
         _SMALL_FIT_KWARGS,
@@ -4349,7 +4345,7 @@ def _joint_hurdle_with_channels():  # pyright: ignore  # pytest fixture discover
     config = GPUBCFConfig(
         **_SMALL_FIT_KWARGS, num_chains=1, retain_channel_samples=True
     )
-    return fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    return _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
 
 @pytest.mark.gpu
@@ -4476,9 +4472,10 @@ def test_variance_traces_strictly_positive(_joint_hurdle_with_channels) -> None:
 # --- Phase 6a: per-arm composition kernel ---
 # Sub-batch 6a covers THREE deliverables:
 #
-# (A) JointGPUBCFResult dataclass scaffold — `p_samples`, `sev_samples` fields added
+# (A) Joint result dataclass scaffold (now HurdleBCFResult) — `p_samples`, `sev_samples` fields added
 #     AFTER `sev1_samples`, and the four paired-mean fields typed as
-#     `np.ndarray | None`.  The inventory snapshot update above (RESULT_FIELDS_SNAPSHOTS)
+#     `np.ndarray | None`.  The inventory snapshot update (since superseded by
+#     RESULT_FIELDS_SNAPSHOTS_V4)
 #     makes `test_postrename_result_dataclass_field_inventories` go RED until the
 #     dataclass is changed.
 #
@@ -4978,6 +4975,7 @@ def test_compose_rpv_cate_mv_k3_properties() -> None:
 #   (2) `test_fit_joint_hurdle_bcf_k2_integration_regression` — GUARD;  GREEN before and after
 
 
+@pytest.mark.statistical
 def test_fit_joint_hurdle_bcf_k3_end_to_end() -> None:
     """MILESTONE (RED before 6b impl): fit_joint_hurdle_bcf runs to completion for K=3.
 
@@ -5005,7 +5003,7 @@ def test_fit_joint_hurdle_bcf_k3_end_to_end() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     rng = np.random.default_rng(20260609_61)
     n, p = 90, 3
@@ -5033,7 +5031,7 @@ def test_fit_joint_hurdle_bcf_k3_end_to_end() -> None:
     S_total = (config.num_mcmc // config.thin_factor) * config.num_chains
     K = 3  # int(Z.max()) + 1
 
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
     # ---- RPV shape: (n, S_total, K-1) ----
     rpv = np.asarray(result.rpv_cate_samples)
@@ -5151,13 +5149,16 @@ def test_fit_joint_hurdle_bcf_k3_end_to_end() -> None:
         )
 
 
-def test_fit_joint_hurdle_bcf_k3_default_retain_channel_samples() -> None:
-    """K=3 with the DEFAULT retain_channel_samples=False runs and dispatches fields.
+@pytest.mark.statistical
+def test_fit_joint_hurdle_bcf_k3_retain_channel_samples_false() -> None:
+    """K=3 with EXPLICIT retain_channel_samples=False runs and dispatches fields.
 
-    The most common user invocation (default config) takes a distinct result-
+    The opt-out invocation (sweep-scale memory) takes a distinct result-
     assembly branch at K>=3 (per-arm channel sample lists stay None while
     rpv_cate_samples is still produced); the K=3 end-to-end test above runs
-    with retain_channel_samples=True, so this branch needs its own coverage.
+    with retain_channel_samples=True (now also the config DEFAULT — the
+    decomposition is the hurdle approach's headline output), so the False
+    branch needs its own explicit coverage.
 
     Contract: rpv_cate_samples (n, S_total, K-1) populated and finite;
     p_samples/sev_samples None; legacy paired samples/means None;
@@ -5166,7 +5167,7 @@ def test_fit_joint_hurdle_bcf_k3_default_retain_channel_samples() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     rng = np.random.default_rng(20260609_61)
     n, p = 90, 3
@@ -5187,12 +5188,14 @@ def test_fit_joint_hurdle_bcf_k3_default_retain_channel_samples() -> None:
         num_gfr_sweeps=2,
         random_seed=42,
         diagnostic_interval=10,
-        # retain_channel_samples deliberately left at its default (False).
+        # Explicit opt-out: the default flipped to True (decomposition is
+        # the headline output); this test covers the False branch.
+        retain_channel_samples=False,
     )
     S_total = (config.num_mcmc // config.thin_factor) * config.num_chains
     K = 3
 
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
     rpv = np.asarray(result.rpv_cate_samples)
     assert rpv.shape == (n, S_total, K - 1), (
@@ -5216,6 +5219,7 @@ def test_fit_joint_hurdle_bcf_k3_default_retain_channel_samples() -> None:
     )
 
 
+@pytest.mark.statistical
 def test_fit_joint_hurdle_bcf_k2_integration_regression() -> None:
     """GUARD (GREEN before and after 6b): K=2 fit_joint_hurdle_bcf contract is unchanged.
 
@@ -5238,7 +5242,7 @@ def test_fit_joint_hurdle_bcf_k2_integration_regression() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     rng = np.random.default_rng(20260609_62)
     n, p = 90, 3
@@ -5265,7 +5269,7 @@ def test_fit_joint_hurdle_bcf_k2_integration_regression() -> None:
     # Derive S_total from config — do NOT hardcode.
     S_total = (config.num_mcmc // config.thin_factor) * config.num_chains
 
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
     # ---- RPV shape: 2-D (n, S_total) at K=2 — no arm axis ----
     rpv = np.asarray(result.rpv_cate_samples)
@@ -5362,7 +5366,7 @@ def test_fit_joint_hurdle_bcf_k3_recovers_planted_effects() -> None:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     rng = np.random.default_rng(20260609)
     n = 6000
@@ -5402,7 +5406,7 @@ def test_fit_joint_hurdle_bcf_k3_recovers_planted_effects() -> None:
         num_chains=2,
         retain_channel_samples=True,
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
     rpv = np.asarray(result.rpv_cate_samples)  # (n, S_total, K-1=2)
     assert rpv.shape[2] == 2, f"expected 2 contrasts at K=3, got {rpv.shape[2]}"
@@ -5488,10 +5492,10 @@ def _joint_fingerprint(spec: dict) -> dict:
     import numpy as np
 
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     X, Z, Y_rev, propensity = _make_joint_kn_inputs(spec["K"], spec["n"], spec["seed"])
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, GPUBCFConfig(**spec["config"]))
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, GPUBCFConfig(**spec["config"]))
     rpv = np.asarray(result.rpv_cate_samples)
     p = np.asarray(result.p_samples)
     sev = np.asarray(result.sev_samples)

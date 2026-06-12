@@ -7,7 +7,7 @@
 # Tiers:
 #   lint         ruff check src tests — the exact CI lint invocation (< 2s)
 #   docs         sphinx -W html build — the exact CI docs-build gate (needs [docs] extra)
-#   fast         Unit logic only — no statistical/MCMC/GPU (< 30s)
+#   fast         Unit logic only — no statistical/MCMC/GPU (parallel via xdist)
 #   standard     Default — includes statistical, excludes slow/calibration/gpu
 #   full         Everything including slow + calibration
 #   calibration  Calibration scorecard tests only
@@ -76,8 +76,14 @@ case "$TIER" in
     exit 0
     ;;
   fast)
-    info "pytyche tests (fast — no statistical, no slow, no gpu)"
-    $PYTEST -m "not statistical and not slow and not gpu" "$@"
+    # Parallel via xdist: fast tier is pure unit logic (the conftest tripwire
+    # + marker discipline keep MCMC out), so worker processes are safe.
+    # JAX_PLATFORMS=cpu — the tier excludes GPU tests by definition, and
+    # without it every worker initializes CUDA at import time and XLA's
+    # per-process preallocation OOMs the device.
+    # Statistical/GPU tiers stay sequential — never run GPU fits concurrently.
+    info "pytyche tests (fast — no statistical, no slow, no gpu; -n auto, CPU JAX)"
+    JAX_PLATFORMS=cpu $PYTEST -n auto -m "not statistical and not slow and not gpu" "$@"
     ;;
   standard)
     info "pytyche tests (standard — statistical included; gpu/slow/calibration/benchmark excluded)"

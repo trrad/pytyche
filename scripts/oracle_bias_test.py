@@ -59,7 +59,7 @@ class OracleTestConfig:
 
 
 # ---------------------------------------------------------------------------
-# Data generation — reuses run_dgp_sweep infrastructure
+# Data generation — reuses sweep_dgp infrastructure
 # ---------------------------------------------------------------------------
 
 def generate_data(
@@ -69,7 +69,7 @@ def generate_data(
 
     Returns (X, Z, Y_rev, pi, true_tau, features_df_encoded).
     """
-    from run_dgp_sweep import build_generator_config, sample_config
+    from sweep_dgp import build_generator_config, sample_config
 
     rng_cfg = np.random.default_rng(seed)
     sc = sample_config(0, rng_cfg)
@@ -110,9 +110,9 @@ def fit_bcf(
     X: np.ndarray, Z: np.ndarray, Y_rev: np.ndarray, pi: np.ndarray,
     cfg: OracleTestConfig,
 ):
-    """Fit BCF with channel sample retention. Returns JointGPUBCFResult."""
+    """Fit BCF with channel sample retention. Returns HurdleBCFResult."""
     from pytyche.bcf.config import GPUBCFConfig
-    from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+    from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 
     gpu_config = GPUBCFConfig(
         num_burnin=cfg.num_burnin,
@@ -127,7 +127,7 @@ def fit_bcf(
         retain_channel_samples=True,
     )
 
-    return fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
+    return _fit_joint_hurdle_bcf(X, Z, Y_rev, pi, gpu_config)
 
 
 # ---------------------------------------------------------------------------

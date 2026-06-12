@@ -33,6 +33,7 @@ import jax.numpy as jnp
 import numpy as np
 from bartz.grove import traverse_forest as _traverse_forest
 from jax import random
+from tqdm import tqdm
 
 from pytyche.bcf.config import GPUBCFConfig, _leaf_index_dtype
 
@@ -147,11 +148,14 @@ def _run_cpu_gfr(
     splits_np: np.ndarray,
     max_split_np: np.ndarray,
     config: GPUBCFConfig,
+    *,
+    progress: bool = False,
 ) -> list[dict]:
     """Run GFR warm-start on CPU via StochTree for all chains sequentially.
 
     Each chain uses all CPU cores via OpenMP (StochTree's C++ backend).
     Returns per-chain dicts with converted tree arrays and latent state.
+    ``progress`` renders a tqdm chain bar on stderr; silent when False.
     """
     if not _HAS_STOCHTREE:
         raise ImportError(
@@ -171,9 +175,12 @@ def _run_cpu_gfr(
     chain_seeds = seq.spawn(config.num_chains)
 
     chain_results = []
+    bar = tqdm(
+        total=config.num_chains, desc="GFR warm-start (StochTree)",
+        disable=not progress, leave=False,
+    )
     for c in range(config.num_chains):
         seed = int(chain_seeds[c].generate_state(1)[0]) % (2**31)
-        print(f"  CPU GFR chain {c + 1}/{config.num_chains}...", flush=True)
 
         model = HurdleBCFModel()
         model.sample_gfr(
@@ -219,9 +226,11 @@ def _run_cpu_gfr(
             "sigma2_cont": np.float32(model._sigma2_cont),
         })
 
-        # Print GFR diagnostic
-        print(f"    sigma2={model._sigma2_cont:.4f}", flush=True)
+        if progress:
+            bar.set_postfix(sigma2=f"{model._sigma2_cont:.4f}")
+        bar.update(1)
 
+    bar.close()
     return chain_results
 
 
