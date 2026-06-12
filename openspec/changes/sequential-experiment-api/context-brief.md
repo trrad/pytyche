@@ -141,6 +141,33 @@ loop is DELETED, not migrated.
   data (row-count invariants stay honest); real-fit coverage is one
   tiny K=2 two-round statistical-tier E2E + the 4.4 calibration
   scenarios; the K=3 E2E defers to §8 where the real adapter exists.
+- **D18 — The shipped sim adapter is K ≥ 3 only (owner, 2026-06-12,
+  §8 Phase A).** `assign_and_observe`'s external `treatment_assignment`
+  hook exists only for multi-arm truth; K = 2 templates take the
+  bit-identical-pinned PAIRED path and the hook raises there by design
+  (core.py:1712). Extending it would be generator-core surgery, which
+  this change's cross-change constraint forbids. The adapter raises a
+  clear error at K = 2 pointing at K ≥ 3 or a custom generator; K = 2
+  loop usage stays fully supported via custom/real-data generators
+  (§7's E2E is the proof). Loop-delta K = 2 propensity clause amended.
+- **D19 — Adapter API is the one-call template form (owner,
+  2026-06-12, §8 Phase A):** `pt.simulated_experiment_generator(
+  template='clustered_realistic', metric='revenue_per_visitor',
+  effect_scale=0.3, K=3, seed=42, **template_kwargs) -> Generator`.
+  This IS the tutorial's generator-construction cell shape (owner
+  approved the preview verbatim).
+- **§8 TreePolicy routing encoding (Phase A resolution):** sklearn
+  trees route positionally, and `PolicyTreeResult`/`TreePolicy` carry
+  no feature names — the adapter derives the training encoding via
+  `extract_fit_arrays(plan.tree.observed).feature_names` (the one
+  encoding source of truth) and encodes the fresh round's features
+  with the same get_dummies recipe reindexed to those names (missing
+  dummies → 0, novel categories dropped — unseen by the tree).
+  Policy-routed cells therefore REQUIRE `plan.tree` non-None (loud
+  error otherwise); per-visitor assignment goes through
+  `policy.assign(encoded_row, rng)` exactly as the delta pins (no
+  vectorized parallel assignment path); the propensity blend may
+  vectorize the leaf lookup (arithmetic, not assignment).
 
 ## Cross-change constraints
 

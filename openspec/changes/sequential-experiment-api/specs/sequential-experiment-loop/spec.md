@@ -117,7 +117,9 @@ The generator's two return values distinguish sim mode from real-data mode by th
 
 ### Requirement: The sim-mode generator adapter assigns per the plan's cells and records realized propensities
 
-The shipped sim-mode adapter (the wrapper exposing `pytyche.generators` templates as a `Generator`-conforming callable) SHALL assign each synthetic visitor per the plan's cell structure: visitors are allocated to cells by cell weight, then each visitor's treatment is drawn from that cell's `policy.assign(features, rng)` — `TreePolicy` routing happens at data-generation time, driving the template's `assign_and_observe` through its external `treatment_assignment` hook. The adapter SHALL NOT fall back to the templates' fixed `treatment_probabilities` path when a plan carries policy-routed cells.
+The shipped sim-mode adapter (the wrapper exposing `pytyche.generators` templates as a `Generator`-conforming callable) SHALL be exposed as `pt.simulated_experiment_generator(*, template, metric, effect_scale, K, seed=0, **template_kwargs) -> Generator` (owner-approved shape 2026-06-12 — this one call is the tutorial's generator-construction cell). It SHALL assign each synthetic visitor per the plan's cell structure: visitors are allocated to cells by cell weight, then each visitor's treatment is drawn from that cell's `policy.assign(features, rng)` — `TreePolicy` routing happens at data-generation time, driving the template's `assign_and_observe` through its external `treatment_assignment` hook. The adapter SHALL NOT fall back to the templates' fixed `treatment_probabilities` path when a plan carries policy-routed cells.
+
+The shipped adapter is K ≥ 3 only (owner decision 2026-06-12): the generator core's external `treatment_assignment` hook exists only for multi-arm truth, and the K = 2 paired sampling path is bit-identical-pinned — extending it is generator-core work outside this change's boundary. At K = 2 the adapter constructor SHALL raise a clear error pointing at K ≥ 3 or a custom generator; K = 2 sequential experiments remain fully supported through custom/real-data generators, and the reserved K = 2 `propensity` column remains the documented recording channel for them.
 
 The adapter SHALL record each visitor's realized assignment propensities — the cell-weight-blended per-treatment probabilities `P(Z = k | x, plan) = Σ_c w_c · P_policy_c(k | x)` — into the reserved propensity columns of the returned `ObservedExperimentData` (`propensity` at K = 2; `propensity_1..propensity_{K−1}` at K ≥ 3, per the `bcf-public-api` observed-data extraction contract). Estimators continue to ignore these columns in v0.2 (the extraction adapter excludes them from the feature matrix; consumption is future estimator work for adaptively-collected data) — recording is continuity with the legacy validated loop and the prerequisite for any future design-based estimator.
 
@@ -134,7 +136,16 @@ The adapter SHALL likewise record each visitor's cell membership — the id of t
 - **WHEN** the sim-mode adapter returns the round's `ObservedExperimentData`
 - **THEN** the visitors frame carries `propensity_1` and `propensity_2` columns with every value in `[0, 1]`
 - **AND** each row equals the cell-weight blend `Σ_c w_c · P_policy_c(k | x)` for that visitor (within floating-point tolerance)
-- **AND** at K = 2 the single reserved column `propensity` is populated instead
+
+#### Scenario: The adapter rejects K = 2
+- **WHEN** `pt.simulated_experiment_generator(template='clustered_realistic', metric='revenue_per_visitor', effect_scale=0.3, K=2, seed=0)` is called
+- **THEN** an error is raised whose message points at K ≥ 3 and at writing a custom generator for K = 2
+- **AND** no Generator callable is returned
+
+#### Scenario: The adapter call returns a Generator-conforming callable
+- **WHEN** `generator = pt.simulated_experiment_generator(template='clustered_realistic', metric='revenue_per_visitor', effect_scale=0.3, K=3, seed=42)` is called
+- **THEN** `generator(0, plan)` with a valid round-0 plan returns a `(ObservedExperimentData, CalibrationTruth)` tuple with non-None truth
+- **AND** an unknown `template=` name raises `ValueError` naming the registered templates
 
 #### Scenario: Cell membership populates the reserved cell column
 - **GIVEN** a sim-mode round generated from a plan carrying Control + Explore + Optimized cells
