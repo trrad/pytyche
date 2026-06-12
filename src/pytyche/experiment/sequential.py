@@ -250,13 +250,18 @@ class SequentialExperiment:
 
         if self._calibration is None and not self._warned_uncalibrated:
             self._warned_uncalibrated = True
+            # stacklevel=3 attributes past advance() AND __next__ at the
+            # user's `next(exp)` line — the iteration path is the
+            # documented surface, and library paths must not leak into
+            # rendered notebook output. Direct advance() callers get
+            # one frame higher; same compromise as NoCudaWarning.
             warnings.warn(
                 "Running uncalibrated BCF posteriors (calibration=None); "
                 "interval coverage may be miscalibrated at scale. Supply an "
                 "SBC-fitted artifact via sequential_experiment("
                 "calibration=...) to correct it.",
                 UncalibratedWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
 
         cumulative, positions = _build_cumulative([*self._round_data, data])

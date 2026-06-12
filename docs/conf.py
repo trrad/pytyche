@@ -25,6 +25,12 @@ sys.path.insert(0, str(_REPO_ROOT))
 # can still override.
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
+# XLA's C++ advisory logging (slow-compile alarms etc.) is captured into
+# executed cells' stderr and would render in the published pages as
+# error-looking noise. FATAL-only for the build; real failures still
+# surface as Python exceptions, which fail the build loudly.
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+
 project = "pytyche"
 author = "Tim Radcliffe"
 copyright = f"2026, {author}"  # noqa: A001

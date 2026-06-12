@@ -262,12 +262,34 @@ end-to-end at docs-build time on the dev GPU at semi-real scale.
   Adapter rename + repr labeling are presentation-only — no numerics;
   no fingerprint re-run (the 9a.3-boundary run just passed).
 
-NEXT: Batch 12 — 9a.1 GIF (pt.viz.experiment_evolution_gif from the
-seeded run, embed) + 9a.2 Colab companion (jupytext MyST→ipynb; GPU
-scale; hosting question for the owner — Colab opens GitHub/Drive, not
-GitLab) + 9.5 TODO URLs (Colab link; cross-tutorial links already
-real) + 9.6 owner review via tailscale (review-state bump is the
-OWNER's). Then §10 deletion (13.2 parity smoke BEFORE 10.2), §11–§14,
-verify → sync → archive. Owner findings queue: stale
-first-hurdle-bcf-fit (dead API + backwards xfail), 4.4 from_directory
-deviation, 9a.4 viz polish coordination.
+## Batch 11b (2026-06-12) — owner first-review fixes [rendered outputs]
+
+Owner's first review of the built page: "outputs very messy, several
+warnings errors and very poor information hierarchy/presentation."
+Root causes were MINE — I had grepped the page for targeted strings
+instead of reading every cell's rendered output. Fixed + re-verified
+cell-by-cell (zero unexpected outputs):
+- Noise: tqdm.auto → tqdm (ipywidgets TqdmWarning in the generator
+  cell); TF_CPP_MIN_LOG_LEVEL=3 in conf.py (XLA C++ alarms ARE
+  captured into cell stderr — contrary to my earlier fd-2 assumption);
+  UncalibratedWarning stacklevel 2→3 (the library path was leaking
+  into published output; now attributes to the reader's next(exp)).
+- Hierarchy: AnalysisResult._repr_html_ (comparisons/segments/
+  recommendation tables — the analysis cells were the worst text
+  walls; loop-delta requirement extended); GraduationCandidate renders
+  rule DESCRIPTIONS ('clauses=' banned from renderings, pinned);
+  tutorial shows candidates[0] (empty graduation → loud build failure,
+  not a rendered []).
+- Evidence: fresh-execution sphinx -W green; docs 72+1; fast tier
+  1293/20.91s; pyright/ruff/validate green. LESSON (process): page
+  verification = read EVERY cell's outputs from the executed .ipynb,
+  never grep the html for expected strings.
+
+NEXT: owner re-review of the rebuilt page (port 8800 tailscale; 9.6
+review-state is the OWNER's; presentation direction beyond
+theme-styled tables is a re-review call, dovetails 9a.4). Then Batch
+12 — 9a.1 GIF + 9a.2 Colab companion (hosting question: Colab opens
+GitHub/Drive, not GitLab) + 9.5 Colab URL. Then §10 deletion (13.2
+parity smoke BEFORE 10.2), §11–§14, verify → sync → archive. Owner
+findings queue: stale first-hurdle-bcf-fit (dead API + backwards
+xfail), 4.4 from_directory deviation, 9a.4 viz polish coordination.

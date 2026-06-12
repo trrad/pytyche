@@ -287,12 +287,14 @@ control above 0.95, and probability of meaningful improvement above
 ```{code-cell} ipython3
 candidates = exp.graduation_candidates(sustained_rounds=2)
 
-candidates
+candidates[0]
 ```
 
-Each candidate is structured data. The operator (or an automated
-workflow) decides whether to promote one to broader rollout. The
-library does not auto-ship.
+A run at this scale typically graduates one to three (treatment,
+segment) pairs by round 3 — the cell shows the first; `candidates`
+holds them all. Each candidate is structured data. The operator (or
+an automated workflow) decides whether to promote one to broader
+rollout. The library does not auto-ship.
 
 The candidate's `latest_recommendation` carries the full decision
 evidence, including `expected_value_of_one_more_round`: the

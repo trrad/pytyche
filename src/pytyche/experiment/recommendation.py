@@ -176,8 +176,9 @@ class GraduationCandidate:
     def __repr__(self) -> str:
         evidence = self.latest_recommendation
         return (
-            f"GraduationCandidate — {self.treatment!r} @ {self.segment.rule}"
-            f", sustained {self.sustained_rounds} round(s)\n"
+            f"GraduationCandidate — {self.treatment!r} @ "
+            f"{self.segment.rule.description}, "
+            f"sustained {self.sustained_rounds} round(s)\n"
             f"  expected loss if shipped: "
             f"{evidence.expected_loss_comparison:.4f}/visitor"
             f"   P(lift > 0) = {evidence.probability_positive:.2f}\n"

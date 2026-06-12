@@ -30,7 +30,7 @@ import jax
 import jax.numpy as jnp
 from bartz.jaxext import truncated_normal_onesided
 from jax import lax, random
-from tqdm.auto import tqdm
+from tqdm import tqdm
 
 from pytyche.bcf.kernels import (
     _contract_tau_basis,

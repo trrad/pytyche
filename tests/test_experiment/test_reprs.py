@@ -154,9 +154,26 @@ class TestGraduationCandidateRepr:
         )
         text = repr(candidate)
         assert candidate.treatment in text
-        assert str(candidate.segment.rule) in text
+        # The compact rule description — never the nested dataclass repr
+        # (owner review finding 2026-06-12).
+        assert candidate.segment.rule.description in text
+        assert "clauses=" not in text
         assert "2" in text
         _assert_no_state_dump(text)
+
+
+class TestAnalysisResultRepr:
+    def test_html_repr_structures_comparisons_and_segments(self, run):
+        analysis = run.history[0].analysis
+        html = analysis._repr_html_()
+        _assert_html(html)
+        for comparison in analysis.comparisons:
+            assert comparison.treatment in html
+        for seg in analysis.segments:
+            assert seg.rule.description in html
+        assert "clauses=" not in html
+        assert analysis.recommendation.decision.name in html
+        _assert_no_state_dump(html)
 
 
 class TestSetupReportRepr:

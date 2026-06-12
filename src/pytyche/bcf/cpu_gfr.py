@@ -33,7 +33,7 @@ import jax.numpy as jnp
 import numpy as np
 from bartz.grove import traverse_forest as _traverse_forest
 from jax import random
-from tqdm.auto import tqdm
+from tqdm import tqdm
 
 from pytyche.bcf.config import GPUBCFConfig, _leaf_index_dtype
 

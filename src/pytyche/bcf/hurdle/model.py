@@ -26,7 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 from bartz.jaxext import truncated_normal_onesided
 from jax import random
-from tqdm.auto import tqdm
+from tqdm import tqdm
 
 from pytyche.bcf.config import (
     GPUBCFConfig,
