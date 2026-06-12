@@ -16,7 +16,7 @@ from pytyche.viz._policy_tree import plot_policy_tree
 def experiment_evolution_gif(
     history: Sequence[Any],
     output_path: str | Path,
-    fps: int = 1,
+    fps: float = 0.2,
 ) -> Path:
     """Render the round-by-round experiment evolution to an animated GIF.
 
@@ -30,7 +30,9 @@ def experiment_evolution_gif(
             ``next_recommendation`` carrying the round's fitted ``tree``
             (``None`` on a plan with no fit, e.g. real-data cold starts).
         output_path: Destination ``.gif`` path.
-        fps: Frames (rounds) per second.
+        fps: Frames (rounds) per second. Rounds are dense (a full
+            policy tree per frame); the default holds each for five
+            seconds.
 
     Returns:
         ``output_path`` as a :class:`~pathlib.Path`.

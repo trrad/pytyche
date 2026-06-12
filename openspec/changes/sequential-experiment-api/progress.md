@@ -362,6 +362,15 @@ Owner re-review rounds (live, three iterations):
 - Evidence: viz suite 17 passed; sphinx -W green (cells unchanged →
   cached execution; only prose+asset moved); GIF embed + setup section
   verified via playwright on the served page.
+- Owner GIF re-review amendments: 1s/frame was unreadably fast →
+  fps: float = 0.2 default (5s/round); the reading surface is now
+  THREE per-round static panels (bar|tree, rendered from the pickle —
+  no refit) stacked in the history section; the animation moved to the
+  intro as the loop hook. The owner is simultaneously drafting an
+  allocation public doc in ANOTHER session (their working-tree edits:
+  concepts/, how-to/, conf.py publishing-split, allocation-policy
+  design notes — never stage those here); that doc may also embed the
+  GIF — it's a shared _static reference, no move needed.
 
 NEXT: owner re-review (page on :8800 — pandas-styled tables w/ furo
 CSS, figures, GIF, trimmed prose; live notebook on :8899). 9.6

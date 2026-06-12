@@ -37,6 +37,12 @@ three rounds, end-to-end in about fifteen minutes on a single
 consumer GPU. That is the point of the library — production-scale
 Bayesian causal inference on hardware you already have.
 
+This is the loop you're about to run — per round, the cell
+allocation that served traffic and the policy tree it shipped
+(five seconds per round):
+
+![Round-by-round evolution of cell allocations and the policy tree, animated](../_static/first-adaptive-experiment-evolution.gif)
+
 ## Setup
 
 ```{code-cell} ipython3
@@ -322,10 +328,15 @@ Each entry carries the round's posterior, comparisons, summary
 recommendation, discovered segments, cells shipped, per-cell
 observations, and recommendation for the next round.
 
-The same evolution animated — each frame is one round's cell
-allocation alongside the policy tree it shipped:
+The same evolution visually — each panel is one round's cell
+allocation alongside the policy tree it shipped (open an image in
+its own tab for full size):
 
-![Round-by-round evolution of cell allocations and the policy tree](../_static/first-adaptive-experiment-evolution.gif)
+![Round 1: cold-start Control/Explore split and the first fitted policy tree](../_static/first-adaptive-experiment-round-1.png)
+
+![Round 2: the Optimized cell takes 90% of traffic; the tree refines](../_static/first-adaptive-experiment-round-2.png)
+
+![Round 3: the mature segmentation the experiment ships](../_static/first-adaptive-experiment-round-3.png)
 
 ## What's next
 
