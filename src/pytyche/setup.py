@@ -54,7 +54,8 @@ class SetupReport:
         return _format_summary(self)
 
     def _repr_html_(self) -> str:
-        import html as _html
+        # Local import — `import pytyche` stays light (module docstring).
+        import pandas as pd
 
         rows = [
             ("pytyche", self.pytyche_version),
@@ -68,12 +69,12 @@ class SetupReport:
         ]
         if self.recommended_install is not None:
             rows.append(("recommended", self.recommended_install))
-        body = "".join(
-            f"<tr><th>{_html.escape(key)}</th>"
-            f"<td>{_html.escape(value)}</td></tr>"
-            for key, value in rows
+        frame = pd.DataFrame(
+            [value for _, value in rows],
+            index=[key for key, _ in rows],
+            columns=["setup"],
         )
-        return f"<table>{body}</table>"
+        return frame.to_html(header=False, border=0)
 
 
 def _devices() -> list[Any]:

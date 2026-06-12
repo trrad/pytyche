@@ -27,54 +27,20 @@ An executable version of this tutorial is hosted on Colab
 [here](TODO).
 :::
 
-Imagine you're a growth PM at an e-commerce company, evaluating
-three candidate checkout-promotion treatments. You don't know which
-of them works, or for whom.
+You're a growth PM evaluating three checkout-promotion treatments.
+You don't know which works, or for whom — and a standard A/B test
+won't tell you: it reports one average lift, hiding exactly the
+per-customer structure you'd need to target. This tutorial runs an
+adaptive sequential experiment instead: each round refits a
+{term}`joint hurdle BCF` on the cumulative data, refines a decision
+tree mapping visitor features to recommended treatments, and routes
+the next round's traffic through that tree's segments. One call —
+`pt.sequential_experiment(...)` — drives the whole loop.
 
-A standard A/B test fixes the design upfront, splits traffic evenly
-across treatments, and reports a single average lift. When
-treatments affect different customers differently (as most do), that
-average obscures the structure that matters for targeting. Most
-teams don't ignore the heterogeneity entirely. They mine dashboards
-for post-hoc segment patterns instead, an approach with
-[known limitations](../concepts/statistical-honesty.md).
-
-This tutorial runs an adaptive sequential experiment instead. Each
-round refits the model on cumulative data and refines a decision
-tree mapping visitor features to recommended treatments. Allocation
-in subsequent rounds routes traffic per the current tree's segments.
-
-Pytyche fits a {term}`joint hurdle BCF` for revenue-per-visitor
-outcomes, with shared tree topology across the conversion and
-severity channels, domain-informed priors, and SBC-calibrated
-posteriors. The {term}`joint posterior` is exposed directly for
-follow-up analysis. The standard cases run with a single call to
-`pt.sequential_experiment(...)`.
-
-The experiment in this tutorial is realistically sized — 350,000
-visitors across three rounds — and runs end-to-end in about
-fifteen minutes on a single consumer GPU (each round's fit takes
-roughly two to eight minutes as the cumulative data grows). That is
-the point of the library: production-scale Bayesian causal
-inference on hardware you already have.
-
-**At the end you have:**
-
-- A decision tree that picks the best treatment per customer
-- The specific wins ready to roll out broadly
-- A calibrated view of what's still uncertain
-
-This tutorial walks the simplest workflow: accept the recommended
-tree each round. Once the loop is familiar, you can also ship just
-the high-confidence portions of the tree, hand-edit the
-recommendation, or run your own tree alongside the recommended one.
-The [injecting your own treatment
-hypotheses](injecting-your-own-treatment-hypotheses.md) tutorial walks
-those patterns. For deeper control over the statistical and budget
-knobs — graduation thresholds, control/explore weight floors,
-segmentation depth, schedule shape — and how to choose them for your
-domain, see
-[advanced experimental design](../how-to/advanced-experimental-design.md).
+The experiment is realistically sized: 350,000 visitors across
+three rounds, end-to-end in about fifteen minutes on a single
+consumer GPU. That is the point of the library — production-scale
+Bayesian causal inference on hardware you already have.
 
 ## Setup
 
@@ -220,9 +186,15 @@ plan
 the next round. The operator may accept as-is, partially override
 (for example, add a hypothesis cell alongside the recommended
 Optimized cell), or fully replace. This tutorial accepts as-is
-throughout. The [injecting your own treatment
-hypotheses](injecting-your-own-treatment-hypotheses.md) tutorial
-covers the override path.
+throughout.
+
+```{code-cell} ipython3
+ax = pt.viz.plot_cells(plan.cells)
+```
+
+The Optimized cell takes 90% of round-2 traffic; the Control and
+Explore floors keep their guaranteed 5% shares no matter how
+confident the model becomes.
 
 ## Round 2: narrowing toward responders
 
@@ -242,6 +214,10 @@ posterior over all the data, regardless of how that data was routed.
 
 ```{code-cell} ipython3
 r2.analysis
+```
+
+```{code-cell} ipython3
+ax = pt.viz.plot_segment_intervals(r2.analysis.segments)
 ```
 
 Expect narrower credible intervals than round 1, and the
@@ -361,13 +337,25 @@ observations, and recommendation for the next round.
 
 ## What's next
 
+This tutorial walked the simplest workflow: accept the recommended
+tree each round. From here:
+
 - The [injecting your own treatment
   hypotheses](injecting-your-own-treatment-hypotheses.md) tutorial
   shows how to add your own cells alongside the recommended cell
   structure when you have a theory you want to test in parallel.
+- [Advanced experimental
+  design](../how-to/advanced-experimental-design.md) covers the
+  statistical and budget knobs — graduation thresholds,
+  control/explore floors, segmentation depth, schedule shape — and
+  how to choose them for your domain.
 - The [calibration at scale](../concepts/bcf-calibration-at-scale.md)
   concept doc explains what a calibration artifact corrects and why
   this tutorial's uncalibrated run (the `calibration=None` default)
   is the right starting point but not the production recommendation.
+- [Statistical honesty](../concepts/statistical-honesty.md) explains
+  why discovered-segment claims need the stability scores and
+  credible intervals you saw above — and what goes wrong with
+  post-hoc dashboard mining.
 - The [glossary](../concepts/glossary.md) defines every term used
   here.

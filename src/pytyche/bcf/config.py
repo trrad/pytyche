@@ -244,22 +244,26 @@ class ContinuousBCFResult:
         segments: Sequence[DiscoveredSegment],
         epsilon: float = 0.02,
     ) -> dict[int, dict[str, float]]:
-        """Per-segment Thompson allocation weights over all arms.
+        """Per-segment traffic split: each arm's weight is the posterior
+        probability that it is the segment's best arm.
 
-        Per segment, each posterior draw's mean member contrast is reduced
-        by the shared best-arm rule; an arm's raw allocation is its win
-        frequency over draws, control included.
+        Thompson sampling at segment granularity: per segment, each
+        posterior draw votes for its best arm (the largest member-mean
+        contrast, or control when none is positive); an arm's weight is
+        its win frequency over draws.
 
         Args:
             segments: Segments to allocate over (only ``id`` and ``rule``
                 are consumed); membership is resolved against
                 ``self.observed``.
-            epsilon: The within-Thompson safety-net floor — an exact
-                iterative floor-clip at ``epsilon / K``, inert when no raw
-                frequency is below the floor.  NOT the operator-facing
-                controls-retention dial (that is ``min_control_weight`` /
-                ``min_explore_weight`` at the L1 ``pt.sequential_experiment``
-                surface); rarely worth overriding.
+            epsilon: Safety-net exploration floor — arms below
+                ``epsilon / K`` are raised to the floor and the rest
+                rescaled, so no arm's traffic is starved to zero; inert
+                when every arm is already above it.  NOT the
+                operator-facing controls-retention dial (that is
+                ``min_control_weight`` / ``min_explore_weight`` at the L1
+                ``pt.sequential_experiment`` surface); rarely worth
+                overriding.
 
         Returns:
             ``{segment.id: {variant_name: weight}}`` — inner dicts in
@@ -526,22 +530,26 @@ class BinaryBCFResult:
         segments: Sequence[DiscoveredSegment],
         epsilon: float = 0.02,
     ) -> dict[int, dict[str, float]]:
-        """Per-segment Thompson allocation weights over all arms.
+        """Per-segment traffic split: each arm's weight is the posterior
+        probability that it is the segment's best arm.
 
-        Per segment, each posterior draw's mean member contrast is reduced
-        by the shared best-arm rule; an arm's raw allocation is its win
-        frequency over draws, control included.
+        Thompson sampling at segment granularity: per segment, each
+        posterior draw votes for its best arm (the largest member-mean
+        contrast, or control when none is positive); an arm's weight is
+        its win frequency over draws.
 
         Args:
             segments: Segments to allocate over (only ``id`` and ``rule``
                 are consumed); membership is resolved against
                 ``self.observed``.
-            epsilon: The within-Thompson safety-net floor — an exact
-                iterative floor-clip at ``epsilon / K``, inert when no raw
-                frequency is below the floor.  NOT the operator-facing
-                controls-retention dial (that is ``min_control_weight`` /
-                ``min_explore_weight`` at the L1 ``pt.sequential_experiment``
-                surface); rarely worth overriding.
+            epsilon: Safety-net exploration floor — arms below
+                ``epsilon / K`` are raised to the floor and the rest
+                rescaled, so no arm's traffic is starved to zero; inert
+                when every arm is already above it.  NOT the
+                operator-facing controls-retention dial (that is
+                ``min_control_weight`` / ``min_explore_weight`` at the L1
+                ``pt.sequential_experiment`` surface); rarely worth
+                overriding.
 
         Returns:
             ``{segment.id: {variant_name: weight}}`` — inner dicts in
@@ -910,22 +918,26 @@ class HurdleBCFResult:
         segments: Sequence[DiscoveredSegment],
         epsilon: float = 0.02,
     ) -> dict[int, dict[str, float]]:
-        """Per-segment Thompson allocation weights over all arms.
+        """Per-segment traffic split: each arm's weight is the posterior
+        probability that it is the segment's best arm.
 
-        Per segment, each posterior draw's mean member contrast is reduced
-        by the shared best-arm rule; an arm's raw allocation is its win
-        frequency over draws, control included.
+        Thompson sampling at segment granularity: per segment, each
+        posterior draw votes for its best arm (the largest member-mean
+        contrast, or control when none is positive); an arm's weight is
+        its win frequency over draws.
 
         Args:
             segments: Segments to allocate over (only ``id`` and ``rule``
                 are consumed); membership is resolved against
                 ``self.observed``.
-            epsilon: The within-Thompson safety-net floor — an exact
-                iterative floor-clip at ``epsilon / K``, inert when no raw
-                frequency is below the floor.  NOT the operator-facing
-                controls-retention dial (that is ``min_control_weight`` /
-                ``min_explore_weight`` at the L1 ``pt.sequential_experiment``
-                surface); rarely worth overriding.
+            epsilon: Safety-net exploration floor — arms below
+                ``epsilon / K`` are raised to the floor and the rest
+                rescaled, so no arm's traffic is starved to zero; inert
+                when every arm is already above it.  NOT the
+                operator-facing controls-retention dial (that is
+                ``min_control_weight`` / ``min_explore_weight`` at the L1
+                ``pt.sequential_experiment`` surface); rarely worth
+                overriding.
 
         Returns:
             ``{segment.id: {variant_name: weight}}`` — inner dicts in

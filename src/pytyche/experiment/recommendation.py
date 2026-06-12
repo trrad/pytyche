@@ -262,20 +262,25 @@ class NextRoundPlan:
         return "\n".join(lines)
 
     def _repr_html_(self) -> str:
+        import pandas as pd
+
         header = html.escape(
             f"NextRoundPlan — {self._size_text()}, {len(self.cells)} cell(s)"
         )
-        parts = [
-            f"<div><b>{header}</b><table>",
-            "<tr><th>cell</th><th>weight</th><th>policy</th></tr>",
-        ]
-        parts.extend(
-            f"<tr><td>{html.escape(cell.id)}</td>"
-            f"<td>{cell.weight:.2f}</td>"
-            f"<td>{html.escape(cell.policy.describe())}</td></tr>"
-            for cell in self.cells
+        cells = pd.DataFrame(
+            [
+                {
+                    "cell": cell.id,
+                    "weight": f"{cell.weight:.2f}",
+                    "policy": cell.policy.describe(),
+                }
+                for cell in self.cells
+            ]
         )
-        parts.append("</table>")
+        parts = [
+            f"<div><b>{header}</b>",
+            cells.to_html(index=False, border=0),
+        ]
         parts.extend(
             f"<p>{html.escape(line)}</p>" for line in self._footer_lines()
         )

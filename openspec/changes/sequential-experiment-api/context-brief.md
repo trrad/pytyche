@@ -296,7 +296,14 @@ loop is DELETED, not migrated.
   traceback embedded in the published HTML. After any failed
   executed-tutorial build: delete that row AND touch the .md (sphinx's
   doctree cache otherwise skips re-reading an unchanged source, so the
-  cleared record never re-stages). (2) GPU fits are not
+  cleared record never re-stages). The cache also keys on CELL CONTENT
+  only — a LIBRARY-side repr/output change with unchanged cells reuses
+  the old cached outputs silently; clear the `nbcache` rows too when
+  the rendering surface changes. And verification of a built tutorial
+  is VISUAL: playwright element screenshots of every `div.cell_output`
+  at the owner's viewport (portrait 1200px), read as images — the
+  notebook-JSON dump catches errors/warnings but not layout (owner
+  caught wrapping/headers/missing-grid the JSON pass scored clean). (2) GPU fits are not
   bit-reproducible across runs at a fixed seed (scatter-add atomics):
   the same seed-42 round 0 printed P(lift>0)=0.93 in one run and 0.92
   in another. Tutorial prose must not pin exact decimals; design.md's
@@ -326,6 +333,16 @@ loop is DELETED, not migrated.
   by name is load-bearing). Future loop changes must keep both seams.
 
 ## Owner notes (non-blocking, shape future wording)
+
+- **Presentation direction (owner re-review, 2026-06-12):** dashboard
+  tables must look pandas-grade in notebooks/pages — render `_repr_html_`
+  through pandas `to_html` (the `dataframe` CSS class inherits
+  Jupyter/Colab/sphinx styling); never hand-rolled bare `<table>`.
+  Tutorial prose: minimal preamble, get to the action fast; the old
+  "At the end you have" list was inherited pre-L2 boilerplate. The
+  ipywidgets-for-tqdm decision is DEFERRED until the owner can see the
+  live notebook (Colab companion, 9a.2) — bars don't render in executed
+  pages at all, so there's nothing to judge from the docs build.
 
 - **Observational-inference boundary is current-API, not paradigm
   (owner, 2026-06-11).** The shipped 2.12 scope notes ("use

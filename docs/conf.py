@@ -190,6 +190,7 @@ suppress_warnings: list[str] = [
 html_theme = "furo"
 html_title = "pytyche"
 html_static_path = ["_static"]
+html_css_files = ["pytyche.css"]
 html_baseurl = "https://tradcliffe2.gitlab.io/tyche/"
 sitemap_url_scheme = "{link}"
 

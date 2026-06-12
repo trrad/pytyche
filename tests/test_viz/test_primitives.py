@@ -8,8 +8,8 @@ Specs (authoritative):
 
 Stand-in dataclasses play the L1 ``Cell`` / ``Experiment`` roles: those
 concrete types ship with sequential-experiment-api, and the primitives
-consume duck-typed shapes — ``.name``/``.weight`` on cells,
-``.cells``/``.tree`` on history rounds.
+consume duck-typed shapes — ``.id``/``.weight`` on cells,
+``.cells_shipped``/``.next_recommendation.tree`` on history rounds.
 
 Render assertions are structural (axes returned, artists present), not
 pixel-level: the contract is "renders without error and puts the right
@@ -48,16 +48,23 @@ from tests.test_analysis._builders import make_k2_device_posterior
 class FakeCell:
     """The L1 ``Cell`` duck shape the cells primitives consume."""
 
-    name: str
+    id: str
     weight: float
+
+
+@dataclasses.dataclass
+class FakePlan:
+    """The L1 ``NextRoundPlan`` duck shape the GIF reads ``tree`` from."""
+
+    tree: Any = None
 
 
 @dataclasses.dataclass
 class FakeRound:
     """The L1 per-round ``Experiment`` duck shape the GIF consumes."""
 
-    cells: list[FakeCell]
-    tree: Any = None
+    cells_shipped: list[FakeCell]
+    next_recommendation: Any = None
 
 
 def make_cells() -> list[FakeCell]:
@@ -117,6 +124,18 @@ class TestPlotCells:
         assert returned is existing_ax
         assert len(plt.get_fignums()) == n_figures
         assert len(existing_ax.patches) == 3
+
+    def test_accepts_the_shipped_cell_type(self):
+        # Bridge to the real L1 type — the duck stubs alone let a field
+        # rename slip through (the shipped Cell carries `id`, and the
+        # executed tutorial caught plot_cells still reading `name`).
+        from pytyche.experiment import BaselinePolicy, Cell
+
+        ax = viz.plot_cells(
+            [Cell(id="control", policy=BaselinePolicy(), weight=1.0)]
+        )
+        labels = [tick.get_text() for tick in ax.get_yticklabels()]
+        assert labels == ["control"]
 
 
 class TestPlotPolicyTree:
@@ -182,7 +201,9 @@ class TestAxHandling:
             n_figures = len(plt.get_fignums())
             ax = call()
             assert len(plt.get_fignums()) == n_figures + 1
-            assert ax.figure in map(plt.figure, plt.get_fignums())
+            assert any(
+                ax.figure is plt.figure(num) for num in plt.get_fignums()
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -193,8 +214,11 @@ class TestAxHandling:
 class TestEvolutionGif:
     def test_writes_valid_gif(self, tree_result, tmp_path):
         history = [
-            FakeRound(cells=make_cells()),
-            FakeRound(cells=make_cells(), tree=tree_result),
+            FakeRound(cells_shipped=make_cells()),
+            FakeRound(
+                cells_shipped=make_cells(),
+                next_recommendation=FakePlan(tree=tree_result),
+            ),
         ]
         out = viz.experiment_evolution_gif(
             history, tmp_path / "evolution.gif", fps=2

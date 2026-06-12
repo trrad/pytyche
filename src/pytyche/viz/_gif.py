@@ -24,12 +24,11 @@ def experiment_evolution_gif(
     tree when one was fit.
 
     Args:
-        history: Per-round experiment snapshots, each carrying ``cells``
-            (the cell list ``plot_cells`` accepts) and optionally
-            ``tree`` (a ``PolicyTreeResult``, or ``None`` when the round
-            fit no tree) — the L1 ``Experiment`` shape, consumed
-            duck-typed (the concrete type ships with
-            sequential-experiment-api).
+        history: Per-round experiment snapshots — the shipped L1
+            ``Experiment`` shape, consumed duck-typed: ``cells_shipped``
+            (the cell list ``plot_cells`` accepts) and
+            ``next_recommendation`` carrying the round's fitted ``tree``
+            (``None`` on a plan with no fit, e.g. real-data cold starts).
         output_path: Destination ``.gif`` path.
         fps: Frames (rounds) per second.
 
@@ -48,13 +47,14 @@ def experiment_evolution_gif(
         with writer.saving(fig, str(path), dpi=100):
             for i, round_snapshot in enumerate(history):
                 fig.clear()
-                tree = getattr(round_snapshot, "tree", None)
+                plan = round_snapshot.next_recommendation
+                tree = plan.tree if plan is not None else None
                 if tree is not None:
                     ax_cells = fig.add_subplot(1, 2, 1)
                     plot_policy_tree(tree, ax=fig.add_subplot(1, 2, 2))
                 else:
                     ax_cells = fig.add_subplot(1, 1, 1)
-                plot_cells(round_snapshot.cells, ax=ax_cells)
+                plot_cells(round_snapshot.cells_shipped, ax=ax_cells)
                 fig.suptitle(f"round {i + 1}/{len(history)}")
                 writer.grab_frame()
     finally:

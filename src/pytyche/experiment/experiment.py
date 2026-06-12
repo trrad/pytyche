@@ -109,14 +109,18 @@ class CellObservation:
             )
         return text
 
-    def _row_html(self) -> str:
-        """One scoreboard table row; shared with Experiment's table."""
+    def _frame_row(self) -> dict[str, str]:
+        """One pre-formatted scoreboard row; shared with Experiment's table.
+
+        Point and interval share a column as one non-breaking token —
+        split columns wrapped mid-bracket at narrow viewports.
+        """
         rpv = (
             f"{self.observed_rpv:.4f} "
             f"[{self.observed_rpv_ci[0]:.4f}, {self.observed_rpv_ci[1]:.4f}]"
         )
         lift = (
-            "&mdash;"
+            "—"
             if self._is_reference()
             else (
                 f"{self.lift_vs_control:+.4f} "
@@ -124,28 +128,29 @@ class CellObservation:
                 f"{self.lift_vs_control_ci[1]:+.4f}]"
             )
         )
-        return (
-            f"<tr><td>{html.escape(self.id)}</td>"
-            f"<td>{self.n_visitors:,}</td><td>{rpv}</td><td>{lift}</td>"
-            f"<td>{html.escape(self.policy_summary)}</td></tr>"
-        )
+        return {
+            "cell": self.id,
+            "n": f"{self.n_visitors:,}",
+            "RPV (model 80% CI)": rpv.replace(" ", "\u00a0"),
+            "lift vs control": lift.replace(" ", "\u00a0"),
+            "policy": self.policy_summary,
+        }
 
     def __repr__(self) -> str:
         return f"CellObservation({self._row()})"
 
     def _repr_html_(self) -> str:
-        return (
-            "<table>"
-            + _CELL_TABLE_HEADER
-            + self._row_html()
-            + "</table>"
-        )
+        return _frame_html([self._frame_row()])
 
 
-_CELL_TABLE_HEADER = (
-    "<tr><th>cell</th><th>n</th><th>RPV (model 80% CI)</th>"
-    "<th>lift vs control (model 80% CI)</th><th>policy</th></tr>"
-)
+def _frame_html(rows: list[dict[str, str]]) -> str:
+    """Pre-formatted rows → pandas-styled HTML table.
+
+    Rendering through pandas keeps the ``dataframe`` CSS class, which
+    Jupyter, Colab, and the doc theme all style — never hand-rolled
+    ``<table>`` markup (owner presentation ruling, 2026-06-12).
+    """
+    return pd.DataFrame(rows).to_html(index=False, border=0)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -235,9 +240,10 @@ class Experiment:
             self.summary_one_line()
             + ("  [calibrated]" if self.analysis.is_calibrated else "")
         )
-        parts = [f"<div><b>{header}</b><table>", _CELL_TABLE_HEADER]
-        parts.extend(obs._row_html() for obs in self.cell_observations)
-        parts.append("</table>")
+        parts = [
+            f"<div><b>{header}</b>",
+            _frame_html([obs._frame_row() for obs in self.cell_observations]),
+        ]
         for extra in (self._truth_line(), self._next_line()):
             if extra is not None:
                 parts.append(f"<p>{html.escape(extra)}</p>")

@@ -910,45 +910,52 @@ class AnalysisResult:
     def _repr_html_(self) -> str:
         import html as _html
 
-        header = _html.escape(
-            f"AnalysisResult — {self.experiment_id} · {self.metric}"
-        ) + ("  <i>[calibrated]</i>" if self.is_calibrated else "")
-        parts = [
-            f"<div><b>{header}</b>",
-            "<table><tr><th>comparison</th><th>lift (80% CI)</th>"
-            "<th>P(lift &gt; 0)</th></tr>",
-        ]
-        parts.extend(
-            f"<tr><td>{_html.escape(c.treatment)} vs control</td>"
-            f"<td>{c.lift_estimate:+.4f} "
-            f"[{c.lift_ci[0]:+.4f}, {c.lift_ci[1]:+.4f}]</td>"
-            f"<td>{c.probability_positive:.2f}</td></tr>"
-            for c in self.comparisons
+        # Rendering through pandas keeps the `dataframe` CSS class, which
+        # Jupyter, Colab, and the doc theme all style.
+        # Point and interval share a column as one non-breaking token —
+        # split columns wrap mid-bracket at narrow viewports.
+        comparisons = pd.DataFrame(
+            [
+                {
+                    "comparison": f"{c.treatment} vs control",
+                    "lift (80% CI)": (
+                        f"{c.lift_estimate:+.4f} "
+                        f"[{c.lift_ci[0]:+.4f}, {c.lift_ci[1]:+.4f}]"
+                    ).replace(" ", "\u00a0"),
+                    "P(lift > 0)": f"{c.probability_positive:.2f}",
+                }
+                for c in self.comparisons
+            ]
         )
-        parts.append("</table>")
-        parts.append(
-            f"<table><tr><th>segment ({len(self.segments)})</th>"
-            "<th>share</th><th>GATE (80% CI)</th><th>stability</th>"
-            "<th>leader</th></tr>"
-        )
+        segment_rows = []
         for seg in self.segments:
             leader, leader_p = max(
                 seg.arm_best_probabilities.items(), key=lambda item: item[1]
             )
-            parts.append(
-                f"<tr><td>{_html.escape(seg.rule.description)}</td>"
-                f"<td>{seg.population_share:.0%}</td>"
-                f"<td>{seg.gate_estimate:+.4f} "
-                f"[{seg.gate_ci[0]:+.4f}, {seg.gate_ci[1]:+.4f}]</td>"
-                f"<td>{seg.stability_score:.2f}</td>"
-                f"<td>{_html.escape(leader)} P={leader_p:.2f}</td></tr>"
+            segment_rows.append(
+                {
+                    "segment": seg.rule.description,
+                    "share": f"{seg.population_share:.0%}",
+                    "GATE (80% CI)": (
+                        f"{seg.gate_estimate:+.4f} "
+                        f"[{seg.gate_ci[0]:+.4f}, {seg.gate_ci[1]:+.4f}]"
+                    ).replace(" ", "\u00a0"),
+                    "stability": f"{seg.stability_score:.2f}",
+                    "leader": f"{leader} P={leader_p:.2f}".replace(
+                        " ", "\u00a0"
+                    ),
+                }
             )
-        parts.append("</table>")
-        parts.append(
-            f"<p>recommendation: {self.recommendation.decision.name}"
-            f" — {_html.escape(self.recommendation.treatment)}</p></div>"
+        header = _html.escape(
+            f"AnalysisResult — {self.experiment_id} · {self.metric}"
+        ) + ("  <i>[calibrated]</i>" if self.is_calibrated else "")
+        return (
+            f"<div><b>{header}</b>"
+            + comparisons.to_html(index=False, border=0)
+            + pd.DataFrame(segment_rows).to_html(index=False, border=0)
+            + f"<p>recommendation: {self.recommendation.decision.name}"
+            + f" — {_html.escape(self.recommendation.treatment)}</p></div>"
         )
-        return "".join(parts)
 
 
 class DiagnosticsBundle(NamedTuple):

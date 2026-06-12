@@ -13,9 +13,9 @@ def plot_cells(cells: Sequence[Any], ax: Axes | None = None) -> Axes:
     """Horizontal bar chart of per-cell traffic weights.
 
     Args:
-        cells: Objects carrying ``name`` (str) and ``weight`` (float)
-            attributes — the L1 ``Cell`` shape, consumed duck-typed (the
-            concrete type ships with sequential-experiment-api).
+        cells: Objects carrying ``id`` (str) and ``weight`` (float)
+            attributes — the shipped L1 ``Cell`` shape, consumed
+            duck-typed.
         ax: Existing axes to draw into; ``None`` creates a new figure.
 
     Returns:
@@ -25,7 +25,7 @@ def plot_cells(cells: Sequence[Any], ax: Axes | None = None) -> Axes:
         _, ax = plt.subplots()
     positions = range(len(cells))
     ax.barh(positions, [float(c.weight) for c in cells])
-    ax.set_yticks(positions, [c.name for c in cells])
+    ax.set_yticks(positions, [c.id for c in cells])
     ax.invert_yaxis()
     ax.set_xlim(0.0, 1.0)
     ax.set_xlabel("traffic share")

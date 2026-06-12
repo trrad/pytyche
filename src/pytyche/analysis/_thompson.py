@@ -1,10 +1,11 @@
 """Thompson allocation over discovered segments.
 
 Implementation behind ``posterior.thompson_allocation(...)`` on the three
-posterior result types.  Per segment, each posterior draw's mean member
-contrast vector is reduced by the shared best-arm rule
-(:func:`pytyche.analysis._contrasts.best_arms`); an arm's raw allocation is
-its win frequency over draws, control included.  The epsilon floor is an
+posterior result types.  Per segment, each arm's allocation weight is the
+posterior probability that it is the segment's best arm — the win
+frequency of the shared best-arm rule
+(:func:`pytyche.analysis._contrasts.best_arms`) over draws of the
+segment-mean contrast vector, control included.  The epsilon floor is an
 exact iterative floor-clip — inert when no raw frequency is below
 ``epsilon / K`` (see the ``pytyche-l2-power-user-api`` design, "Clip
 mechanic").
@@ -32,31 +33,37 @@ def thompson_allocation(
     segments: Sequence[DiscoveredSegment],
     epsilon: float = 0.02,
 ) -> dict[int, dict[str, float]]:
-    """Per-segment Thompson allocation weights over all arms.
+    """Per-segment traffic split: each arm's weight is the posterior
+    probability that it is the segment's best arm.
 
-    For each segment: per posterior draw, the mean contrast vector over the
-    segment's members is reduced by the shared best-arm rule (control wins a
-    draw exactly when every contrast is non-positive); each arm's raw
-    allocation is its win frequency over draws.  The epsilon floor is then
-    applied as an exact iterative floor-clip.
+    This is Thompson sampling at segment granularity.  Each posterior draw
+    casts one vote per segment: the draw's treatment-vs-control contrasts
+    are averaged over the segment's members, and the vote goes to the
+    treatment with the largest contrast — or to control, when no contrast
+    is positive.  An arm's weight is the fraction of draws it wins.  Where
+    the posterior is confident, traffic concentrates on the winner; where
+    arms are still close, traffic stays spread across the contenders, so
+    the next round collects evidence exactly where the decision is open.
 
     Args:
         posterior: One of the three posterior result types, carrying
             observed data (raises otherwise).
-        segments: Segments to allocate over; only ``id`` and ``rule`` are
-            consumed.  Membership is ``apply_rule`` over the concatenated
-            visitor rows (variant-list order — the pinned extraction
-            contract).
-        epsilon: The within-Thompson safety-net floor: arms below
-            ``epsilon / K`` are raised to exactly ``epsilon / K`` and the
-            rest rescaled to preserve sum-to-1, iterating until stable.
-            Inert when no raw frequency is below the floor; ``0.0`` returns
-            raw frequencies verbatim.  This is NOT the operator-facing
-            controls-retention dial — that is ``min_control_weight`` /
-            ``min_explore_weight`` on the L1 ``pt.sequential_experiment``
-            surface.  In the canonical Control + Explore + Optimized cell
-            structure this floor is mostly redundant; rarely worth
-            overriding.
+        segments: Segments to allocate over — typically
+            ``fit_policy_tree(...).segments``.  Only ``id`` and ``rule``
+            are consumed.  Membership is ``apply_rule`` over the
+            concatenated visitor rows (variant-list order — the pinned
+            extraction contract).
+        epsilon: Safety-net exploration floor: arms whose win frequency
+            falls below ``epsilon / K`` are raised to exactly
+            ``epsilon / K`` and the rest rescaled to preserve sum-to-1,
+            iterating until stable — so no arm's traffic is starved to
+            zero.  Inert when every arm is already above the floor;
+            ``0.0`` returns raw win frequencies verbatim.  This is NOT
+            the operator-facing controls-retention dial — that is
+            ``min_control_weight`` / ``min_explore_weight`` on the L1
+            ``pt.sequential_experiment`` surface.  In the canonical
+            Control + Explore + Optimized cell structure this floor is
+            mostly redundant; rarely worth overriding.
 
     Returns:
         ``{segment.id: {variant_name: weight}}`` — inner dicts in variant

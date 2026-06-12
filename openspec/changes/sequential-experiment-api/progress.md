@@ -285,11 +285,55 @@ cell-by-cell (zero unexpected outputs):
   verification = read EVERY cell's outputs from the executed .ipynb,
   never grep the html for expected strings.
 
-NEXT: owner re-review of the rebuilt page (port 8800 tailscale; 9.6
-review-state is the OWNER's; presentation direction beyond
-theme-styled tables is a re-review call, dovetails 9a.4). Then Batch
-12 — 9a.1 GIF + 9a.2 Colab companion (hosting question: Colab opens
-GitHub/Drive, not GitLab) + 9.5 Colab URL. Then §10 deletion (13.2
-parity smoke BEFORE 10.2), §11–§14, verify → sync → archive. Owner
-findings queue: stale first-hurdle-bcf-fit (dead API + backwards
-xfail), 4.4 from_directory deviation, 9a.4 viz polish coordination.
+## Batch 11c (2026-06-12) — owner re-review: pandas-grade tables + prose + viz cells
+
+Owner re-review rounds (live, three iterations):
+- **Tables now actually pandas-grade.** Root cause found by LOOKING
+  (playwright element screenshots at portrait 1200px — the owner had
+  to demand it; the notebook-JSON dump scored a visually-bad page
+  clean): furo ships NO styling for `table.dataframe`. Fixes: all
+  reprs render via pandas `to_html` (Jupyter/Colab/theme `dataframe`
+  class); NEW `docs/_static/pytyche.css` (collapsed grid, header rule,
+  striping) wired via `html_css_files`; point+CI merged into single
+  NON-BREAKING tokens (` ` — split columns wrapped mid-bracket).
+  AnalysisResult._repr_html_ added (comparisons/segments tables; loop
+  delta requirement extended); GraduationCandidate renders rule
+  DESCRIPTIONS ('clauses=' banned, pinned).
+- **Noise killed:** tqdm.auto→tqdm (ipywidgets TqdmWarning);
+  TF_CPP_MIN_LOG_LEVEL=3 in conf.py (XLA C++ alarms ARE captured into
+  cell stderr); UncalibratedWarning stacklevel 2→3 (library path was
+  leaking into published output). ipywidgets decision DEFERRED to the
+  Colab companion (bars don't render in executed pages — owner note in
+  brief).
+- **Prose tightened (owner: too much preamble, weak outcomes list):**
+  opening cut ~8 blocks → 2 (hook + consumer-GPU value prop);
+  workflow/knobs/honesty links moved to an expanded What's-next;
+  candidates cell shows candidates[0] (empty graduation → loud build
+  failure).
+- **Viz pulled forward:** plot_cells(plan.cells) + 
+  plot_segment_intervals(r2.analysis.segments) cells in the tutorial.
+  The executed build caught plot_cells reading `.name` — the shipped
+  L1 Cell carries `.id` (L2 viz was written against drafted stubs);
+  fixed, AND the same sweep found+fixed the latent twin in
+  experiment_evolution_gif (`.cells`/`.tree` → the shipped
+  `cells_shipped`/`next_recommendation.tree`) BEFORE 9a.1 hit it.
+  Stubs renamed to the real field names + a real-Cell bridge test
+  (bridge-transfer pattern — duck stubs alone let the rename slip).
+- Cache lesson extended (brief): the jupyter-cache keys on CELL
+  content — library-side repr changes silently reuse stale outputs;
+  clear nbcache rows too. Visual verification (playwright element
+  screenshots, read as images) is the standing page check.
+- Evidence: fresh-execution sphinx -W green; screenshots verified
+  clean at 1200px portrait (scoreboard/analysis/plan tables, both
+  figures, setup block); docs 72+1; fast tier 1294/20.59s;
+  pyright/ruff/validate green; viz suite 16 passed.
+
+NEXT: owner re-review of the rebuilt page (port 8800; 9.6
+review-state is the OWNER's). Then Batch 12 — 9a.1 GIF + 9a.2 Colab
+companion (hosting question: Colab opens GitHub/Drive, not GitLab;
+ipywidgets decision rides it) + 9.5 Colab URL. Then §10 deletion
+(13.2 parity smoke BEFORE 10.2), §11–§14, verify → sync → archive.
+Owner findings queue: stale first-hurdle-bcf-fit (dead API +
+backwards xfail), 4.4 from_directory deviation, 9a.4 viz polish
+(policy-tree render still pending; plot_cells/GIF shape fixes landed
+here).
