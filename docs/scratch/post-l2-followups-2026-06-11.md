@@ -169,3 +169,27 @@ explicitly follow-up beyond even that change.
   calibration track's SBC-through-the-loop sweep (D13) should measure
   allocation-concentration rates + regret under calibrated vs
   uncalibrated posteriors, not just coverage + graduation error.
+- **K=2 legacy-path unification — gated on K≥3 calibration landing
+  first (owner, 2026-06-12).** The K=2 fit rides the paired
+  bit-identical sampling path with channel arrays (p0/p1 × sev0/sev1)
+  while K≥3 rides the multivariate (n, S, K) path; downstream code
+  carries the duality everywhere (realized-arm draws, adapter D18
+  K≥3-only restriction, regime metadata). Unifying K=2 onto the
+  multivariate path (or retiring the paired path) is blocked on the
+  calibration track delivering K≥3 artifacts — today calibration
+  validation is K=2-pinned, so the paired path is the only calibrated
+  regime and must stay bit-identical until then.
+- **Structure-comparison sims: two hardcoded-triple blockers, not
+  one.** The design note records that only `recommend()`'s hardcoded
+  Control/Explore/Optimized triple stands between the engine and all
+  structures — there is a second: `compute_cell_observations` REQUIRES
+  a cell with id 'control' (the lift reference; loud ValueError) and
+  the loop calls it every round, so parameterization (0)'s single
+  thompson cell crashes the scoreboard even though `advance(cells=…)`
+  accepts the plan. The sim harness must either carry a vestigial
+  control cell, or the scoreboard's reference assumption moves into
+  the structure strategy with everything else. Otherwise the shipped
+  loop + D19 adapter + TruthComparison (cate_rmse / policy_accuracy /
+  rpv-trio regret per round) is already the instrument the
+  empirical program needs — including the late-emerging-split probe
+  via the generators grammar.
