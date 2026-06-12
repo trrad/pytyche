@@ -6,27 +6,73 @@ channel logic and orphan-test changes get test/implementation phasing.
 
 ## 1. Phase 1 — GPU runner + pages live (pre-v0.2)
 
-- [ ] 1.1 Register the dev box as a GitLab runner — docker executor with
+- [x] 1.1 Register the dev box as a GitLab runner — docker executor with
       GPU access (nvidia container toolkit), tag `gpu`, global
       `concurrent = 1`. Verify with a tagged no-op job. (GitLab settings;
       runner `config.toml`; owner at keyboard for the registration token)
-- [ ] 1.2 GPU docs image available to CI — confirm/refresh the CUDA
+      DONE 2026-06-12 as-built (runner `thorium`): the host is ostree +
+      podman, not docker — gitlab-runner 19.0.1 binary at
+      /usr/local/bin, ROOTLESS systemd user service, docker executor
+      pointed at the rootless podman socket
+      (unix:///run/user/1001/podman/podman.sock), GPU via the host's
+      nvidia CDI; SELinux blocked NVML in job containers, resolved
+      runner-scoped with `security_opt = ["label=disable"]` (host policy
+      untouched; the system-wide `container_use_devices` boolean is the
+      alternative if preferred). concurrent = 1 pinned. GPU smoke:
+      `podman run --gpus all ... nvidia-smi -L` → RTX 5000. Verified
+      polling; shared-runner jobs confirmed NOT routed to it. The
+      tagged no-op verification rides 1.5's first real pipeline.
+- [x] 1.2 GPU docs image available to CI — confirm/refresh the CUDA
       container the docs jobs will use (`containers/Containerfile.gpu`
       lineage) with the `[docs]` extra installable on top; record the
       image reference the jobs pin. (containers/, registry)
-- [ ] 1.3 docs-build runs on branch pipelines — flip `when: never` to the
+      DONE 2026-06-12 as-built: the existing Containerfile.gpu is the
+      RunPod sweep image (bakes src/, needs a stochtree sibling) — wrong
+      shape for CI. NEW `Containerfile.gputest` instead: the test-image
+      pattern with jax[cuda12] (CUDA via bundled nvidia pip wheels;
+      driver via CDI — no nvidia/cuda base needed) + [docs] toolchain
+      baked. Built content-addressed by the new `build-gpu-image` job →
+      `$CI_REGISTRY_IMAGE/gputest:<hash>`, dotenv `GPU_IMAGE_FULL`;
+      build runs on shared dind (no GPU needed to build).
+- [x] 1.3 docs-build runs on branch pipelines — flip `when: never` to the
       recorded re-enable rule, `tags: ["gpu"]`, GPU image, jupyter-cache
       `cache:` entry keyed per-branch with dev fallback.
       (.gitlab-ci.yml)
-- [ ] 1.4 pages publishes from main — same flip restricted to
+      DONE 2026-06-12: + `rules: changes:` scoped to docs/src/pyproject/
+      CI/Containerfile.gputest (don't hold the concurrency-1 runner for
+      unrelated pushes); cache `when: always` (failed builds keep their
+      executed cells); fallback key `docs-nbcache-main` (dev doesn't
+      exist until Phase 2); `nb_execution_cache_path` pinned in conf.py
+      so docs-build and pages share one cache despite different outdirs.
+- [x] 1.4 pages publishes from main — same flip restricted to
       `$CI_COMMIT_BRANCH == "main"`, plus `PYTYCHE_DOCS_FRESH=1` support:
       clear the jupyter-cache before sphinx-build when set (the release
       backstop for repr-surface changes the cell-keyed cache can't see).
       (.gitlab-ci.yml)
+      DONE 2026-06-12. Until Phase 2, every MR merge hits main, so pages
+      runs cache-governed by default; the v0.2 release build sets
+      PYTYCHE_DOCS_FRESH=1 as a manual pipeline variable.
 - [ ] 1.5 Phase-1 verification — one full pipeline on a throwaway branch:
       docs-build green on the runner (cache cold then warm; warm build
       skips tutorial execution), pages green from main, site live at the
       GitLab Pages URL. Wall-clock both cache states and record them.
+
+Owner notes from the 2026-06-12 merge pipeline (carry into 5.1's
+cadence ruling and a possible follow-up change):
+
+- pytest-standard took ~45 min on a shared 2-vCPU runner; the dominant
+  costs are XLA compilation (every fit recompiles from scratch) and the
+  K=3 sim-loop e2e module fixture. Levers, in expected-value order:
+  (1) persist the JAX/XLA compilation cache via the same CI `cache:`
+  mechanism as the jupyter-cache; (2) `--durations=50` on a CI run for
+  the real ranking; (3) tier split (per-push statistical smoke vs full
+  statistical on MR/nightly). Owner flagged distribution/tagging may
+  need adjusting once thorium is live — but moving CPU-statistical
+  tests onto the GPU box trades against docs-build and calibration
+  sweeps on a concurrency-1 machine, so prefer (1)+(2) first.
+- GPU pytest tier (group 5.1) deliberately NOT in the Phase 1 MR: the
+  contract-file GPU fingerprint measures ~10 min on thorium, and the
+  per-push vs per-MR vs nightly cadence is an open owner ruling.
 
 ## 2. Phase 2 — branch split (post-v0.2-tag)
 

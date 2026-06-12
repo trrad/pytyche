@@ -72,6 +72,10 @@ source_suffix = {
 # always real executions — never hand-written.
 #
 nb_execution_mode = "cache"
+# Pin the cache location independent of the sphinx output dir: docs-build
+# (outdir docs/_build/html) and pages (outdir public/) must hit the SAME
+# cache or the CI cache entry is useless for one of them.
+nb_execution_cache_path = str(Path(__file__).parent / "_build" / ".jupyter_cache")
 nb_execution_excludepatterns = []
 # Generous per-cell ceiling. The canonical adaptive tutorial fits on GPU
 # at semi-real sizes — its largest round (350k cumulative visitors)
