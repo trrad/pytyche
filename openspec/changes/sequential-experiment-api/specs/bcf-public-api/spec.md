@@ -22,6 +22,26 @@ This replaces the prior `NotImplementedError` guard ("calibration is not yet sup
 - **WHEN** `pt.fit_hurdle_bcf(observed, calibration=mismatched)` is called
 - **THEN** `ValueError` naming the mismatched dimension propagates (the same error `apply_calibration` raises)
 
+### Requirement: Fit verbosity is opt-in and recorded phase timings are honest
+
+`fit_hurdle_bcf` SHALL accept a keyword-only `progress: bool = False` parameter (owner-approved interactive-UX design, 2026-06-12). With the default `progress=False`, a fit SHALL write nothing to stdout — the library never prints uninvited (this retires the prior unconditional GFR warm-start banners, per-sweep lines, CPU-GFR chain lines, and between-chunk `[i/N]` diagnostic prints). With `progress=True`, the joint-hurdle fit path SHALL report phase progress on stderr covering at least the GFR warm-start sweeps and the MCMC chunks; the rendering format is unpinned. The `pooling="independent"` path accepts the parameter but has no per-phase reporting hooks (its channels fit inside JIT-compiled loops); this limitation SHALL be documented on the `fit_hurdle_bcf` docstring.
+
+Recorded phase timings (the result's `phase_timing` breakdown, including the per-sweep GFR entries) SHALL measure completed device work — timestamps are taken only after the phase's JAX computation has materialized, never around an asynchronous dispatch.
+
+#### Scenario: A default fit is silent on stdout
+- **WHEN** `pt.fit_hurdle_bcf(observed, seed=s)` runs with default `progress=False`
+- **THEN** nothing is written to stdout during the fit
+
+#### Scenario: progress=True reports both reportable phases on stderr
+- **WHEN** `pt.fit_hurdle_bcf(observed, seed=s, progress=True)` runs a joint-hurdle fit
+- **THEN** stdout stays silent
+- **AND** the stderr progress output identifies the GFR warm-start phase and the MCMC phase
+
+#### Scenario: Recorded GFR sweep timings reflect completed work
+- **GIVEN** a joint-hurdle fit configured with `num_gfr_sweeps >= 2`
+- **WHEN** the result diagnostics' per-sweep GFR timings are inspected
+- **THEN** every sweep records a strictly positive duration (the asynchronous-dispatch artifact that recorded ~0 for every sweep after the first is gone)
+
 ## MODIFIED Requirements
 
 ### Requirement: fit_hurdle_bcf accepts pooling kwarg with default "joint"

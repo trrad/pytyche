@@ -232,31 +232,30 @@ def _between_chunk_diagnostics(
     history: list,
     tau_hat_quantiles: np.ndarray | None = None,
 ) -> dict:
-    """Compute and print between-chunk diagnostics.
+    """Compute between-chunk diagnostics (pure — callers own presentation).
 
     sigma2_trace: (chunk_length, num_chains)
     tau_hat_quantiles: (5,) — [q05, q25, q50, q75, q95] of tau_hat product
+    total_chunks: carried into the entry's chunk context for consumers
+    rendering progress; not used in any computation here.
     """
     num_chains = sigma2_trace.shape[1]
     entry = {
         "chunk": chunk_idx,
+        "total_chunks": total_chunks,
         "phase": phase,
         "sigma2_mean": float(sigma2_trace.mean()),
     }
 
-    # tau_hat quantile spread — entry always records the values; print suffix
-    # is suppressed when the distribution is degenerate (q05 ≈ q95, e.g. when
-    # per_leaf_gamma=False fixes tau_hat ≡ 1.0 for every observation).
-    th_suffix = ""
     if tau_hat_quantiles is not None:
         entry["tau_hat_q05"] = float(tau_hat_quantiles[0])
         entry["tau_hat_q50"] = float(tau_hat_quantiles[2])
         entry["tau_hat_q95"] = float(tau_hat_quantiles[4])
         q05, q95 = tau_hat_quantiles[0], tau_hat_quantiles[4]
-        if abs(q95 - q05) > 1e-6:
-            th_suffix = f"  th[{q05:.3f},{tau_hat_quantiles[2]:.3f},{q95:.3f}]"
-            if q05 > 0 and q95 / q05 > 1000:
-                th_suffix += " ⚠ DIVERGENT"
+        # A >1000x tau_hat quantile spread marks a divergent per-leaf
+        # precision posterior — recorded so downstream consumers (progress
+        # rendering, diagnostics compilation) can surface it.
+        entry["tau_hat_divergent"] = bool(q05 > 0 and q95 / q05 > 1000)
 
     if num_chains >= 2:
         # Accumulate sigma2 within current phase for R-hat
@@ -272,25 +271,8 @@ def _between_chunk_diagnostics(
         ess = _bulk_ess(all_s2)
         entry["rhat_sigma2"] = rhat
         entry["ess_per_chain"] = ess.tolist()
-
-        converged = rhat < 1.05
-        mark = "  converged" if converged else ""
-        ess_str = "[" + ", ".join(f"{e:.0f}" for e in ess) + "]"
-        print(
-            f"  [{chunk_idx}/{total_chunks}] "
-            f"R-hat(sigma2)={rhat:.3f}  "
-            f"ESS={ess_str}"
-            f"{th_suffix}{mark}",
-            flush=True,
-        )
     else:
         entry["_sigma2_raw"] = sigma2_trace
-        s2_mean = float(sigma2_trace.mean())
-        print(
-            f"  [{chunk_idx}/{total_chunks}] sigma2={s2_mean:.4f}"
-            f"{th_suffix}",
-            flush=True,
-        )
 
     return entry
 
@@ -333,7 +315,12 @@ def _compile_diagnostics(diag_log: list, s2_all: np.ndarray) -> dict:
             t["mu_accept_rate"] = entry["mu_accept_rate"]
         if "tau_accept_rate" in entry:
             t["tau_accept_rate"] = entry["tau_accept_rate"]
-        for k in ("tau_hat_q05", "tau_hat_q50", "tau_hat_q95"):
+        for k in (
+            "tau_hat_q05",
+            "tau_hat_q50",
+            "tau_hat_q95",
+            "tau_hat_divergent",
+        ):
             if k in entry:
                 t[k] = entry[k]
         trajectory.append(t)

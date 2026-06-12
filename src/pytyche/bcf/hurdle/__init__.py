@@ -37,6 +37,7 @@ def fit_hurdle_bcf(
     observed_copy: Literal["view", "deep", "ref"] = "view",
     calibration: Calibration | None = None,
     seed: int = 0,
+    progress: bool = False,
     **kwargs,
 ) -> HurdleBCFResult:
     """Fit hurdle BCF on observed experiment data.
@@ -59,6 +60,11 @@ def fit_hurdle_bcf(
             ``None`` (default) returns the raw posterior.
         seed: Random seed forwarded to :class:`~pytyche.bcf.config.GPUBCFConfig`
             as ``random_seed``.
+        progress: When True, the joint fit renders tqdm progress bars on
+            stderr (GFR warm-start sweeps, MCMC chunks). The default False
+            is fully silent. ``pooling='independent'`` accepts the flag
+            but has no per-phase reporting hooks — its channel fits run
+            inside JIT-compiled loops.
         **kwargs: Additional keyword arguments forwarded to
             :class:`~pytyche.bcf.config.GPUBCFConfig`.  Unknown keys raise
             ``TypeError`` (frozen dataclass with no extra fields).
@@ -132,6 +138,7 @@ def fit_hurdle_bcf(
     if pooling == "joint":
         result = _fit_joint_hurdle_bcf(
             extract.X, extract.Z, extract.Y, extract.propensity, config,
+            progress=progress,
         )
         # Joint core already stamps pooling='joint'; stash observed on top.
         result = dataclasses.replace(result, observed=frozen)

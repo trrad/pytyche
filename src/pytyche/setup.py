@@ -50,6 +50,31 @@ class SetupReport:
     calibration_registry: list[str]
     recommended_install: str | None
 
+    def __repr__(self) -> str:
+        return _format_summary(self)
+
+    def _repr_html_(self) -> str:
+        import html as _html
+
+        rows = [
+            ("pytyche", self.pytyche_version),
+            ("bartz", self.bartz_version),
+            ("JAX devices", ", ".join(self.jax_devices)),
+            ("CUDA available", str(self.cuda_available)),
+            (
+                "calibration artifacts",
+                ", ".join(self.calibration_registry) or "(none bundled)",
+            ),
+        ]
+        if self.recommended_install is not None:
+            rows.append(("recommended", self.recommended_install))
+        body = "".join(
+            f"<tr><th>{_html.escape(key)}</th>"
+            f"<td>{_html.escape(value)}</td></tr>"
+            for key, value in rows
+        )
+        return f"<table>{body}</table>"
+
 
 def _devices() -> list[Any]:
     import jax

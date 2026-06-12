@@ -19,6 +19,7 @@ returns.
 from __future__ import annotations
 
 import dataclasses
+import sys
 import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal
@@ -139,6 +140,9 @@ class SequentialExperiment:
             at its defaults.
         seed: Master seed — per-round fit seeds derive from it, and it
             seeds the policy tree's stability bootstrap.
+        progress: When True, each round's fit renders tqdm progress bars
+            on stderr (passed through as
+            ``fit_hurdle_bcf(progress=True)``). Default False — silent.
 
     Raises:
         ValueError: When ``min_control_weight + min_explore_weight``
@@ -159,6 +163,7 @@ class SequentialExperiment:
         calibration: Calibration | None = None,
         graduation_rule: GraduationRule | None = None,
         seed: int = 0,
+        progress: bool = False,
     ) -> None:
         if min_control_weight + min_explore_weight >= 1.0:
             raise ValueError(
@@ -180,6 +185,7 @@ class SequentialExperiment:
         self._calibration = calibration
         self._graduation_rule = graduation_rule
         self._seed = seed
+        self._progress = progress
 
         self._history: list[Experiment] = []
         self._round_data: list[ObservedExperimentData] = []
@@ -366,6 +372,13 @@ class SequentialExperiment:
         fit_seed = int(
             np.random.SeedSequence((self._seed, round_idx)).generate_state(1)[0]
         )
+        if self._progress:
+            total = sum(v.n_visitors for v in cumulative.variants)
+            print(
+                f"round {round_idx}: fitting {total:,} cumulative visitors",
+                file=sys.stderr,
+                flush=True,
+            )
         if round_idx > 0:
             prev = self._history[-1]
             prev_plan = prev.next_recommendation
@@ -376,6 +389,7 @@ class SequentialExperiment:
                 cumulative,
                 calibration=self._calibration,
                 seed=fit_seed,
+                progress=self._progress,
                 num_trees_tau=next_fit_num_trees_tau(
                     prev.posterior, prev_plan.tree, cumulative_n
                 ),
@@ -385,6 +399,7 @@ class SequentialExperiment:
                 cumulative,
                 calibration=self._calibration,
                 seed=fit_seed,
+                progress=self._progress,
             )
         return analyze(
             posterior,
@@ -568,6 +583,7 @@ def sequential_experiment(
     calibration: Calibration | None = None,
     graduation_rule: GraduationRule | None = None,
     seed: int = 0,
+    progress: bool = False,
 ) -> SequentialExperiment:
     """Construct a :class:`SequentialExperiment` — the L1 entry point.
 
@@ -595,6 +611,7 @@ def sequential_experiment(
         calibration=calibration,
         graduation_rule=graduation_rule,
         seed=seed,
+        progress=progress,
     )
 
 

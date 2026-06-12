@@ -44,6 +44,7 @@ dependencies = [
     "arviz",
     "matplotlib>=3.7",
     "pillow>=10.0",
+    "tqdm>=4.60",
     # Base install = fully functional CPU library (jax resolves to the CPU
     # wheel); never broken out of the box. The canonical install in docs is
     # `uv add 'pytyche[gpu]'` — the [gpu] extra upgrades the wheel to CUDA12,

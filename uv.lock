@@ -3778,6 +3778,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "scikit-learn" },
     { name = "scipy" },
+    { name = "tqdm" },
 ]
 
 [package.optional-dependencies]
@@ -3853,6 +3854,7 @@ requires-dist = [
     { name = "sphinx-design", marker = "extra == 'docs'" },
     { name = "sphinx-sitemap", marker = "extra == 'docs'" },
     { name = "stochtree", marker = "extra == 'cpu-bcf'", editable = "../stochtree-src" },
+    { name = "tqdm", specifier = ">=4.60" },
 ]
 provides-extras = ["gpu", "cpu-bcf", "tracking", "dev", "docs"]
 

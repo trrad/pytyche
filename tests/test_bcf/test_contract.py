@@ -278,7 +278,7 @@ _POSTRENAME_SIGNATURE_SNAPSHOTS: dict[str, str] = {
         '(observed: \'ObservedExperimentData\', *, observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'Calibration | None\' = None, seed: \'int\' = 0, **kwargs) -> \'BinaryBCFResult\''
     ),
     "fit_hurdle_bcf": (
-        '(observed: \'ObservedExperimentData\', *, pooling: "Literal[\'joint\', \'independent\']" = \'joint\', observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'Calibration | None\' = None, seed: \'int\' = 0, **kwargs) -> \'HurdleBCFResult\''
+        '(observed: \'ObservedExperimentData\', *, pooling: "Literal[\'joint\', \'independent\']" = \'joint\', observed_copy: "Literal[\'view\', \'deep\', \'ref\']" = \'view\', calibration: \'Calibration | None\' = None, seed: \'int\' = 0, progress: \'bool\' = False, **kwargs) -> \'HurdleBCFResult\''
     ),
     "compute_num_trees_tau": (
         "(n: 'int', d_tau: 'float' = 3.0, sigma_tau: 'float' = 0.5, "

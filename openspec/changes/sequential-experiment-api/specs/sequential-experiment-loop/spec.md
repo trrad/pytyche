@@ -2,7 +2,7 @@
 
 ### Requirement: pt.sequential_experiment returns a stateful iterable SequentialExperiment
 
-The public entry point `pt.sequential_experiment(*, generator, schedule, treatments, cells=None, min_control_weight=0.05, min_explore_weight=0.05, max_segment_depth=3, min_segment_share=0.10, calibration=None, graduation_rule=None, seed=0)` SHALL return a stateful `SequentialExperiment` instance. (A `hypothesized_segments` parameter was considered and dropped from the v0.2 signature — owner decision 2026-06-11; the declared level-partition design recorded in the archived `pytyche-l2-power-user-api` design.md is the follow-up's starting point.) The instance SHALL be iterable: `next(exp)` advances the experiment by one round and returns the resulting `Experiment` snapshot. `for r in exp` iterates rounds until the schedule's `n_rounds` is exhausted (raising `StopIteration` at that point) or until the operator breaks. The constructor signature SHALL be canonical and locked at change-archive.
+The public entry point `pt.sequential_experiment(*, generator, schedule, treatments, cells=None, min_control_weight=0.05, min_explore_weight=0.05, max_segment_depth=3, min_segment_share=0.10, calibration=None, graduation_rule=None, seed=0, progress=False)` SHALL return a stateful `SequentialExperiment` instance. `progress=False` (the default) keeps every round's fit silent on stdout; `progress=True` is passed through to each round's `fit_hurdle_bcf(progress=True)` (owner-approved interactive-UX design, 2026-06-12). (A `hypothesized_segments` parameter was considered and dropped from the v0.2 signature — owner decision 2026-06-11; the declared level-partition design recorded in the archived `pytyche-l2-power-user-api` design.md is the follow-up's starting point.) The instance SHALL be iterable: `next(exp)` advances the experiment by one round and returns the resulting `Experiment` snapshot. `for r in exp` iterates rounds until the schedule's `n_rounds` is exhausted (raising `StopIteration` at that point) or until the operator breaks. The constructor signature SHALL be canonical and locked at change-archive.
 
 Configuration is fixed at construction. Per-round overrides happen at `advance()` call time, not via mutating the SequentialExperiment instance.
 
@@ -227,6 +227,20 @@ The `SetupReport` carries:
 - **WHEN** `pt.check_setup()` is called twice in the same process
 - **THEN** both calls succeed and return equivalent SetupReport instances
 - **AND** the calls produce no warnings or side effects beyond the printed summary
+
+### Requirement: The summary surface renders informatively in notebooks
+
+The sequential summary types — `Experiment`, `NextRoundPlan`, `CellObservation`, `GraduationCandidate`, and `SetupReport` — SHALL provide an informative text `__repr__`, and all but `GraduationCandidate` SHALL additionally provide `_repr_html_` for notebook/HTML rendering (owner-approved design 2026-06-12; exact layout is unpinned — the contract is content). A rendering SHALL surface the type's load-bearing identifiers (round index and shipped cell ids for `Experiment`; cell ids, weights, and policy descriptions for `NextRoundPlan`; cell id and member count for `CellObservation`; treatment, segment rule, and sustained-round count for `GraduationCandidate`) and SHALL NOT embed raw posterior or array state. `SetupReport`'s `__repr__` carries the same content as the summary `check_setup()` prints.
+
+#### Scenario: An Experiment renders as a round dashboard, not a state dump
+- **GIVEN** a completed round's `Experiment`
+- **WHEN** `repr(experiment)` or `experiment._repr_html_()` is rendered
+- **THEN** the rendering names the round index and every shipped cell id
+- **AND** no raw array state appears in the rendering
+
+#### Scenario: A bare check_setup() cell renders consistently
+- **WHEN** `report = pt.check_setup()` then `repr(report)` is rendered
+- **THEN** the repr carries the same content as the printed summary
 
 ### Requirement: Auto-warn-once on no-CUDA at first fit
 

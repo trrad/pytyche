@@ -117,6 +117,7 @@ class TestConstruction:
                 "calibration",
                 "graduation_rule",
                 "seed",
+                "progress",
             ]
             for name in names:
                 assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
@@ -128,6 +129,7 @@ class TestConstruction:
             assert params["calibration"].default is None
             assert params["graduation_rule"].default is None
             assert params["seed"].default == 0
+            assert params["progress"].default is False
 
     def test_floor_sum_validated_at_construction(self):
         with pytest.raises(ValueError):

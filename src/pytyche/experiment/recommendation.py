@@ -14,6 +14,7 @@ timestamps.
 from __future__ import annotations
 
 import dataclasses
+import html
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -172,6 +173,16 @@ class GraduationCandidate:
     sustained_rounds: int
     latest_recommendation: RecommendationSummary
 
+    def __repr__(self) -> str:
+        evidence = self.latest_recommendation
+        return (
+            f"GraduationCandidate — {self.treatment!r} @ {self.segment.rule}"
+            f", sustained {self.sustained_rounds} round(s)\n"
+            f"  expected loss if shipped: "
+            f"{evidence.expected_loss_comparison:.4f}/visitor"
+            f"   P(lift > 0) = {evidence.probability_positive:.2f}"
+        )
+
 
 @dataclasses.dataclass(frozen=True)
 class NextRoundPlan:
@@ -217,6 +228,56 @@ class NextRoundPlan:
                 f"dropped_treatments must be disjoint from treatments; "
                 f"{overlap} appear in both"
             )
+
+    def _size_text(self) -> str:
+        if self.n_visitors is None:
+            return "no next round (schedule exhausted)"
+        return f"{self.n_visitors:,} visitors"
+
+    def _footer_lines(self) -> list[str]:
+        lines = []
+        if self.dropped_treatments:
+            lines.append(f"dropped: {self.dropped_treatments}")
+        if self.graduation_candidates:
+            lines.append(
+                f"graduation candidates: {len(self.graduation_candidates)}"
+            )
+        if self.tree is None:
+            lines.append("cold start — no fitted tree yet")
+        return lines
+
+    def __repr__(self) -> str:
+        lines = [
+            f"NextRoundPlan — {self._size_text()}, {len(self.cells)} cell(s)"
+        ]
+        lines.extend(
+            f"  {cell.id:<12} weight {cell.weight:.2f}  "
+            f"{cell.policy.describe()}"
+            for cell in self.cells
+        )
+        lines.extend(f"  {line}" for line in self._footer_lines())
+        return "\n".join(lines)
+
+    def _repr_html_(self) -> str:
+        header = html.escape(
+            f"NextRoundPlan — {self._size_text()}, {len(self.cells)} cell(s)"
+        )
+        parts = [
+            f"<div><b>{header}</b><table>",
+            "<tr><th>cell</th><th>weight</th><th>policy</th></tr>",
+        ]
+        parts.extend(
+            f"<tr><td>{html.escape(cell.id)}</td>"
+            f"<td>{cell.weight:.2f}</td>"
+            f"<td>{html.escape(cell.policy.describe())}</td></tr>"
+            for cell in self.cells
+        )
+        parts.append("</table>")
+        parts.extend(
+            f"<p>{html.escape(line)}</p>" for line in self._footer_lines()
+        )
+        parts.append("</div>")
+        return "".join(parts)
 
 
 def cold_start_plan(

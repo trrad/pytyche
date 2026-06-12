@@ -291,6 +291,13 @@ class TestTwoRoundEndToEnd:
         for call in fit_calls:
             assert call.get("calibration") is None
 
+    def test_progress_passed_through_to_fit(self, two_round_run):
+        # The loop passes progress= explicitly every round (mirrors the
+        # calibration= convention); the constructor default is False.
+        _, fit_calls, _ = two_round_run
+        for call in fit_calls:
+            assert call["progress"] is False
+
 
 class TestCalibrationOnPath:
     def test_matching_artifact_applied_each_round(self):

@@ -11,6 +11,7 @@ joint posterior conditioned on the actual cell-assignment indicators.
 from __future__ import annotations
 
 import dataclasses
+import html
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -78,6 +79,67 @@ class CellObservation:
     lift_vs_other_cells: dict[str, float]
     policy_summary: str
 
+    def _is_reference(self) -> bool:
+        """Whether this is the Control cell (the lift reference)."""
+        return (
+            self.lift_vs_control == 0.0
+            and self.lift_vs_control_ci == (0.0, 0.0)
+            and not self.lift_vs_other_cells
+        )
+
+    def _row(self) -> str:
+        """One scoreboard line; shared by this repr and Experiment's."""
+        text = (
+            f"{self.id:<12} n={self.n_visitors:>7,}  "
+            f"RPV {self.observed_rpv:.4f} "
+            f"[{self.observed_rpv_ci[0]:.4f}, {self.observed_rpv_ci[1]:.4f}]"
+        )
+        if not self._is_reference():
+            text += (
+                f"  lift vs control {self.lift_vs_control:+.4f} "
+                f"[{self.lift_vs_control_ci[0]:+.4f}, "
+                f"{self.lift_vs_control_ci[1]:+.4f}]"
+            )
+        return text
+
+    def _row_html(self) -> str:
+        """One scoreboard table row; shared with Experiment's table."""
+        rpv = (
+            f"{self.observed_rpv:.4f} "
+            f"[{self.observed_rpv_ci[0]:.4f}, {self.observed_rpv_ci[1]:.4f}]"
+        )
+        lift = (
+            "&mdash;"
+            if self._is_reference()
+            else (
+                f"{self.lift_vs_control:+.4f} "
+                f"[{self.lift_vs_control_ci[0]:+.4f}, "
+                f"{self.lift_vs_control_ci[1]:+.4f}]"
+            )
+        )
+        return (
+            f"<tr><td>{html.escape(self.id)}</td>"
+            f"<td>{self.n_visitors:,}</td><td>{rpv}</td><td>{lift}</td>"
+            f"<td>{html.escape(self.policy_summary)}</td></tr>"
+        )
+
+    def __repr__(self) -> str:
+        return f"CellObservation({self._row()})"
+
+    def _repr_html_(self) -> str:
+        return (
+            "<table>"
+            + _CELL_TABLE_HEADER
+            + self._row_html()
+            + "</table>"
+        )
+
+
+_CELL_TABLE_HEADER = (
+    "<tr><th>cell</th><th>n</th><th>RPV (80% CI)</th>"
+    "<th>lift vs control (80% CI)</th><th>policy</th></tr>"
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class Experiment:
@@ -128,6 +190,52 @@ class Experiment:
             f" | {recommendation.decision.name} {recommendation.treatment!r}"
             f" (P(lift>0)={recommendation.probability_positive:.2f})"
         )
+
+    def _truth_line(self) -> str | None:
+        if self.truth_comparison is None:
+            return None
+        tc = self.truth_comparison
+        return (
+            f"truth: cate_rmse={tc.cate_rmse:.4f}"
+            f"  policy_accuracy={tc.policy_accuracy:.1%}"
+            f"  oracle_gap={tc.oracle_gap_rpv:.4f}/visitor"
+        )
+
+    def _next_line(self) -> str | None:
+        if self.next_recommendation is None:
+            return None
+        plan = self.next_recommendation
+        size = (
+            f"{plan.n_visitors:,} visitors"
+            if plan.n_visitors is not None
+            else "no next round (schedule exhausted)"
+        )
+        return f"next: {len(plan.cells)} cell(s), {size}"
+
+    def __repr__(self) -> str:
+        header = self.summary_one_line() + (
+            "  [calibrated]" if self.analysis.is_calibrated else ""
+        )
+        lines = [header, "  cells:"]
+        lines.extend(f"    {obs._row()}" for obs in self.cell_observations)
+        for extra in (self._truth_line(), self._next_line()):
+            if extra is not None:
+                lines.append(f"  {extra}")
+        return "\n".join(lines)
+
+    def _repr_html_(self) -> str:
+        header = html.escape(
+            self.summary_one_line()
+            + ("  [calibrated]" if self.analysis.is_calibrated else "")
+        )
+        parts = [f"<div><b>{header}</b><table>", _CELL_TABLE_HEADER]
+        parts.extend(obs._row_html() for obs in self.cell_observations)
+        parts.append("</table>")
+        for extra in (self._truth_line(), self._next_line()):
+            if extra is not None:
+                parts.append(f"<p>{html.escape(extra)}</p>")
+        parts.append("</div>")
+        return "".join(parts)
 
 
 def compute_cell_observations(

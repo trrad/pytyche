@@ -26,6 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 from bartz.jaxext import truncated_normal_onesided
 from jax import random
+from tqdm.auto import tqdm
 
 from pytyche.bcf.config import (
     GPUBCFConfig,
@@ -242,10 +243,14 @@ def _fit_joint_hurdle_bcf(
     Y_rev: np.ndarray,
     propensity: np.ndarray,
     config: GPUBCFConfig,
+    *,
+    progress: bool = False,
 ) -> HurdleBCFResult:
     """Fit joint shared-tree hurdle BCF on GPU via custom JAX MCMC.
 
     Private raw-array core. Public surface is ``pytyche.bcf.hurdle.fit_hurdle_bcf``.
+    ``progress`` renders tqdm phase bars (GFR warm-start, MCMC chunks) on
+    stderr; the default is fully silent.
 
     Architecture: Two forests (mu, tau) where each tree has shared structure
     but separate leaf values for conversion (alpha) and severity (beta).
@@ -482,28 +487,23 @@ def _fit_joint_hurdle_bcf(
             # CPU GFR via StochTree (fast C++ OpenMP)
             splits_np = np.asarray(splits)
             max_split_np = np.asarray(max_split, dtype=np.int32)
-            print(f"  CPU GFR warm-start: {config.num_gfr_sweeps} sweeps, "
-                  f"{config.num_chains} chain(s)...", flush=True)
-            t_gfr = time.time()
             chain_results = _run_cpu_gfr(
                 X, Z, Y_rev, splits_np, max_split_np, config,
+                progress=progress,
             )
             carry = _assemble_carry_from_cpu_gfr(
                 chain_results, X_binned, config, n,
             )
-            print(f"  CPU GFR complete ({time.time() - t_gfr:.1f}s)", flush=True)
         else:
             # Existing GPU GFR (JAX)
-            print(f"  GFR warm-start: {config.num_gfr_sweeps} sweeps...",
-                  flush=True)
             carry, gpu_gfr_sweep_times = _gfr_warmstart(
                 carry, shared, config.num_gfr_sweeps, n,
                 config.alpha_mu, config.beta_mu,
                 config.alpha_tau, config.beta_tau,
                 config.max_depth,
+                progress=progress,
             )
             gfr_sweep_times = gpu_gfr_sweep_times
-            print("  GFR warm-start complete", flush=True)
 
     gfr_seconds = time.time() - t_phase
 
@@ -546,6 +546,23 @@ def _fit_joint_hurdle_bcf(
     all_internal_node_count: list[np.ndarray] = [] if retain_topology else None  # type: ignore[assignment]
     all_accepted: list[np.ndarray] = [] if retain_topology else None  # type: ignore[assignment]
 
+    mcmc_bar = tqdm(
+        total=total_chunks, desc="MCMC", disable=not progress, leave=False,
+    )
+
+    def _advance_bar(entry: dict) -> None:
+        """One bar tick per completed chunk, postfix from its diagnostics."""
+        if progress:
+            postfix = {"phase": entry["phase"]}
+            if "rhat_sigma2" in entry:
+                postfix["R-hat"] = f"{entry['rhat_sigma2']:.3f}"
+            else:
+                postfix["sigma2"] = f"{entry['sigma2_mean']:.4f}"
+            if entry.get("tau_hat_divergent"):
+                postfix["tau_hat"] = "DIVERGENT"
+            mcmc_bar.set_postfix(postfix)
+        mcmc_bar.update(1)
+
     # --- Burn-in phase (discard samples) ---
     chunk_idx = 0
     for _i in range(n_burnin_chunks):
@@ -585,6 +602,7 @@ def _fit_joint_hurdle_bcf(
             "chunk": chunk_idx, "seconds": round(time.time() - t_chunk, 2),
             "phase": "burnin",
         })
+        _advance_bar(diag_entry)
 
     if burnin_remainder > 0:
         chunk_idx += 1
@@ -620,6 +638,7 @@ def _fit_joint_hurdle_bcf(
             "chunk": chunk_idx, "seconds": round(time.time() - t_chunk, 2),
             "phase": "burnin",
         })
+        _advance_bar(diag_entry)
 
     # --- MCMC sampling phase (compose RPV CATE on GPU, transfer only result) ---
     all_rpv, all_sigma2 = [], []
@@ -769,6 +788,7 @@ def _fit_joint_hurdle_bcf(
             "chunk": chunk_idx, "seconds": round(time.time() - t_chunk, 2),
             "phase": "mcmc",
         })
+        _advance_bar(diag_log[-1])
         trace_chunk_idx += 1
 
     if mcmc_remainder > 0:
@@ -781,7 +801,9 @@ def _fit_joint_hurdle_bcf(
             "chunk": chunk_idx, "seconds": round(time.time() - t_chunk, 2),
             "phase": "mcmc",
         })
+        _advance_bar(diag_log[-1])
 
+    mcmc_bar.close()
     mcmc_seconds = time.time() - t_phase
 
     # Assemble results: concatenate across chunks, then reshape across chains

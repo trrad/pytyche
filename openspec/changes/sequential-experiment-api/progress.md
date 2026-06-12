@@ -143,54 +143,15 @@ MEDIUMs (unknown cell ids, out-of-universe variants now raise) fixed
 with delta scenarios. §6/§7-boundary GPU fingerprint: 14 passed (604s).
 4.4 deviation recorded: e2e artifact built directly, not from_directory.
 
-## Batch 8 (2026-06-12) — §8 sim adapter [8.1, 8.2, 8.2a, 8.4; 8.3→§9 doc pass]
+## Batch 8 (2026-06-12) — §8 sim adapter [8.1, 8.2, 8.2a, 8.4] — compressed
 
-Phase A (owner-ruled): **D18** adapter is K≥3-only (the core's
-treatment_assignment hook exists only for multi-arm truth; K=2 paired
-path bit-identical-pinned + generator-core surgery forbidden; K=2 loop
-usage stays supported via custom generators) — loop-delta K=2 clause
-amended. **D19** one-call API `pt.simulated_experiment_generator(
-template=, metric=, effect_scale=, K=, seed=, **template_kwargs)` —
-the owner approved the tutorial cell preview verbatim. TreePolicy
-routing encoding resolved without new fields: feature_names from
-extract_fit_arrays(plan.tree.observed), same get_dummies recipe +
-reindex (brief entry).
-
-Landed (Phase A commit 8c1f17f; this commit = impl + review fixes):
-- experiment/simulate.py via worktree dispatch (merge gate clean;
-  footprint = allowlist; sequential.py touched ONLY for the Generator
-  alias). Per-round SeedSequence((seed, round_idx)); cell allocation
-  by weight; per-visitor policy.assign loop driving
-  assign_and_observe(treatment_assignment=...) — no
-  fixed-probabilities fallback (pinned by an 80/20-vs-uniform share
-  test); D17 cell column + 8.2a blended propensities recorded
-  partition-aligned (reviewer independently derived the arm
-  partition); Generator alias re-exported top-level.
-- **Reviewer CRITICAL, fixed main-thread:** truth arrays returned in
-  GENERATION order vs the loop's round-concat contract — 393/400 rows
-  carried another visitor's truth in the reviewer's probe; every
-  sim-mode truth_comparison silently corrupted while all type/range
-  pins passed. Fix: adapter permutes all per-visitor truth arrays
-  through the arm partition; the Generator-contract requirement now
-  pins truth ordering (delta amended + scenario); contract test pins
-  it content-wise (severity_sigma≈0 ⇒ converter revenue ==
-  m_per_visitor[realized arm] row-for-row; red against the bug).
-  Spec gap, not implementer negligence — the §8 artifacts never
-  stated truth ordering.
-- Reviewer MEDIUM fixed: 8/9 templates swallow K via **kwargs and
-  fail rounds later with a misleading core error → construction-time
-  `config.metric_mode.n_treatments == K` check (test red-first).
-  LOWs: cell-weight renormalization before rng.choice (1e-6 contract
-  vs numpy's tighter sum demand); blend computed before the
-  assignment loop so curated unmapped-leaf/custom-policy errors
-  surface first; error-message wording.
-- Evidence: experiment fast suites 137 passed/9.5s; K=3 two-round
-  loop e2e 4 passed (459s pre-fix; re-run post-fix at batch close);
-  pyright 0; ruff --no-cache clean; openspec validate green. NOT
-  numerics-adjacent (data-surface only; no BCF/fit-path edits; §7
-  boundary fingerprint just ran) — no GPU fingerprint re-run.
-- A tutorial-shaped artifact is now runnable E2E: the K=3 e2e IS the
-  tutorial path (adapter → pt.sequential_experiment → rounds).
+Worktree dispatch; D18 (K≥3-only adapter) + D19 (one-call API, tutorial
+cell verbatim) owner-ruled; TreePolicy routing encoding via
+extract_fit_arrays(plan.tree.observed).feature_names (brief entry).
+Reviewer CRITICAL fixed: truth arrays permuted from generation order to
+the round-concat contract (delta requirement + severity-degenerate
+content test); MEDIUM: construction-time template-honored-K check.
+K=3 two-round loop e2e green — the tutorial path runs E2E.
 
 ## Batch 9 (2026-06-12) — consolidated reference pass [8.3 + 2.4 remainder] + 9.1 measurement
 
@@ -223,12 +184,54 @@ and the fit path prints unconditionally from four sites (model.py
 banners, gfr.py sweeps, cpu_gfr.py chains, convergence.py [i/N]
 chunk lines).
 
-NEXT: owner question set for the §9 gate (build sizes from the 9.1
-numbers; tutorial treatment naming — template names vs small adapter
-treatment_names= kwarg, reopens D19; 9a.3 progress-API design —
-progress= kwarg on fit_hurdle_bcf + the loop gating all fit-path
-prints, tqdm base dep, vs silence+honest-timing-only). Then Batch 10:
-9a.3 reprs (+progress per ruling) red-first main-thread; Batch 11:
-tutorial rewrite (2.1 remainder at chosen sizes/names) + 9.3/9.4
-wiring + docs gates; Batch 12: 9.5 URLs + 9a.1 GIF + 9a.2 Colab.
-§10 deletion follows (13.2 parity smoke BEFORE 10.2).
+## Batch 10 (2026-06-12) — 9a.3 interactive-UX bundle [9a.3; D20–D23 recorded]
+
+Owner question set answered four ways (brief D20–D23):
+- **D20 REVERSES the D4 CPU pin:** the tutorial executes on GPU at
+  semi-real scale (~50k→100k→200k) — "the whole point of the lib is
+  that you can do realistic experiment sized fits on consumer hardware
+  in ~10 minutes"; this machine becomes the GPU CI runner as needed;
+  CI docs-build/pages jobs are skipped until then (docs-tests stays).
+  §9/12.1 task text + design.md execution-strategy amended.
+  **GPU 9.1 measurement (Quadro RTX 5000, seed 42):** 50k→131.7s
+  (0.74GiB) / 150k cum→274.8s (0.99GiB) / 350k cum→601.7s (2.32GiB
+  peak), total 1008s — every cell under nb_execution_timeout=900.
+  CARRY-FORWARD: at effect_scale=0.3 round 0 already SHIPs at P=1.00 —
+  recalibrate effect_scale (smaller = more realistic) at the rewrite
+  so the cold-start arc survives.
+- **D21** adapter gains `treatment_names=` (implement + delta with the
+  Batch-11 rewrite). **D22** progress= + tqdm approved. **D23** repr
+  design approved.
+
+9a.3 landed main-thread, red-first (red evidence via git-stash of src/):
+- Reprs: `__repr__` + `_repr_html_` on Experiment (round dashboard;
+  no posterior dump), NextRoundPlan, CellObservation, SetupReport
+  (repr == printed summary); GraduationCandidate text repr. Loop delta
+  gained the notebook-rendering requirement + scenarios.
+- progress=False default now SILENT: all four unconditional fit-path
+  print sites gated (model.py banners, gfr.py sweeps, cpu_gfr.py
+  chains, convergence.py [i/N] — the reporter is pure computation now;
+  the print-only ⚠ DIVERGENT marker became the recorded
+  `tau_hat_divergent` trajectory field). progress=True renders tqdm
+  (GFR sweeps, MCMC chunks w/ R-hat postfix) + a loop round banner;
+  threading pinned by the e2e fit spy. tqdm → base deps (lock delta =
+  tqdm only). Deltas: loop constructor + fit_hurdle_bcf signature
+  requirements + verbosity/honest-timing requirement (3 scenarios);
+  both signature-snapshot contract tests amended.
+- Honest GFR timing: block_until_ready before each sweep timestamp;
+  phase_timing.gfr_sweeps strictly positive (statistical pin) — the
+  observed 0.0s async-dispatch artifact is gone.
+- Evidence: red 12 fast + 2 statistical fails for the right reasons;
+  green test_reprs 14 + test_fit_progress 2 (40s) + e2e spy 3 (128s) +
+  fast tier 1286/20.75s; pyright 0; ruff clean; validate green; GPU
+  fingerprint run at this boundary (conservative — model.py/gfr.py
+  touched; edits are barrier+presentation, provably non-numeric).
+
+NEXT: Batch 11 — tutorial rewrite: D21 treatment_names= kwarg + delta
+amendment + tests; effect_scale recalibration at the GPU sizes (the
+narrative arc); 2.1 remainder (15→12 cells, print→bare-expression on
+the new reprs, D19 generator cell, GPU-scale prose); 9.3/9.4 wiring
+(conf.py excludepatterns drop + CI docs-build/pages skip per D20) +
+docs gates. Then Batch 12: 9.5 URLs + 9a.1 GIF + 9a.2 Colab + 9.6
+owner review (tailscale). §10 deletion follows (13.2 parity smoke
+BEFORE 10.2).

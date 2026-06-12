@@ -49,7 +49,9 @@ loop is DELETED, not migrated.
   obsolete), CPU-pinned stopgap, honest-but-modest sizes (~2k-scale
   rounds, calibrated at apply). The "≤5 min CPU standard tier" target
   is DROPPED. Colab companion carries GPU-scale 10k/20k/40k. GPU CI
-  runner is post-L1 plan of record.
+  runner is post-L1 plan of record. **SUPERSEDED IN PART by D20** —
+  cache-mode build-time execution stands; the CPU pin and ~2k sizes do
+  not.
 - **D5 — Graduation runs on raw probabilities in v0.2**, documented
   (rule docstring + tutorial). Intervals-only calibration scope;
   p-curve lands via the calibration track with no API change here.
@@ -168,6 +170,58 @@ loop is DELETED, not migrated.
   content-wise by the severity-degenerate test (revenue ==
   m_per_visitor[realized arm] row-for-row). Custom sim generators
   carry the same obligation — it rides the Generator alias docstring.
+- **D20 — The tutorial executes on GPU at semi-real scale (owner,
+  2026-06-12, §9 Phase A; supersedes D4's CPU pin + ~2k sizes).**
+  "We should run actual gpu fits on semi-real sized data. With those
+  time budgets we can run like 50k, 100k, 200k on gpu. The forced cpu
+  constraint should not be something we design around — we will just
+  set up this machine as a gpu ci runner as needed / ship the
+  artifacts, and skip the doc build in CI until we have the runner
+  setup." Rationale in the owner's words: "the whole point of the lib
+  is that you can do realistic experiment sized fits on consumer
+  hardware in ~10 minutes" — the tutorial IS that demo; tiny
+  CPU-pinned rounds would misrepresent the product. Consequences:
+  exact sizes calibrated by a GPU measurement at ~50k→100k→200k
+  (cumulative 350k; watch peak GPU memory); docs build locally on the
+  dev GPU (tailscale review flow unchanged); `.gitlab-ci.yml`
+  docs-build + pages jobs get skipped/disabled until the local GPU
+  runner exists (docs-tests stays — it never executes {code-cell}
+  tutorials); the existing CPU-pinned tutorials pin in-cell and are
+  untouched (L2 doc-polish scope). The CPU 9.1 measurement (1k/2k/4k →
+  244/276/363s, SHIP arc at seed 42) stays recorded as the CPU-path
+  characterization, not the build budget. GPU CI runner moves from
+  post-L1 to as-needed.
+- **D21 — Adapter gains `treatment_names=` (owner, 2026-06-12).**
+  Optional kwarg on `simulated_experiment_generator`; renames the
+  bundle's variants post-generation (truth arrays are positional —
+  safe); K unique names validated; keeps the tutorial's PM-facing
+  `control/low_promo/free_ship` story. One-kwarg reopening of the
+  D19-locked signature — amend the loop delta's adapter requirement in
+  the same batch that implements it.
+- **D22 — Progress/verbosity design approved (owner, 2026-06-12,
+  9a.3).** `progress: bool = False` on `fit_hurdle_bcf` and
+  `sequential_experiment`/constructor ONLY (continuous/binary run
+  inside `lax.while_loop` — no honest hook; pt.fit deferred). Default
+  SILENT: all four unconditional print sites gated (model.py GFR
+  banners, gfr.py per-sweep lines, cpu_gfr.py chain lines,
+  convergence.py `[i/N]` chunk lines). `progress=True` renders tqdm
+  (GFR sweeps, MCMC burnin+sampling chunks with R-hat/sigma2 postfix,
+  a per-round banner in the loop). tqdm becomes a BASE dependency
+  (already transitive in the env). Honest timing lands regardless of
+  the flag: `jax.block_until_ready` before timestamping — the recorded
+  `gfr_sweep_times` currently log 0.0s for sweeps 2+ (async-dispatch
+  artifact, observed live 2026-06-12). Spec cost: amend the two
+  signature requirements (loop delta constructor; bcf-public-api
+  fit_hurdle_bcf) + the two signature-snapshot contract tests.
+- **D23 — 9a.3 repr design approved (owner, 2026-06-12).** Text
+  `__repr__` + `_repr_html_` on Experiment (round dashboard: header,
+  cell-observation scoreboard, truth one-liner; never dumps the
+  posterior), NextRoundPlan, CellObservation, GraduationCandidate,
+  SetupReport (repr renders the same content check_setup prints, per
+  the delta's same-content clause). AnalysisResult already renders
+  segments (L2). Contract tests content-not-format: key fields
+  present, no array dumps, HTML root tag, determinism; fast tier via
+  the loop builders.
 - **§8 TreePolicy routing encoding (Phase A resolution):** sklearn
   trees route positionally, and `PolicyTreeResult`/`TreePolicy` carry
   no feature names — the adapter derives the training encoding via
