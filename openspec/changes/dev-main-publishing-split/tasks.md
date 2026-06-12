@@ -57,6 +57,19 @@ channel logic and orphan-test changes get test/implementation phasing.
       skips tutorial execution), pages green from main, site live at the
       GitLab Pages URL. Wall-clock both cache states and record them.
 
+BOX-ONLY MODE (owner directive 2026-06-12): shared-runner minutes are
+exhausted for the month — ALL CI jobs carry `tags: [gpu]` and run on
+thorium (serially, concurrency 1); the content-addressed image tags are
+pinned as CI variables (`IMAGE_FULL`, `GPU_IMAGE_FULL`) and the dind
+image-build jobs are parked `when: manual` (they need shared runners; or
+build+push locally via podman and update the pin). ALSO pytest-standard
+re-scoped to statistical-only (`-m "statistical and ..."`): it had been
+re-running the entire 1185-test fast tier sequentially on top of the 76
+statistical tests; the fast tier is pytest-fast's job (xdist) and the
+union of the two selections is unchanged. Next month: drop the CPU
+jobs' tags to restore shared runners and re-wire the build jobs' dotenv
+needs.
+
 Owner notes from the 2026-06-12 merge pipeline (carry into 5.1's
 cadence ruling and a possible follow-up change):
 

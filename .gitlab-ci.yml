@@ -37,6 +37,17 @@ variables:
   # Skip submodule clone by default — only build-test-image needs vendor/bartz,
   # and it manages its own clone with the deploy-token URL rewrite.
   GIT_SUBMODULE_STRATEGY: none
+  # BOX-ONLY MODE (2026-06: shared-runner minutes exhausted for the month).
+  # Every job runs on the self-hosted runner via `tags: [gpu]`, and the
+  # content-addressed images are PINNED here instead of resolved by the
+  # dind build jobs (which need shared runners and are parked as manual).
+  # When Containerfile.test/.gputest, pyproject.toml, or the bartz pin
+  # change: trigger the matching build job manually (it runs on shared
+  # runners — or build+push locally with podman) and update the pin.
+  # Next month: restore CPU jobs to shared runners by dropping their tags
+  # and re-wiring the build jobs' dotenv needs.
+  IMAGE_FULL: "$CI_REGISTRY_IMAGE/test:9c603924de54"
+  GPU_IMAGE_FULL: "$CI_REGISTRY_IMAGE/gputest:c4b3443a723f"
 
 default:
   image: python:3.11-slim
@@ -50,13 +61,16 @@ default:
 # Pin scanner stages to the security stage (templates default to 'test')
 sast:
   stage: security
+  tags: [gpu]
 
 secret_detection:
   stage: security
+  tags: [gpu]
 
 # ── Lint: ruff ─────────────────────────────────────────────────────────
 ruff:
   stage: lint
+  tags: [gpu]
   before_script:
     - *python_before
   script:
@@ -113,7 +127,10 @@ build-test-image:
     reports:
       dotenv: image.env
   rules:
-    - if: $CI_COMMIT_BRANCH
+    # Manual while in box-only mode: dind needs shared runners. The
+    # pinned IMAGE_FULL variable serves the consuming jobs meanwhile.
+    - when: manual
+      allow_failure: true
 
 # ── Build: content-addressed GPU CI image ──────────────────────────────
 # Same idempotent pattern as build-test-image, over Containerfile.gputest
@@ -156,7 +173,9 @@ build-gpu-image:
     reports:
       dotenv: gpu-image.env
   rules:
-    - if: $CI_COMMIT_BRANCH
+    # Manual while in box-only mode (see build-test-image).
+    - when: manual
+      allow_failure: true
 
 # ── Lint: pyright ──────────────────────────────────────────────────────
 # Runs in the test image (jax, bartz, numpy/pandas/scipy all baked in)
@@ -165,9 +184,8 @@ build-gpu-image:
 pyright:
   stage: test
   image: $IMAGE_FULL
-  needs:
-    - job: build-test-image
-      artifacts: true
+  tags: [gpu]
+  needs: []
   allow_failure: true   # informational until triaged per CLAUDE.md
   script:
     - pip install -e . --no-deps
@@ -181,9 +199,8 @@ pyright:
 pytest-fast:
   stage: test-fast
   image: $IMAGE_FULL
+  tags: [gpu]
   needs:
-    - job: build-test-image
-      artifacts: true
     - job: ruff
   variables:
     JAX_PLATFORMS: cpu
@@ -205,20 +222,26 @@ pytest-fast:
 # to test the lightweight-install path, not the full test image.
 import-smoke:
   stage: test
+  tags: [gpu]
   before_script:
     - *python_before
   script:
     - pip install -e .
     - python -c "import pytyche; print(f'pytyche {pytyche.__version__} importable')"
 
-# ── Test: pytest standard tier ─────────────────────────────────────────
-# Standard tier inside the CPU test image. Target wall: < 2 min.
+# ── Test: pytest standard tier (statistical only) ──────────────────────
+# ONLY the statistical tests (MCMC/fit-running, sequential by design —
+# each fit multithreads, so xdist would oversubscribe). The non-statistical
+# 1100+ tests are pytest-fast's job (xdist, gated before this one runs);
+# the union of the two selections is everything except gpu/slow/
+# calibration/benchmark, with no overlap. History: this job used to run
+# the whole union sequentially — 45 min on a shared runner, of which the
+# fast-tier re-run was pure redundancy.
 pytest-standard:
   stage: test
   image: $IMAGE_FULL
+  tags: [gpu]
   needs:
-    - job: build-test-image
-      artifacts: true
     - job: pytest-fast
   variables:
     JAX_PLATFORMS: cpu
@@ -232,7 +255,7 @@ pytest-standard:
     # those tests own the doc-coverage gates and are run by the docs-tests
     # job in the docs stage; their `from tools.docs import ...` collection
     # needs the [docs] extra (sphinx, jsonschema), which is not baked in here.
-    - python -m pytest --ignore=tests/test_bench --ignore=tests/test_docs -m "not gpu and not slow and not calibration and not benchmark"
+    - python -m pytest --ignore=tests/test_bench --ignore=tests/test_docs -m "statistical and not gpu and not slow and not calibration and not benchmark" --durations=25
   rules:
     - if: $CI_COMMIT_BRANCH
 
@@ -251,8 +274,6 @@ docs-build:
   image: $GPU_IMAGE_FULL
   tags: [gpu]
   needs:
-    - job: build-gpu-image
-      artifacts: true
     - job: pytest-fast
   cache:
     key: docs-nbcache-$CI_COMMIT_REF_SLUG
@@ -298,9 +319,8 @@ docs-build:
 docs-tests:
   stage: docs
   image: $IMAGE_FULL
+  tags: [gpu]
   needs:
-    - job: build-test-image
-      artifacts: true
     - job: pytest-fast
   before_script:
     - pip install -e ".[docs,dev]"
@@ -320,9 +340,7 @@ pages:
   stage: deploy
   image: $GPU_IMAGE_FULL
   tags: [gpu]
-  needs:
-    - job: build-gpu-image
-      artifacts: true
+  needs: []
   cache:
     key: docs-nbcache-$CI_COMMIT_REF_SLUG
     paths:
