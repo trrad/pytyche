@@ -41,7 +41,20 @@ def experiment_evolution_gif(
     if not history:
         raise ValueError("history is empty — no rounds to render.")
     path = Path(output_path)
-    fig = plt.figure(figsize=(12, 5))
+    # One fixed canvas for every frame (the GIF format requires it),
+    # sized for the widest round's tree: leaf labels are multi-line
+    # boxes and sklearn spaces leaves evenly across the panel.
+    max_leaves = max(
+        (
+            len(r.next_recommendation.tree.allocation_map)
+            for r in history
+            if r.next_recommendation is not None
+            and r.next_recommendation.tree is not None
+        ),
+        default=0,
+    )
+    width = 5.0 + max(6.0, 2.6 * max_leaves)
+    fig = plt.figure(figsize=(width, 5.5))
     writer = PillowWriter(fps=fps)
     try:
         with writer.saving(fig, str(path), dpi=100):
@@ -50,8 +63,9 @@ def experiment_evolution_gif(
                 plan = round_snapshot.next_recommendation
                 tree = plan.tree if plan is not None else None
                 if tree is not None:
-                    ax_cells = fig.add_subplot(1, 2, 1)
-                    plot_policy_tree(tree, ax=fig.add_subplot(1, 2, 2))
+                    grid = fig.add_gridspec(1, 2, width_ratios=[1, 3])
+                    ax_cells = fig.add_subplot(grid[0, 0])
+                    plot_policy_tree(tree, ax=fig.add_subplot(grid[0, 1]))
                 else:
                     ax_cells = fig.add_subplot(1, 1, 1)
                 plot_cells(round_snapshot.cells_shipped, ax=ax_cells)

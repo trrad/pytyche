@@ -22,11 +22,6 @@ kernelspec:
 
 # Running your first adaptive, sequential experiment
 
-:::{note}
-An executable version of this tutorial is hosted on Colab
-[here](TODO).
-:::
-
 You're a growth PM evaluating three checkout-promotion treatments.
 You don't know which works, or for whom — and a standard A/B test
 won't tell you: it reports one average lift, hiding exactly the
@@ -50,14 +45,10 @@ import pytyche as pt
 report = pt.check_setup()
 ```
 
-`pt.check_setup()` prints a summary of pytyche's environment: the
-installed pytyche and bartz versions, which JAX devices it found,
-whether CUDA is available, and which calibration artifacts ship with
-the wheel. It is idempotent and produces no warnings on its own. On
-a GPU-equipped machine (or a GPU Colab runtime) the report shows a
-CUDA device; on CPU the report shows that configuration, and the
-no-CUDA warning fires from the first fit call (once per process,
-suppressible via `PYTYCHE_SUPPRESS_GPU_WARNING=1`).
+The fits in this tutorial expect the CUDA device shown above (on
+CPU they run, slowly, and warn once). `calibration artifacts: (none
+bundled)` is why this tutorial
+[runs uncalibrated](#constructing-the-sequential-experiment).
 
 ## The scenario
 
@@ -155,12 +146,9 @@ r1 = next(exp)
 r1
 ```
 
-Each completed round renders as a dashboard: the headline decision,
-the per-cell scoreboard, the sim-mode truth comparison, and the
-plan for the next round. After round 1 the posterior is still
-finding its footing: there is preliminary signal (the
-`clustered_realistic` DGP plants real heterogeneity) but the
-per-segment picture is not yet settled.
+After round 1 the posterior is still finding its footing: there is
+preliminary signal (the `clustered_realistic` DGP plants real
+heterogeneity) but the per-segment picture is not yet settled.
 
 You can inspect the round's discovered segments directly. Each
 segment's `gate_estimate` is the posterior mean of its segment-level
@@ -235,13 +223,12 @@ predicate accessors for the common questions:
 }
 ```
 
-Both methods return `bool`. `has_credible_segments()` answers "is
-any segment credible." `has_graduation_candidate()` answers "is any
-(treatment, segment) pair ready to ship." With effects this clear,
-the first graduation candidate often appears as early as round 2 —
-the floors keep the experiment honest either way. When you want the
-actual list of candidates, use `exp.graduation_candidates(...)`
-(shown below in round 3).
+`has_credible_segments()` answers "is any segment credible";
+`has_graduation_candidate()` answers "is any (treatment, segment)
+pair ready to ship." With effects this clear, the first graduation
+candidate often appears as early as round 2 — the floors keep the
+experiment honest either way. The actual candidate list comes from
+`exp.graduation_candidates(...)` (round 3, below).
 
 ## Round 3: mature segmentation
 
@@ -334,6 +321,11 @@ for past in exp.history:
 Each entry carries the round's posterior, comparisons, summary
 recommendation, discovered segments, cells shipped, per-cell
 observations, and recommendation for the next round.
+
+The same evolution animated — each frame is one round's cell
+allocation alongside the policy tree it shipped:
+
+![Round-by-round evolution of cell allocations and the policy tree](../_static/first-adaptive-experiment-evolution.gif)
 
 ## What's next
 

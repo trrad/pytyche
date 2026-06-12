@@ -334,6 +334,16 @@ loop is DELETED, not migrated.
 
 ## Owner notes (non-blocking, shape future wording)
 
+- **D24 — Colab companion (9a.2) spun off to its own follow-up, gated
+  on installability (owner, 2026-06-12).** "I can upload the collab
+  artifact manually if needed for now — but think we need to find a
+  way to actually install as-is first, so might make sense to spin
+  that off to a separate follow up." The gate is the D11-deferred
+  bartz release engineering: a Colab kernel can't pip-install pytyche
+  while bartz is an unpublished editable fork. Filed in the post-L2
+  follow-ups ledger with full scope (export, hosting, Colab link,
+  ipywidgets decision). The tutorial's Colab note is REMOVED until the
+  follow-up lands; 9.5's remaining TODO dies with it.
 - **Presentation direction (owner re-review, 2026-06-12):** dashboard
   tables must look pandas-grade in notebooks/pages — render `_repr_html_`
   through pandas `to_html` (the `dataframe` CSS class inherits

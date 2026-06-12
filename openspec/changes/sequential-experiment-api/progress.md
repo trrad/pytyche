@@ -328,12 +328,43 @@ Owner re-review rounds (live, three iterations):
   figures, setup block); docs 72+1; fast tier 1294/20.59s;
   pyright/ruff/validate green; viz suite 16 passed.
 
-NEXT: owner re-review of the rebuilt page (port 8800; 9.6
-review-state is the OWNER's). Then Batch 12 — 9a.1 GIF + 9a.2 Colab
-companion (hosting question: Colab opens GitHub/Drive, not GitLab;
-ipywidgets decision rides it) + 9.5 Colab URL. Then §10 deletion
-(13.2 parity smoke BEFORE 10.2), §11–§14, verify → sync → archive.
-Owner findings queue: stale first-hurdle-bcf-fit (dead API +
-backwards xfail), 4.4 from_directory deviation, 9a.4 viz polish
-(policy-tree render still pending; plot_cells/GIF shape fixes landed
-here).
+## Batch 12 (2026-06-12) — 9a.1 GIF + 9a.4 tree polish + D24 spin-off + live notebook
+
+- **D24 (owner): Colab companion spun off** to its own follow-up gated
+  on installability (bartz release engineering) — filed in the post-L2
+  ledger with the import-time-jnp and stale-first-fit-tutorial
+  findings; tutorial's Colab TODO note removed (closes 9.5);
+  ipywidgets decision rides the follow-up.
+- **Live notebook instead (owner request):** jupytext export of the
+  tutorial + Jupyter Lab on :8899 (token pytyche-review) over
+  tailscale, GPU-backed venv; notebooks/ gitignored (regenerable).
+- **9a.4 policy-tree polish (owner: "worth adding some polish"):**
+  plot_policy_tree renders the POLICY — condition-only splits; leaves
+  = leading arm + Thompson allocation + segment share + stability,
+  arm-tinted; sklearn's classifier annotations banned via its EXACT
+  emission strings ("value = [" etc. — the owner called out my first
+  bare-word pins as dumb, correctly: a basket_value feature would trip
+  them); leaf-count-aware figure sizing (sklearn spaces leaves evenly
+  — fixed-width canvases overlapped at 4+ leaves); True/False arrow
+  labels filtered by bbox-presence with a loud node-count guard.
+- **9a.1 GIF:** rendered from the tutorial's seeded run (3 frames,
+  2060×550, 90KB; constant canvas sized for the widest round), frames
+  visually verified at 4- and 6-leaf rounds, embedded in the history
+  section, committed at docs/_static/. The render script pickles the
+  per-round (cells, tree) extracts to /tmp so GIF layout iteration
+  costs seconds, not a 14-min refit.
+- **Prose pass (owner: repr-narrating prose is waste):** setup
+  paragraph cut to the two non-self-evident sentences (CPU caveat +
+  calibration anchor link); "returns bool" filler and the
+  dashboard-enumeration sentence cut; a CONTINUE-vs-SHIP prose pin I
+  almost added was removed (GPU nondeterminism + prose is not
+  build-verified).
+- Evidence: viz suite 17 passed; sphinx -W green (cells unchanged →
+  cached execution; only prose+asset moved); GIF embed + setup section
+  verified via playwright on the served page.
+
+NEXT: owner re-review (page on :8800 — pandas-styled tables w/ furo
+CSS, figures, GIF, trimmed prose; live notebook on :8899). 9.6
+review-state is the OWNER's. Then §10 deletion (13.2 parity smoke
+BEFORE 10.2), §11–§14, verify → sync → archive. Owner findings queue:
+stale first-hurdle-bcf-fit, 4.4 from_directory deviation.

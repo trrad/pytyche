@@ -82,3 +82,4 @@ Thumbs.db
 # Env / secrets
 .env
 .env.local
+notebooks/

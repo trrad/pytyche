@@ -152,6 +152,21 @@ class TestPlotPolicyTree:
         assert "device" in rendered
         assert "treatment" in rendered
 
+    def test_leaves_render_policy_not_classifier_internals(self, tree_result):
+        """Leaves carry the Thompson allocation, segment share, and
+        stability; sklearn's classifier annotations never appear (owner
+        viz-polish ruling, 2026-06-12). The negative pins target
+        sklearn's exact emission format — bare words like "value" are
+        legitimate feature-name content."""
+        ax = viz.plot_policy_tree(tree_result)
+        rendered = " ".join(t.get_text() for t in ax.texts)
+        assert "%" in rendered
+        assert "of visitors" in rendered
+        assert "stability" in rendered
+        assert "value = [" not in rendered
+        assert "samples = " not in rendered
+        assert "class = " not in rendered
+
 
 class TestPlotSegmentIntervals:
     def test_renders_errorbar_artists(self, tree_result):

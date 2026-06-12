@@ -118,3 +118,31 @@ explicitly follow-up beyond even that change.
 - How-to quadrant is stubs: `build-your-own-decision-rule`,
   `single-round-analysis`, `apply-shipped-correction` — fill alongside
   L1/calibration work (recipe forms of the tutorials).
+
+## Spun off from seq-exp-api at apply (owner rulings, 2026-06-12)
+
+- **Colab companion notebook (handoff (g)) → own follow-up, gated on
+  installability.** Owner: the artifact can be uploaded manually
+  interim, "but think we need to find a way to actually install as-is
+  first". The real gate is the D11-deferred bartz release engineering —
+  a Colab kernel cannot `pip install` pytyche while bartz is an
+  unpublished editable fork. Scope when picked up: publishable bartz
+  (or vendoring decision), the jupytext MyST→ipynb export, hosting
+  (Colab opens GitHub/Drive, not GitLab), the tutorial's Colab link,
+  and the ipywidgets-as-notebook-dependency decision (owner wants to
+  judge progress bars in a LIVE notebook — they don't render in
+  executed pages).
+- **Import-time jnp constants initialize the accelerator** (found when
+  sphinx's autodoc imports preallocated the GPU and starved the
+  executed-tutorial kernel): make `bcf/diagnostics/topology.py` P_LO/
+  P_HI, `bcf/hurdle/step.py` `_DEFAULT_MIN_SAMPLES_LEAF`, and
+  `research/partial_pool.py` module-level jit/constants lazy or
+  host-side. Numerics-adjacent (dtype/tracing) — needs its own
+  fingerprint run. Interim mitigation shipped in docs/conf.py
+  (`XLA_PYTHON_CLIENT_PREALLOCATE=false`).
+- **first-hurdle-bcf-fit.md teaches the DEAD raw-array
+  `fit_hurdle_bcf(X, Z, ...)` signature** behind a backwards
+  strict-xfail (`_XFAIL_DOCS` says "waiting on L2" but L2 landed and
+  REMOVED that signature — the gate only fires when the doc starts
+  passing, so nothing forced the rewrite). Rewrite to the
+  observed-based surface; rides the L2 doc-polish pass.
