@@ -146,3 +146,26 @@ explicitly follow-up beyond even that change.
   REMOVED that signature — the gate only fires when the doc starts
   passing, so nothing forced the rewrite). Rewrite to the
   observed-based surface; rides the L2 doc-polish pass.
+- **Allocation/structure direction (owner discussion, 2026-06-12;
+  canonical home = the owner's allocation design note, drafted in a
+  parallel session).** Under Thompson-within-Optimized, the 3-cell
+  layout is a historical blend (cells were designed for a
+  deterministic argmax policy): Explore is nearly redundant with the
+  ε-clip floor (its surviving job is model-independence, not
+  identification), and the cold start is ad-hoc flat-prior Thompson.
+  Direction candidates: one-cell batched Thompson with floors as
+  allocation constraints and prior-informed round 0; or first-class
+  challenger-cell structures (deployable-policy scoreboard, EVOMR
+  sizing, scoreboard-level graduation, drop = no-cell-carries-arm).
+  Platform context: the system targets STABLE SEGMENT DISCOVERY —
+  the BCF tree often drives a segment registry in a separate loop;
+  segments are the product, allocation is the instrument (ties to the
+  DiscoveredSegment-contract / segment-repository v1+ pending item).
+- **Thompson is calibration-sensitive and v0.2 cannot mitigate it:**
+  Thompson weights are per-draw win PROBABILITIES; the v0.2 artifact
+  corrects INTERVALS only (D5) — so allocation consumes exactly the
+  uncorrected quantity, and overconfidence feeds back (early
+  concentration → starved arms → uncorrectable posterior). The
+  calibration track's SBC-through-the-loop sweep (D13) should measure
+  allocation-concentration rates + regret under calibrated vs
+  uncalibrated posteriors, not just coverage + graduation error.

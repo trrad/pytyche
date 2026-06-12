@@ -334,6 +334,23 @@ loop is DELETED, not migrated.
 
 ## Owner notes (non-blocking, shape future wording)
 
+- **D25 — v0.2 ships the three-cell structure as-is (owner,
+  2026-06-12); the allocation-structure critique is recorded follow-up
+  direction.** The owner's analysis (parallel design-note session):
+  under Thompson-within-Optimized the 3-cell layout is a historical
+  blend — Explore ≈ redundant with the ε floor (model-independence is
+  its surviving job), cold start ≈ ad-hoc flat-prior Thompson; a
+  one-cell batched-Thompson series or first-class challenger cells
+  are the candidate directions, and Thompson is calibration-sensitive
+  in a way v0.2 can't mitigate (intervals-only artifact vs
+  probability-consuming allocation — the demo's rapid concentration
+  is partly overconfidence). Platform framing: stable segment
+  discovery is the product (BCF tree → segment registry in a separate
+  loop); allocation is the instrument. Full entries in the post-L2
+  ledger; the owner's allocation design note is canonical. This
+  change's specs/tutorial keep teaching the shipped 3-cell behavior —
+  correct for v0.2.
+
 - **D24 — Colab companion (9a.2) spun off to its own follow-up, gated
   on installability (owner, 2026-06-12).** "I can upload the collab
   artifact manually if needed for now — but think we need to find a

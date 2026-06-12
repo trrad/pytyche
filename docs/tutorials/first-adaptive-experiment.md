@@ -129,9 +129,11 @@ Parameters worth understanding before you ship:
   becomes.
 - `calibration` defaults to `None`: posteriors are used uncorrected,
   and every round's results carry an explicit uncalibrated label.
-  Passing a calibration artifact instead applies
+  Uncalibrated posteriors are typically overconfident at scale, which
+  also makes allocation concentrate on leaders faster than honest
+  uncertainty would. Passing a calibration artifact instead applies
   an SBC-fitted coverage correction so posterior intervals stay
-  honest at scale — see
+  honest — see
   [calibration at scale](../concepts/bcf-calibration-at-scale.md)
   for what that corrects and when it matters.
 - `progress=True` (not set here) renders live progress bars over
