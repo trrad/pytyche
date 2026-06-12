@@ -554,26 +554,50 @@ def test_signature_contract_both() -> None:
         assert var_kw_params, f"{name} must accept **kwargs for GPUBCFConfig field forwarding"
 
 
-def test_calibration_kwarg_guard_both() -> None:
-    """Pins spec requirement: calibration=non-None raises NotImplementedError on both wrappers.
-
-    Until apply_calibration lands, passing a non-None calibration must raise
-    NotImplementedError on both fit_binary_bcf and fit_continuous_bcf.  The
-    error must not silently ignore the parameter.
+def test_calibration_kwarg_delegates_regime_guards_both() -> None:
+    """Pins the bcf-public-api delta: the calibration kwarg on both wrappers
+    delegates to apply_calibration, so its regime-mismatch ValueError
+    propagates (naming the mismatched dimension) rather than the parameter
+    being silently ignored.
     """
-    binary_obs = _make_binary_k2_observed(seed=5)
-    continuous_obs = _make_continuous_k2_observed(seed=11)
-
-    with pytest.raises(NotImplementedError) as exc_info_bin:
-        fit_binary_bcf(binary_obs, calibration=object(), seed=0, **_SMALL_FIT_KWARGS)
-    assert "calibration" in str(exc_info_bin.value).lower(), (
-        f"NotImplementedError must mention 'calibration', got: {exc_info_bin.value!r}"
+    from pytyche.calibrate import Calibration
+    from pytyche.calibrate.layered import (
+        CoverageCorrection,
+        LayeredCalibrationCorrection,
     )
 
-    with pytest.raises(NotImplementedError) as exc_info_cont:
-        fit_continuous_bcf(continuous_obs, calibration=object(), seed=0, **_SMALL_FIT_KWARGS)
-    assert "calibration" in str(exc_info_cont.value).lower(), (
-        f"NotImplementedError must mention 'calibration', got: {exc_info_cont.value!r}"
+    mismatched = Calibration(
+        correction=LayeredCalibrationCorrection(
+            mode="r_of_p_only",
+            coverage_correction=CoverageCorrection(
+                x_thresholds=(0.5, 0.8, 0.95),
+                y_values=(0.45, 0.7, 0.9),
+            ),
+            scale_family=None,
+        ),
+        metric="revenue_per_visitor",
+        n_treatments=7,
+        pooling="joint",
+    )
+
+    binary_obs = _make_binary_k2_observed(seed=5)
+    with pytest.raises(ValueError) as exc_info_bin:
+        fit_binary_bcf(
+            binary_obs, calibration=mismatched, seed=0, **_SMALL_FIT_KWARGS
+        )
+    assert "n_treatments" in str(exc_info_bin.value), (
+        f"regime-mismatch ValueError must name the dimension, got: "
+        f"{exc_info_bin.value!r}"
+    )
+
+    continuous_obs = _make_continuous_k2_observed(seed=11)
+    with pytest.raises(ValueError) as exc_info_cont:
+        fit_continuous_bcf(
+            continuous_obs, calibration=mismatched, seed=0, **_SMALL_FIT_KWARGS
+        )
+    assert "n_treatments" in str(exc_info_cont.value), (
+        f"regime-mismatch ValueError must name the dimension, got: "
+        f"{exc_info_cont.value!r}"
     )
 
 

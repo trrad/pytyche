@@ -473,6 +473,46 @@ For sequential targeting, GATE RMSE is the relevant metric — it measures
 how accurately the estimator identifies group-level effects, which directly
 determines policy tree quality.
 
+## Performance at Scale
+
+The [canonical adaptive
+tutorial](../tutorials/first-adaptive-experiment.md) doubles as the
+reference benchmark: three rounds of 50k/100k/200k visitors — cumulative
+fits at 50k, 150k, and 350k — with K = 3 arms at the library-default fit
+configuration, on a single workstation GPU (Quadro RTX 5000, 16 GB).
+Measured across repeated runs (GPU fits are not bit-reproducible, so
+treat these as bands, not pins):
+
+| Cumulative n | Round wall-clock | Peak GPU memory |
+|---|---|---|
+| 50k | ~2 min | ~0.7 GiB |
+| 150k | ~4–4.5 min | ~1.0 GiB |
+| 350k | ~8–10 min | ~2.3 GiB |
+
+The whole three-round experiment runs end-to-end in roughly 15 minutes.
+Round wall-clock covers the full per-round pipeline — the BCF fit
+dominates; segment discovery, recommendation, and truth comparison are
+seconds.
+
+How that scales:
+
+- **Below n ≈ 50k, wall-clock is flat.** Fixed costs (JIT compilation,
+  chain warmup) dominate, so small fits all cost on the order of a
+  couple of minutes regardless of n.
+- **Beyond the flat region, round time grows roughly linearly with
+  cumulative n** — about 1.1–1.6 s per 1,000 visitors at K = 3
+  defaults on this card. The upper end of that band is not pure data
+  volume: the loop deliberately grows the tau forest as evidence
+  accumulates (the adaptive `num_trees_tau` sizing), so later rounds
+  buy more model capacity along with more data.
+- **Arms multiply cost mildly.** At n = 50k, a K = 3 fit costs ~1.4×
+  the K = 2 paired fit (fit-only, same configuration, per-K
+  compilation included).
+- **Memory is not the binding constraint at these scales.** 350k
+  cumulative visitors peak near 2.3 GiB — a 16 GB consumer card has
+  headroom for cumulative fits well past a million visitors before
+  memory planning is needed.
+
 ## Pre-release Empirical Findings
 
 These findings come from the pre-release research loop that validated

@@ -203,174 +203,45 @@ Owner question set answered four ways (brief D20–D23):
   fingerprint run at this boundary (conservative — model.py/gfr.py
   touched; edits are barrier+presentation, provably non-numeric).
 
-## Batch 11 (2026-06-12) — tutorial gate [2.1, 9.1–9.4, D21; + README quickstart]
+## Batch 11 (2026-06-12) — tutorial gate [2.1, 9.1-9.4, D21] — compressed
 
-The executed-tutorial contract is CLOSED: the canonical tutorial runs
-end-to-end at docs-build time on the dev GPU at semi-real scale.
+Executed-tutorial contract CLOSED: canonical tutorial executes at
+docs-build on the dev GPU (50k/100k/200k; effect_scale=0.1 probe-chosen;
+CONTINUE 0.93 -> SHIP 0.98 -> SHIP 1.00 arc; rounds 132/242/472s).
+D21 treatment_names= landed red-first; conf.py excludepatterns -> [] +
+execution-wiring tests; CI docs-build/pages `when: never` w/ re-enable
+comments; README quickstart rewritten to the live surface. Three durable
+GPU-build traps recorded in the brief (import-time jnp constants ->
+preallocate=false; myst-nb caches failed executions; GPU fits not
+bit-reproducible -> prose never pins decimals). CARRY-FORWARD (owner
+queue): first-hurdle-bcf-fit.md demonstrates the dead raw-array
+signature; its strict-xfail entry fails for the wrong reason.
 
-- **D21 treatment_names=** on the adapter (red-first, 4 contract tests
-  incl. truth-arrays-identical-under-rename; delta scenario): renames
-  bundle variants + the frames' `variant` column post-generation
-  (truth positional → presentation-only). The tutorial keeps its
-  low_promo/free_ship story.
-- **Effect-scale calibration (GPU probes, seed 42, round 0 @50k):**
-  0.3 → SHIP P=1.00 (no arc); 0.05 → CONTINUE P=0.63, unstable
-  segments, too slow to mature by 350k; **0.1 chosen** — full confirm
-  run: CONTINUE 0.93 (no graduation) → SHIP 0.98 (first candidate,
-  mobile deep-browsers) → SHIP 1.00 (3 candidates, one sustained 3;
-  policy RPV 2.80 vs uniform 2.54 vs oracle 2.86 ≈ 81% of
-  oracle-over-uniform captured; truth rmse 0.83→0.47→0.28); rounds
-  132/242/472s = 846s.
-- **2.1 rewrite landed:** ~14 cells on the design's 12-cell map;
-  bare-expression cells on the 9a.3 reprs; D19+D21 generator cell; GPU
-  prose ("about fifteen minutes on a single consumer GPU"); narrative
-  trued to the confirm run, hedged against GPU nondeterminism.
-  CellObservation rendering now labels intervals `model [..]`
-  (empirical point vs posterior interval are different sources — an
-  uncalibrated interval can sit away from the point; unlabeled it read
-  as a bug in the first rendered dashboard).
-- **9.3/9.4 wiring:** conf.py excludepatterns → [] (+ NEW
-  tests/test_docs/test_execution_wiring.py pinning mode=cache and
-  empty excludes); CI docs-build + pages → `when: never` with
-  re-enable comments (docs-tests stays); timeout 900 untouched.
-  CLAUDE.md executed-tutorial conventions updated to the D20 reality.
-- **First executed build failed — three durable traps recorded in the
-  brief:** (1) sphinx's autodoc imports reach import-time jnp
-  constants → backend init + 75% preallocation IN THE SPHINX PROCESS
-  → the tutorial kernel OOM'd at round 2; fix:
-  `XLA_PYTHON_CLIENT_PREALLOCATE=false` set in conf.py (verified
-  live: sphinx 132MiB, kernel ~2GiB, zero CUDA errors). Follow-up
-  candidate: lazy/host-side import constants (numerics-adjacent).
-  (2) myst-nb caches FAILED executions and silently re-renders the
-  traceback page with exit 0 — recovery = delete the nbproject row +
-  touch the .md (doctree cache skips unchanged sources). (3) GPU fits
-  are not bit-reproducible at fixed seed (P 0.93 vs 0.92; 6 vs 3
-  segments across runs) — prose never pins exact decimals.
-- **README quickstart** rewritten to the live surface (pt.generate →
-  pt.fit → .analyze(); snippet executed-verified) + adaptive-loop
-  pitch line. CARRY-FORWARD finding for the owner:
-  first-hurdle-bcf-fit.md still demonstrates the DEAD raw-array
-  fit_hurdle_bcf signature — its strict-xfail _XFAIL_DOCS entry claims
-  it's waiting on L2, but L2 landed and REMOVED that signature, so the
-  blocks fail for the wrong reason and the gate never forces the
-  rewrite. L2 doc-polish scope; needs its own pass.
-- Evidence: build 4 = sphinx -W exit 0 with fresh execution (zero
-  CUDA errors, no traceback, all rounds rendered incl. round-2 SHIP,
-  UncalibratedWarning + SetupReport + labeled scoreboard visible,
-  low_promo throughout); docs suite 72 passed + 1 xfailed; fast tier
-  1292/20.32s; ruff clean; pyright 0 (touched files); validate green.
-  Adapter rename + repr labeling are presentation-only — no numerics;
-  no fingerprint re-run (the 9a.3-boundary run just passed).
+## Batch 11b+11c (2026-06-12) — owner review cycles on the rendered page — compressed
 
-## Batch 11b (2026-06-12) — owner first-review fixes [rendered outputs]
+Three live iterations: noise killed (tqdm.auto->tqdm,
+TF_CPP_MIN_LOG_LEVEL=3, UncalibratedWarning stacklevel 3); tables made
+pandas-grade (all reprs via to_html + docs/_static/pytyche.css — furo
+ships NO dataframe styling; point+CI merged into non-breaking tokens);
+prose tightened (2-block opening, expanded What's-next); viz cells
+pulled forward (plot_cells/plot_segment_intervals; executed build caught
+Cell.id rename — stubs renamed + real-type bridge tests). LESSONS
+(standing): read EVERY cell's outputs from the executed .ipynb, never
+grep html; playwright element screenshots read as images are the page
+check; jupyter-cache keys on cell content — clear nbcache rows when
+only library reprs change.
 
-Owner's first review of the built page: "outputs very messy, several
-warnings errors and very poor information hierarchy/presentation."
-Root causes were MINE — I had grepped the page for targeted strings
-instead of reading every cell's rendered output. Fixed + re-verified
-cell-by-cell (zero unexpected outputs):
-- Noise: tqdm.auto → tqdm (ipywidgets TqdmWarning in the generator
-  cell); TF_CPP_MIN_LOG_LEVEL=3 in conf.py (XLA C++ alarms ARE
-  captured into cell stderr — contrary to my earlier fd-2 assumption);
-  UncalibratedWarning stacklevel 2→3 (the library path was leaking
-  into published output; now attributes to the reader's next(exp)).
-- Hierarchy: AnalysisResult._repr_html_ (comparisons/segments/
-  recommendation tables — the analysis cells were the worst text
-  walls; loop-delta requirement extended); GraduationCandidate renders
-  rule DESCRIPTIONS ('clauses=' banned from renderings, pinned);
-  tutorial shows candidates[0] (empty graduation → loud build failure,
-  not a rendered []).
-- Evidence: fresh-execution sphinx -W green; docs 72+1; fast tier
-  1293/20.91s; pyright/ruff/validate green. LESSON (process): page
-  verification = read EVERY cell's outputs from the executed .ipynb,
-  never grep the html for expected strings.
+## Batch 12 (2026-06-12) — 9a.1 GIF + 9a.4 tree polish + D24 + live notebook — compressed
 
-## Batch 11c (2026-06-12) — owner re-review: pandas-grade tables + prose + viz cells
-
-Owner re-review rounds (live, three iterations):
-- **Tables now actually pandas-grade.** Root cause found by LOOKING
-  (playwright element screenshots at portrait 1200px — the owner had
-  to demand it; the notebook-JSON dump scored a visually-bad page
-  clean): furo ships NO styling for `table.dataframe`. Fixes: all
-  reprs render via pandas `to_html` (Jupyter/Colab/theme `dataframe`
-  class); NEW `docs/_static/pytyche.css` (collapsed grid, header rule,
-  striping) wired via `html_css_files`; point+CI merged into single
-  NON-BREAKING tokens (` ` — split columns wrapped mid-bracket).
-  AnalysisResult._repr_html_ added (comparisons/segments tables; loop
-  delta requirement extended); GraduationCandidate renders rule
-  DESCRIPTIONS ('clauses=' banned, pinned).
-- **Noise killed:** tqdm.auto→tqdm (ipywidgets TqdmWarning);
-  TF_CPP_MIN_LOG_LEVEL=3 in conf.py (XLA C++ alarms ARE captured into
-  cell stderr); UncalibratedWarning stacklevel 2→3 (library path was
-  leaking into published output). ipywidgets decision DEFERRED to the
-  Colab companion (bars don't render in executed pages — owner note in
-  brief).
-- **Prose tightened (owner: too much preamble, weak outcomes list):**
-  opening cut ~8 blocks → 2 (hook + consumer-GPU value prop);
-  workflow/knobs/honesty links moved to an expanded What's-next;
-  candidates cell shows candidates[0] (empty graduation → loud build
-  failure).
-- **Viz pulled forward:** plot_cells(plan.cells) + 
-  plot_segment_intervals(r2.analysis.segments) cells in the tutorial.
-  The executed build caught plot_cells reading `.name` — the shipped
-  L1 Cell carries `.id` (L2 viz was written against drafted stubs);
-  fixed, AND the same sweep found+fixed the latent twin in
-  experiment_evolution_gif (`.cells`/`.tree` → the shipped
-  `cells_shipped`/`next_recommendation.tree`) BEFORE 9a.1 hit it.
-  Stubs renamed to the real field names + a real-Cell bridge test
-  (bridge-transfer pattern — duck stubs alone let the rename slip).
-- Cache lesson extended (brief): the jupyter-cache keys on CELL
-  content — library-side repr changes silently reuse stale outputs;
-  clear nbcache rows too. Visual verification (playwright element
-  screenshots, read as images) is the standing page check.
-- Evidence: fresh-execution sphinx -W green; screenshots verified
-  clean at 1200px portrait (scoreboard/analysis/plan tables, both
-  figures, setup block); docs 72+1; fast tier 1294/20.59s;
-  pyright/ruff/validate green; viz suite 16 passed.
-
-## Batch 12 (2026-06-12) — 9a.1 GIF + 9a.4 tree polish + D24 spin-off + live notebook
-
-- **D24 (owner): Colab companion spun off** to its own follow-up gated
-  on installability (bartz release engineering) — filed in the post-L2
-  ledger with the import-time-jnp and stale-first-fit-tutorial
-  findings; tutorial's Colab TODO note removed (closes 9.5);
-  ipywidgets decision rides the follow-up.
-- **Live notebook instead (owner request):** jupytext export of the
-  tutorial + Jupyter Lab on :8899 (token pytyche-review) over
-  tailscale, GPU-backed venv; notebooks/ gitignored (regenerable).
-- **9a.4 policy-tree polish (owner: "worth adding some polish"):**
-  plot_policy_tree renders the POLICY — condition-only splits; leaves
-  = leading arm + Thompson allocation + segment share + stability,
-  arm-tinted; sklearn's classifier annotations banned via its EXACT
-  emission strings ("value = [" etc. — the owner called out my first
-  bare-word pins as dumb, correctly: a basket_value feature would trip
-  them); leaf-count-aware figure sizing (sklearn spaces leaves evenly
-  — fixed-width canvases overlapped at 4+ leaves); True/False arrow
-  labels filtered by bbox-presence with a loud node-count guard.
-- **9a.1 GIF:** rendered from the tutorial's seeded run (3 frames,
-  2060×550, 90KB; constant canvas sized for the widest round), frames
-  visually verified at 4- and 6-leaf rounds, embedded in the history
-  section, committed at docs/_static/. The render script pickles the
-  per-round (cells, tree) extracts to /tmp so GIF layout iteration
-  costs seconds, not a 14-min refit.
-- **Prose pass (owner: repr-narrating prose is waste):** setup
-  paragraph cut to the two non-self-evident sentences (CPU caveat +
-  calibration anchor link); "returns bool" filler and the
-  dashboard-enumeration sentence cut; a CONTINUE-vs-SHIP prose pin I
-  almost added was removed (GPU nondeterminism + prose is not
-  build-verified).
-- Evidence: viz suite 17 passed; sphinx -W green (cells unchanged →
-  cached execution; only prose+asset moved); GIF embed + setup section
-  verified via playwright on the served page.
-- Owner GIF re-review amendments: 1s/frame was unreadably fast →
-  fps: float = 0.2 default (5s/round); the reading surface is now
-  THREE per-round static panels (bar|tree, rendered from the pickle —
-  no refit) stacked in the history section; the animation moved to the
-  intro as the loop hook. The owner is simultaneously drafting an
-  allocation public doc in ANOTHER session (their working-tree edits:
-  concepts/, how-to/, conf.py publishing-split, allocation-policy
-  design notes — never stage those here); that doc may also embed the
-  GIF — it's a shared _static reference, no move needed.
+D24: Colab companion spun off (gated on installability; ledger).
+Live Jupyter on :8899 (token pytyche-review) instead. plot_policy_tree
+renders the POLICY (condition-only splits; leader+allocation+share+
+stability leaves; sklearn classifier annotations banned via exact
+emission strings; leaf-count-aware sizing). GIF rendered from pickled
+per-round extracts (/tmp — re-renders cost seconds); owner re-review:
+fps 0.2 (5s/round), three static per-round panels in history section,
+animation moved to intro as the hook. Owner's concurrent session owns
+allocation-doc + design-note files — never stage them here.
 
 ## Batch 13a (2026-06-12) — policy-tree stacked-leaf fill + legend [owner idea]
 
@@ -415,10 +286,37 @@ the pickled extracts; site rebuilt. Commit f78b2d6.
   Quoted 4 test fixtures + 12 live docs; added the missing rejection
   test (test_unquoted_yaml_date_fails). Fast tier 1300 passed.
 
-NEXT: 13.1/13.4 formalization (map executed-build + contract-suite
-evidence; run the L1 contract layers once), 12.2 performance section
-in sequential-targeting.md from the 9.1 GPU numbers (+12.1 remainder
-note), §11 gate runs, then §14 (validate, /opsx:verify, wheel check,
-uv sync check, 14.5 sweep) → sync → archive. OWNER items: 9.6 + 14.6
-review-state bumps, 11.5 glossary bump, 4.4 deviation acceptance.
-Owner findings queue: stale first-hurdle-bcf-fit doc.
+## Batch 14 (2026-06-12) — closeout: §11/§12/§13 evidence + §14 checks [11.1–11.5, 12.1–12.2, 13.1, 13.4, 14.1, 14.3–14.6, D26]
+
+- **D26 (owner): canonical tutorial HELD at drafting** — experiment-
+  structures impl (drafted in the owner's session, specs unreviewed)
+  is expected to churn it; closes 9.6/14.6 as deliberate holds; 11.5
+  owner-deferred under the same hold (brief updated).
+- **Standard tier 1377 passed + 2 STALE failures fixed:** the
+  calibration-kwarg guards still pinned the pre-Batch-5
+  NotImplementedError placeholder the delta explicitly replaced
+  (the D15 amendment never swept them; the full standard tier hadn't
+  re-run since). Hurdle guard deleted (superseded by
+  test_fit_calibration_kwarg.py); binary/continuous twin replaced
+  with the delta's delegation contract (mismatched artifact -> regime
+  ValueError on both wrappers). 18 affected tests green.
+- **L2 GPU fingerprints 14 passed (608s) post-deletion.** 12.1
+  K-multiplier measured: K=3 112.3s vs K=2 ~81s at n=50k => 1.38x
+  (~1.5x expectation confirmed favorable); scaling term: flat <50k,
+  ~1.1-1.6 s/1k visitors linear beyond (upper end = adaptive
+  tau-forest growth). 12.2: Performance-at-Scale section added to
+  sequential-targeting.md (bands not pins, GPU nondeterminism).
+- **§14 checks:** validate clean; wheel package-data verified via
+  sentinel round-trip (empty dirs never ship — only files); fresh-env
+  uv sync --all-extras clean (editable forks import); 14.5
+  deletion-totality sweep clean (grep + namespace + __all__ +
+  frontmatter).
+- **11.1 fresh post-deletion sphinx build:** exit 0, zero warnings,
+  performance section renders, pytyche.target absent from the built
+  reference. 11.2 corpus validator 0 errors; 11.3/11.4 green in the
+  fast-tier 1300 run.
+
+NEXT: commit this batch -> /opsx:verify (tick 14.2) -> /opsx:sync ->
+openspec validate --all -> /opsx:archive. Owner instruction
+2026-06-12: carry through to archive autonomously; stop only on
+blockers.

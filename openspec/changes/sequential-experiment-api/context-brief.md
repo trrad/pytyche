@@ -234,6 +234,17 @@ loop is DELETED, not migrated.
   `policy.assign(encoded_row, rng)` exactly as the delta pins (no
   vectorized parallel assignment path); the propensity blend may
   vectorize the leaf lookup (arithmetic, not assignment).
+- **D26 (2026-06-12): canonical tutorial HELD at `drafting`** (closes
+  9.6/14.6 as a deliberate hold, not a pending bump). Owner rationale:
+  tutorial changes are expected "following: experiment-structures impl
+  (change specs not reviewed yet, just drafted)" — that change plus
+  dev-main-publishing-split were drafted in the owner's concurrent
+  session. The page went through three live owner-review iterations
+  this change; the hold is about anticipated churn, and drift staying
+  warn-only at drafting is the right posture through it. Same-day
+  companion ruling: no permanent "asserts the code stays deleted" test
+  suites — deletion-gate tests run red-first as scaffolding, then
+  retire (the archive-time sweep is the durable backstop).
 
 ## Cross-change constraints
 

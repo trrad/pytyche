@@ -606,23 +606,6 @@ def test_invalid_pooling_raises() -> None:
     )
 
 
-def test_calibration_kwarg_guard() -> None:
-    """Pins spec requirement: calibration=non-None raises NotImplementedError loudly.
-
-    The calibration surface lands in a later task (apply_calibration).  Until
-    then, passing a non-None calibration must raise NotImplementedError with a
-    message that mentions 'calibration' or 'apply_calibration', not silently
-    ignore the parameter.
-    """
-    observed = _make_hurdle_k2_observed(seed=7)
-    with pytest.raises(NotImplementedError) as exc_info:
-        fit_hurdle_bcf(observed, calibration=object(), seed=0, **_SMALL_FIT_KWARGS)
-    msg = str(exc_info.value).lower()
-    assert "calibration" in msg or "apply_calibration" in msg, (
-        f"NotImplementedError must mention 'calibration', got: {exc_info.value!r}"
-    )
-
-
 def test_signature_contract() -> None:
     """Pins spec requirement 'fit_hurdle_bcf signature has keyword-only params with correct defaults'.
 
