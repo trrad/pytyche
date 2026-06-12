@@ -215,6 +215,11 @@ exclude_patterns = [
     # the orphan-check test can mirror this list verbatim.
     "concepts/severity-calibration-decision-framework.md",
     "concepts/synthetic-pre-optimization.md",
+    # Sketch-state drafts for the experiment-structures change: written
+    # against the proposed API before implementation (plain fences, no
+    # execution); they enter the build when the surface imports.
+    "tutorials/batched-thompson-experiment.md",
+    "how-to/custom-experiment-structures.md",
 ]
 
 # Default role lets bare `backtick` references render as cross-refs.

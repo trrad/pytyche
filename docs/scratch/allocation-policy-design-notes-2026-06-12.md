@@ -286,3 +286,117 @@ updated the same day: "Why this shape" now names the flat-spend
 price, and the forward-looking section presents the spectrum —
 single-cell continuous Thompson ← hybrid (shipped) → deterministic
 cells + challengers.
+
+## API sketch: structures as a strategy (owner question, 2026-06-12)
+
+Owner question: what does API usage look like for easy use of both
+patterns, what L1/L2 changes are needed, and do we have everything for
+the next evaluation step — both structures side by side over the same
+data sweep, then tutorials for both paths.
+
+### What already exists (more than expected)
+
+- `SequentialExperiment.advance(cells=...)` already accepts a
+  per-round cell override (weight-sum validated, exempt from the
+  engine's min-weight floors), and the constructor's `cells=` replaces
+  the cold-start round's cells. A hand-rolled pure-Thompson loop is
+  feasible TODAY: each round, build one cell from the prior round's
+  `next_recommendation.tree` (`TreePolicy(tree, allocation_map)`,
+  weight 1.0) and pass it to `advance()`.
+- `Cell` / `TreePolicy` / arbitrary allocation maps are public and are
+  a complete basis for per-segment stochastic policies.
+- `plot_cells` / `experiment_evolution_gif` / the plan types are
+  duck-typed over the cell list — visualization generalizes for free.
+- Graduation rules consume posterior quantities + history — structure
+  independent.
+- The sim adapter and propensity recording are cell-generic.
+
+### Gaps (the seams, all small and named)
+
+1. **`compute_cell_observations` requires a cell with id `'control'`**
+   (raises otherwise) — hard blocker for single-cell runs even via the
+   `advance(cells=...)` hatch. Already in the ledger. Fix direction:
+   reference by control *arm* membership across cells (or per-arm
+   observation rows), not by cell id.
+2. **`recommend()` hardcodes the triple** — cells, and also the prose
+   templates that narrate Control/Explore/Optimized. The strategy
+   refactor must move both.
+3. **Treatment dropping is structure-coupled**:
+   `_optimized_allocation_map` looks for an `optimized*`-prefixed
+   `TreePolicy` cell; any other structure silently disables dropping.
+   Dropping belongs to the structure strategy (or becomes
+   EVOR/P(best)-based and structure-independent — standalone value
+   noted above).
+4. **Missing trivial policy** for prior-informed round 1: a
+   `FixedAllocationPolicy` (weights over arms, no tree). Round 1 today
+   is `cold_start_plan` = 50/50 Control + uniform Explore.
+5. **`fit_policy_tree` bakes ε=0.02 into `allocation_map`** — in a
+   single-cell structure the floor is load-bearing and wants to be the
+   structure's dial; expose it (or let structures recompute via
+   `thompson_allocation(epsilon=...)`).
+6. **Calibration reach** (ledger, D25 adjacent): the intervals-only
+   artifact does not correct the win-frequency probabilities Thompson
+   consumes. Hits pure Thompson hardest (allocation is everything
+   there) — an evaluation dimension for the sweep, not an API gap.
+
+### Proposed surface
+
+Mirror the `GraduationRule` precedent — a protocol + shipped
+implementations, defaulting to today's behavior:
+
+```python
+exp = pt.sequential_experiment(...)                       # default: HybridCells(0.05, 0.05)
+
+exp = pt.sequential_experiment(..., structure=pt.BatchedThompson(
+    floor=0.02,                                           # per-arm minimum share — load-bearing here
+    initial_allocation={"control": 0.5, "blue": 0.25, "ship": 0.25},  # prior beliefs, round 1
+))
+
+exp = pt.sequential_experiment(..., structure=pt.HybridCells(
+    min_control_weight=0.05, min_explore_weight=0.05,     # today's dials, relocated
+))
+# later: pt.ChallengerCells(evor_threshold=..., challenger_weight=...)
+```
+
+```python
+class ExperimentStructure(Protocol):
+    def initial_cells(self, treatments, n_visitors) -> list[Cell]: ...
+    def cells(self, tree_result, active, history) -> list[Cell]: ...
+    def dropped_treatments(self, history, droppable) -> list[str]: ...
+```
+
+Engine keeps fit / analyze / graduation / schedule / bookkeeping; the
+structure owns cold start, per-round cells, and dropping semantics.
+`min_control_weight` / `min_explore_weight` stay as top-level kwargs
+forwarding to the default structure (back-compat).
+
+### Side-by-side sweep (the evaluation step)
+
+Framing correction that matters: same DGP + seed ≠ same realized data
+— adaptive allocation makes trajectories diverge after round 1, so
+"both across the same data sweep" means the same generator config +
+seed grid, compared distributionally over replicates (structure × DGP
+× seed). Pieces in place: simulate_e2e harness, generator assignment
+hook, manifest's reserved `pytyche.<capability>` namespace for a
+tracking extension, DVC sweep pattern. Missing: a sweep runner script
++ dvc stage, and a realized-regret-vs-oracle metric (truth exists in
+sim mode; `evaluate_against_truth` scores the tree, not the realized
+traffic — small addition over CellObservations + truth).
+
+### Tutorials
+
+Once `structure=` lands: the canonical adaptive tutorial stays hybrid;
+a sibling tutorial runs the SAME generator + seed as pure batched
+Thompson and puts the two evolution GIFs side by side (the
+pedagogical payoff of duck-typed viz). `experiment-structure.md` is
+the hub linking both. The existing
+`injecting-your-own-treatment-hypotheses` placeholder is the natural
+home for the custom-cells / challenger path.
+
+### Sequencing
+
+New capability → its own OpenSpec change (working name
+`experiment-structures`) after `sequential-experiment-api` archives.
+Suggested order inside it: seams first (1–5 above, each small), then
+the strategy surface, then the sweep, then tutorials — the sweep
+informs which structure defaults ship, not whether structures exist.
