@@ -10,6 +10,7 @@ After each round, the library SHALL emit a `NextRoundPlan` carrying the recommen
 - `dropped_treatments: list[str]` — treatments dropped between this round and the next
 - `graduation_candidates: list[GraduationCandidate]` — (treatment, segment) pairs that have met the graduation rule
 - `prose_summary: str` — multi-paragraph PM-readable rationale (template-formatted)
+- `tree: PolicyTreeResult | None` — the round's policy-tree fit (the `l2-result-types` type: segments, stability scores, allocation map) from which the Optimized cell was built; `None` only on the round-0 cold-start plan, where no fit exists yet (owner decision 2026-06-12). Engine-emitted plans always carry it; the loop consumes it for the truth comparison and the next fit's `num_trees_tau` sizing rather than refitting the tree.
 
 The `cells` list SHALL satisfy the cell-weight sum-to-1 invariant. The `treatments` list SHALL be a subset of the experiment's full treatments universe. The `dropped_treatments` list SHALL be disjoint from `treatments`.
 
@@ -22,6 +23,7 @@ The `cells` list SHALL satisfy the cell-weight sum-to-1 invariant. The `treatmen
 - **AND** `plan.dropped_treatments` is a list (possibly empty) of strings disjoint from `treatments`
 - **AND** `plan.graduation_candidates` is a list (possibly empty) of GraduationCandidate instances
 - **AND** `plan.prose_summary` is a non-empty string
+- **AND** `plan.tree` is a `PolicyTreeResult` whose `tree` is the same object the Optimized cell's `TreePolicy` routes by (engine-emitted plans; `None` only on the cold-start plan)
 
 #### Scenario: NextRoundPlan is frozen
 - **WHEN** an attempt is made to assign to `plan.cells` or `plan.treatments`

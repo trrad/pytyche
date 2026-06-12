@@ -25,6 +25,7 @@ import dataclasses
 import numpy as np
 import pytest
 
+from pytyche.analysis import PolicyTreeResult
 from pytyche.contracts import RecommendationSummary
 from pytyche.experiment.cells import (
     BaselinePolicy,
@@ -250,6 +251,7 @@ class TestCellConstruction:
         assert plan.graduation_candidates == []
         assert plan.dropped_treatments == []
         assert plan.prose_summary.strip()
+        assert plan.tree is None
 
     def test_engine_emits_control_explore_optimized_triple(self):
         analysis = make_k2_device_posterior().analyze(bootstrap_seed=0)
@@ -289,6 +291,18 @@ class TestEngineComposition:
         policy = plan.cells[2].policy
         assert isinstance(policy, TreePolicy)
         assert policy.allocation_map == direct.allocation_map
+
+    def test_plan_tree_is_the_round_policy_tree_fit(self):
+        analysis = make_k2_device_posterior().analyze(bootstrap_seed=0)
+        plan = _recommend(analysis, [], seed=0)
+
+        assert isinstance(plan.tree, PolicyTreeResult)
+        policy = plan.cells[2].policy
+        assert isinstance(policy, TreePolicy)
+        # One tree fit per round: the plan exposes the same PolicyTreeResult
+        # the Optimized cell's TreePolicy was built from.
+        assert plan.tree.tree is policy.tree
+        assert plan.tree.allocation_map == policy.allocation_map
 
     def test_n_visitors_follows_schedule(self):
         analysis = make_k2_device_posterior().analyze(bootstrap_seed=0)

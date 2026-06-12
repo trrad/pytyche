@@ -203,22 +203,26 @@ def test_properties_do_not_change_field_inventory():
     assert ObservedExperimentData.CONTRACT_VERSION == 1
 
 
-def test_feature_columns_exclude_schema_and_propensity():
-    """Pins: bcf-public-api 'Feature columns exclude VISITOR_SCHEMA and reserved propensity columns'.
+def test_feature_columns_exclude_schema_and_reserved_columns():
+    """Pins: bcf-public-api 'Feature columns exclude schema and reserved columns'.
 
     Variants carry schema columns + device (object dtype) + past_purchases (numeric)
-    + propensity (float).  feature_names must contain only get_dummies encodings of
-    device (drop_first=True) and past_purchases — never a VISITOR_SCHEMA column name
-    and never "propensity".  X.shape[1] == len(feature_names) and X dtype is floating.
+    + propensity (float) + cell (str — the sequential-experiment membership label).
+    feature_names must contain only get_dummies encodings of device
+    (drop_first=True) and past_purchases — never a VISITOR_SCHEMA column name,
+    never "propensity", never "cell".  X.shape[1] == len(feature_names) and
+    X dtype is floating.
     """
     devices = ["mobile", "desktop", "tablet", "mobile", "desktop"]
     past_purchases = [0.0, 5.0, 2.0, 1.0, 3.0]
     propensity_vals = [0.3, 0.4, 0.5, 0.6, 0.4]
+    cell_vals = ["control", "explore", "control", "explore", "control"]
 
     extra = {
         "device": devices,
         "past_purchases": past_purchases,
         "propensity": propensity_vals,
+        "cell": cell_vals,
     }
     observed = _make_observed(
         variant_specs=[
@@ -230,10 +234,12 @@ def test_feature_columns_exclude_schema_and_propensity():
 
     # Exact expected set: device one-hot encoded drop_first=True over the
     # lexicographic category order (desktop dropped), past_purchases float-cast.
+    # The cell label must NOT leak in as one-hot columns.
     assert result.feature_names == ("device_mobile", "device_tablet", "past_purchases")
 
     schema_cols = set(VISITOR_SCHEMA.keys())
     assert "propensity" not in result.feature_names
+    assert not any(name.startswith("cell") for name in result.feature_names)
     for schema_col in schema_cols:
         assert schema_col not in result.feature_names
 

@@ -59,7 +59,7 @@ The Experiment SHALL compose the existing public `ObservedExperimentData` and `A
 #### Scenario: min_segment_share threads through to the recommendation engine's tree fit
 - **GIVEN** a `SequentialExperiment` constructed with `min_segment_share=0.15`
 - **WHEN** `next(exp)` advances a round and the recommendation engine fits the policy tree
-- **THEN** the resulting `experiment.next_recommendation.tree`'s leaves all carry `population_share >= 0.15`
+- **THEN** the resulting `experiment.next_recommendation.tree` is a `PolicyTreeResult` whose segments all carry `population_share >= 0.15`
 - **AND** the constructor signature's default `min_segment_share` is `0.10`
 
 #### Scenario: experiment.posterior carries K-arm shapes when treatments has K >= 3
@@ -97,11 +97,19 @@ The generator's two return values distinguish sim mode from real-data mode by th
 - **WHEN** `next(exp)` is called
 - **THEN** the returned Experiment has `truth_comparison is None`
 
+#### Scenario: Round data without the reserved cell column raises
+- **GIVEN** a SequentialExperiment whose generator returns observed data lacking the reserved `cell` column
+- **WHEN** `next(exp)` is called
+- **THEN** `ValueError` is raised naming the `cell` column requirement
+- **AND** no partial round is appended to `history`
+
 ### Requirement: The sim-mode generator adapter assigns per the plan's cells and records realized propensities
 
 The shipped sim-mode adapter (the wrapper exposing `pytyche.generators` templates as a `Generator`-conforming callable) SHALL assign each synthetic visitor per the plan's cell structure: visitors are allocated to cells by cell weight, then each visitor's treatment is drawn from that cell's `policy.assign(features, rng)` — `TreePolicy` routing happens at data-generation time, driving the template's `assign_and_observe` through its external `treatment_assignment` hook. The adapter SHALL NOT fall back to the templates' fixed `treatment_probabilities` path when a plan carries policy-routed cells.
 
 The adapter SHALL record each visitor's realized assignment propensities — the cell-weight-blended per-treatment probabilities `P(Z = k | x, plan) = Σ_c w_c · P_policy_c(k | x)` — into the reserved propensity columns of the returned `ObservedExperimentData` (`propensity` at K = 2; `propensity_1..propensity_{K−1}` at K ≥ 3, per the `bcf-public-api` observed-data extraction contract). Estimators continue to ignore these columns in v0.2 (the extraction adapter excludes them from the feature matrix; consumption is future estimator work for adaptively-collected data) — recording is continuity with the legacy validated loop and the prerequisite for any future design-based estimator.
+
+The adapter SHALL likewise record each visitor's cell membership — the id of the plan cell that allocated the visitor — into the reserved `cell` column of the visitors frame (`bcf-public-api` reserves it out of the feature matrix). Membership is recorded at generation time because it is not derivable from the treatment received (an Explore-cell visitor can draw control). The loop consumes the column to compute per-cell observations; real-data generators carry the same recording obligation, documented with the Generator contract.
 
 #### Scenario: Optimized-cell visitors route through TreePolicy at data-generation time
 - **GIVEN** a `NextRoundPlan` whose Optimized cell carries a `TreePolicy` whose `allocation_map` concentrates ≥ 0.9 weight on treatment `t` in leaf `l`
@@ -115,6 +123,12 @@ The adapter SHALL record each visitor's realized assignment propensities — the
 - **THEN** the visitors frame carries `propensity_1` and `propensity_2` columns with every value in `[0, 1]`
 - **AND** each row equals the cell-weight blend `Σ_c w_c · P_policy_c(k | x)` for that visitor (within floating-point tolerance)
 - **AND** at K = 2 the single reserved column `propensity` is populated instead
+
+#### Scenario: Cell membership populates the reserved cell column
+- **GIVEN** a sim-mode round generated from a plan carrying Control + Explore + Optimized cells
+- **WHEN** the adapter returns the round's `ObservedExperimentData`
+- **THEN** every visitors row carries a `cell` value equal to the id of the plan cell that allocated it
+- **AND** the set of distinct `cell` values is a subset of the plan's cell ids
 
 ### Requirement: Schedule protocol drives per-round visitor counts
 

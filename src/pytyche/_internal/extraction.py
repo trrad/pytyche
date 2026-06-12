@@ -14,9 +14,9 @@ Extraction contract (pinned by the ``bcf-public-api`` delta requirement
 - **Outcome**: selected by ``observed.metric`` through an explicit registry;
   unknown metrics raise :class:`ValueError`.
 - **Features**: visitor columns minus :data:`~pytyche.contracts.VISITOR_SCHEMA`
-  columns minus reserved propensity columns, one-hot encoded
-  (``pd.get_dummies(drop_first=True)``), cast to float, sorted
-  lexicographically.
+  columns minus the reserved per-visitor columns (propensity columns and
+  ``cell``), one-hot encoded (``pd.get_dummies(drop_first=True)``), cast to
+  float, sorted lexicographically.
 - **Propensity**: at K=2 the ``propensity`` column is forwarded verbatim when
   present; otherwise the constant empirical arm-1 share ``n_1 / n`` is used.
   At K≥3 the returned array is a constant ``1/K`` placeholder (reserved/unused
@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 from pytyche.contracts import (
+    RESERVED_CELL_COLUMN,
     VISITOR_SCHEMA,
     ObservedExperimentData,
     is_reserved_propensity_column,
@@ -120,7 +121,9 @@ def extract_fit_arrays(observed: ObservedExperimentData) -> ExtractedArrays:
     schema_cols = set(VISITOR_SCHEMA.keys())
     feature_cols = [
         col for col in combined.columns
-        if col not in schema_cols and not is_reserved_propensity_column(col)
+        if col not in schema_cols
+        and not is_reserved_propensity_column(col)
+        and col != RESERVED_CELL_COLUMN
     ]
     features = combined[feature_cols]
 

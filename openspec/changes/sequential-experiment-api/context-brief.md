@@ -112,6 +112,35 @@ loop is DELETED, not migrated.
   'pytyche[gpu]'` leads everywhere), CPU is the *packaging floor*;
   runtime steering via check_setup + warn-once. Do not re-litigate at
   doc-writing time.
+- **D16 — NextRoundPlan carries the round's PolicyTreeResult (owner,
+  2026-06-12, §7 Phase A).** "Obviously the next round plan needs to
+  contain the information about what the optimized cell in the plan
+  is." The Optimized cell's TreePolicy carries only the raw sklearn
+  tree + allocation map (enough to route); the full `PolicyTreeResult`
+  (segments, population shares, stability scores) is what the loop's
+  three consumers need — the 6.6 truth wire
+  (`evaluate_against_truth(tree, truth)`), the `d_tau` input to
+  `next_fit_num_trees_tau`, and the loop delta's
+  `next_recommendation.tree` scenario. Field is
+  `tree: PolicyTreeResult | None = None` — `None` ONLY on the round-0
+  cold-start plan (no fit exists yet); engine-emitted plans always
+  carry it. Avoids a duplicate 50-bootstrap tree refit per round.
+- **D17 — Cell membership travels via a reserved `cell` column (owner,
+  2026-06-12, §7 Phase A).** The generator writes each visitor's
+  allocated cell id into a `cell` column of the visitors frame — same
+  pattern as the reserved propensity columns. Not derivable post hoc
+  (an Explore-cell visitor can draw control), so it must be recorded
+  at generation time. The extraction adapter excludes `cell` from the
+  feature matrix (else pt.fit one-hots the label into X — silent
+  covariate leak); the loop raises a clean ValueError when the column
+  is absent; real-data operators are documented to record it (8.3).
+  Cells are NEW with L1 — nothing pre-existing carried this.
+- **§7 test seam (owner-approved 2026-06-12):** fast-tier state-machine
+  tests monkeypatch `SequentialExperiment._fit_round` with a
+  builder-backed fake constructed FROM the loop's actual cumulative
+  data (row-count invariants stay honest); real-fit coverage is one
+  tiny K=2 two-round statistical-tier E2E + the 4.4 calibration
+  scenarios; the K=3 E2E defers to §8 where the real adapter exists.
 
 ## Cross-change constraints
 

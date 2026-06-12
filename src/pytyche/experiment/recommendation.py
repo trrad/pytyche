@@ -193,6 +193,12 @@ class NextRoundPlan:
             auto-graduation.
         prose_summary: Multi-paragraph PM-readable rationale
             (template-formatted, deterministic).
+        tree: The round's policy-tree fit, from which the Optimized
+            cell was built — segments, stability scores, allocation
+            map. ``None`` only on the round-0 cold-start plan, where no
+            fit exists yet. Consumers needing the round's tree (the
+            truth comparison, next-fit ``num_trees_tau`` sizing) read
+            it here rather than refitting.
     """
 
     n_visitors: int | None
@@ -201,6 +207,7 @@ class NextRoundPlan:
     dropped_treatments: list[str]
     graduation_candidates: list[GraduationCandidate]
     prose_summary: str
+    tree: PolicyTreeResult | None = None
 
     def __post_init__(self) -> None:
         validate_cell_weights(self.cells)
@@ -473,6 +480,7 @@ def recommend(
         dropped_treatments=dropped,
         graduation_candidates=candidates,
         prose_summary=prose,
+        tree=tree_result,
     )
 
 

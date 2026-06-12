@@ -140,6 +140,17 @@ RESERVED_PROPENSITY_COLUMN: str = "propensity"
 #: prevents accidental leakage of propensity-like columns into HTE discovery.
 RESERVED_PROPENSITY_PREFIX: str = "propensity_"
 
+#: Reserved per-visitor column name for sequential-experiment cell membership.
+#:
+#: Carries the id of the cell (Control / Explore / Optimized / operator
+#: hypothesis cell) that allocated the visitor.  Recorded at data-generation
+#: time — membership is not derivable from the treatment received, since
+#: e.g. an Explore-cell visitor can draw control.  Never a feature: the
+#: fit-boundary adapter excludes it from ``X``; the single-shot fit path
+#: otherwise ignores it.  Consumed by ``pt.sequential_experiment`` to
+#: compute per-cell observations.
+RESERVED_CELL_COLUMN: str = "cell"
+
 
 def is_reserved_propensity_column(name: str) -> bool:
     """Return True if *name* is a reserved propensity column name.

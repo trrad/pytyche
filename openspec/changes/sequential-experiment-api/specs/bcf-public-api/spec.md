@@ -84,3 +84,40 @@ The default `pooling="joint"` reflects pytyche's methodological recommendation �
 - **GIVEN** an `ObservedExperimentData` and a seed
 - **WHEN** `pt.fit_hurdle_bcf(observed, seed=s, **fit_kwargs)` and `_fit_joint_hurdle_bcf(X, Z, Y, propensity, config)` are called, where `(X, Z, Y, propensity)` come from `extract_fit_arrays(observed)` and `config` carries the same fit kwargs and `random_seed=s`
 - **THEN** the two posteriors' sample arrays are numerically identical (bit-for-bit) — the public wrapper adds plumbing (extraction, stashing, provenance), never numerics
+
+### Requirement: Observed-data extraction at the fit boundary is deterministic and pinned
+
+The fit entry points consume `ObservedExperimentData`; the BCF kernels consume arrays. A single internal adapter SHALL be the only path from one to the other, and every analysis method that needs arrays SHALL reach them through the same adapter (so fit-time and analysis-time encodings cannot drift). The extraction contract:
+
+- **Row order.** Rows are the concatenated variants in variant-list order: `pd.concat([v.visitors for v in observed.variants], ignore_index=True)` — the existing `AlignedVisitorArray` convention. Every per-visitor output (CATE samples, policy-tree routing, analysis arrays) aligns to this order.
+- **Treatment encoding.** `Z[i] = j` for rows contributed by `observed.variants[j]`. The first variant is the control/reference arm (`Z = 0`) per the existing `ObservedExperimentData` convention; variant names are labels only — no name parsing, no reordering. `K = len(observed.variants)`.
+- **Outcome column.** Selected by `observed.metric` through an explicit registry: `"revenue_per_visitor"` → the `revenue` column; `"conversion_rate"` → the `converted` column. An unregistered metric SHALL raise `ValueError` naming the registered metrics. `pt.fit`'s dispatch rules (`l2-analysis-primitives`) operate on this extracted outcome array.
+- **Feature matrix.** Feature columns are the visitors-DataFrame columns minus the `VISITOR_SCHEMA` columns and minus the reserved per-visitor columns (the propensity columns and `cell`, below). Encoding: categorical/object columns one-hot encoded via `pd.get_dummies(drop_first=True)`; numeric and bool columns cast to float; final column order sorted lexicographically (the deterministic recipe already used by `scripts/calibration_sweep_v2.py`). The same input columns SHALL always produce the same `(X, feature_names)`.
+- **Propensity.** `propensity` (K = 2; semantics `P(Z = 1 | x)`) and `propensity_1` … `propensity_{K−1}` (K ≥ 3; `P(Z = k | x)`) are RESERVED per-visitor column names, documented in `pytyche.contracts` alongside `VISITOR_SCHEMA`. They are excluded from the feature matrix at every K. At K = 2 the adapter forwards the `propensity` column to the fits' `(n,)` propensity parameter when present, else the empirical arm-1 share `n_1 / n` (constant; reproduces the current `pi = 0.5` convention under a balanced design). The GPU estimators currently treat the propensity parameter as reserved/unused (`hurdle/model.py`, `continuous.py` document it as such); this contract pins the data-plumbing shape so adaptively-collected data can carry true propensities without a schema break once an estimator consumes them.
+- **Cell membership.** `cell` is a RESERVED per-visitor column name, documented in `pytyche.contracts` alongside the propensity columns. It carries the id of the sequential-experiment cell that allocated the visitor (recorded at data-generation time — membership is not derivable from the treatment received, since e.g. an Explore-cell visitor can draw control). It is excluded from the feature matrix at every K and is otherwise ignored by the single-shot fit path; the sequential-experiment loop consumes it to compute per-cell observations (`sequential-experiment-loop`).
+- **Derived name accessors.** `ObservedExperimentData` SHALL gain read-only properties `control_name: str` (= `variants[0].name`) and `treatment_names: tuple[str, ...]` (= names of `variants[1:]`, in order). Properties, not fields — the `ObservedExperimentData` field inventory and `CONTRACT_VERSION` are unchanged.
+
+#### Scenario: Z follows variant-list order, not variant names
+- **GIVEN** an `ObservedExperimentData` with variants named `["holdout", "aggressive_promo", "baseline_promo"]` in that list order
+- **WHEN** the fit-boundary extraction runs
+- **THEN** rows from `"holdout"` carry `Z = 0`, rows from `"aggressive_promo"` carry `Z = 1`, rows from `"baseline_promo"` carry `Z = 2`
+- **AND** `observed.control_name == "holdout"` and `observed.treatment_names == ("aggressive_promo", "baseline_promo")`
+
+#### Scenario: Feature columns exclude schema and reserved columns
+- **GIVEN** visitors DataFrames carrying the `VISITOR_SCHEMA` columns, two feature columns (`device`, `past_purchases`), a `propensity` column, and a `cell` column
+- **WHEN** the extraction runs
+- **THEN** `feature_names` contains only encodings of `device` and `past_purchases` (one-hot `drop_first=True` for `device`, float cast for `past_purchases`), sorted lexicographically
+- **AND** no `VISITOR_SCHEMA` column, no propensity column, and no `cell` column appears in `feature_names`
+
+#### Scenario: Outcome column follows the metric registry
+- **GIVEN** `observed.metric == "revenue_per_visitor"`
+- **WHEN** the extraction runs
+- **THEN** the outcome array equals the concatenated `revenue` column
+- **AND** for `observed.metric == "conversion_rate"` it equals the concatenated `converted` column cast to float
+- **AND** an unregistered metric string raises `ValueError` naming the registered metrics
+
+#### Scenario: Missing propensity column defaults to the empirical share at K = 2
+- **GIVEN** a K = 2 `ObservedExperimentData` with no `propensity` column and 4,000 of 10,000 visitors in the treatment variant
+- **WHEN** the extraction runs
+- **THEN** the forwarded propensity array is constant `0.4` with shape `(10000,)`
+- **AND** when a `propensity` column IS present, the forwarded array equals that column verbatim
