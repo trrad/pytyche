@@ -177,7 +177,30 @@ loop is DELETED, not migrated.
   `pytyche.setup._warned`; the hook consumes its one device probe on
   first call regardless of outcome. The warning class is
   `NoCudaWarning(UserWarning)` — pin category/once-semantics, never
-  message text. §7's `_fit_round` still needs the hook wired in.
+  message text. §7 wired `_fit_round` transitively (it calls
+  fit_hurdle_bcf); the loop path is pinned in test_sequential_e2e.py.
+- **Worktree dispatch on this repo needs the PYTHONPATH recipe.**
+  `vendor/bartz` is a git SUBMODULE — `git worktree add` leaves it
+  unpopulated, so `uv sync`/`uv run` FAIL inside worktrees (the §6
+  mystery error, now explained). Working recipe (proven in §7's
+  dispatch): the main venv's pytyche editable install is a plain-path
+  .pth, so from the worktree run
+  `JAX_PLATFORMS=cpu PYTHONPATH="$PWD/src" uv run --project
+  /var/home/tim/projects/pytyche --no-sync python -m pytest ...` —
+  PYTHONPATH precedes the .pth and the worktree's src wins. Have the
+  agent verify `pytyche.__file__` points at the worktree first. Also:
+  the harness may create the worktree from a STALE base — the agent
+  must `git merge --ff-only` to the dispatch commit before starting.
+- **`SequentialExperiment._fit_round(self, cumulative, round_idx) ->
+  AnalysisResult` is the documented test seam** (owner-approved):
+  fast-tier loop tests monkeypatch it with
+  `tests/test_experiment/_loop_builders.fake_fit_round`, which builds
+  a crafted posterior FROM the loop's actual cumulative data (sign-
+  flipping draw offsets keep the default graduation rule quiet; the
+  revenue→CATE pattern makes truth-alignment errors show as
+  cate_rmse > 0). The e2e suite spies on
+  `pytyche.experiment.sequential.fit_hurdle_bcf` (module-level import
+  by name is load-bearing). Future loop changes must keep both seams.
 
 ## Owner notes (non-blocking, shape future wording)
 

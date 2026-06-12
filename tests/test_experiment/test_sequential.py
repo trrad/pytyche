@@ -133,6 +133,32 @@ class TestConstruction:
         with pytest.raises(ValueError):
             _k2_exp(min_control_weight=0.6, min_explore_weight=0.4)
 
+    def test_constructor_cells_weights_validated_at_construction(self):
+        bad = [
+            Cell(id="control", policy=BaselinePolicy(), weight=0.4),
+            Cell(
+                id="explore",
+                policy=UniformPolicy(over=K2_TREATMENTS),
+                weight=0.4,
+            ),
+        ]
+        with pytest.raises(ValueError):
+            _k2_exp(cells=bad)
+
+    def test_reserved_past_sentinel_rejected_as_cell_id(self):
+        exp, _ = _k2_exp()
+        sentinel_cells = [
+            Cell(id="__past__", policy=BaselinePolicy(), weight=0.5),
+            Cell(
+                id="explore",
+                policy=UniformPolicy(over=K2_TREATMENTS),
+                weight=0.5,
+            ),
+        ]
+        with pytest.raises(ValueError, match="__past__"):
+            exp.advance(cells=sentinel_cells)
+        assert exp.history == []
+
     def test_constructor_cells_override_round_zero(self):
         cells = [
             Cell(id="control", policy=BaselinePolicy(), weight=0.3),
@@ -191,7 +217,9 @@ class TestIteration:
         next(exp)
         assert gen.calls[0][1].n_visitors == 10
         next(exp)
-        assert exp.history[0].next_recommendation.n_visitors == 11
+        plan = exp.history[0].next_recommendation
+        assert plan is not None
+        assert plan.n_visitors == 11
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +238,7 @@ class TestExperimentSnapshot:
         assert r.analysis.posterior is r.posterior
         assert r.observed is r.posterior.observed
         with pytest.raises(AttributeError):
-            r.observed = None  # property without a setter
+            r.observed = None  # type: ignore[misc] — property without a setter
         assert sum(c.weight for c in r.cells_shipped) == pytest.approx(1.0)
         assert [o.id for o in r.cell_observations] == [
             c.id for c in r.cells_shipped
@@ -220,7 +248,7 @@ class TestExperimentSnapshot:
         assert r.summary_one_line()
 
     def test_posterior_is_fit_on_cumulative_rows(self):
-        exp, _ = _k2_exp(round_sizes=[4, 6])
+        exp, _ = _k2_exp(2, round_sizes=[4, 6])
         r0 = next(exp)
         r1 = next(exp)
 
@@ -248,6 +276,7 @@ class TestExperimentSnapshot:
         exp, _ = _k2_exp(min_segment_share=0.15, max_segment_depth=2)
         r = next(exp)
         plan = r.next_recommendation
+        assert plan is not None
         assert isinstance(plan.tree, PolicyTreeResult)
         assert all(
             seg.population_share >= 0.15 for seg in plan.tree.segments
@@ -287,6 +316,28 @@ class TestGeneratorContract:
         assert exp.history == []
         assert exp.current_round_idx == 0
 
+    def test_unknown_cell_ids_raise_with_no_partial_round(self):
+        # Round 0's cold-start plan ships control/explore; a typo'd label
+        # must be loud, not silently excluded from the scoreboard.
+        data = make_round_data(
+            0, n_per_variant=6, cell_pattern=("control", "explorr")
+        )
+        exp = _make_exp(RecordingGenerator([(data, None)]))
+        with pytest.raises(ValueError, match="explorr"):
+            next(exp)
+        assert exp.history == []
+
+    def test_out_of_universe_variant_raises(self):
+        data = make_round_data(
+            0,
+            n_per_variant=6,
+            variant_names=("control", "treatment", "rogue_arm"),
+        )
+        exp = _make_exp(RecordingGenerator([(data, None)]))
+        with pytest.raises(ValueError, match="rogue_arm"):
+            next(exp)
+        assert exp.history == []
+
     def test_inconsistent_round_identity_raises(self):
         rounds = k2_rounds(2)
         other = make_round_data(
@@ -319,7 +370,7 @@ class TestAccessors:
         exp, _ = _k2_exp()
         next(exp)
         snapshot = exp.history
-        snapshot.append("sentinel")
+        snapshot.append("sentinel")  # type: ignore[arg-type] — mutating the returned list must not affect the loop
         assert len(exp.history) == 1
 
     def test_accessors_consistent(self):
@@ -330,9 +381,11 @@ class TestAccessors:
 
         for _ in range(3):
             next(exp)
-        assert exp.latest is exp.history[-1]
+        latest = exp.latest
+        assert latest is not None
+        assert latest is exp.history[-1]
         assert exp.current_round_idx == len(exp.history) == 3
-        assert exp.next_recommendation is exp.latest.next_recommendation
+        assert exp.next_recommendation is latest.next_recommendation
 
 
 # ---------------------------------------------------------------------------
@@ -353,10 +406,9 @@ class TestAdvance:
         assert [c.id for c in r_a.cells_shipped] == [
             c.id for c in r_b.cells_shipped
         ]
-        assert (
-            r_a.next_recommendation.prose_summary
-            == r_b.next_recommendation.prose_summary
-        )
+        plan_a, plan_b = r_a.next_recommendation, r_b.next_recommendation
+        assert plan_a is not None and plan_b is not None
+        assert plan_a.prose_summary == plan_b.prose_summary
 
     def test_advance_cells_override_applies_then_reverts(self):
         rounds = [
@@ -386,9 +438,9 @@ class TestAdvance:
         assert r1.cells_shipped == override
 
         r2 = exp.advance()
-        assert (
-            r2.cells_shipped == exp.history[1].next_recommendation.cells
-        )
+        engine_plan = exp.history[1].next_recommendation
+        assert engine_plan is not None
+        assert r2.cells_shipped == engine_plan.cells
 
     def test_override_weight_sum_validated(self):
         exp, _ = _k2_exp()
@@ -486,9 +538,9 @@ class TestCapabilities:
     def test_has_credible_segments_threshold_semantics(self):
         exp, _ = _k2_exp()
         next(exp)
-        scores = [
-            seg.stability_score for seg in exp.latest.analysis.segments
-        ]
+        latest = exp.latest
+        assert latest is not None
+        scores = [seg.stability_score for seg in latest.analysis.segments]
         assert scores
         top = max(scores)
         assert exp.has_credible_segments(stability_threshold=0.0) is True
@@ -528,10 +580,9 @@ class TestCapabilities:
         assert exp.dropped_treatments() == []
         next(exp)
         assert exp.dropped_treatments() == ["treatment_2"]
-        assert (
-            "treatment_2"
-            not in exp.latest.next_recommendation.treatments
-        )
+        plan = exp.next_recommendation
+        assert plan is not None
+        assert "treatment_2" not in plan.treatments
 
     def test_capability_methods_do_not_mutate_state(self):
         exp, _ = _k2_exp()
@@ -661,7 +712,7 @@ class TestTruthComparison:
         # uses, so a correctly re-aligned cumulative truth gives
         # cate_rmse == 0 exactly; any mis-ordering pairs different
         # revenues and the RMSE goes strictly positive.
-        exp, _ = _k2_exp(sim=True, round_sizes=[4, 6])
+        exp, _ = _k2_exp(2, sim=True, round_sizes=[4, 6])
         next(exp)
         r1 = next(exp)
         assert isinstance(r1.truth_comparison, TruthComparison)

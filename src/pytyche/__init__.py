@@ -44,6 +44,7 @@ _LAZY: dict[str, str] = {
     "apply_calibration": "pytyche.analysis",
     "recommendation_summary": "pytyche.analysis",
     "evaluate_against_truth": "pytyche.analysis",
+    "TruthComparison": "pytyche.analysis",
     # SETUP
     "check_setup": "pytyche.setup",
     "SetupReport": "pytyche.setup",
@@ -78,6 +79,14 @@ _LAZY: dict[str, str] = {
     "GeometricSchedule": "pytyche.experiment.schedule",
     "FixedSchedule": "pytyche.experiment.schedule",
     "ExplicitSchedule": "pytyche.experiment.schedule",
+    "SequentialExperiment": "pytyche.experiment.sequential",
+    "sequential_experiment": "pytyche.experiment.sequential",
+    "Experiment": "pytyche.experiment.experiment",
+    "CellObservation": "pytyche.experiment.experiment",
+    "NextRoundPlan": "pytyche.experiment.recommendation",
+    "GraduationCandidate": "pytyche.experiment.recommendation",
+    "GraduationRule": "pytyche.experiment.recommendation",
+    "ExpectedLossRule": "pytyche.experiment.recommendation",
     # GENERATE
     "generate": "pytyche.generators.api",
     "PROFILES": "pytyche.generators.scenarios",
@@ -94,6 +103,7 @@ if TYPE_CHECKING:
     # these lazily when actually accessed.
     from pytyche.analysis import (  # noqa: F401
         PolicyTreeResult,
+        TruthComparison,
         analyze,
         apply_calibration,
         evaluate_against_truth,
@@ -137,10 +147,24 @@ if TYPE_CHECKING:
         TreePolicy,
         UniformPolicy,
     )
+    from pytyche.experiment.experiment import (  # noqa: F401
+        CellObservation,
+        Experiment,
+    )
+    from pytyche.experiment.recommendation import (  # noqa: F401
+        ExpectedLossRule,
+        GraduationCandidate,
+        GraduationRule,
+        NextRoundPlan,
+    )
     from pytyche.experiment.schedule import (  # noqa: F401
         ExplicitSchedule,
         FixedSchedule,
         GeometricSchedule,
+    )
+    from pytyche.experiment.sequential import (  # noqa: F401
+        SequentialExperiment,
+        sequential_experiment,
     )
     from pytyche.generators.api import generate  # noqa: F401
     from pytyche.generators.scenarios import PROFILES, TEMPLATES, build_catalog  # noqa: F401
@@ -202,7 +226,7 @@ __all__ = [
     # GENERATE
     "generate", "TEMPLATES", "PROFILES", "build_catalog",
     # ANALYSIS
-    "PolicyTreeResult",
+    "PolicyTreeResult", "TruthComparison",
     "analyze", "fit_policy_tree", "thompson_allocation",
     "apply_calibration", "recommendation_summary",
     "evaluate_against_truth",
@@ -214,6 +238,10 @@ __all__ = [
     # EXPERIMENT
     "Cell", "BaselinePolicy", "UniformPolicy", "TreePolicy",
     "GeometricSchedule", "FixedSchedule", "ExplicitSchedule",
+    "SequentialExperiment", "sequential_experiment",
+    "Experiment", "CellObservation",
+    "NextRoundPlan", "GraduationCandidate",
+    "GraduationRule", "ExpectedLossRule",
     # TARGET
     "run_sequential_targeting", "TargetingSimConfig",
     # CONTRACTS

@@ -20,8 +20,8 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
-import pytyche.experiment.sequential as sequential_mod
 
+import pytyche.experiment.sequential as sequential_mod
 import pytyche.setup as pytyche_setup
 from pytyche.analysis import TruthComparison
 from pytyche.calibrate import Calibration

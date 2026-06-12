@@ -1,9 +1,10 @@
 """L1 sequential adaptive-enrichment surface.
 
-Public home of the sequential-experiment types: schedules, cells, and
-policies now; the ``SequentialExperiment`` loop, per-round ``Experiment``
-snapshot, and recommendation engine land with the remaining
-`sequential-experiment-api` sections.
+Public home of the sequential-experiment types: the
+``SequentialExperiment`` loop (with its ``sequential_experiment``
+function form), the per-round ``Experiment`` snapshot and per-cell
+observations, the recommendation engine's plan and graduation types,
+and the schedules, cells, and policies they compose.
 """
 
 from pytyche.experiment.cells import (
@@ -14,22 +15,46 @@ from pytyche.experiment.cells import (
     UniformPolicy,
     validate_cell_weights,
 )
+from pytyche.experiment.experiment import (
+    CellObservation,
+    Experiment,
+)
+from pytyche.experiment.recommendation import (
+    ExpectedLossRule,
+    GraduationCandidate,
+    GraduationRule,
+    NextRoundPlan,
+)
 from pytyche.experiment.schedule import (
     ExplicitSchedule,
     FixedSchedule,
     GeometricSchedule,
     Schedule,
 )
+from pytyche.experiment.sequential import (
+    SequentialExperiment,
+    UncalibratedWarning,
+    sequential_experiment,
+)
 
 __all__ = [
     "BaselinePolicy",
     "Cell",
+    "CellObservation",
+    "ExpectedLossRule",
+    "Experiment",
     "ExplicitSchedule",
     "FixedSchedule",
     "GeometricSchedule",
+    "GraduationCandidate",
+    "GraduationRule",
+    "NextRoundPlan",
     "Policy",
     "Schedule",
+    "SequentialExperiment",
     "TreePolicy",
+    "UncalibratedWarning",
     "UniformPolicy",
+    "sequential_experiment",
     "validate_cell_weights",
 ]

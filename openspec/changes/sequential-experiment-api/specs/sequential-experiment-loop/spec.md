@@ -103,6 +103,18 @@ The generator's two return values distinguish sim mode from real-data mode by th
 - **THEN** `ValueError` is raised naming the `cell` column requirement
 - **AND** no partial round is appended to `history`
 
+#### Scenario: Round data carrying unknown cell ids raises
+- **GIVEN** a SequentialExperiment whose round data's `cell` column contains an id matching no cell in the round's plan
+- **WHEN** `next(exp)` is called
+- **THEN** `ValueError` is raised naming the unknown id(s)
+- **AND** no partial round is appended to `history`
+
+#### Scenario: Round data with variant names outside the treatments universe raises
+- **GIVEN** a SequentialExperiment constructed with `treatments=['control', 'treatment']` whose generator returns observed data containing a variant named outside that universe
+- **WHEN** `next(exp)` is called
+- **THEN** `ValueError` is raised naming the out-of-universe variant
+- **AND** no partial round is appended to `history`
+
 ### Requirement: The sim-mode generator adapter assigns per the plan's cells and records realized propensities
 
 The shipped sim-mode adapter (the wrapper exposing `pytyche.generators` templates as a `Generator`-conforming callable) SHALL assign each synthetic visitor per the plan's cell structure: visitors are allocated to cells by cell weight, then each visitor's treatment is drawn from that cell's `policy.assign(features, rng)` — `TreePolicy` routing happens at data-generation time, driving the template's `assign_and_observe` through its external `treatment_assignment` hook. The adapter SHALL NOT fall back to the templates' fixed `treatment_probabilities` path when a plan carries policy-routed cells.

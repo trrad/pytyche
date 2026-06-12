@@ -114,30 +114,14 @@ tests 70 passed.
 §2 now closed except gated remainders (2.1 executable rewrite → §9;
 2.4 sections for §6/§7 types; 2.12a docstring → §7).
 
-## Batch 5 (2026-06-11) — §4 calibration wiring [4.1, 4.2; 4.4 partial]
+## Batch 5 (2026-06-11) — §4 calibration wiring [4.1, 4.2] — compressed
 
-Main-thread, Phase-A owner-approved — then **owner REVERSED the skip
-sentinel mid-batch (D15)**: "is it not just settable to None?" → the
-no-calibration choice is `None` at every surface; no skip constructor.
-A red-first CalibrationSkip implementation was built and fully
-reverted; deltas/design/proposal/tutorial/stub amended pre-sync
-(openspec validate green). What landed:
-- apply_calibration(None) → clean TypeError at the single enforcement
-  point (analysis/_calibrate.py); guards test added (22 passed).
-- 4.2 fit-kwarg sugar: NotImplementedError guards removed from
-  fit_continuous/binary/hurdle (+pt.fit doc/type); post-fit delegation
-  `result.apply_calibration(calibration)` when non-None; hurdle's two
-  pooling branches share one application; signatures retyped
-  `Calibration | None`; test_contract.py signature snapshot updated to
-  the delta-pinned type.
-- Evidence: test_fit_calibration_kwarg.py 3 passed on dev GPU —
-  equivalence pins BIT-IDENTICAL sample arrays across kwarg vs
-  fit-then-apply (121s); fast tier 1058/20s; pyright 0; ruff clean.
-  Not numerics-adjacent (the equivalence test IS the guarantee): no
-  GPU fingerprint re-run.
-- 4.3 + 4.4's engine scenarios (None warn-once + label, K=2 on-path
-  through the engine via from_directory artifact, regime propagation)
-  are §6/§7-gated — 4.4 marked PARTIAL.
+Owner reversed the skip sentinel mid-batch (D15: None everywhere; no
+skip constructor; artifacts amended pre-sync). apply_calibration(None)
+→ TypeError at the single enforcement point; fit-kwarg sugar delegates
+post-fit (bit-identical equivalence pinned on dev GPU, 121s); fast
+tier 1058/20s. 4.3/4.4 engine scenarios deferred to §6/§7 (closed in
+Batch 7).
 
 ## Batch 6 (2026-06-11) — §6 recommendation engine [6.1–6.5, 6.7–6.11; 6.6→§7]
 
@@ -184,11 +168,72 @@ Gates: experiment+analysis 255/5s; fast tier 1097/21s; pyright 0;
 ruff clean (+2 cache-masked pre-existing findings fixed). Not
 numerics-adjacent: no GPU fingerprint re-run.
 
-NEXT: §7 state machine — SequentialExperiment + advance() per-round
-pipeline (fit → calibration choice → analyze → cell observations →
-recommend → Experiment assembly via dataclasses.replace finalization);
-wire _warn_if_no_cuda into _fit_round; 6.6 truth wire
-(evaluate_against_truth call); engine calibration scenarios 4.3/4.4
-close there; 2.12a sequential_experiment docstring scope paragraph
-(observational boundary wording per owner note). Phase A with owner
-first. §8 sim adapter follows (dispatch candidate).
+## Batch 7 (2026-06-12) — §7 state machine [7.1–7.9, 4.3, 4.4, 6.6, 3.5 carry-forward, 2.12a]
+
+Phase A surfaced two spec gaps, both owner-ruled:
+- **D17** cell membership travels via a reserved `cell` column in the
+  visitors frame (propensity-columns pattern; not derivable post hoc —
+  an Explore-cell visitor can draw control). bcf-public-api delta
+  gained a MODIFIED extraction requirement (cell excluded from
+  features); loop delta gained adapter-records-cell + missing-column
+  scenarios; extraction.py + contracts.RESERVED_CELL_COLUMN landed
+  red-first.
+- **D16** NextRoundPlan carries the round's PolicyTreeResult ("obviously
+  the plan needs the optimized-cell information"); None only on the
+  cold-start plan. Recommendation delta amended; recommend() passes
+  tree=tree_result; loop consumes plan.tree for the truth wire and
+  num_trees_tau sizing — no duplicate 50-bootstrap tree refit.
+- Test seam (owner-approved): fast tier monkeypatches
+  `SequentialExperiment._fit_round(self, cumulative, round_idx)` with a
+  builder-backed fake constructed FROM the loop's cumulative data
+  (alignment/row-count invariants stay real); real fits at statistical
+  tier. Harness smoke-validated against the real engine pre-dispatch
+  (§6 HIGH-1 lesson).
+
+What landed (commit fbbe8d1 = Phase A; this commit = implementation):
+- `src/pytyche/experiment/sequential.py` via three-phase worktree
+  dispatch: SequentialExperiment (locked kw-only constructor),
+  atomic advance() (plan resolution/overrides → generator → loud
+  validation [cell column, unknown cell ids, out-of-universe variants,
+  identity/mode flips] → cumulative variant-major build + position map
+  → _fit_round → cell observations (past rows sentinel) → recommend
+  (full universe) → cumulative-truth realignment + evaluate_against_truth
+  via plan.tree → commit-at-end), run_to_completion (ValueError naming
+  n_rounds; graduation early-stop), defensive-copy accessors,
+  capability methods, summary/confidence, UncalibratedWarning
+  warn-once-per-instance in advance(); sequential_experiment function
+  form with the 2.12a scope paragraph (current-API observational
+  boundary per owner note). Re-exports: package + top-level lazy (7.8).
+- _fit_round: fit_hurdle_bcf imported by name (spy-able), calibration=
+  explicit every round, round 0 omits num_trees_tau, round ≥1 sizes via
+  next_fit_num_trees_tau(prev.posterior, prev.plan.tree, cumulative_n),
+  SeedSequence per-round fit seeds, then analyze(...).
+- Tests: 44 fast contract (stub seam; incl. cumulative-truth rmse==0
+  alignment pin on unequal rounds + position-coded cell-leak pin), 9
+  statistical e2e (real fits 254s: cumulative rows, uncalibrated
+  warn+label, K=2 artifact on-path, regime-mismatch propagation with
+  empty history, loop-path NoCudaWarning, num_trees_tau spy), 5
+  implementer internals tests (position map, weighted truth scalars).
+- Reviewer: no CRITICAL/HIGH. MEDIUMs fixed main-thread: unknown cell
+  ids now raise (delta scenario added); out-of-universe variant names
+  now raise (delta scenario added). LOWs: sentinel id rejected as plan
+  cell id; constructor cells weight-validated; warn moved after round
+  validation. Implementer BLOCKED once on a genuine harness off-by-one
+  (MY `_k2_exp(round_sizes=...)` calls missing n_rounds=2) — fixed
+  orchestrator-side, assertions untouched.
+- Evidence: fast tier 1257/20s; experiment fast suites 121 passed;
+  e2e 9 passed (254s) re-run on merged main; pyright 0; ruff --no-cache
+  clean; openspec validate green; **GPU fingerprint at the §6/§7
+  boundary: tests/test_bcf/test_contract.py -m gpu → 14 passed (604s)**.
+- 4.4 deviation noted in the tick: e2e artifact constructed directly
+  (Calibration over a correction literal), not from_directory — same
+  frozen type/regime contract; loader I/O is the calibrate suite's.
+
+NEXT: §8 generator integration — sim-mode adapter (8.2: assign per the
+plan's cells via policy.assign + treatment_assignment hook, no
+fixed-probabilities fallback; 8.2a blended propensity recording; cell
+column recording per D17), Generator alias confirm/re-export (8.1),
+reference-page doc (8.3), tests incl. the deferred K=3 loop e2e (8.4).
+Dispatch candidate per plan; Phase A with owner first (adapter API
+shape decides the tutorial's generator-construction cell). 2.4
+public.rst sections for the §6/§7 types ride the §9 doc pass.
