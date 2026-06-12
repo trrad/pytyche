@@ -73,7 +73,7 @@ def test_missing_required_field_fails_with_named_offender(tmp_path: Path) -> Non
         """---
 title: A doc missing depends-on
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 owner: tradcliffe
 ---
 
@@ -95,7 +95,7 @@ def test_invalid_review_state_value_fails(tmp_path: Path) -> None:
         """---
 title: A doc with an invalid review-state value
 review-state: in-progress
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on: []
 owner: tradcliffe
 ---
@@ -119,7 +119,7 @@ def test_depends_on_unresolved_path_fails(tmp_path: Path) -> None:
         """---
 title: A doc declaring a depends-on that doesn't exist
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on:
   - src/pytyche/this_module_does_not_exist.py
 owner: tradcliffe
@@ -148,7 +148,7 @@ def test_depends_on_existing_path_passes(tmp_path: Path) -> None:
         """---
 title: A valid doc
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on:
   - src/thing.py
 owner: tradcliffe
@@ -195,11 +195,38 @@ owner: tradcliffe
     assert "last-human-review" in msg
 
 
+def test_unquoted_yaml_date_fails(tmp_path: Path) -> None:
+    """A bare ``2026-06-03`` parses as a YAML date and must be rejected:
+    myst-nb cannot JSON-serialize date objects in notebook metadata, so an
+    unquoted date crashes the sphinx build for any doc with executed code
+    cells (observed 2026-06-12)."""
+    doc = tmp_path / "unquoted_date.md"
+    doc.write_text(
+        """---
+title: A doc with an unquoted YAML-native date
+review-state: drafting
+last-human-review: 2026-06-03
+depends-on: []
+owner: tradcliffe
+---
+
+# Body
+""",
+    )
+
+    with pytest.raises(doc_frontmatter.FrontmatterError) as exc_info:
+        doc_frontmatter.validate(doc, repo_root=tmp_path)
+
+    msg = str(exc_info.value)
+    assert "unquoted_date.md" in msg
+    assert "quoted string" in msg
+
+
 def _minimal_frontmatter(title: str) -> str:
     return f"""---
 title: {title}
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on: []
 owner: tradcliffe
 ---"""

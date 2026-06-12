@@ -68,15 +68,6 @@ Calibration
 
    pytyche.calibrate
 
-Sequential targeting
---------------------
-
-.. autosummary::
-   :toctree: _autosummary
-   :recursive:
-
-   pytyche.target
-
 Generators
 ----------
 

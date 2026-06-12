@@ -16,7 +16,7 @@ buffer per scan-local SSA value. Expected memory drop: ~5×.
 Expected wallclock cost: a few extra kernel launches per traversal call;
 empirically <5% on full MCMC step (gathers are not the dominant compute).
 
-Apply this patch BEFORE ``fit_joint_hurdle_bcf`` (or any other consumer of
+Apply this patch BEFORE ``fit_hurdle_bcf`` (or any other consumer of
 ``bartz.grove.traverse_forest``) is called. The patch is idempotent.
 
 References:

@@ -112,6 +112,32 @@ Unlike programmatic merging, you can apply **partial updates**:
 - The delta represents *intent*, not a wholesale replacement
 - Use your judgment to merge changes sensibly
 
+**Pre-flight: MODIFIED-counterpart check (do this BEFORE merging anything)**
+
+For every requirement under `## MODIFIED Requirements`, confirm a
+same-named requirement exists in the standing spec. If none exists, the
+requirement is really ADDED — amend the DELTA first (move the block to
+`## ADDED Requirements`), re-run `openspec validate`, then merge. This
+mismatch validates locally but corrupts the sync; catching it mid-merge
+(as happened in pytyche-l2-power-user-api) forces delta surgery at the
+worst time.
+
+**Merge-time rules learned from practice**
+
+- **Renames propagate across ALL standing content.** When a delta
+  renames a symbol/type (e.g. `JointGPUBCFResult` → `HurdleBCFResult`),
+  apply the rename consistently through standing requirements the delta
+  did NOT restate — preserved scenarios, module-invariant sections,
+  operational requirements. A standing spec must never reference
+  pre-rename names except in deliberate gone-assertions or history notes.
+- **Fix relative-link depth.** Delta files live one directory deeper
+  than standing specs (`openspec/changes/<name>/specs/<cap>/` vs
+  `openspec/specs/<cap>/`); rewrite `../../../../docs/...` →
+  `../../../docs/...` when copying.
+- **Strip change-relative tense.** Phrases like "added by this change"
+  read wrong in a standing spec; convert to present-state wording while
+  copying. Don't otherwise rewrite delta prose.
+
 **Output On Success**
 
 ```

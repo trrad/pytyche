@@ -34,6 +34,10 @@ from pathlib import Path
 
 import pytest
 
+# Doc {testcode} blocks include real (CPU-pinned) BCF fits — executing them
+# is MCMC work, so the whole module is statistical tier by definition.
+pytestmark = pytest.mark.statistical
+
 # Set JAX_PLATFORMS BEFORE any test imports JAX. Tutorial 1's first
 # {testcode} block does `os.environ["JAX_PLATFORMS"] = "cpu"`; we want
 # the same effect across all blocks regardless of order.

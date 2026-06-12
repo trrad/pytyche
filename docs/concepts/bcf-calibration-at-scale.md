@@ -1,7 +1,7 @@
 ---
 title: "BCF Posterior Calibration at Scale"
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on:
   - src/pytyche/calibrate
   - src/pytyche/bcf/hurdle
@@ -280,8 +280,9 @@ inflation. Prototyped in four variants (`compute_channel_correction`, formerly
 `pytyche.bcf.hurdle.correction`).
 
 > **Status (2026-06): removed.** The prototype never delivered calibrated
-> composed-RPV intervals and had no live consumers — `target/sequential.py`
-> and the calibration pipeline read `result.rpv_cate_samples` directly. The
+> composed-RPV intervals and had no live consumers — the pre-L1 targeting
+> loop (since removed) and the calibration pipeline read
+> `result.rpv_cate_samples` directly. The
 > `compute_channel_correction` symbol was removed from the public API in the
 > `multi-arm-joint-hurdle-bcf` change rather than extended to K arms.
 >

@@ -17,16 +17,16 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
-from pytyche.bcf.binary import fit_binary_bcf
+from pytyche.bcf.binary import _fit_binary_bcf
 from pytyche.bcf.config import (
-    BinaryGPUBCFResult,
-    ContinuousGPUBCFResult,
+    BinaryBCFResult,
+    ContinuousBCFResult,
     GPUBCFConfig,
-    JointGPUBCFResult,
+    HurdleBCFResult,
 )
-from pytyche.bcf.continuous import fit_continuous_bcf
-from pytyche.bcf.hurdle.compose import fit_hurdle_bcf
-from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+from pytyche.bcf.continuous import _fit_continuous_bcf
+from pytyche.bcf.hurdle.compose import _fit_independent_hurdle_bcf
+from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 from pytyche.bcf.kernels import _fused_scatter_add
 
 
@@ -117,7 +117,7 @@ def continuous_bcf_fit():
         num_trees_tau=30,
         random_seed=42,
     )
-    result = fit_continuous_bcf(X, Z, y, propensity, config)
+    result = _fit_continuous_bcf(X, Z, y, propensity, config)
     return SimpleNamespace(
         result=result, X=X, Z=Z, y=y, propensity=propensity,
         tau_true=tau_true, config=config,
@@ -132,7 +132,7 @@ class TestContinuousGPUBCF:
     def test_cate_recovery(self, continuous_bcf_fit):
         """CATE RMSE within 15% of true tau std, rank correlation ≥ 0.90."""
         d = continuous_bcf_fit
-        assert isinstance(d.result, ContinuousGPUBCFResult)
+        assert isinstance(d.result, ContinuousBCFResult)
 
         # Tau samples are on standardized scale — de-standardize
         tau_hat = (d.result.tau_samples * d.result.y_std).mean(axis=1)
@@ -175,9 +175,9 @@ class TestBinaryGPUBCF:
             num_trees_tau=30,
             random_seed=42,
         )
-        result = fit_binary_bcf(X, Z, y_binary, propensity, config)
+        result = _fit_binary_bcf(X, Z, y_binary, propensity, config)
 
-        assert isinstance(result, BinaryGPUBCFResult)
+        assert isinstance(result, BinaryBCFResult)
 
         # Compute CATE on probability scale from posterior samples
         mu_hat = result.mu_samples  # (n, S) probit scale
@@ -207,7 +207,7 @@ class TestHurdleGPUBCF:
             num_trees_tau=30,
             random_seed=42,
         )
-        result = fit_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        result = _fit_independent_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert "rpv_cates" in result
         assert "rpv_cate_samples" in result
@@ -228,7 +228,7 @@ class TestHurdleGPUBCF:
             num_trees_tau=10,
             random_seed=42,
         )
-        result = fit_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        result = _fit_independent_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert isinstance(result, dict)
         assert "rpv_cates" in result
@@ -256,7 +256,7 @@ def joint_hurdle_fit_n500():
         random_seed=42,
         diagnostic_interval=10,
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     return SimpleNamespace(
         result=result, X=X, Z=Z, Y_rev=Y_rev,
         propensity=propensity, config=config,
@@ -269,9 +269,9 @@ class TestJointHurdleGPUBCF:
     """Phase 4: Joint shared-tree hurdle BCF validation."""
 
     def test_result_shapes(self, joint_hurdle_fit_n500):
-        """Verify JointGPUBCFResult has correct shapes (single chain)."""
+        """Verify HurdleBCFResult has correct shapes (single chain)."""
         d = joint_hurdle_fit_n500
-        assert isinstance(d.result, JointGPUBCFResult)
+        assert isinstance(d.result, HurdleBCFResult)
         # At K=2 the paired-mean fields are always populated (typed Optional only
         # because they are None on the K>=3 multi-arm path). Narrow for pyright.
         assert d.result.p0_mean is not None and d.result.p1_mean is not None
@@ -312,7 +312,7 @@ class TestJointHurdleGPUBCF:
             num_trees_tau=30,
             random_seed=42,
         )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         # RPV CATEs already composed on GPU
         rpv_hat = result.rpv_cate_samples.mean(axis=1)
@@ -337,7 +337,7 @@ def multi_chain_fit_n500():
         num_chains=num_chains,
         diagnostic_interval=10,
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     return SimpleNamespace(
         result=result, X=X, Z=Z, Y_rev=Y_rev,
         propensity=propensity, config=config,
@@ -397,7 +397,7 @@ class TestMultiChainGPUBCF:
             diagnostic_interval=10,
             thin_factor=thin,
         )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         S_expected = num_mcmc // thin
         assert result.sigma2_samples.shape == (S_expected,)
@@ -421,9 +421,9 @@ class TestGFRWarmStart:
             diagnostic_interval=10,
             num_gfr_sweeps=2,
         )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
-        assert isinstance(result, JointGPUBCFResult)
+        assert isinstance(result, HurdleBCFResult)
         # K=2: paired means populated (Optional only for the K>=3 path). Narrow.
         assert result.p0_mean is not None
         n = len(X)
@@ -445,7 +445,7 @@ class TestGFRWarmStart:
             diagnostic_interval=10,
             num_gfr_sweeps=3,
         )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         # K=2: paired means populated (Optional only for the K>=3 path). Narrow.
         assert result.p0_mean is not None and result.sev0_mean is not None
@@ -476,8 +476,8 @@ class TestGFRWarmStart:
             diagnostic_interval=10,
             num_gfr_sweeps=0,  # default flipped 0→5 in ab9b719; pin explicitly so the test keeps testing what its name says
         )
-        result_no_gfr = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config_no_gfr)
-        result_default = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config_default)
+        result_no_gfr = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config_no_gfr)
+        result_default = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config_default)
 
         # Same seed, same config → numerically identical (up to JIT tolerance)
         np.testing.assert_allclose(
@@ -577,7 +577,7 @@ def hetero_precision_fit_n500():
         random_seed=42,
         diagnostic_interval=10,
     )
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     return SimpleNamespace(
         result=result, X=X, Z=Z, Y_rev=Y_rev,
         propensity=propensity, config=config,
@@ -616,7 +616,7 @@ class TestHeteroscedasticPrecision:
             num_trees_tau=10,
             random_seed=42,
         )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         np.testing.assert_allclose(
             result.sigma2_samples, 1.0 / result.tau0_samples,
@@ -653,7 +653,7 @@ class TestHeteroscedasticPrecision:
             random_seed=42,
             freeze_gamma=True,
         )
-        result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+        result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
 
         assert np.all(np.isfinite(result.rpv_cate_samples))
         assert np.all(np.isfinite(result.tau0_samples))

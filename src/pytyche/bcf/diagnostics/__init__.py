@@ -17,7 +17,7 @@ Public API
 - ``extract_diagnostics_proto(result, ...)`` — populate from
   ``HurdleProtoResult``.
 - ``extract_diagnostics_gpu(result, ...)`` — populate from
-  ``JointGPUBCFResult``.
+  ``HurdleBCFResult``.
 - ``compute_*(...)`` — pure diagnostic computation functions.
 - ``render_diagnostic_report(diag, run_dir)`` — terminal report to disk.
 """
@@ -315,7 +315,7 @@ def extract_diagnostics_proto(
 
 
 # ---------------------------------------------------------------------------
-# Extraction: GPU joint hurdle BCF (JointGPUBCFResult)
+# Extraction: GPU joint hurdle BCF (HurdleBCFResult)
 # ---------------------------------------------------------------------------
 
 
@@ -331,7 +331,7 @@ def extract_diagnostics_gpu(
     true_m1: np.ndarray | None = None,
     cluster_id: np.ndarray | None = None,
 ) -> BCFDiagnosticData:
-    """Extract BCFDiagnosticData from a JointGPUBCFResult.
+    """Extract BCFDiagnosticData from a HurdleBCFResult.
 
     The result stores pre-composed RPV CATE samples and channel-level
     posterior means (composed on GPU, float32). No CPU-side recomposition
@@ -339,7 +339,7 @@ def extract_diagnostics_gpu(
 
     Parameters
     ----------
-    result : JointGPUBCFResult
+    result : HurdleBCFResult
         Fitted GPU joint hurdle model.
     Z : (n,)
         Treatment assignment.

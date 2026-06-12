@@ -12,29 +12,31 @@ Pytyche fits a Bayesian Causal Forest (BCF) over hurdle-distributed outcomes (re
 
 | | Why this is here |
 |---|---|
-| **GPU joint hurdle BCF** on top of [bartz](https://github.com/Gattocrucco/bartz) | **Roughly 5× to 60× faster than the StochTree CPU backend at production scales on real workloads** — the canonical joint hurdle fit lands 4.5–8.6× at n=750k (the heaviest case: two coupled forests with shared topology), while the single-channel continuous and binary paths hit 17–63× from n=250k through n=2M. Full grid in the [bench publication snapshot](ROADMAP.md#empirical-performance-snapshot-2026-05-08--bench-publication-grid). What used to be a CPU-week of SBC sweeps now runs overnight. |
-| **Linero-style shared-tree topology** with dual leaves | A single tree structure jointly fits both channels of a hurdle outcome (probit conversion + log-severity), instead of training two independent forests. The structural prior carries information across channels and stabilizes per-segment GATE estimates at low conversion rates — exactly the regime online experiments live in. See [hurdle-bcf-research](docs/concepts/hurdle-bcf-research.md) and [sharedforest-research-agent](docs/concepts/sharedforest-research-agent.md). |
-| **Perturb + rotation MCMC proposals** (research / alpha) | Augments bartz's grow/prune chain with structural moves following Pratola et al. Aimed at reducing autocorrelation in deep-tree posteriors. See [bartz-bcf-gpu-plan](docs/concepts/bartz-bcf-gpu-plan.md) for the GPU adaptation. |
-| **Programmatic DGP generators** built for tailored SBC recalibration | A small typed grammar (`pytyche.generators.scenarios`) parameterizes the data-generating process; sweeps over it produce the SBC tables that recalibrate the posterior at your operating regime. Agentic DGP generation is in development. See [synthetic-pre-optimization](docs/concepts/synthetic-pre-optimization.md). |
-| **Sequential targeting as a first-class API citizen** | `pytyche.target.sequential` runs Thompson allocation with controls retention; built-in power simulations sweep over the same DGP classes used for calibration. See [sequential-targeting](docs/concepts/sequential-targeting.md). |
+| **GPU joint hurdle BCF** on top of [bartz](https://github.com/Gattocrucco/bartz) | **Roughly 5× to 60× faster than the StochTree CPU backend at production scales on real workloads** — the canonical joint hurdle fit lands 4.5–8.6× at n=750k (the heaviest case: two coupled forests with shared topology), while the single-channel continuous and binary paths hit 17–63× from n=250k through n=2M. Full grid in the [bench publication snapshot](ROADMAP.md#empirical-performance-snapshot-2026-05-08--bench-publication-grid). What used to be a CPU-week of simulation-based calibration (SBC) sweeps now runs overnight. |
+| **Shared-tree topology** with dual leaves | A single tree structure jointly fits both channels of a hurdle outcome (probit conversion + log-severity), instead of training two independent forests — following Linero et al.'s shared Bayesian forests. The structural prior carries information across channels and stabilizes per-segment group-average treatment effect (GATE) estimates at low conversion rates — exactly the regime online experiments live in. |
+| **Perturb + rotation MCMC proposals** (research / alpha) | Augments bartz's grow/prune chain with structural tree moves following Pratola et al., adapted to the GPU kernels. Aimed at reducing autocorrelation in deep-tree posteriors. |
+| **Programmatic DGP generators** built for tailored SBC recalibration | A small typed grammar (`pytyche.generators.scenarios`) parameterizes the data-generating process (DGP); sweeps over it produce the SBC tables that recalibrate the posterior at your operating regime. Agentic DGP generation is in development. |
+| **Sequential targeting as a first-class API citizen** | The sequential experiment loop (`pt.sequential_experiment`) runs Thompson allocation with controls retention; built-in power simulations sweep over the same DGP classes used for calibration. See [sequential-targeting](docs/concepts/sequential-targeting.md). |
 | **Honest-uncertainty contracts** | `pytyche.contracts` separates observed data from ground truth at the type level, so analysis code structurally cannot peek at what it shouldn't see. See [statistical-honesty](docs/concepts/statistical-honesty.md). |
 | **Interpretable policy segmentations alongside the posterior** | Each round of sequential targeting compresses the BCF CATE posterior into a shallow policy tree (cf. Hitsch / Misra / Zhang 2024) — a stakeholder-facing decision surface, not just a model object, that drives the next round's allocation and gives reviewers an auditable handle on the model's segment-level decisions. First-class public API + custom-criterion + robustness layer on the [roadmap](ROADMAP.md). |
 
 ## Why it exists
 
-BCF posteriors at production scale are structurally miscalibrated — BART's regularization prior narrows credible intervals for better point estimation at the cost of honest uncertainty. The standard fixes (more chains, better sampler) don't help. The actual fix is empirical: SBC across realistic DGPs, then isotonic recalibration. That requires hundreds of full posterior fits, which on CPU is a multi-week research project per design surface.
+BCF posteriors at production scale are structurally miscalibrated — the regularization prior of Bayesian Additive Regression Trees (BART, the model family BCF builds on) narrows credible intervals for better point estimation at the cost of honest uncertainty. The standard fixes (more chains, better sampler) don't help. The actual fix is empirical: SBC across realistic DGPs, then isotonic recalibration. That requires hundreds of full posterior fits, which on CPU is a multi-week research project per design surface.
 
 GPU BCF makes that loop cheap enough to run routinely. **Speed isn't the contribution — speed is what unlocks the contribution.** With the loop cheap, calibration becomes something you do per-deployment instead of per-publication; with calibrated posteriors, sequential targeting becomes safe enough to actually deploy.
 
 ## Install
 
 ```bash
-# Library only — CPU JAX
-pip install pytyche
+# Recommended — GPU JAX (CUDA 12)
+uv add 'pytyche[gpu]'
 
-# With GPU JAX (CUDA 12)
-pip install pytyche[gpu]
+# CPU-only (fully functional; the first fit warns once when no CUDA device is found)
+uv add pytyche
 ```
+
+Verify the runtime with `python -c "import pytyche as pt; pt.check_setup()"`.
 
 For a development checkout (editable, all extras, bartz fork as a submodule):
 
@@ -46,29 +48,31 @@ uv sync --all-extras
 
 ## Quick start
 
-Walk through the canonical fit on a 800-visitor synthetic adaptive-enrichment dataset in ~20 seconds on JAX-CPU:
+Fit the canonical model on an 800-visitor synthetic dataset in ~20 seconds on JAX-CPU:
 
 ```python
 import os; os.environ["JAX_PLATFORMS"] = "cpu"  # omit for GPU
-from pytyche import generate, GPUBCFConfig, fit_joint_hurdle_bcf
+import pytyche as pt
 
-bundle = generate(n_visitors=800, segments={
+bundle = pt.generate(n_visitors=800, segments={
     "responders":     {"pct": 0.4, "base_conv": 0.08, "treatment_effect": 0.10,
                        "aov_mu": 3.5, "aov_sigma": 0.5, "treatment_aov_mu_shift": 0.15},
     "non_responders": {"pct": 0.6, "base_conv": 0.06, "treatment_effect": 0.0,
                        "aov_mu": 3.3, "aov_sigma": 0.5, "treatment_aov_mu_shift": 0.0},
 }, metric="revenue_per_visitor", seed=0)
 
-# ... unpack visitors/treatment/outcome from bundle.observed ...
-
-result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, GPUBCFConfig(
-    num_burnin=40, num_mcmc=80, num_trees_mu=30, num_trees_tau=15,
-    max_depth=4, num_gfr_sweeps=2, random_seed=0,
-))
+result = pt.fit(bundle.observed, num_burnin=40, num_mcmc=80, num_trees_mu=30,
+                num_trees_tau=15, max_depth=4, num_gfr_sweeps=2,
+                diagnostic_interval=20, seed=0)
+result.analyze()  # comparisons, discovered segments, recommendation
 # result.rpv_cate_samples → (n_visitors, 80) posterior draws of the per-visitor CATE
 ```
 
-Full walk-through (data unpacking, posterior interpretation at segment level, ground-truth comparison) in the **[first-fit tutorial](https://tradcliffe2.gitlab.io/tyche/tutorials/first-hurdle-bcf-fit.html)**.
+The full product is the adaptive loop on top of that fit — `pt.sequential_experiment(...)` runs a realistically-sized multi-round experiment (350,000 visitors) in about fifteen minutes on a consumer GPU; the **[adaptive-experiment tutorial](https://tradcliffe2.gitlab.io/tyche/tutorials/first-adaptive-experiment.html)** walks it end to end. For the single-fit on-ramp (posterior interpretation at segment level, ground-truth comparison) see the **[first-fit tutorial](https://tradcliffe2.gitlab.io/tyche/tutorials/first-hurdle-bcf-fit.html)**.
+
+## What pytyche is and isn't
+
+Pytyche is a **designed-experiment library** for round-based online experiments with a handful of treatments: assignment rules are explicit, propensities are recorded exactly, and the loop pauses between rounds. Out of scope: marketplaces and anything else with cross-visitor interference (SUTVA violations), regulated decision contexts needing preregistration-grade governance, large-catalog per-item recommendation, real-time/streaming adaptation, and heavily-confounded observational inference (use econml / DoubleML). Extremely heavy-tailed revenue and calibration applied far from the scale it was fitted at both warrant a domain-specific re-check. The full enumeration lives in the [overview's scope section](https://tradcliffe2.gitlab.io/tyche/concepts/overview.html).
 
 ## Documentation
 

@@ -1,24 +1,23 @@
 ---
 title: "Decision-theoretic inputs"
 review-state: drafting
-last-human-review: 2026-06-06
+last-human-review: "2026-06-11"
 depends-on:
   - src/pytyche/contracts.py
-  - src/pytyche/target/sequential.py
+  - src/pytyche/experiment/recommendation.py
+  - src/pytyche/analysis/_recommendation.py
+  - src/pytyche/analysis/_thompson.py
 owner: unowned
 quadrant: concept
 ---
 
 # Decision-theoretic inputs
 
-> :::{warning}
-> **Stub pending implementation.** This page enumerates the
-> decision-theoretic inputs the v0.2 spec adds to the public surface
-> and the existing inputs they sit alongside. The full concept
-> treatment — formulas, when to trust each input, custom-rule
-> composition examples — lands as a follow-up change once the
-> implementation ships and the actual computation and behavior are
-> pinned. Until then this page is descriptive, not prescriptive.
+> :::{note}
+> All four inputs below are available today. Worked examples of custom
+> `GraduationRule` implementations and guidance on calibrating loss
+> thresholds are planned additions to this page (see the list at the
+> end).
 > :::
 
 Pytyche's stance: **the library surfaces decision-theoretic inputs;
@@ -29,13 +28,10 @@ lets the operator wire them into whatever rule fits their business.
 
 ## The inputs
 
-The v0.2 public surface carries four decision-theoretic quantities
+The public surface carries four decision-theoretic quantities
 across two types:
 
-**On `MonitoringRecommendation`** (extended from the v0.1 shape in
-`pytyche-l2-power-user-api/specs/bcf-public-api/spec.md` —
-"MonitoringRecommendation field set extends with
-expected_value_of_one_more_round"):
+**On `RecommendationSummary`:**
 
 - `expected_loss_baseline: float` — per-visitor regret of choosing
   the baseline arm when the comparison would have been better.
@@ -46,30 +42,53 @@ expected_value_of_one_more_round"):
   the comparison arm when the baseline would have been better.
   `E[max(-τ, 0)]` over the posterior. Same units as the baseline
   variant.
-- `expected_value_of_one_more_round: float` — **[PENDING v0.2
-  implementation]** information-theoretic value of running one more
-  round at the same per-round n. Same units as the expected losses
-  (loss-reduction per visitor). The concrete approximation the
-  implementer chooses (Monte Carlo over posterior-predictive next
-  rounds, closed-form normal-posterior approximation, or other) will
-  be documented here when it lands.
+- `expected_value_of_one_more_round: float` — the expected reduction
+  in decision loss from being able to re-decide after one more round
+  of data at the same per-round n. Same units as the expected losses
+  (loss-reduction per visitor).
 
-**On `DiscoveredSegment`** (per
-`pytyche-l2-power-user-api/specs/l2-result-types/spec.md` —
-"DiscoveredSegment field shape is pinned"):
+  **The computation** is the closed-form preposterior expected value
+  of sample information (EVSI; Raiffa–Schlaifer two-action form) on a
+  normal approximation of the lift posterior. From the scope's
+  per-draw mean contrast samples: `μ = mean`, `σ = sd`. One more
+  round at the same per-round n doubles the data behind the
+  posterior, so the *preposterior* standard deviation of the future
+  posterior mean is `s = σ/√2`, and
 
-- `arm_best_probabilities: dict[str, float]` — **[PENDING v0.2
-  implementation]** per-treatment posterior probability that this
-  arm is best in this segment. Keys are treatment names; values sum
-  to 1.0. Per-segment companion to the global expected-loss
-  contrast.
+  ```
+  EVOR = s · (φ(z) − z · Φ(−z)),    z = |μ| / s
+  ```
+
+  where `φ`/`Φ` are the standard normal pdf/cdf (the unit normal
+  loss integral). Degenerate `σ = 0` gives exactly `0.0`.
+
+  **When to trust it:** the normal approximation is CLT-justified
+  because the lift is a mean over visitors; it is least reliable at
+  very small n or for segment scopes with few members. Properties to
+  lean on: it is strictly below the chosen side's expected loss
+  mid-experiment (the next round reduces risk, never erases it), and
+  it falls to ~0 once the decision is unambiguous — "more data will
+  not change the call" is readable directly from this number.
+  Monte-Carlo simulation over posterior-predictive next rounds was
+  considered and rejected: it requires refits per simulated
+  round, is noisy at practical budgets, and the closed form already
+  has the correct limits.
+
+**On `DiscoveredSegment`:**
+
+- `arm_best_probabilities: dict[str, float]` — per-arm posterior
+  probability that this arm is best in this segment, under the shared
+  best-arm rule (control wins a draw exactly when every contrast is
+  non-positive). Keyed by ALL variant names *including the control*;
+  values sum to 1.0. Computed as per-draw win frequencies of the
+  segment-mean contrast vector — the same computation
+  `thompson_allocation` floors and returns as allocation weights.
+  Per-segment companion to the global expected-loss contrast.
 
 ## The default graduation rule
 
-Pytyche ships `ExpectedLossRule` as the default graduation rule (per
-`sequential-experiment-api/specs/experiment-recommendation/spec.md`
-— "GraduationRule protocol with default ExpectedLossRule"). The rule
-fires for a (treatment, segment) pair when ALL of:
+Pytyche ships `ExpectedLossRule` as the default graduation rule. The
+rule fires for a (treatment, segment) pair when ALL of:
 
 - `expected_loss_comparison < expected_loss_max` (operator-set
   tolerance, outcome units)
@@ -82,18 +101,14 @@ AND the per-round condition has held across `sustained_rounds`
 consecutive rounds in the experiment's history.
 
 `expected_value_of_one_more_round` and `arm_best_probabilities`
-are NOT inputs to the v0.2 default rule. They land on the surface as
-fields for operator-defined rules that want to consume them.
-Operators pass a custom `GraduationRule` implementation to
+are NOT inputs to the default rule. They are surfaced as fields for
+operator-defined rules that want to consume them: pass a custom
+`GraduationRule` implementation to
 `pt.sequential_experiment(graduation_rule=...)` to act on the
 extended inputs.
 
-## What this doc will cover when implementation lands
+## Planned additions to this page
 
-- The actual EVOR computation (formula, approximation, when it's
-  reliable)
-- `arm_best_probabilities` semantics across K and across the
-  Thompson allocator's sampling
 - Worked examples of custom `GraduationRule` implementations that
   consume the extended inputs (cost-aware stopping, per-segment
   ship-with-caveat, drop-treatment policies)
@@ -105,12 +120,8 @@ extended inputs.
 
 - [Sequential targeting](sequential-targeting.md) — why Thompson
   allocation + per-round refits is the substrate.
-- [Severity-calibration decision framework](severity-calibration-decision-framework.md)
-  — adjacent concept.
 - [Statistical honesty](statistical-honesty.md) — why surfacing
   decision-theoretic inputs is the honest alternative to shipping a
   verdict.
-- API reference (post-implementation):
-  `pytyche.contracts.MonitoringRecommendation`,
-  `pytyche.contracts.DiscoveredSegment`,
-  `pytyche.target.sequential.ExpectedLossRule`.
+- API reference: `pytyche.contracts.RecommendationSummary`,
+  `pytyche.contracts.DiscoveredSegment`, `pytyche.ExpectedLossRule`.

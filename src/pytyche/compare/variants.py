@@ -1,60 +1,21 @@
-"""v2 comparison and monitoring — pure numpy, no v1 dependency.
+"""v2 comparison and recommendation — pure numpy, no v1 dependency.
 
-Provides ``compare_variants()`` and ``monitoring_recommendation()``
+Provides ``compare_variants()`` and ``recommendation_summary()``
 for 2-arm compare-to-control experiments. All functions are pure (no I/O,
 no PyMC imports).
 """
 
 from __future__ import annotations
 
-import dataclasses
-
 import numpy as np
 
 from pytyche.contracts import (
     ComparisonResult,
     Decision,
+    DecisionThresholds,
     DecompositionSamples,
-    MonitoringRecommendation,
+    RecommendationSummary,
 )
-
-# ---------------------------------------------------------------------------
-# Typed thresholds
-# ---------------------------------------------------------------------------
-
-
-@dataclasses.dataclass(frozen=True)
-class MonitoringThresholds:
-    """Decision thresholds for monitoring recommendations.
-
-    All values are probabilities in (0, 1) except ``expected_loss_tolerance``
-    which is a positive metric-native value.
-    """
-
-    expected_loss_tolerance: float = 0.01
-    p_positive_threshold: float = 0.95
-    p_better_threshold: float = 0.80
-    futility_threshold: float = 0.05
-    harm_threshold: float = 0.90
-
-    def __post_init__(self) -> None:
-        for name in (
-            "p_positive_threshold",
-            "p_better_threshold",
-            "futility_threshold",
-            "harm_threshold",
-        ):
-            val = getattr(self, name)
-            if not (0.0 < val < 1.0):
-                raise ValueError(
-                    f"{name} must be in (0, 1), got {val}"
-                )
-        if self.expected_loss_tolerance <= 0.0:
-            raise ValueError(
-                f"expected_loss_tolerance must be positive, "
-                f"got {self.expected_loss_tolerance}"
-            )
-
 
 # ---------------------------------------------------------------------------
 # Private comparison math
@@ -227,11 +188,11 @@ def compare_variants(
     )
 
 
-def monitoring_recommendation(
+def recommendation_summary(
     comparison: ComparisonResult,
-    thresholds: MonitoringThresholds | None = None,
-) -> MonitoringRecommendation:
-    """Produce a monitoring decision from a comparison result.
+    thresholds: DecisionThresholds | None = None,
+) -> RecommendationSummary:
+    """Produce a recommendation summary from a comparison result.
 
     Decision logic (priority order):
     1. SHIP: loss_comparison < tolerance AND p_positive > threshold AND p_better > threshold
@@ -241,13 +202,13 @@ def monitoring_recommendation(
 
     Args:
         comparison: Result from ``compare_variants()``.
-        thresholds: Decision thresholds. Defaults to ``MonitoringThresholds()``.
+        thresholds: Decision thresholds. Defaults to ``DecisionThresholds()``.
 
     Returns:
-        ``MonitoringRecommendation`` with decision and supporting evidence.
+        ``RecommendationSummary`` with decision and supporting evidence.
     """
     if thresholds is None:
-        thresholds = MonitoringThresholds()
+        thresholds = DecisionThresholds()
 
     threshold_dict = {
         "expected_loss_tolerance": thresholds.expected_loss_tolerance,
@@ -274,7 +235,8 @@ def monitoring_recommendation(
     else:
         decision = Decision.CONTINUE
 
-    return MonitoringRecommendation(
+    return RecommendationSummary(
+        treatment=comparison.comparison,
         decision=decision,
         expected_loss_baseline=comparison.expected_loss_baseline,
         expected_loss_comparison=comparison.expected_loss_comparison,

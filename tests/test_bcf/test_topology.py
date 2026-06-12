@@ -22,7 +22,7 @@ from pytyche.bcf.diagnostics.topology import (  # pyright: ignore[reportAttribut
     compute_topology_metrics,
     topology_hash_lanes,
 )
-from pytyche.bcf.hurdle.model import fit_joint_hurdle_bcf
+from pytyche.bcf.hurdle.model import _fit_joint_hurdle_bcf
 from pytyche.bcf.hurdle.proposals import _init_hurdle_forest
 from pytyche.bcf.hurdle.step import _hurdle_step_forest
 
@@ -689,7 +689,7 @@ def test_fit_retain_topology_returns_history_with_correct_shape():
     Z = rng.binomial(1, 0.5, size=n).astype(np.float32)
     Y_rev = np.where(rng.binomial(1, 0.6, size=n) > 0, rng.exponential(10.0, size=n), 0.0).astype(np.float32)
     propensity = np.full(n, 0.5, dtype=np.float32)
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     h = result.topology_history
     assert h is not None
     n_chains_expected = config.num_chains
@@ -731,7 +731,7 @@ def test_fit_retain_topology_history_metadata():
     Z = rng.binomial(1, 0.5, size=n).astype(np.float32)
     Y_rev = np.where(rng.binomial(1, 0.6, size=n) > 0, rng.exponential(10.0, size=n), 0.0).astype(np.float32)
     propensity = np.full(n, 0.5, dtype=np.float32)
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     h = result.topology_history
     assert h is not None
     assert h.burnin_iters == config.num_burnin
@@ -764,7 +764,7 @@ def test_fit_default_off_topology_history_is_none():
     Z = rng.binomial(1, 0.5, size=n).astype(np.float32)
     Y_rev = np.where(rng.binomial(1, 0.6, size=n) > 0, rng.exponential(10.0, size=n), 0.0).astype(np.float32)
     propensity = np.full(n, 0.5, dtype=np.float32)
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     assert result.topology_history is None
     # Also confirm the rest of the result is well-formed (sanity).
     assert result.rpv_cate_samples.shape[0] == n
@@ -802,7 +802,7 @@ def test_fit_retain_topology_works_on_both_severity_paths(per_leaf_gamma):
     Z = rng.binomial(1, 0.5, size=n).astype(np.float32)
     Y_rev = np.where(rng.binomial(1, 0.6, size=n) > 0, rng.exponential(10.0, size=n), 0.0).astype(np.float32)
     propensity = np.full(n, 0.5, dtype=np.float32)
-    result = fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
+    result = _fit_joint_hurdle_bcf(X, Z, Y_rev, propensity, config)
     h = result.topology_history
     assert h is not None
     # move_type values must be only {0, 1} — the canonical contract from spec

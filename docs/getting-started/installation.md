@@ -1,36 +1,48 @@
 ---
 title: Installation
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on:
   - pyproject.toml
+  - src/pytyche/setup.py
 owner: tradcliffe
 ---
 
 # Installation
 
-## Library only (CPU JAX)
+## Recommended: with GPU JAX
 
 ```bash
-pip install pytyche
+uv add 'pytyche[gpu]'
 ```
 
-This pulls JAX on the CPU path. Fine for small experiments, the
-testable subset of the tutorials, and prototyping. **For anything
-larger than a few thousand rows you want the GPU extra below.**
+Or with pip: `pip install 'pytyche[gpu]'`.
 
-## With GPU JAX
+The `[gpu]` extra installs the CUDA-12 JAX wheel (Linux only). The
+library is designed around GPU execution at scale — the per-round joint
+hurdle fit hits 4.5–8.6× speedup at n=750k versus the CPU StochTree
+backend, and the single-channel paths hit 17–63× from n=250k through
+n=2M. The calibration loop (hundreds of fits per SBC sweep) only
+becomes practical on a GPU.
+
+:::{note}
+pytyche is not yet published to PyPI — until the first release, use the
+development install below.
+:::
+
+## CPU-only
 
 ```bash
-pip install 'pytyche[gpu]'
+uv add pytyche
 ```
 
-Requires a CUDA-12-capable JAX wheel. The library is designed
-around GPU execution at scale — the per-round joint hurdle fit hits
-4.5–8.6× speedup at n=750k versus the CPU StochTree backend, and the
-single-channel paths hit 17–63× from n=250k through n=2M. The
-calibration loop (hundreds of fits per SBC sweep) only becomes
-practical on a GPU.
+The base install is a fully functional CPU library — fine for small
+experiments, prototyping, and the testable subset of the tutorials.
+The first model fit in a process without a CUDA device emits a
+`UserWarning` recommending the `[gpu]` extra; it fires once per process.
+If CPU execution is what you want (CI, laptops, small data), silence it
+with the `PYTYCHE_SUPPRESS_GPU_WARNING=1` environment variable or a
+standard `warnings.filterwarnings(...)` rule.
 
 ## Development install (editable, all extras)
 
@@ -56,11 +68,16 @@ work in this repo, or explicitly name every extra you need.
 
 ## Verify
 
-```bash
-python -c "import pytyche; print(pytyche.__version__)"
+```python
+import pytyche as pt
+
+pt.check_setup()
 ```
 
-Should print a version string and exit cleanly. If it doesn't, JAX
-is probably misconfigured for your CUDA install — see the [JAX
-installation guide](https://docs.jax.dev/en/latest/installation.html)
+Prints the installed pytyche and bartz versions, the JAX devices it
+can see, whether CUDA is available, and the bundled calibration
+artifacts — and returns the same content as a structured
+`SetupReport`. If CUDA is missing, `recommended_install` carries the
+command that fixes it. For JAX/CUDA configuration problems, see the
+[JAX installation guide](https://docs.jax.dev/en/latest/installation.html)
 for platform-specific troubleshooting.

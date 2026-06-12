@@ -1,7 +1,7 @@
 ---
 title: Calibrate, then trust your intervals
 review-state: drafting
-last-human-review: 2026-06-03
+last-human-review: "2026-06-03"
 depends-on: []
 owner: unowned
 quadrant: tutorial
@@ -9,14 +9,15 @@ quadrant: tutorial
 
 # Calibrate, then trust your intervals
 
-*Context: see [overview](../concepts/overview.md) for the
-design-target framing every tutorial inherits.*
+*Context: this tutorial assumes the [overview](../concepts/overview.md),
+which explains what pytyche is for and the kind of experiment it is
+designed around.*
 
-:::{admonition} Coming with `pytyche-calibration-architecture` (wave-1)
+:::{admonition} Coming soon
 :class: warning
 
-This tutorial slot is reserved. The wave-1 calibration-architecture
-change authors the full content. Until then, here is what to expect:
+This tutorial slot is reserved; the full content is coming in a
+future release. Here is what to expect:
 
 - What a posterior credible interval *claims* vs. what it actually
   delivers under the empirical DGP family pytyche targets.

@@ -3,16 +3,21 @@ title: "Sequential Targeting via Segment-Based Enrichment"
 review-state: drafting
 last-human-review: "2026-06-09"
 depends-on:
-  - src/pytyche/target/sequential.py
+  - src/pytyche/experiment
+  - src/pytyche/analysis
 owner: unowned
 quadrant: concept
 ---
 
 # Sequential Targeting via Segment-Based Enrichment
 
-Design rationale for the sequential targeting simulation: proving that the
+Design rationale for pytyche's sequential surface: why the
 HTE estimation → segment discovery → targeted allocation → re-estimation
-flywheel compounds value over batched e-commerce experiments.
+flywheel compounds value over batched e-commerce experiments. The
+operator surface for this loop is `pt.sequential_experiment(...)` — the
+[first adaptive experiment](../tutorials/first-adaptive-experiment.md)
+tutorial walks it end-to-end; this doc explains why it's shaped the way
+it is.
 
 ## Problem Statement
 
@@ -73,8 +78,8 @@ evaluation of arbitrary targeting policies from a single RCT. Related to
 the above but addresses *how* to evaluate policy trees, not the
 empirical 99.5% finding.
 
-**Adaptive enrichment (clinical trials):**
-BATTLE, I-SPY 2, and related designs progressively narrow trial
+**Adaptive enrichment (clinical-trial designs):**
+Adaptive-enrichment trial designs progressively narrow trial
 populations to responsive subgroups. Closest to our loop conceptually:
 estimate → select → re-estimate. But: very different statistical setting
 (survival/binary outcomes, small samples, phase II/III drugs).
@@ -144,8 +149,8 @@ Segment allocation:
 maximum statistical power per observation and avoids propensity correction.
 The "targeting" is in segment *selection*, not assignment *biasing*.
 
-This is essentially **adaptive enrichment** — the design pattern from
-oncology (BATTLE, I-SPY 2) adapted to e-commerce.
+This is essentially **adaptive enrichment** — the clinical-trial design
+pattern adapted to e-commerce.
 
 ### The information bottleneck
 
@@ -186,21 +191,73 @@ The per-round estimator is the **multi-arm joint hurdle BCF**
 ({doc}`multi-arm-hurdle-bcf`): a single shared prognostic forest plus
 a tau forest whose leaves carry a `(K−1)` contrast vector, yielding a
 joint posterior over all treatment-vs-control contrasts per visitor.
+The sequential engine calls the same public analysis primitives that
+power users call directly — there is no private variant. For the type
+hierarchy see {doc}`result-objects`; for a hands-on walkthrough of each
+primitive see
+[Working with the posterior](../tutorials/working-with-the-posterior.md).
 
 ```
 Round 1: uniform allocation across all arms
-         → fit multi-arm joint hurdle BCF → τ̂_k(x) per visitor per arm
-         → fit policy tree on argmax(τ̂_k(x)) → initial segment-to-arm mapping
+         → pt.fit(observed, pooling="joint")
+             returns HurdleBCFResult (per-visitor rpv_cate_samples)
+         → posterior.fit_policy_tree(...)
+             fits policy tree on cumulative per-visitor CATEs
+             → initial segment-to-arm mapping
 
 Round r>1: classify new visitors into segments from round r-1
            → each segment → assigned to its best arm (or control)
            → "uncertain" segments: exploration allocation
            → observe outcomes
-           → fit multi-arm joint hurdle BCF on ALL accumulated data → updated τ̂_k(x)
-           → refit policy tree → updated segment-to-arm mapping
+           → pt.fit(accumulated_observed, pooling="joint")
+               fits on ALL accumulated data → updated HurdleBCFResult
+           → posterior.fit_policy_tree(...)
+               refit policy tree → updated segment-to-arm mapping
 
 Final:   converged segments with stable per-arm treatment rules
 ```
+
+Per-round primitives in order:
+
+1. **Estimator fit** — `pt.fit(observed, pooling="joint")` (equivalently
+   `fit_hurdle_bcf(observed, pooling="joint")`) takes an
+   `ObservedExperimentData` and returns a `HurdleBCFResult`. The engine
+   accumulates all data across rounds before each fit; the result carries
+   `rpv_cate_samples: (n, S_total, K−1)` — one contrast column per
+   treatment vs control.
+
+2. **Segmentation** — `posterior.fit_policy_tree(max_depth=...,
+   min_segment_share=...)` fits a policy tree on the per-visitor
+   posterior-mean CATE vectors, returning a `PolicyTreeResult` with
+   `segments: list[DiscoveredSegment]`. Each segment carries
+   `stability_score` (bootstrap replicability), `gate_estimate`, and
+   `arm_best_probabilities` keyed by all variant names including control.
+
+3. **Allocation** — `posterior.thompson_allocation(segments, epsilon=...)`.
+   Per-leaf allocation is computed from the fraction of posterior draws in
+   which each arm is best under the **shared best-arm rule**:
+   `best_arm(δ) = 0` (control) if `max_j δ_j ≤ 0`, else `argmax_j δ_j + 1`.
+   Control is a first-class winner — it takes a draw exactly when every
+   contrast is non-positive. The `epsilon` kwarg is the internal
+   Thompson safety-net floor (`ε/K` per active treatment). It is NOT
+   the operator-facing controls-retention dial; controls retention at the
+   L1 surface is `min_control_weight` / `min_explore_weight` on
+   `pt.sequential_experiment(...)`.
+
+4. **Calibration application** — `posterior.apply_calibration(calibration)`
+   returns a new posterior of the same type with the R(p) + scale-family
+   correction applied. K=2 only in v0.2; K≥3 per-contrast calibration
+   raises `NotImplementedError` until the per-contrast SBC machinery
+   ships with the sequential-surface calibration work.
+
+5. **Ship / stop / continue** — `posterior.recommendation_summary(
+   treatment, segment)` returns a `RecommendationSummary` with
+   `decision`, `expected_loss_comparison`, `probability_positive`,
+   `probability_better`, `probability_harmful`, and
+   `expected_value_of_one_more_round`. `expected_value_of_one_more_round`
+   is the information-theoretic value of running one additional round at
+   the same per-round n. Near-zero means the experiment has converged and
+   additional data is unlikely to change the decision.
 
 ### Key design decisions
 
@@ -210,16 +267,21 @@ tracking per-visitor propensities (which vary by round and segment
 membership). Within active segments, propensity = 0.5. Within dropped
 segments, propensity = ε/2.
 
-**Bypass assign_and_observe**: `generate_v2_core` decomposes into
-`sample_features → compute_potential_outcomes → assign_and_observe →
-build_bundle`. The simulator calls stages 1-2 directly, replaces stage 3
-with segment-based assignment, then calls stage 4. No changes to existing
-generation code.
+**Assignment through the generator's own hook**: `generate_v2_core`
+decomposes into `sample_features → compute_potential_outcomes →
+assign_and_observe → build_bundle`. The sim-mode adapter computes
+policy-routed assignments from the round plan's cells and drives
+`assign_and_observe` through its external `treatment_assignment` hook —
+one generation path, with the realized per-visitor assignment
+propensities recorded alongside the data.
 
 **Epsilon exploration floor**: "dropped" segments still get a small ε
 fraction treated. This allows detecting if the treatment effect changed
 (e.g., the population shifted, or a product change made the treatment
 beneficial for a previously-harmed group). ε=0.10 as default, sweepable.
+This is the ε passed to `posterior.thompson_allocation(epsilon=...)` —
+the within-Thompson safety net. The cell-level controls-retention floor
+(the L1 operator dial) is separate.
 
 ### Segment discovery vs. bandit optimization
 
@@ -262,25 +324,31 @@ p_treat values (0.6-0.8) because the segment is internally mixed.
 Segment-mean pushes these to near 0 or 1, matching the binary
 treat/hold decision the system is designed to make.
 
-The individual-fraction approach is retained as a baseline for
-comparison (`--allocation-basis individual`).
+The individual-fraction approach was retained as a research baseline
+during validation; segment-mean is what ships.
 
-### Three-arm conceptual model
+### The cell model
 
-The allocation can be understood as three conceptual arms:
+At the operator surface this three-way split is first-class: each round
+ships a list of `Cell` objects (weight + assignment `Policy`):
 
-- **Control** (C%): no treatment — clean counterfactual baseline
-- **Explore** (E%): randomized treatment — clean RCT for HTE discovery
-- **Opt** (O%): policy-tree-routed treatment — value capture from
-  learned segments
+- **Control cell** (`BaselinePolicy`): no treatment — clean
+  counterfactual baseline. Never falls below `min_control_weight`.
+- **Explore cell** (`UniformPolicy`): randomized across treatments —
+  clean RCT signal for HTE discovery. Never falls below
+  `min_explore_weight`.
+- **Optimized cell** (`TreePolicy`): policy-tree-routed treatment —
+  value capture from learned segments.
 
-The Opt arm has full expressive power: different segments get different
-treatments (not just treat/hold). The Explore arm randomizes across all
-K arms for clean CATE estimation. Epsilon controls the exploration
-floor — how close per-segment allocation can get to 0 or 1 for any
-arm. Higher epsilon = more exploration = propensities closer to
-uniform-K. This is equivalent to setting a minimum Explore fraction in
-the three-arm model.
+The Optimized cell has full expressive power: different segments get
+different treatments (not just treat/hold). Inside it, the Thompson
+`epsilon` controls how close per-segment allocation can get to 0 or 1
+for any arm — higher epsilon means propensities closer to uniform-K.
+The cell weights are the operator-facing dial; epsilon is the
+within-cell safety net. Operators can add their own hypothesis cells
+alongside these three (see the
+[injecting your own treatment hypotheses](../tutorials/injecting-your-own-treatment-hypotheses.md)
+tutorial).
 
 ## Metrics
 
@@ -314,7 +382,7 @@ The multi-arm joint hurdle BCF ({doc}`multi-arm-hurdle-bcf`) fits a
 single prognostic forest shared across all arms and a tau forest whose
 leaves carry a `(K−1)` contrast vector — one contrast per treatment vs.
 control. The joint posterior over contrasts is what makes the policy tree's
-per-arm assignment calibrated: the argmax-of-K is computed within each
+per-arm assignment calibrated: the best-arm rule is applied within each
 correlated posterior draw, so winner's-curse bias is eliminated.
 
 This matches real-world experimentation practice: "free shipping" vs.
@@ -330,15 +398,24 @@ ELSE:
   → control (more data needed)
 ```
 
-```
-Round 1: uniform allocation across arms
-         (control, low_promo, free_ship, ...)
-         → fit multi-arm joint hurdle BCF
-         → τ̂_k(x) per arm per visitor (jointly sampled)
-         → policy tree on argmax(τ̂_k(x)) → segment-to-arm mapping
+The per-round composition using the public L2 primitives:
 
-Round r: each segment → matched to its best arm
-         control fraction decays: 50% → 30% → 10%
+```python
+# Round 1: uniform allocation across arms
+# (control, low_promo, free_ship, ...)
+
+posterior = pt.fit(observed, pooling="joint")
+# HurdleBCFResult; rpv_cate_samples: (n, S_total, K-1)
+
+tree = posterior.fit_policy_tree(max_depth=3)
+# PolicyTreeResult; tree.segments is the segment-to-arm mapping
+
+allocation = posterior.thompson_allocation(segments=tree.segments)
+# dict[leaf_id, dict[treatment_name, weight]]
+# best_arm(δ) = 0 if max_j δ_j ≤ 0 else argmax_j δ_j + 1
+
+# Round r: each segment → matched to its best arm
+#          control fraction decays: 50% → 30% → 10%
 ```
 
 **Progressive control decay**: early rounds keep heavy control allocation
@@ -346,6 +423,15 @@ for discovery. As estimates stabilize (measured by segment stability and
 GATE RMSE convergence), control fraction decreases. Control shifts from
 "discovery" to "monitoring" — a configurable schedule rather than a binary
 switch.
+
+The policy tree labels at K≥3 are computed by applying the shared best-arm
+rule to each visitor's posterior-mean contrast vector; the sklearn tree is
+then a multiclass classifier routing future visitors to arms. `arm_best_probabilities`
+on each `DiscoveredSegment` carries the per-draw frequencies that drove
+the Thompson allocation — useful for spotting ambivalent segments (near-tied
+leaders) vs. decisive ones. See
+[Working with the posterior §2–3](../tutorials/working-with-the-posterior.md)
+for a worked example of both.
 
 ## Scenario Priority
 
@@ -363,18 +449,6 @@ From the 8 validated templates, these best showcase sequential targeting:
 
 4. **constant** — homogeneous treatment effect. Targeting should NOT help.
    Sanity check: cumulative regret ≈ 0, no spurious segment discovery.
-
-## Connection to v2-hte
-
-The `v2-hte` change (OpenSpec) defines the **public API**: `HteEstimator`
-protocol, `BcfEstimator` implementation, `HteDecomposition` contract,
-`run_hte()` pipeline, and HTE calibration metrics in the simulation
-framework.
-
-This concept doc covers the **core statistical approach**: why segment-based
-enrichment, how the sequential loop works, and what metrics matter. The
-v2-hte API wraps this approach into a composable interface; this doc
-explains why the approach works.
 
 ## Benchmark Foundation
 
@@ -399,9 +473,52 @@ For sequential targeting, GATE RMSE is the relevant metric — it measures
 how accurately the estimator identifies group-level effects, which directly
 determines policy tree quality.
 
-## Phase 1 Empirical Findings
+## Performance at Scale
 
-Implementation: `sequential_targeting.py` (simulator), `run_sequential_targeting.py` (runner).
+The [canonical adaptive
+tutorial](../tutorials/first-adaptive-experiment.md) doubles as the
+reference benchmark: three rounds of 50k/100k/200k visitors — cumulative
+fits at 50k, 150k, and 350k — with K = 3 arms at the library-default fit
+configuration, on a single workstation GPU (Quadro RTX 5000, 16 GB).
+Measured across repeated runs (GPU fits are not bit-reproducible, so
+treat these as bands, not pins):
+
+| Cumulative n | Round wall-clock | Peak GPU memory |
+|---|---|---|
+| 50k | ~2 min | ~0.7 GiB |
+| 150k | ~4–4.5 min | ~1.0 GiB |
+| 350k | ~8–10 min | ~2.3 GiB |
+
+The whole three-round experiment runs end-to-end in roughly 15 minutes.
+Round wall-clock covers the full per-round pipeline — the BCF fit
+dominates; segment discovery, recommendation, and truth comparison are
+seconds.
+
+How that scales:
+
+- **Below n ≈ 50k, wall-clock is flat.** Fixed costs (JIT compilation,
+  chain warmup) dominate, so small fits all cost on the order of a
+  couple of minutes regardless of n.
+- **Beyond the flat region, round time grows roughly linearly with
+  cumulative n** — about 1.1–1.6 s per 1,000 visitors at K = 3
+  defaults on this card. The upper end of that band is not pure data
+  volume: the loop deliberately grows the tau forest as evidence
+  accumulates (the adaptive `num_trees_tau` sizing), so later rounds
+  buy more model capacity along with more data.
+- **Arms multiply cost mildly.** At n = 50k, a K = 3 fit costs ~1.4×
+  the K = 2 paired fit (fit-only, same configuration, per-K
+  compilation included).
+- **Memory is not the binding constraint at these scales.** 350k
+  cumulative visitors peak near 2.3 GiB — a 16 GB consumer card has
+  headroom for cumulative fits well past a million visitors before
+  memory planning is needed.
+
+## Pre-release Empirical Findings
+
+These findings come from the pre-release research loop that validated
+the approach (since superseded by `pt.sequential_experiment` as the one
+public surface). The evidence stands; the tooling it names is
+historical.
 
 ### Effect scale regime
 
@@ -457,11 +574,12 @@ few rounds are theoretically necessary. In e-commerce, doubling visitors
 means doubling round duration — feasible for optimization programs
 spanning months.
 
-The simulator supports `--geometric` scheduling (round k gets
-`n_base × 2^k` visitors). The geometric schedule's theoretical advantage
-requires the base batch to be large enough for the BCF to produce
-informative posteriors. At 3% baseline conversion, `n_base < 5000` yields
-too few events (~30 treated conversions) for reliable CATE estimation.
+Geometric scheduling (round k gets `n_base × 2^k` visitors) is
+first-class at the public surface (`GeometricSchedule`). Its
+theoretical advantage requires the base batch to be large enough for
+the BCF to produce informative posteriors. At 3% baseline conversion,
+`n_base < 5000` yields too few events (~30 treated conversions) for
+reliable CATE estimation.
 
 ### Adaptive tree depth (open question)
 
@@ -480,6 +598,14 @@ Not yet implemented.
 - {doc}`multi-arm-hurdle-bcf` — the per-round estimator: joint posterior
   over K−1 treatment-vs-control contrasts, and how result shapes map to
   per-segment arm probabilities
+- {doc}`result-objects` — the type hierarchy: `HurdleBCFResult`,
+  `AnalysisResult`, and `Experiment`; the observed-stashing contract that
+  lets analysis primitives reach the input data without it being passed
+  again
+- [Working with the posterior](../tutorials/working-with-the-posterior.md)
+  — hands-on walkthrough of each analysis primitive the sequential engine
+  composes: `fit_policy_tree`, `thompson_allocation`, `apply_calibration`,
+  `recommendation_summary`
 - {doc}`overview` — what pytyche does and who it's for
 - {doc}`bcf-calibration-at-scale` — the benchmark results behind GATE RMSE
   comparisons cited above
