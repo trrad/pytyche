@@ -1,0 +1,69 @@
+# GPU CI image for the docs jobs and the GPU pytest tier.
+# Same shape as Containerfile.test with two differences: jax resolves to
+# the CUDA12 wheel (CUDA runtime libs come from the bundled nvidia-* pip
+# packages; only the driver is injected by the runner's CDI passthrough),
+# and the [docs] toolchain is baked in so docs jobs don't pay a pip
+# resolve per build.
+#
+# Build (no GPU needed to build):
+#   cd pytyche
+#   podman build -f Containerfile.gputest -t pytyche-gputest:latest .
+#
+# Requires the bartz submodule to be checked out:
+#   git submodule update --init --recursive
+
+# ---- Stage 1: Build bartz wheel ----
+FROM docker.io/python:3.13-slim AS wheel-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends gcc g++ && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN python -m pip install --no-cache-dir setuptools wheel
+
+COPY vendor/bartz/ /tmp/bartz-ref/
+RUN cd /tmp/bartz-ref && \
+    rm -rf build/ *.egg-info && \
+    python -m pip wheel . --no-deps --no-cache-dir -w /tmp/wheels/
+
+# ---- Stage 2: Runtime image ----
+FROM docker.io/python:3.13-slim
+
+LABEL description="Pytyche GPU CI runner (docs jobs + gpu pytest tier)"
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    DEBIAN_FRONTEND=noninteractive
+
+# git: the docs-health drift detector shells out to it; the docs build
+# imports tools.docs which expects a work tree.
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends \
+      gcc g++ git libatomic1 && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install bartz wheel from stage 1.
+COPY --from=wheel-builder /tmp/wheels/ /tmp/wheels/
+RUN pip install /tmp/wheels/*.whl && rm -rf /tmp/wheels
+
+# Pytyche dependencies with the CUDA12 jax wheel, plus the [docs] and test
+# toolchains. Editable pytyche install happens at runtime against the
+# checked-out source (jobs run `pip install -e ".[docs]" --no-deps`-style
+# resolution on top; already-satisfied deps are no-ops).
+RUN pip install \
+      "jax[cuda12]" \
+      "numpyro" \
+      "numpy" "scipy" "pandas" "scikit-learn" "pyyaml" "arviz" \
+      "matplotlib" "pillow" "tqdm" \
+      "pytest" "pytest-xdist" "ruff" "uv" "pyright" \
+      "sphinx>=7.3" "myst-parser>=3.0" "myst-nb>=1.1" "jupytext>=1.16" \
+      "furo>=2024.5" "sphinx-autodoc-typehints" "sphinx-autobuild>=2024.4" \
+      "sphinx-copybutton" "sphinx-design" "sphinx-sitemap" \
+      "jsonschema>=4.0" "linkify-it-py>=2.0"
+
+WORKDIR /workspace
+
+CMD ["bash"]
