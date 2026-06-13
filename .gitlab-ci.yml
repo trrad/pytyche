@@ -12,8 +12,11 @@
 # Same inputs → same tag → same bytes. The build job is idempotent —
 # it pulls the tag from the registry if it exists and skips the build.
 #
-# GPU tests live behind @pytest.mark.gpu and require a self-hosted runner
-# with CUDA. Out of scope for the public shared runners.
+# GPU jobs (docs-build, pages) run on the self-hosted runner `thorium`
+# (tag `gpu`, concurrency 1 — the never-run-GPU-fits-concurrently rule as
+# a runner property). They use the content-addressed GPU image built by
+# build-gpu-image. GPU pytest tier lands separately once its cadence is
+# decided (dev-main-publishing-split design, open question).
 
 stages:
   - lint
@@ -29,11 +32,33 @@ include:
   - template: Security/SAST.gitlab-ci.yml
   - template: Security/Secret-Detection.gitlab-ci.yml
 
+# Branch pipelines only. Without this, an open MR gets a separate
+# merge-request pipeline containing just the jobs whose rules match MR
+# context (observed: only the parked manual build jobs) — and that
+# near-empty pipeline is what the MR widget displays. One pipeline type,
+# no duplicates, the MR shows the branch pipeline.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - when: always
+
 variables:
   SECRET_DETECTION_ENABLED: 'true'
   # Skip submodule clone by default — only build-test-image needs vendor/bartz,
   # and it manages its own clone with the deploy-token URL rewrite.
   GIT_SUBMODULE_STRATEGY: none
+  # BOX-ONLY MODE (2026-06: shared-runner minutes exhausted for the month).
+  # Every job runs on the self-hosted runner via `tags: [gpu]`, and the
+  # content-addressed images are PINNED here instead of resolved by the
+  # dind build jobs (which need shared runners and are parked as manual).
+  # When Containerfile.test/.gputest, pyproject.toml, or the bartz pin
+  # change: trigger the matching build job manually (it runs on shared
+  # runners — or build+push locally with podman) and update the pin.
+  # Next month: restore CPU jobs to shared runners by dropping their tags
+  # and re-wiring the build jobs' dotenv needs.
+  IMAGE_FULL: "$CI_REGISTRY_IMAGE/test:9c603924de54"
+  GPU_IMAGE_FULL: "$CI_REGISTRY_IMAGE/gputest:c4b3443a723f"
 
 default:
   image: python:3.11-slim
@@ -47,13 +72,16 @@ default:
 # Pin scanner stages to the security stage (templates default to 'test')
 sast:
   stage: security
+  tags: [gpu]
 
 secret_detection:
   stage: security
+  tags: [gpu]
 
 # ── Lint: ruff ─────────────────────────────────────────────────────────
 ruff:
   stage: lint
+  tags: [gpu]
   before_script:
     - *python_before
   script:
@@ -110,7 +138,60 @@ build-test-image:
     reports:
       dotenv: image.env
   rules:
-    - if: $CI_COMMIT_BRANCH
+    # Manual while in box-only mode: dind needs shared runners. The
+    # pinned IMAGE_FULL variable serves the consuming jobs meanwhile.
+    # Web-source only: a bare `when: manual` matches EVERY pipeline
+    # source, which made these the sole contents of MR pipelines and
+    # auto-dispatched them (instant ci_quota_exceeded) on API triggers.
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: manual
+      allow_failure: true
+
+# ── Build: content-addressed GPU CI image ──────────────────────────────
+# Same idempotent pattern as build-test-image, over Containerfile.gputest
+# (CUDA12 jax wheel + the [docs] toolchain baked in). Building needs no
+# GPU — only running does — so this stays on shared dind runners.
+build-gpu-image:
+  stage: build-image
+  image: docker:24
+  services:
+    - docker:24-dind
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - apk add --no-cache git coreutils
+    - |
+      if [ -z "$tyche_ci" ]; then
+        echo "FATAL: tyche_ci CI variable is empty or not exposed to this branch (Protected flag?)"
+        exit 1
+      fi
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+  script:
+    - BARTZ_SHA=$(git ls-tree HEAD vendor/bartz | awk '{print $3}')
+    - GPU_IMAGE_TAG=$(printf 'bartz=%s\n' "$BARTZ_SHA" | cat - Containerfile.gputest pyproject.toml | sha256sum | cut -c1-12)
+    - GPU_IMAGE_FULL="$CI_REGISTRY_IMAGE/gputest:$GPU_IMAGE_TAG"
+    - echo "GPU_IMAGE_FULL=$GPU_IMAGE_FULL" > gpu-image.env
+    - echo "Resolved GPU image tag = $GPU_IMAGE_TAG"
+    - |
+      if docker manifest inspect "$GPU_IMAGE_FULL" >/dev/null 2>&1; then
+        echo "Image $GPU_IMAGE_FULL already in registry — skipping build."
+        exit 0
+      fi
+    - |
+      sed -i "s|url = \.\./bartz\.git|url = https://tyche_ci:${tyche_ci}@gitlab.com/tradcliffe2/bartz.git|" .gitmodules
+      git submodule sync --recursive
+      git submodule update --init --recursive
+    - docker build -f Containerfile.gputest -t "$GPU_IMAGE_FULL" .
+    - docker push "$GPU_IMAGE_FULL"
+  artifacts:
+    reports:
+      dotenv: gpu-image.env
+  rules:
+    # Manual while in box-only mode, web-source only (see build-test-image).
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: manual
+      allow_failure: true
 
 # ── Lint: pyright ──────────────────────────────────────────────────────
 # Runs in the test image (jax, bartz, numpy/pandas/scipy all baked in)
@@ -119,9 +200,8 @@ build-test-image:
 pyright:
   stage: test
   image: $IMAGE_FULL
-  needs:
-    - job: build-test-image
-      artifacts: true
+  tags: [gpu]
+  needs: []
   allow_failure: true   # informational until triaged per CLAUDE.md
   script:
     - pip install -e . --no-deps
@@ -135,9 +215,8 @@ pyright:
 pytest-fast:
   stage: test-fast
   image: $IMAGE_FULL
+  tags: [gpu]
   needs:
-    - job: build-test-image
-      artifacts: true
     - job: ruff
   variables:
     JAX_PLATFORMS: cpu
@@ -159,24 +238,41 @@ pytest-fast:
 # to test the lightweight-install path, not the full test image.
 import-smoke:
   stage: test
+  tags: [gpu]
   before_script:
     - *python_before
   script:
     - pip install -e .
     - python -c "import pytyche; print(f'pytyche {pytyche.__version__} importable')"
 
-# ── Test: pytest standard tier ─────────────────────────────────────────
-# Standard tier inside the CPU test image. Target wall: < 2 min.
+# ── Test: pytest standard tier (statistical only) ──────────────────────
+# ONLY the statistical tests (MCMC/fit-running, sequential by design —
+# each fit multithreads, so xdist would oversubscribe). The non-statistical
+# 1100+ tests are pytest-fast's job (xdist, gated before this one runs);
+# the union of the two selections is everything except gpu/slow/
+# calibration/benchmark, with no overlap. History: this job used to run
+# the whole union sequentially — 45 min on a shared runner, of which the
+# fast-tier re-run was pure redundancy.
 pytest-standard:
   stage: test
   image: $IMAGE_FULL
+  tags: [gpu]
   needs:
-    - job: build-test-image
-      artifacts: true
     - job: pytest-fast
   variables:
     JAX_PLATFORMS: cpu
     PYTYCHE_TIER_TRIPWIRE_SECONDS: "40"
+    # Persistent XLA compilation cache: the 2026-06-12 durations report
+    # showed ~75% of this job is compilation (a 270-visitor e2e fixture
+    # measured 466s of setup), re-paid every pipeline. Persisted via the
+    # CI cache below; first pipeline populates, later ones reuse.
+    JAX_COMPILATION_CACHE_DIR: .jax-compile-cache
+    JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "1"
+  cache:
+    key: jax-compile-cache
+    paths:
+      - .jax-compile-cache
+    when: always
   script:
     - pip install -e . --no-deps
     # Bypass uv (would try to sync stochtree from ../stochtree-src/ which
@@ -186,40 +282,57 @@ pytest-standard:
     # those tests own the doc-coverage gates and are run by the docs-tests
     # job in the docs stage; their `from tools.docs import ...` collection
     # needs the [docs] extra (sphinx, jsonschema), which is not baked in here.
-    - python -m pytest --ignore=tests/test_bench --ignore=tests/test_docs -m "not gpu and not slow and not calibration and not benchmark"
+    - python -m pytest --ignore=tests/test_bench --ignore=tests/test_docs -m "statistical and not gpu and not slow and not calibration and not benchmark" --durations=25
   rules:
     - if: $CI_COMMIT_BRANCH
 
-# ── Docs: build (MR validation) ────────────────────────────────────────
-# Sphinx strict (-W) build on every MR. No publish. Fails the pipeline if
-# the build emits any warning.
+# ── Docs: build (branch validation) ────────────────────────────────────
+# Sphinx strict (-W) build with executed notebooks, on the GPU runner.
+# Fails the pipeline if the build emits any warning.
 #
-# Runs inside the cached CPU test image so autodoc can actually import
-# every pytyche module (jax + bartz + scipy stubs etc. are baked in).
-# A slim image without those would surface ~70 autodoc "py:class not
-# found" warnings that don't reflect real doc rot.
+# Execution cost is governed by the jupyter-cache: a tutorial's cells
+# re-execute only when their content changes; the cache persists across
+# CI runs (per-branch key, main fallback), so a typical docs build pays
+# zero GPU minutes. PYTYCHE_DOCS_FRESH=1 (manual pipeline variable)
+# clears the cache for a full fresh execution — the backstop for src/
+# repr changes the cell-keyed cache can't see.
 docs-build:
   stage: docs
-  image: $IMAGE_FULL
+  image: $GPU_IMAGE_FULL
+  tags: [gpu]
   needs:
-    - job: build-test-image
-      artifacts: true
     - job: pytest-fast
+  cache:
+    key: docs-nbcache-$CI_COMMIT_REF_SLUG
+    fallback_keys:
+      - docs-nbcache-main
+    paths:
+      - docs/_build/.jupyter_cache
+    # Upload even on a failed build: cells that executed successfully
+    # stay cached, so the retry only pays for what actually broke.
+    when: always
   before_script:
-    # Install the [docs] extra ON TOP of the baked-in test image.
-    # No --no-deps here — the image has pytyche/jax/bartz/scipy etc.,
-    # but NOT sphinx/myst-parser/jsonschema (the [docs] surface). Let
-    # pip resolve; already-satisfied deps are no-ops.
-    - pip install -e ".[docs]"
+    # Everything (CUDA jax, bartz, the [docs] toolchain) is baked into
+    # the GPU image; only pytyche itself installs against the checkout.
+    - pip install -e . --no-deps
   script:
+    - |
+      if [ "$PYTYCHE_DOCS_FRESH" = "1" ]; then
+        echo "PYTYCHE_DOCS_FRESH=1 — clearing the notebook execution cache."
+        rm -rf docs/_build/.jupyter_cache
+      fi
     - sphinx-build -W -b html docs/ docs/_build/html
   rules:
-    # Skipped until the local GPU CI runner exists: the executed canonical
-    # tutorial (first-adaptive-experiment) fits on GPU at semi-real sizes,
-    # and this image is CPU-only. Docs build + review happen locally on the
-    # dev GPU meanwhile. Re-enable with `if: $CI_COMMIT_BRANCH` once the
-    # GPU runner is registered.
-    - when: never
+    # Only when something the rendered site depends on changed — no point
+    # holding the concurrency-1 GPU runner for an unrelated push.
+    - if: $CI_COMMIT_BRANCH
+      changes:
+        paths:
+          - docs/**/*
+          - src/**/*
+          - pyproject.toml
+          - Containerfile.gputest
+          - .gitlab-ci.yml
 
 # ── Docs: pytest (test_docs/ tier) ─────────────────────────────────────
 # Runs the four doc-coverage tests plus the frontmatter + drift checks.
@@ -233,9 +346,8 @@ docs-build:
 docs-tests:
   stage: docs
   image: $IMAGE_FULL
+  tags: [gpu]
   needs:
-    - job: build-test-image
-      artifacts: true
     - job: pytest-fast
   before_script:
     - pip install -e ".[docs,dev]"
@@ -253,20 +365,25 @@ docs-tests:
 # into the same build, and publishes the result.
 pages:
   stage: deploy
-  # Use the cached CPU test image so autodoc has jax/bartz/scipy/etc
-  # available (same rationale as docs-build / docs-tests). Without this,
-  # python:3.11-slim's bare environment produces ~70 spurious autodoc
-  # "py:class not found" warnings (n/S/optional/callable/pd.DataFrame/
-  # arviz...) that don't reflect real doc rot. The image also has git
-  # preinstalled, which the docs-health step needs to shell out for drift
-  # detection.
-  image: $IMAGE_FULL
-  needs:
-    - job: build-test-image
-      artifacts: true
+  image: $GPU_IMAGE_FULL
+  tags: [gpu]
+  needs: []
+  cache:
+    key: docs-nbcache-$CI_COMMIT_REF_SLUG
+    paths:
+      - docs/_build/.jupyter_cache
+    when: always
   before_script:
-    - pip install -e ".[docs]"
+    - pip install -e . --no-deps
   script:
+    # Release builds run with PYTYCHE_DOCS_FRESH=1 (manual pipeline
+    # variable): full fresh execution, never publish cached cell output
+    # that a src/ repr change silently invalidated.
+    - |
+      if [ "$PYTYCHE_DOCS_FRESH" = "1" ]; then
+        echo "PYTYCHE_DOCS_FRESH=1 — clearing the notebook execution cache."
+        rm -rf docs/_build/.jupyter_cache
+      fi
     # docs-health step: run the polish reporter + drift detector and write
     # the combined JSON (with `generated_at` timestamp) that the
     # `health-dashboard` Sphinx directive consumes during sphinx-build
@@ -280,7 +397,4 @@ pages:
     paths:
       - public
   rules:
-    # Skipped with docs-build (same reason): the executed canonical
-    # tutorial needs the GPU runner; this image is CPU-only. Re-enable
-    # with `if: $CI_COMMIT_BRANCH == "main"` once the runner exists.
-    - when: never
+    - if: $CI_COMMIT_BRANCH == "main"
