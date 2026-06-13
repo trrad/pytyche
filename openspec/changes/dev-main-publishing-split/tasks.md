@@ -56,6 +56,31 @@ channel logic and orphan-test changes get test/implementation phasing.
       docs-build green on the runner (cache cold then warm; warm build
       skips tutorial execution), pages green from main, site live at the
       GitLab Pages URL. Wall-clock both cache states and record them.
+      PARTIAL 2026-06-13: branch side verified on the Phase 1 MR itself —
+      docs-build GREEN on thorium, COLD = 833s (canonical tutorial
+      executed on the RTX 5000 in CI; CPU tutorials from cache). Warm
+      number rides the follow-up push; pages-from-main + Pages URL
+      remain (post-merge).
+      As-built findings (host config lives in
+      ~/.config/containers/containers.conf + ~/.gitlab-runner/config.toml):
+      (a) podman's docker-compat API IGNORES DeviceRequests (the
+      runner's gpus="all") and can't resolve CDI names in Devices — the
+      GPU reaches job containers via containers.conf
+      `devices = ["nvidia.com/gpu=all"]` (default CDI injection for all
+      of this user's containers; CPU jobs pin JAX_PLATFORMS=cpu so it's
+      inert there). First docs-build attempt fell back to CPU and blew
+      the 900s cell timeout — the failure mode to recognize.
+      (b) rootless podman's default pids_limit=2048 kills xdist on a
+      32-core box (32 workers x XLA pools -> "can't start new thread");
+      raised to 8192.
+      (c) pipeline-type determinism: workflow rules now suppress MR
+      pipelines (the MR widget was showing a near-empty MR pipeline);
+      manual build jobs are web-source-only (bare when:manual matched
+      every source and auto-dispatched on API triggers).
+      (d) statistical tier on thorium: 1186s, ~75% XLA compilation
+      (466s single fixture at n=270) — JAX_COMPILATION_CACHE_DIR now
+      persisted via CI cache; measure the warm effect on subsequent
+      pipelines.
 
 BOX-ONLY MODE (owner directive 2026-06-12): shared-runner minutes are
 exhausted for the month — ALL CI jobs carry `tags: [gpu]` and run on

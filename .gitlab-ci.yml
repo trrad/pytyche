@@ -32,6 +32,17 @@ include:
   - template: Security/SAST.gitlab-ci.yml
   - template: Security/Secret-Detection.gitlab-ci.yml
 
+# Branch pipelines only. Without this, an open MR gets a separate
+# merge-request pipeline containing just the jobs whose rules match MR
+# context (observed: only the parked manual build jobs) — and that
+# near-empty pipeline is what the MR widget displays. One pipeline type,
+# no duplicates, the MR shows the branch pipeline.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - when: always
+
 variables:
   SECRET_DETECTION_ENABLED: 'true'
   # Skip submodule clone by default — only build-test-image needs vendor/bartz,
@@ -129,7 +140,11 @@ build-test-image:
   rules:
     # Manual while in box-only mode: dind needs shared runners. The
     # pinned IMAGE_FULL variable serves the consuming jobs meanwhile.
-    - when: manual
+    # Web-source only: a bare `when: manual` matches EVERY pipeline
+    # source, which made these the sole contents of MR pipelines and
+    # auto-dispatched them (instant ci_quota_exceeded) on API triggers.
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: manual
       allow_failure: true
 
 # ── Build: content-addressed GPU CI image ──────────────────────────────
@@ -173,8 +188,9 @@ build-gpu-image:
     reports:
       dotenv: gpu-image.env
   rules:
-    # Manual while in box-only mode (see build-test-image).
-    - when: manual
+    # Manual while in box-only mode, web-source only (see build-test-image).
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: manual
       allow_failure: true
 
 # ── Lint: pyright ──────────────────────────────────────────────────────
@@ -246,6 +262,17 @@ pytest-standard:
   variables:
     JAX_PLATFORMS: cpu
     PYTYCHE_TIER_TRIPWIRE_SECONDS: "40"
+    # Persistent XLA compilation cache: the 2026-06-12 durations report
+    # showed ~75% of this job is compilation (a 270-visitor e2e fixture
+    # measured 466s of setup), re-paid every pipeline. Persisted via the
+    # CI cache below; first pipeline populates, later ones reuse.
+    JAX_COMPILATION_CACHE_DIR: .jax-compile-cache
+    JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "1"
+  cache:
+    key: jax-compile-cache
+    paths:
+      - .jax-compile-cache
+    when: always
   script:
     - pip install -e . --no-deps
     # Bypass uv (would try to sync stochtree from ../stochtree-src/ which
